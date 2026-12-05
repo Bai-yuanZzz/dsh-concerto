@@ -175,6 +175,12 @@ code_studio { action:"rule", op:"list" }        // 看当前规则
   打开工作室面板（`/code-studio-watch init`）· `code_studio submit|dispatch` 派单 · `code_studio action:"rule" op:"add"` 写规则 · `/code-studio-watch on` 开监听 · 绑 GitHub 源。
   纯读账（`issues` / `repos` / `code_check` / `code_state`）**不会**创建。要关掉自动创建：在 `cordis.patch.yml` 的 `code-studio` 条目里写 `config: { autoCreate: false }`；也可随时 `/code-studio-watch init` 手动建。
 
+- **出厂规则**：`assets/default-rules.json` 随包带一批插件自身用法约束（堵机制不堵症状、路径先 resolve+normalize、证据日志入参压平…）。首次进入某个工作区时补进它的 `.coordinate/memory/rules.json`，每条 `source:"factory"`：
+  - **只补缺**：同文本已存在就不动（保留你的 tags/scope/顺序），升级只补新增的那几条。
+  - **删过的不会回来**：用 `code_studio action:"rule" ruleOp:"remove"` 删掉的出厂规则记进 `disabledFactoryRules`，之后不再补。
+  - **不进预算裁剪**：出厂规则不是自动规则，`rulesSectionText` 的 2000 字预算只裁 `lesson:` 来源的自动规则。
+  - 完全不想被迁移：`config: { disableFactoryRules: true }`。
+
 ### 多仓库工作区（一个工作区里有多个 git 仓库）
 
 一个工作区（如 `D:\projects`）下可能有多个仓库（`D:\projects\my-repo`、`D:\projects\other`）。插件不再假设「工作区 = 一个仓库」：
