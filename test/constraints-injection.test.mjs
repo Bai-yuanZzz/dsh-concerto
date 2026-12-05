@@ -511,3 +511,89 @@ test('#90 无基线（空仓）时豁免不生效：既有用例口径不变', (
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// ---------------------------------------------------------------------------
+// #98：gate-engine-no-static-import —— 合并闸不得静态 import 判据引擎。
+// 钉住四形态：from-import / require / 副作用 import / 动态 import()；出口复用 #68
+// 的 `// gate: safe <理由>`（空理由不放行）；允许 ./constraint-cli.mjs。
+// ---------------------------------------------------------------------------
+
+const GATE_ID = 'gate-engine-no-static-import';
+
+function runGate(file, lines) {
+  const dir = withRepo(['']);
+  try {
+    writeFileSync(join(dir, 'lib', file), `${lines.join('\n')}\n`, 'utf8');
+    const res = checkDiff(dir, { scope: ['lib'], constraints: BUILTIN });
+    return { ...res, mine: res.hits.filter((h) => h.id === GATE_ID) };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const ENGINE_IMPORTS = {
+  esm: "import { checkDiff } from './studio-constraints.js';",
+  esmSideEffect: "import './studio-constraints.js';",
+  cjs: "const engine = require('./studio-constraints.js');",
+  dynamic: "const engine = await import('./studio-constraints.js');",
+};
+
+const ENGINE_FILES = ['studio-gates-merge.js', 'studio-gate-policy.js'];
+
+for (const file of ENGINE_FILES) {
+  for (const [kind, line] of Object.entries(ENGINE_IMPORTS)) {
+    test(`#98 ${file}：${kind} 静态导入判据引擎 → FAIL`, () => {
+      const res = runGate(file, [`// ${kind}`, line]);
+      assert.equal(res.verdict, 'FAIL', JSON.stringify(res.hits));
+      assert.equal(res.mine.length, 1, JSON.stringify(res.mine));
+      assert.equal(res.mine[0].path, `lib/${file}`);
+      assert.equal(res.mine[0].level, 'FAIL');
+    });
+  }
+}
+
+test('#98 引擎子进程导入 ./constraint-cli.mjs → 不命中', () => {
+  const res = runGate('studio-gates-merge.js', [
+    "import { fileURLToPath } from 'node:url';",
+    "const CONSTRAINT_CLI = fileURLToPath(new URL('./constraint-cli.mjs', import.meta.url));",
+  ]);
+  assert.equal(res.mine.length, 0, JSON.stringify(res.mine));
+});
+
+test('#98 gate: safe 带理由 → 放行（复用 #68 出口，非行首也认）', () => {
+  const res = runGate('studio-gate-policy.js', [
+    `import { formatReport } from './studio-constraints.js'; // gate: safe 仅做报告格式化兜底`,
+  ]);
+  assert.equal(res.mine.length, 0, JSON.stringify(res.mine));
+});
+
+test('#98 gate: safe 空理由 → 不放行', () => {
+  const res = runGate('studio-gates-merge.js', [
+    "import { checkDiff } from './studio-constraints.js'; // gate: safe",
+  ]);
+  assert.equal(res.mine.length, 1, JSON.stringify(res.mine));
+});
+
+test('#98 gate: safe 理由写在紧邻上一行 → 也放行（与 shell 规则同口径）', () => {
+  const res = runGate('studio-gates-merge.js', [
+    '// gate: safe 报告格式化兜底，判定仍走子进程',
+    "import { formatReport } from './studio-constraints.js';",
+  ]);
+  assert.equal(res.mine.length, 0, JSON.stringify(res.mine));
+});
+
+test('#98 真仓现状：把 lib/studio-gates-merge.js 与 lib/studio-gate-policy.js 当新增行 → 0 命中', () => {
+  // 若这里 FAIL，说明有人往两个文件里塞了新的静态引擎导入且没写 gate: safe —— 那是真残留。
+  const dir = withRepo(['']);
+  try {
+    for (const file of ENGINE_FILES) {
+      const text = readFileSync(join(HERE, '..', 'lib', file), 'utf8');
+      writeFileSync(join(dir, 'lib', file), text, 'utf8');
+    }
+    const res = checkDiff(dir, { scope: ['lib'], constraints: BUILTIN });
+    // 其余判据（如 shell 模板）不在本条管辖内，只盯自己的 id。
+    assert.equal(res.hits.filter((h) => h.id === GATE_ID).length, 0, JSON.stringify(res.hits));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
