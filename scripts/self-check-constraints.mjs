@@ -242,19 +242,34 @@ function snippetAt(path, line) {
   }
 }
 
-/** 2. 条数漂移：.md 与 lib/tools.js 里的「内置 N 条」。 */
+/** 2. 条数漂移：.md 与 lib/tools.js 里的「内置 N 条」（历史性文档除外，见 HISTORICAL_COUNT_DOCS）。 */
 function scanCountDrift(want) {
   const files = walk().filter((p) => p.endsWith('.md') || p === 'lib/tools.js');
   const problems = [];
   for (const path of files) {
     let text;
     try { text = readFileSync(join(ROOT, path), 'utf8'); } catch { continue; }
-    COUNT_TEXT.lastIndex = 0;
-    for (let m = COUNT_TEXT.exec(text); m; m = COUNT_TEXT.exec(text)) {
-      const got = Number(m[1]);
-      if (got !== want) {
-        problems.push({ path, line: lineOf(text, m.index), text: m[0], got, want });
-      }
+    problems.push(...countDriftIn(path, text, want));
+  }
+  return problems;
+}
+
+// 历史性文档：记录的是「当时」的快照，不随引擎条数漂移。把它们强制改到当前值等于伪造历史 ——
+// CHANGELOG 里当年发布的就是 13 条，implementation-plan 是立项时的计划，永远写 13 条才对。
+// 判断标准不是文件名拍脑袋：描述**当前状态**的文档（README、附录 A、工具 description）要扫，
+// 描述**当时事实**的快照（发布记录、旧计划）跳过。新增历史性文档时才往这里加，并在这说明它为什么是快照。
+export const HISTORICAL_COUNT_DOCS = new Set(['CHANGELOG.md', 'docs/implementation-plan.md']);
+
+/** 单文件条数漂移判定（纯函数，test 直接钉口径用）。 */
+export function countDriftIn(path, text, want) {
+  const p = String(path).replace(/\\/g, '/');
+  if (HISTORICAL_COUNT_DOCS.has(p)) return [];
+  const problems = [];
+  COUNT_TEXT.lastIndex = 0;
+  for (let m = COUNT_TEXT.exec(text); m; m = COUNT_TEXT.exec(text)) {
+    const got = Number(m[1]);
+    if (got !== want) {
+      problems.push({ path, line: lineOf(text, m.index), text: m[0], got, want });
     }
   }
   return problems;
