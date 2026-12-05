@@ -3,7 +3,7 @@
 // asserted 证据必填；lead/gate/unknown 不许升格；audit 报 unknownShare 与 byBlame。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -12,6 +12,9 @@ import {
   addKnowledge, auditKnowledge, promotionCandidates, listKnowledge,
   signalFromIssue, blameFromSignal, BLAME_TABLE, CODE_KIND,
 } from '../lib/studio-knowledge.js';
+import { mergeWorkspace } from '../lib/studio-dispatch.js';
+import { getIssue } from '../lib/studio-store.js';
+import { runCommand as rc } from '../lib/runner.js';
 import { createTools } from '../lib/tools.js';
 
 function tmpWs() {
@@ -64,9 +67,9 @@ test('信号映射：码来自生产者（gate.code / 裸码 error），每个 k
   const cases = [
     ['TEST_FAILED', 'implementer', 'test'],
     ['CONSTRAINT_FAILED', 'implementer', 'implement'],
-    ['CHILD_CONFLICT', 'lead', 'dispatch'],
+    ['AUDIT_FAILED', 'implementer', 'implement'],
     ['MERGE_CONFLICT', 'implementer', 'merge'],
-    ['EPERM_SPAWN', 'gate', 'test'],
+    ['STASH_FAILED', 'lead', 'merge'],
     ['CONSTRAINT_UNVERIFIED', 'unknown', 'unknown'],
     ['REVIEW_REQUIRED', 'lead', 'merge'],
   ];
@@ -82,9 +85,43 @@ test('信号映射：码来自生产者（gate.code / 裸码 error），每个 k
   assert.equal(signalFromIssue({ error: '子 Agent 的 run 失败了' }), undefined, '整句中文不是码');
   assert.equal(signalFromIssue({ error: '人工中止' }), undefined);
   assert.equal(signalFromIssue({}), undefined);
-  // 表覆盖五个 kind。
+  // 表覆盖四个 kind（env 暂无一员：没有把 env 类码落到台账的生产者，等派单失败也写 gate 再加）。
   assert.deepEqual(new Set(Object.values(CODE_KIND)),
-    new Set(['test', 'constraint', 'state', 'git', 'env']));
+    new Set(['test', 'constraint', 'state', 'git']));
+});
+
+test('生产者真落盘：mergeWorkspace 被 USER_DRIFT 拒绝时把 gate.code 写进台账，成功合并后清掉', async () => {
+  // 目的：钉死「闸码不是只写在回执里」——归因只读台账，不落盘就是死表。
+  const repo = mkdtempSync(join(tmpdir(), 'cs-blame-gate-'));
+  const wt = join(repo, '..', `${repo.split(/[\\/]/).pop()}-wt`);
+  const g = async (cmd) => {
+    const r = await rc(`git -C "${repo}" ${cmd}`, { timeoutMs: 60000 });
+    if (r.code !== 0) throw new Error(`git ${cmd} => ${r.code} ${r.stderr}`);
+  };
+  try {
+    await g('init -q -b main');
+    await g('-c user.name=t -c user.email=t@t commit --allow-empty -q -m init');
+    await g(`worktree add -q -b issue-92gate "${wt}"`);
+    writeFileSync(join(wt, 'src.txt'), 'CHANGED\n');
+    await g('-c user.name=t -c user.email=t@t add .');
+    const issue = { id: '92gate', worktree: wt, write_scope: ['**'], review: { verdict: 'PASS', by: 'r1', at: new Date().toISOString() } };
+    // 先让主工作树脏：漂移闸拒，拒之前必须把码写进台账。
+    writeFileSync(join(repo, 'dirty.txt'), 'x\n');
+    const drift = await mergeWorkspace({ issue, dir: repo, runCommand: rc });
+    assert.equal(drift.ok, false);
+    assert.equal(drift.code, 'USER_DRIFT');
+    const stored = await getIssue(repo, '92gate');
+    assert.equal(stored?.gate?.code, 'USER_DRIFT', '闸码必须落盘（否则 BLAME_TABLE 是死表）');
+    assert.deepEqual(signalFromIssue(stored), { kind: 'git', code: 'USER_DRIFT' });
+    // 主树干净后允许覆盖并成功合并：旧失败码必须被清掉，避免下次采集拿旧码误归因。
+    const ok = await mergeWorkspace({ issue, dir: repo, runCommand: rc, allowDrift: true });
+    assert.equal(ok.ok, true, `应合并成功：${JSON.stringify(ok)}`);
+    const cleared = await getIssue(repo, '92gate');
+    assert.equal(cleared?.gate?.code, undefined, '成功合并后旧 gate 必须清掉');
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+    rmSync(wt, { recursive: true, force: true });
+  }
 });
 
 test('未映射码：blame unknown、blameSource unknown，条目仍入库', async () => {
@@ -241,11 +278,11 @@ test('harvestAndStore 端到端：worker 报告 + 结算信号 → signal 落条
     const res = await harvestAndStore(ws, {
       text: line('副本没提交完就被拆 @blame:lead/dispatch 结算钩子抢跑 #git'),
       issue: '92', role: 'worker',
-      signal: signalFromIssue({ error: 'WORKTREE_COMMIT_FAILED' }),
+      signal: signalFromIssue({ error: 'STASH_FAILED' }),
     });
     const it = res.items[0];
     assert.deepEqual(it.blame, { role: 'lead', stage: 'dispatch', evidence: '结算钩子抢跑', source: 'asserted' });
-    assert.deepEqual(it.signal, { kind: 'git', code: 'WORKTREE_COMMIT_FAILED' });
+    assert.deepEqual(it.signal, { kind: 'git', code: 'STASH_FAILED' });
     assert.ok(it.tags.includes('git'));
     const back = (await listKnowledge(ws)).items[0];
     assert.deepEqual(back.blame, it.blame, '往返不丢 blame');
