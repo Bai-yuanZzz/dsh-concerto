@@ -3,6 +3,11 @@
 ## [Unreleased]
 
 ### Added
+- #90：`shell-template-injection` 加搬家豁免 —— 基线里已有的同文本行不算本单新引入。
+  - `lib/studio-constraints.js`：新增 `baseLinesOf(ctx)`（每个 ctx 只构建一次，只读 diff 里出现过的 path 的基线版本，trim 后收成 `Set`）；判据对每个新增行先 `baseLines.has(a.text.trim())` → 命中即跳过。语义是「只拦新引入的模板注入」，不是白名单：基线里既有的危险行属既有债务，不归本单；改了任何一个字符（变量名/参数）就不再豁免。
+  - 背景：#89 把 `lib/studio-dispatch.js` 拆成 6 个文件，既有 `runCommand(...)` 搬家后成了新增行，18 条被判 FAIL，逼着逐行补 `// gate: safe`——那是给误报打补丁，拆分/重命名/调文件边界会被永久锁死。
+  - 测试 `test/constraints-injection.test.mjs` 新增五条（A→B 搬家 PASS / 同形状新行仍 FAIL / 全新注入 FAIL / 改一个变量名不豁免 / 空基线口径不变）。
+  - 文档：`docs/scheduling-architecture.md` 附录 A 该条补「搬家豁免」。
 - #88：不允许拆掉「干净但仍有未合并提交」的副本；分支已消失时不静默开空副本。
   - `lib/studio-dispatch.js`：新增导出 `unmergedCount(dir, issueId, runCommand)` —— `git rev-list --count "main..issue-<id>"`（没有 main 试 master，探不到/非数字返 `null` 表示判不了）。
   - `cleanupWorkspace`：dirty 闸之后、`removeWorktree` 之前加未合并闸，`unmerged > 0 && !force` → `{ok:false, code:'WORKTREE_UNMERGED'}`，目录与分支都不动；`null` 保持原行为。
