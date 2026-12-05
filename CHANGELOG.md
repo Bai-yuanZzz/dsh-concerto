@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Fixed
+- #100：审校任务书的计划段改从台账取 —— `code_op dispatch id=N role=reviewer` 不带 body 时「偏离判定」不再空转。
+  - `lib/studio-review.js`：`buildReviewPrompt` 的计划段优先取调用方传入的 body，取不到时经新增的 `ledgerBodyOf(dir, id)`（复用 `loadIssues`，不新造读盘函数；异常返回空串）从台账 `issue.body` 再取一次；两处都读不到则退回现状（任务书无计划原文，不炸、不冒充「无偏离」）。最常用派单方式（不带 body）此前 `args.body` 恒为空，审校任务书永远没有计划可对照。
+  - `lib/studio-intake.js`：`planSectionOf` 扫描时跳过代码围栏（``` 与 ~~~，配对闭合才出围栏；反引号 info string 含反引号不算开栏；闭合需同字符、长度 ≥ 开栏）——围栏内的 `## 怎么做` 是示例不是施工单标题，围栏内的 `##` 标题也不再截断计划段。其余边界不动（`##验收` 在 CommonMark 本就不是标题，不为其加规则）。
+  - `test/plan-section.test.mjs`：reviewer 分支断言从「靠 harness 未注入 `resolveIssueDir` 抛错」改为注入桩真跑通（断言越过 `BODY_NO_PLAN` 闸、走到后段的「没有可用执行器」）；新增回归用例「dispatch id=N role=reviewer 不带 body：审校任务书仍含台账里的计划原文」（临时 git 仓 + fake executor 捕获任务书正文）。
+
 ### Added
 - #102：判据 `gate-engine-no-static-import` 补模板字面量动态 import 形态。
   - `lib/studio-constraints.js`：`run` 里新增 `TEMPLATE_DYNAMIC_IMPORT`（匹配 `import` 后跟反引号），与原有 `STATIC_IMPORT` 并列判定（同一路径过滤、同一个 `gate: safe` 出口，不另起扫描器）。只认形状、不解析插值目标：插值拼出来的模块名整行没有引擎名字面量，解析不了就按引擎导入处理（fail-closed）。`when`/`check` 文案同步。
