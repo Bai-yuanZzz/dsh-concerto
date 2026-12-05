@@ -3,6 +3,20 @@
 ## [Unreleased]
 
 ### Added
+- #90：`shell-template-injection` 加搬家豁免 —— 本 diff 里删掉的行搬到别处不算本单新引入。
+  - `lib/studio-constraints.js`：新增 `baseLinesOf(ctx)`（每个 ctx 只构建一次，把 `ctx.diff.removed` 的 `-` 行 trim 后收成 `Set`）；判据对每个新增行先 `baseLines.has(a.text.trim())` → 命中即跳过。豁免只认「本 diff 的 `-` 行」而非「基线任一文件的全部行」：后者会让源文件任意一次无关改动成为「所有裸插值行可被复制到新上下文」的通行证（#90 审校实测）。语义是「只拦新引入的模板注入」，不是白名单；改了任何一个字符（变量名/参数）就不再豁免。
+  - 重命名天然覆盖：整文件 100% 重命名不产生 `+` 行，无需豁免；重命名 + 拆出片段时被拆走的行在 hunk 里有对应 `-` 行。审校称「rename 后复制进新文件仍 FAIL」是 bug——那是真新增的复制，按设计就该拦，遂以正例入库。
+  - 背景：#89 把 `lib/studio-dispatch.js` 拆成 6 个文件，既有 `runCommand(...)` 搬家后成了新增行，18 条被判 FAIL，逼着逐行补 `// gate: safe`——那是给误报打补丁，拆分/重命名/调文件边界会被永久锁死。
+  - 测试 `test/constraints-injection.test.mjs` 新增九条（A→B 搬家 PASS / 同形状新行仍 FAIL / 全新注入 FAIL / 改一个变量名不豁免 / 复制到新上下文仍 FAIL / 重命名+拆片段 PASS / 纯 rename 0 命中 / rename+复制仍 FAIL / 空基线口径不变）。
+  - 文档：`docs/scheduling-architecture.md` 附录 A 该条补「搬家豁免」。
+- #89：拆分 `lib/studio-dispatch.js`（3378 行 → barrel 833 行 + 五个职责模块），**纯搬家、逻辑零改动**。
+  - `scripts/demo-dispatch.mjs`：整块 demo 自检（1190 行）从 lib 外迁；import 改从 `../lib/*` 取，`node scripts/demo-dispatch.mjs` 仍是 `demo OK`。lib 里只留一行指向它的注释。
+  - 新模块：`lib/studio-review.js`（审校/审计：身份、结论归一、任务书、回写、报告 sha 核验）、`lib/studio-worktree.js`（副本生命周期与「干净 ≠ 可拆」闸）、`lib/studio-gates-npm.js`（npm 系测试闸）、`lib/studio-gates-merge.js`（合并六道闸与落地）、`lib/studio-ids.js`（`normalizeIssueId` / `mintChildId` 公共叶子）。
+  - `lib/studio-dispatch.js` 保留派单核心（decideDispatch / dispatchIssue / bindExisting / prepareIssue / landMerge / settleIssue / buildOnMain / pendingMerges…）并作为 **barrel 重导出**全部原有名字 —— index.js / tools.js / runtime.js / watcher.js / heartbeat / 测试的 import 一行都不用改，对外导出面逐名核对后与拆分前完全一致（`trimReport` / `branchTraceOf` / `NPM_FAMILY` / `shellSegments` / `runLifecycle` / `mintChildId` / `seq` 仍不导出）。
+  - `lib/runner.js`：新增 `gitIn(dir, ...args)`（`git --no-optional-locks -C "<dir>" <args>`，统一 30s 超时），`mergeWorkspace` 那处内联写法收进来。**如实记录**：全仓除 prompt 文案外只有这一处代码调用，所以这条去重实际只减一行，issue 里估的「净出 100–200 行」没有发生。
+  - `scripts/constraint-self-allow.json`：白名单条目按搬家后的新路径/行号逐条重指（`lib/studio-review.js:205/276`、`lib/studio-worktree.js:133/134/143/166/228/233/255/261/281/387/392/394`、`lib/studio-gates-merge.js:329/341`），去掉随 `gitIn` 消失的那条，新增 `lib/runner.js:73` 一条。自检规则本身没动。
+  - 验证：`npm test` 149/149 通过（self-check + node --test 全绿）、`npm run smoke` exit 0、`node lib/studio-dispatch.js` 与 `node scripts/demo-dispatch.mjs` 均可跑（后者打印 `studio-dispatch: demo OK`）。
+
 - #88：不允许拆掉「干净但仍有未合并提交」的副本；分支已消失时不静默开空副本。
   - `lib/studio-dispatch.js`：新增导出 `unmergedCount(dir, issueId, runCommand)` —— `git rev-list --count "main..issue-<id>"`（没有 main 试 master，探不到/非数字返 `null` 表示判不了）。
   - `cleanupWorkspace`：dirty 闸之后、`removeWorktree` 之前加未合并闸，`unmerged > 0 && !force` → `{ok:false, code:'WORKTREE_UNMERGED'}`，目录与分支都不动；`null` 保持原行为。
