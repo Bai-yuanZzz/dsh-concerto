@@ -96,10 +96,10 @@
     "reason": "dir 是仓库根，双引号包裹。#89 从 lib/studio-dispatch.js:1802 原样搬来"
   },
   {
-    "path": "lib/runner.js",
-    "line": 73,
-    "snippet": "return runCommand(`git --no-optional-locks -C \"${dir}\" ${args.join(' ')}`, { cwd: dir, timeoutMs: 30000 });",
-    "reason": "gitIn：dir 是仓库根（调用方传入的绝对路径），args 是调用方写死的 git 子命令串（#89 收敛后唯一调用方 mergeWorkspace 传 'rev-parse HEAD'），双引号包裹"
+    "path": "lib/studio-gates-merge.js",
+    "line": 354,
+    "snippet": "const head = await runCommand(`git --no-optional-locks -C \"${dir}\" rev-parse HEAD`, { cwd: dir, timeoutMs: 30000 }).catch(() => null);",
+    "reason": "主干 merge commit 记进台账前的取 HEAD 读查询；dir 是仓库根（绝对路径），双引号包裹。#89 从 lib/studio-dispatch.js:1815 原样搬来（原条目同文本）"
   },
   {
     "path": "lib/studio-worktree.js",
