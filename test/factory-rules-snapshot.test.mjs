@@ -92,3 +92,19 @@ test('删除侧看身份不看 source：同文补盖 factoryId 的 chat 规则�
     assert.equal(ensureFactoryRules(ws).added, 0, '删掉的同文规则不许复活');
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
+
+test('已知上限：source=factory 但无 factoryId 的条目删除不记账，出厂正文会被补回（不是特性）', () => {
+  const ws = mkdtempSync(join(tmpdir(), 'cs-factory-noid-'));
+  try {
+    const target = loadFactoryRules()[0];
+    // #95 时代的老数据形态：来源是出厂，但身份没盖过（正文被用户改写过，信息已丢）。
+    assert.equal(addRule(ws, { text: target.text, source: 'factory' }).ok, true);
+    const old = loadRules(ws).rules.find((r) => r.text === target.text);
+    assert.equal(old.factoryId, undefined, '构造的就是没有 factoryId 的老条目');
+
+    assert.equal(removeRule(ws, old.id).ok, true);
+    assert.deepEqual(loadRules(ws).disabledFactoryRules ?? [], [], '无法归因就不记账——这是上限');
+    ensureFactoryRules(ws);
+    assert.ok(loadRules(ws).rules.some((r) => r.factoryId === target.id), '没有禁用键，出厂正文下次启动会被补回');
+  } finally { rmSync(ws, { recursive: true, force: true }); }
+});
