@@ -23,11 +23,14 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { BUILTIN, GIT_STDIO, checkDiff } from '../lib/studio-constraints.js';
+import { GIT_STDIO } from '../lib/studio-constraints.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, '..');
 const ALLOW_PATH = join(HERE, 'constraint-self-allow.json');
+// #93：自查也必须走盘上的判据入口。本进程 import 的 studio-constraints.js 是启动那一刻的旧模块
+// （它能算 BUILTIN.length，但「跑判定」只能交给子进程，否则自查仍是旧代码测新代码）。
+const CONSTRAINT_CLI = join(HERE, '..', 'lib', 'constraint-cli.mjs');
 
 const INJECTION_ID = 'shell-template-injection';
 const COUNT_TEXT = /内置\s*(\d+)\s*条/g;
@@ -142,6 +145,28 @@ export function diffRefused(dir, exec = execFileSync) {
 }
 
 /**
+ * 跑盘上的判据子进程（#93）：自查与合并闸共用同一个入口（lib/constraint-cli.mjs），
+ * 否则「引擎改了没生效」这件事自查永远测不出来。
+ * stdin 也必须走管道（子进程要读协议），所以 stdio 三路都是 pipe —— 与引擎内部读 git 的
+ * 管道要求同构；exec 可注入，用例要模拟「探测通过、执行 EPERM」。
+ */
+function runConstraintCli(payload, exec = execFileSync) {
+  const raw = exec(process.execPath, [CONSTRAINT_CLI], {
+    encoding: 'utf8',
+    input: JSON.stringify(payload),
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  return JSON.parse(raw);
+}
+
+/** 盘上判据引擎的 BUILTIN 条数（子进程现读，不用本进程启动时缓存的旧模块）。 */
+function builtinCount(exec = execFileSync) {
+  const parsed = runConstraintCli({ mode: 'count' }, exec);
+  if (!Number.isInteger(parsed?.builtinCount)) throw new Error('count 子进程输出缺 builtinCount');
+  return parsed.builtinCount;
+}
+
+/**
  * 1. 自指命中：把 lib/**\/*.js 复制进一个临时 git 仓（未跟踪 = 全新增行），跑真实 checkDiff。
  * exec 可注入：用例要模拟「探测通过、执行 EPERM」。
  * @returns {{skipped:boolean, reason?:string, error?:Error, hits?:Array, newHits?:Array, stale?:Array}}
@@ -166,7 +191,7 @@ export function scanSelfHits(allow, exec = execFileSync) {
       copyFileSync(join(ROOT, path), dst);
     }
 
-    const res = checkDiff(tmp, { scope: ['lib'], constraints: BUILTIN });
+    const res = runConstraintCli({ dir: tmp, scope: ['lib'] }, exec);
     if (res.verdict === 'UNKNOWN') {
       // 不看 res.reason 的字符串（那一层已经把 errno/syscall 丢了），重新取证再分档（#85）。
       const refused = diffRefused(tmp, exec);
@@ -195,6 +220,13 @@ export function scanSelfHits(allow, exec = execFileSync) {
     // fs 层 EPERM（mkdtemp/mkdir/copyfile）在这里**不会**被吃掉：captureRefused 锚了 syscall。
     const refused = captureRefused(error);
     if (refused) return { skipped: true, reason: refused };
+    // 子进程非 0 退出（盘上的引擎自己崩了）时，真原因在 stderr 里，拼进 message 才定位得到。
+    if (typeof error?.stderr === 'string' && error.stderr.trim()) {
+      const detail = new Error(`${error.message}\n子进程 stderr：${error.stderr.trim().slice(0, 800)}`);
+      detail.code = error.code;
+      detail.syscall = error.syscall;
+      return { skipped: false, error: detail, hits: [], newHits: [], stale: [] };
+    }
     // 其余：白名单坏了、checkDiff 签名变了、引擎抛了、临时目录写不了 —— 自检自身出错，按 FAIL 处理。
     return { skipped: false, error, hits: [], newHits: [], stale: [] };
   } finally {
@@ -211,7 +243,7 @@ function snippetAt(path, line) {
 }
 
 /** 2. 条数漂移：.md 与 lib/tools.js 里的「内置 N 条」。 */
-function scanCountDrift() {
+function scanCountDrift(want) {
   const files = walk().filter((p) => p.endsWith('.md') || p === 'lib/tools.js');
   const problems = [];
   for (const path of files) {
@@ -220,8 +252,8 @@ function scanCountDrift() {
     COUNT_TEXT.lastIndex = 0;
     for (let m = COUNT_TEXT.exec(text); m; m = COUNT_TEXT.exec(text)) {
       const got = Number(m[1]);
-      if (got !== BUILTIN.length) {
-        problems.push({ path, line: lineOf(text, m.index), text: m[0], got, want: BUILTIN.length });
+      if (got !== want) {
+        problems.push({ path, line: lineOf(text, m.index), text: m[0], got, want });
       }
     }
   }
@@ -308,8 +340,11 @@ function main() {
   }
 
   console.log('\n== 2. 条数漂移（全仓 .md + lib/tools.js 的「内置 N 条」）==');
-  const drift = scanCountDrift();
-  console.log(`BUILTIN.length = ${BUILTIN.length}；不一致 ${drift.length} 处`);
+  // 条数也从盘上现读：.md 是此刻的，判据条数也必须是此刻的，否则一次引擎合并就让第 2 项永久误报。
+  let builtinLen = null;
+  try { builtinLen = builtinCount(); } catch (error) { problems.push(failSelf(error, '盘上判据条数读不到')); }
+  const drift = builtinLen == null ? [] : scanCountDrift(builtinLen);
+  console.log(`BUILTIN.length = ${builtinLen ?? '？（子进程没跑通）'}；不一致 ${drift.length} 处`);
   for (const d of drift) {
     problems.push(`条数漂移：${d.path}:${d.line} 写「${d.text}」，应为 ${d.want}`);
   }
