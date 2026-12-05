@@ -176,8 +176,9 @@ code_studio { action:"rule", op:"list" }        // 看当前规则
   纯读账（`issues` / `repos` / `code_check` / `code_state`）**不会**创建。要关掉自动创建：在 `cordis.patch.yml` 的 `code-studio` 条目里写 `config: { autoCreate: false }`；也可随时 `/code-studio-watch init` 手动建。
 
 - **出厂规则**：`assets/default-rules.json` 随包带一批插件自身用法约束（堵机制不堵症状、路径先 resolve+normalize、证据日志入参压平…）。首次进入某个工作区时补进它的 `.coordinate/memory/rules.json`，每条 `source:"factory"`：
-  - **只补缺**：同文本已存在就不动（保留你的 tags/scope/顺序），升级只补新增的那几条。
-  - **删过的不会回来**：用 `code_studio action:"rule" ruleOp:"remove"` 删掉的出厂规则记进 `disabledFactoryRules`，之后不再补。
+  - **身份认 `id`，不认正文**：每条出厂规则带不可变 `id`，迁移时按 `id` 判断装过没有，写进去的条目记 `factoryId`。
+  - **只补缺**：同一 `id` 已存在就不动（保留你改过的正文、tags/scope/顺序），升级只补新增的那几条 —— 也意味着出厂措辞升级不会覆盖你手里那条。
+  - **删过的不会回来**：用 `code_studio action:"rule" ruleOp:"remove"` 删掉的出厂规则按 `factoryId` 记进 `disabledFactoryRules`，之后不再补（老数据没有 `factoryId`，退回按正文记，仍生效）。
   - **不进预算裁剪**：出厂规则不是自动规则，`rulesSectionText` 的 2000 字预算只裁 `lesson:` 来源的自动规则。
   - 完全不想被迁移：`config: { disableFactoryRules: true }`。
 
