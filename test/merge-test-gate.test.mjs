@@ -12,6 +12,10 @@ import { mergeWorkspace, delegatesToNpm } from '../lib/studio-dispatch.js';
 import { getIssue } from '../lib/studio-store.js';
 import { runCommand as rc } from '../lib/runner.js';
 
+/** #93：判据闸是一次性子进程（现读盘上引擎）。假闸只该替身 npm，不该替身「跑判据」——
+ *  这里让 CLI 命令照走真 runner，断言仍测合并语义。 */
+const isConstraintCli = (command) => Array.isArray(command) && String(command[1] ?? '').includes('constraint-cli');
+
 /** 建一个真 git 仓库 + 副本 worktree（照 demo 的做法，git 走真 runner）。
  *  targetScripts：先在主目录提交 package.json 再开副本 —— 副本改它才是 modify，合并不会 add/add 冲突。 */
 async function makeRepo(label, targetScripts = null) {
@@ -35,8 +39,9 @@ async function makeRepo(label, targetScripts = null) {
     write_scope: ['**'],
     review: { verdict: 'PASS', by: 'reviewer-1', at: new Date().toISOString() },
   };
-  /** 只劫持 `npm test`，git 照走真 runner。 */
+  /** 只劫持 `npm test`，git 与判据子进程照走真 runner。 */
   const gate = (npmResult, calls = []) => async (command, opts) => {
+    if (isConstraintCli(command)) return rc(command, opts);
     if (String(command).startsWith('npm test')) {
       calls.push({ command, opts });
       return npmResult();
@@ -188,10 +193,10 @@ async function commitTargetPackage(repo, scripts) {
   if (r.code !== 0) throw new Error(`commit pkg => ${r.code} ${r.stderr}`);
 }
 
-/** 劫持除 git 以外的一切命令，收集到 calls。 */
+/** 劫持除 git / 判据子进程以外的一切命令，收集到 calls。 */
 function commandGate(result, calls = []) {
   return async (command, opts) => {
-    if (String(command).startsWith('git')) return rc(command, opts);
+    if (String(command).startsWith('git') || isConstraintCli(command)) return rc(command, opts);
     calls.push({ command, opts });
     return result();
   };
