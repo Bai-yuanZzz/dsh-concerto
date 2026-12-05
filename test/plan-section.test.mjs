@@ -7,6 +7,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { planSectionOf } from '../lib/studio-intake.js';
@@ -29,7 +30,7 @@ test('planSectionOf：缺段/空段/占位话拒，正常段取到下一个 h2 �
 
 function makeHarness(dir) {
   const ctx = { get: () => null };
-  return createTools({ ctx, config: {}, workDir: () => dir });
+  return createTools({ ctx, config: {}, workDir: () => dir, ensureStudio: async () => {} });
 }
 
 test('submit 缺 `## 怎么做` 拒单，机器码 BODY_NO_PLAN', async () => {
@@ -76,4 +77,37 @@ test('审校任务书对历史单（无计划段）不炸', async () => {
     dir: process.cwd(), issueId: '1', issue: { title: 'old', body: '## 问题\nx' }, worktree: process.cwd(),
   });
   assert.match(prompt, /偏离/);
+});
+
+test('谁走闸谁不走：dispatch worker 缺段拒；reviewer 豁免；历史单可读', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cs-plan-dispatch-'));
+  const git = (...argv) => execFileSync('git', argv, { cwd: dir, stdio: ['ignore', 'pipe', 'ignore'] });
+  try {
+    git('init', '-q');
+    git('-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'init');
+    const { studioTool } = makeHarness(dir);
+    const bare = '## 问题\n没有施工单。';
+
+    const worker = await studioTool.execute(
+      { action: 'dispatch', id: '9603', title: 't', folders: ['lib'], body: bare },
+      { agent: { id: 'test-parent' } },
+    );
+    assert.equal(worker.code, 'BODY_NO_PLAN', JSON.stringify(worker));
+
+    const reviewer = await studioTool.execute(
+      { action: 'dispatch', id: '9604', title: 't', folders: ['lib'], body: bare, role: 'reviewer' },
+      { agent: { id: 'test-parent' } },
+    ).then(
+      (r) => r,
+      (err) => ({ ok: false, code: 'THREW_AFTER_GATE', report: String(err?.message ?? err) }),
+    );
+    assert.equal(reviewer.code, 'THREW_AFTER_GATE', `reviewer 越过施工单闸，停在后段依赖上（实际：${reviewer.code} ${reviewer.report ?? ''}）`);
+
+    // 历史单（无该段）读取不炸：判定只返回 reason，不抛
+    const old = planSectionOf(bare);
+    assert.equal(old.ok, false);
+    assert.equal(typeof old.reason, 'string');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
