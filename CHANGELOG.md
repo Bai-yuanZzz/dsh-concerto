@@ -12,6 +12,10 @@
   - `test/plan-section.test.mjs`：reviewer 分支断言从「靠 harness 未注入 `resolveIssueDir` 抛错」改为注入桩真跑通（断言越过 `BODY_NO_PLAN` 闸、走到后段的「没有可用执行器」）；新增回归用例「dispatch id=N role=reviewer 不带 body：审校任务书仍含台账里的计划原文」（临时 git 仓 + fake executor 捕获任务书正文）。
 
 ### Added
+- #102：判据 `gate-engine-no-static-import` 补反引号（模板字面量）形态，`import` 与 `require` 同口径。
+  - `lib/studio-constraints.js`：`STATIC_IMPORT` 动态分支的引号字符类并入反引号（`['"\`]`），`import(…)` / `require(…)` 共用一套前缀；反引号带插值时模块名运行时才拼得出、字面量里没有引擎名，故以反引号开头的调用一律命中、不解析插值目标（fail-closed）。`from` 之后按语法只能是字符串字面量（`from \`…\`` 不合法），该分支保持只认引号。`when`/`check` 文案同步。
+  - `test/constraints-injection.test.mjs`：`ENGINE_IMPORTS` 增四例（`import` 反引号、`require` 反引号、两者各带插值），两个引擎文件各 FAIL；另加一例反引号形态 + `gate: safe` 仍放行。
+  - 动机：#98 的四种前缀都要求引擎名字面量带引号，反引号一换就能整行绕过去 —— 而这正是该判据最该拦的形态。
 - #101：出厂规则身份快照 + 删除侧按身份记账。
   - `test/factory-rules-snapshot.test.mjs`：10 条出厂规则的 `id → 规范化正文` 硬编码快照，逐字段 `assert.equal` 比较；改 id、改正文、增删条目都必须显式更新快照（文件头写了更新流程与「已装用户旧措辞」的判断）。
   - `lib/studio-rules.js`：`removeRule` 记 `disabledFactoryRules` 的条件从 `source==='factory'` 改为「有 `factoryId` 就记 id」——迁移层给同文 `source:'chat'` 规则补盖过身份，按 source 判会漏记、删了又复活。已知上限：`source:'factory'` 但无 `factoryId` 的老数据（#95 时代正文被改写过）无法归因，删除后不记账、下次启动出厂正文会被补回；`factoryId` 非字符串的坏数据（外部工具手改 `rules.json`，如 `123`）走 `String(...).trim()` 类型收敛记成键，不会抛 `TypeError` —— 原先的文本回退只对字符串 `factoryId` 不可达，坏数据正是它会走到的路径；这不是回归，旧代码记的改写文本同样不等于出厂原文；不做数据迁移。
