@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { harvest, harvestAndStore } from '../lib/studio-experience.js';
 import {
   addKnowledge, auditKnowledge, promotionCandidates, listKnowledge,
-  signalFromIssue, blameFromSignal, BLAME_TABLE,
+  signalFromIssue, blameFromSignal, BLAME_TABLE, CODE_KIND,
 } from '../lib/studio-knowledge.js';
 import { createTools } from '../lib/tools.js';
 
@@ -60,29 +60,30 @@ test('解析优先级：同一行既有 @blame: 又有可查信号 → asserted 
   assert.equal(got.items[0].blame.role, 'implementer');
 });
 
-test('信号映射：issue.error 的码查表归因，每个 kind 至少一条覆盖', () => {
+test('信号映射：码来自生产者（gate.code / 裸码 error），每个 kind 至少一条覆盖', () => {
   const cases = [
     ['TEST_FAILED', 'implementer', 'test'],
-    ['shell-template-injection', 'implementer', 'implement'],
+    ['CONSTRAINT_FAILED', 'implementer', 'implement'],
     ['CHILD_CONFLICT', 'lead', 'dispatch'],
     ['MERGE_CONFLICT', 'implementer', 'merge'],
     ['EPERM_SPAWN', 'gate', 'test'],
-    ['WORKTREE_UNMERGED', 'lead', 'dispatch'],
-    ['outside-write-scope', 'unknown', 'unknown'],
+    ['CONSTRAINT_UNVERIFIED', 'unknown', 'unknown'],
     ['REVIEW_REQUIRED', 'lead', 'merge'],
   ];
   for (const [code, role, stage] of cases) {
-    const sig = signalFromIssue({ error: code });
+    const sig = signalFromIssue({ gate: { code } });
     assert.equal(sig.code, code);
     const got = harvest(line('一条经验'), { signal: sig });
-    // outside-write-scope 在表内（kind=constraint）但角色判不出：source 仍是 signal，unknown 由 audit 计数。
-    assert.deepEqual(got.items[0].blame, { role, stage, evidence: '', source: code === 'outside-write-scope' ? 'signal' : 'unknown' === role ? 'unknown' : 'signal' }, code);
+    assert.deepEqual(got.items[0].blame, { role, stage, evidence: '', source: 'signal' }, code);
   }
-  // signalFromIssue：没 error → undefined；表外的码照带出 kind=unknown。
+  // signalFromIssue 读取优先级：gate.code 优先；裸码 error 兜底；整句 / 无码 → undefined。
+  assert.equal(signalFromIssue({ gate: { code: 'TEST_FAILED' }, error: 'MERGE_CONFLICT' }).code, 'TEST_FAILED');
+  assert.deepEqual(signalFromIssue({ error: 'USER_DRIFT' }), { kind: 'git', code: 'USER_DRIFT' });
+  assert.equal(signalFromIssue({ error: '子 Agent 的 run 失败了' }), undefined, '整句中文不是码');
+  assert.equal(signalFromIssue({ error: '人工中止' }), undefined);
   assert.equal(signalFromIssue({}), undefined);
-  assert.deepEqual(signalFromIssue({ error: 'SOMETHING_NEW' }), { kind: 'unknown', code: 'SOMETHING_NEW' });
   // 表覆盖五个 kind。
-  assert.deepEqual(new Set(Object.values(BLAME_TABLE).map((v) => v.kind)),
+  assert.deepEqual(new Set(Object.values(CODE_KIND)),
     new Set(['test', 'constraint', 'state', 'git', 'env']));
 });
 
@@ -194,6 +195,43 @@ test('promote op：lead 归因 → NOT_CANDIDATE（带原因），不写台账',
     assert.equal(res.ok, false);
     assert.equal(res.data?.code, 'NOT_CANDIDATE');
     assert.match(res.text, /lead\/dispatch/);
+  } finally { rmSync(ws, { recursive: true, force: true }); }
+});
+
+test('合并闸真实形态：issue.gate={code,verdict} → signal → signal 归因落库', async () => {
+  const ws = tmpWs();
+  try {
+    // 模拟 lib/studio-dispatch.js:1701-1713 的落盘形态。
+    const gateIssue = { gate: { at: 'now', code: 'TEST_FAILED', verdict: 'FAIL' } };
+    const sig = signalFromIssue(gateIssue);
+    assert.deepEqual(sig, { kind: 'test', code: 'TEST_FAILED' });
+    const { item } = await addKnowledge(ws, {
+      rule: '测试闸真红过', repos: ['lib'], source: { issue: '92', role: 'worker' }, signal: sig,
+    });
+    assert.deepEqual(item.blame, { role: 'implementer', stage: 'test', evidence: '', source: 'signal' });
+    const driftSig = signalFromIssue({ gate: { code: 'USER_DRIFT' } });
+    assert.deepEqual(driftSig, { kind: 'git', code: 'USER_DRIFT' });
+    assert.deepEqual(blameFromSignal(driftSig), { role: 'lead', stage: 'merge', evidence: '', source: 'signal' });
+  } finally { rmSync(ws, { recursive: true, force: true }); }
+});
+
+test('非法归因往返：写 → 读仍是「无归因 + invalidBlame」，不被洗成 implied，audit 不计 byBlame', async () => {
+  const ws = tmpWs();
+  try {
+    const { item } = await addKnowledge(ws, {
+      rule: '归因写错了的经验', repos: ['lib'],
+      source: { issue: '92', role: 'worker' },
+      blame: { role: 'someone', stage: 'planning', evidence: '', source: 'asserted' },
+    });
+    assert.ok(item.invalidBlame);
+    // 读回（readKnowledge → normalizeItem 重跑 resolveBlame）。
+    const back = (await listKnowledge(ws)).items[0];
+    assert.equal(back.blame, undefined, '无效声明不许洗成另一种编造的归因');
+    assert.ok(back.invalidBlame);
+    const audit = await auditKnowledge(ws);
+    assert.equal(audit.byBlame['implementer/implement'], undefined, '不进 byBlame');
+    assert.equal(audit.unknownShare, 0, '也不算 unknownShare（invalidBlame 单独报）');
+    assert.equal(audit.invalidBlame.length, 1);
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
 
