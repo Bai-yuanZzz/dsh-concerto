@@ -20,7 +20,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 import { ensureFactoryRules, loadFactoryRules } from '../lib/studio-factory-rules.js';
-import { addRule, loadRules, removeRule } from '../lib/studio-rules.js';
+import { addRule, loadRules, removeRule, rulesPath, writeJsonAtomic } from '../lib/studio-rules.js';
 
 // 逐条硬编码：id → 出厂文件里的规范化正文（loadFactoryRules 会压平空白，这里写的就是压平后的样子）。
 const EXPECTED = [
@@ -90,5 +90,37 @@ test('删除侧看身份不看 source：同文补盖 factoryId 的 chat 规则�
     assert.equal(removeRule(ws, mine.id).ok, true);
     assert.deepEqual(loadRules(ws).disabledFactoryRules, [target.id], '按身份记账，不看 source');
     assert.equal(ensureFactoryRules(ws).added, 0, '删掉的同文规则不许复活');
+  } finally { rmSync(ws, { recursive: true, force: true }); }
+});
+
+test('已知上限：source=factory 但无 factoryId 的条目删除不记账，出厂正文会被补回（不是特性）', () => {
+  const ws = mkdtempSync(join(tmpdir(), 'cs-factory-noid-'));
+  try {
+    const target = loadFactoryRules()[0];
+    // #95 时代的老数据形态：来源是出厂，但身份没盖过（正文被用户改写过，信息已丢）。
+    assert.equal(addRule(ws, { text: target.text, source: 'factory' }).ok, true);
+    const old = loadRules(ws).rules.find((r) => r.text === target.text);
+    assert.equal(old.factoryId, undefined, '构造的就是没有 factoryId 的老条目');
+
+    assert.equal(removeRule(ws, old.id).ok, true);
+    assert.deepEqual(loadRules(ws).disabledFactoryRules ?? [], [], '无法归因就不记账——这是上限');
+    ensureFactoryRules(ws);
+    assert.ok(loadRules(ws).rules.some((r) => r.factoryId === target.id), '没有禁用键，出厂正文下次启动会被补回');
+  } finally { rmSync(ws, { recursive: true, force: true }); }
+});
+
+test('坏数据：factoryId 不是字符串时删除不抛错，收敛成字符串键记账', () => {
+  const ws = mkdtempSync(join(tmpdir(), 'cs-factory-badid-'));
+  try {
+    const target = loadFactoryRules()[0];
+    // 外部工具手写进来的坏数据：source 是 factory，factoryId 却是数字。loadRules 不校验类型。
+    writeJsonAtomic(rulesPath(ws), {
+      version: 1,
+      rules: [{ id: 'r1', text: target.text, source: 'factory', factoryId: 123 }],
+      disabledFactoryRules: [],
+    });
+    const res = removeRule(ws, 'r1');
+    assert.equal(res.ok, true, '坏 factoryId 不能让整条删除抛 TypeError');
+    assert.deepEqual(loadRules(ws).disabledFactoryRules, ['123'], 'String() 收敛成键，不是静默跳过');
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
