@@ -3,6 +3,9 @@
 ## [Unreleased]
 
 ### Fixed
+- #104：派审校/审计不再把调用方的提示 body 写进台账 —— 台账里的计划原文（#100 的兜底来源）不再被一句「重点看 X」整条覆盖。
+  - `lib/studio-dispatch.js`：落账时 `title`/`body` 只由 worker 写（沿用「非空才写」）；reviewer/auditor 是元角色，它们的「任务」是审这堆 commit，调用方传的正文只用于本次提示，不落账（没有「审校改写单子」的正当场景，也不开 `forceBody` 之类开关）。
+  - `test/dispatch-ledger-body.test.mjs`：已有计划原文的台账 → 派 `role=reviewer` 且带 `body:"重点看 X"` → 台账 `body`/`title` 不变、任务书里的计划段仍是原文；`role=auditor` 同样不写；worker 带正文照旧更新台账（非回归）。
 - #100：审校任务书的计划段改从台账取 —— `code_op dispatch id=N role=reviewer` 不带 body 时「偏离判定」不再空转。
   - `lib/studio-review.js`：`buildReviewPrompt` 的计划段优先取调用方传入的 body，取不到时经新增的 `ledgerBodyOf(dir, id)`（复用 `loadIssues`，不新造读盘函数；异常返回空串）从台账 `issue.body` 再取一次；两处都读不到则退回现状（任务书无计划原文，不炸、不冒充「无偏离」）。最常用派单方式（不带 body）此前 `args.body` 恒为空，审校任务书永远没有计划可对照。
   - `lib/studio-intake.js`：`planSectionOf` 扫描时跳过代码围栏（``` 与 ~~~，配对闭合才出围栏；反引号 info string 含反引号不算开栏；闭合需同字符、长度 ≥ 开栏）——围栏内的 `## 怎么做` 是示例不是施工单标题，围栏内的 `##` 标题也不再截断计划段。其余边界不动（`##验收` 在 CommonMark 本就不是标题，不为其加规则）。
