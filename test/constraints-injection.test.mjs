@@ -537,10 +537,12 @@ const ENGINE_IMPORTS = {
   esmSideEffect: "import './studio-constraints.js';",
   cjs: "const engine = require('./studio-constraints.js');",
   dynamic: "const engine = await import('./studio-constraints.js');",
-  // #102：模板字面量形动态 import —— 引号换成反引号就不该绕过。
+  // #102：模板字面量形动态调用 —— 引号换成反引号就不该绕过（import 与 require 同口径）。
   dynamicTemplate: 'const engine = await import(`./studio-constraints.js`);',
+  requireTemplate: 'const engine = require(`./studio-constraints.js`);',
   // #102：插值里拼模块名，整行没有引擎名字面量 —— 只认形状、不解析插值。
   dynamicTemplateExpr: 'const engine = await import(`${name}.js`);',
+  requireTemplateExpr: 'const engine = require(`./${name}.js`);',
 };
 
 const ENGINE_FILES = ['studio-gates-merge.js', 'studio-gate-policy.js'];
@@ -565,7 +567,8 @@ test('#98 引擎子进程导入 ./constraint-cli.mjs → 不命中', () => {
   assert.equal(res.mine.length, 0, JSON.stringify(res.mine));
 });
 
-test('#98 gate: safe 带理由 → 放行（复用 #68 出口，非行首也认）', () => {  const res = runGate('studio-gate-policy.js', [
+test('#98 gate: safe 带理由 → 放行（复用 #68 出口，非行首也认）', () => {
+  const res = runGate('studio-gate-policy.js', [
     `import { formatReport } from './studio-constraints.js'; // gate: safe 仅做报告格式化兜底`,
   ]);
   assert.equal(res.mine.length, 0, JSON.stringify(res.mine));
