@@ -14,6 +14,7 @@ import { planSectionOf } from '../lib/studio-intake.js';
 import { createTools } from '../lib/tools.js';
 import { createWatcher } from '../lib/watcher.js';
 import { buildReviewPrompt } from '../lib/studio-review.js';
+import { upsertIssue } from '../lib/studio-store.js';
 
 const PLAN = '## 怎么做\n1. 先读 lib/x.js，改 y。\n2. 只改 lib/x.js 与 test/x.test.mjs。';
 
@@ -26,11 +27,33 @@ test('planSectionOf：缺段/空段/占位话拒，正常段取到下一个 h2 �
   assert.match(ok.text, /容易错/, '### 子标题留在计划段内');
   assert.doesNotMatch(ok.text, /## 验收/, '到下一个 h2 截止');
   assert.equal(planSectionOf('##\u3000怎么做\n先读文件再动手，只改一处。').ok, true, '全角空格不绕过');
+  // 围栏里的同名字样是示例，不算段标题；围栏里的 h2 也不截断计划段（#100）。
+  assert.equal(
+    planSectionOf('## 问题\n示例：\n```md\n## 怎么做\n1. 先读文件。\n```\n\n## 验收\nx').ok, false,
+    '围栏里的 ## 怎么做 不是施工单',
+  );
+  const fenced = planSectionOf('## 怎么做\n1. 第一步。\n\n```md\n## 验收\n示例\n```\n\n## 验收\n真验收');
+  assert.equal(fenced.ok, true);
+  assert.match(fenced.text, /示例/, '围栏内的 h2 留在计划段内');
+  assert.doesNotMatch(fenced.text, /真验收/, '围栏外的 h2 才截止');
+  const tilde = planSectionOf('## 怎么做\n1. 第一步。\n\n~~~\n## 验收\n示例\n~~~\n\n## 验收\n真验收');
+  assert.doesNotMatch(tilde.text, /真验收/, '~~~ 围栏同样生效');
 });
 
-function makeHarness(dir) {
+function makeHarness(dir, extra = {}) {
   const ctx = { get: () => null };
-  return createTools({ ctx, config: {}, workDir: () => dir, ensureStudio: async () => {} });
+  return createTools({
+    ctx, config: {}, workDir: () => dir, ensureStudio: async () => {},
+    resolveIssueDir: () => dir,
+    makeSemanticRoute: async () => null,
+    executorFor: () => undefined,
+    buildIssuePrompt: () => '干活',
+    rulesForRole: () => '',
+    makeMemoryFor: () => undefined,
+    trackStudioChild: () => {},
+    loadSessionGithub: async () => ({ repo: '', autoMerge: false }),
+    ...extra,
+  });
 }
 
 test('submit 缺 `## 怎么做` 拒单，机器码 BODY_NO_PLAN', async () => {
@@ -96,17 +119,49 @@ test('谁走闸谁不走：dispatch worker 缺段拒；reviewer 豁免；历史�
 
     const reviewer = await studioTool.execute(
       { action: 'dispatch', id: '9604', title: 't', folders: ['lib'], body: bare, role: 'reviewer' },
-      { agent: { id: 'test-parent' } },
-    ).then(
-      (r) => r,
-      (err) => ({ ok: false, code: 'THREW_AFTER_GATE', report: String(err?.message ?? err) }),
+      { agent: { id: 'root-1', session: { header: { id: 'root-1' } } } },
     );
-    assert.equal(reviewer.code, 'THREW_AFTER_GATE', `reviewer 越过施工单闸，停在后段依赖上（实际：${reviewer.code} ${reviewer.report ?? ''}）`);
+    // 真跑通：reviewer 越过施工单闸继续走到后段（这里停在执行器缺席，不是 BODY_NO_PLAN）——
+    // 旧用例靠 harness 漏注入 resolveIssueDir 抛错通过，闸有没有生效其实没验。
+    assert.notEqual(reviewer.code, 'BODY_NO_PLAN', `reviewer 不该被施工单闸拦下：${JSON.stringify(reviewer)}`);
+    assert.match(String(reviewer.report ?? ''), /没有可用执行器/, `reviewer 应越过闸走到后段：${JSON.stringify(reviewer)}`);
 
     // 历史单（无该段）读取不炸：判定只返回 reason，不抛
     const old = planSectionOf(bare);
     assert.equal(old.ok, false);
     assert.equal(typeof old.reason, 'string');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// #100 的回归防线：文档里最常见的派审方式 `dispatch id=N role=reviewer` 不带 body，
+// 计划原文在台账里 —— 审校任务书必须从台账补上，否则「偏离判定」空转。
+test('dispatch id=N role=reviewer 不带 body：审校任务书仍含台账里的计划原文', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cs-plan-ledger-'));
+  const git = (...argv) => execFileSync('git', argv, { cwd: dir, stdio: ['ignore', 'pipe', 'ignore'] });
+  try {
+    git('init', '-q', '-b', 'main');
+    git('-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'init');
+    await upsertIssue(dir, { id: '9605', title: 't', folders: ['lib'], body: `## 问题\nx\n\n${PLAN}` });
+
+    let captured = '';
+    const executor = {
+      adapter: 'fake',
+      caps: { sandbox: true },
+      list: async () => ({}),
+      isLive: () => false,
+      start: async (spec) => { captured = String(spec?.prompt ?? ''); return { childId: 'fake-rv-1' }; },
+      send: async () => {},
+    };
+    const { studioTool } = makeHarness(dir, { executorFor: () => executor });
+    const res = await studioTool.execute(
+      { action: 'dispatch', id: '9605', role: 'reviewer' }, // 不带 body
+      { agent: { id: 'root-1', session: { header: { id: 'root-1' } } } },
+    );
+    assert.match(String(res.report ?? ''), /已派审校/, `派审校应成功：${JSON.stringify(res)}`);
+    assert.match(captured, /偏离/, '任务书含偏离判据');
+    assert.ok(captured.includes('只改 lib/x.js 与 test/x.test.mjs'), `计划原文进任务书，实际：${captured}`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
