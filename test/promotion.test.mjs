@@ -27,7 +27,7 @@ test('recurrenceOf：source 里不同非空 issue 才计数；同单多 source �
   // 派生值，不落字段：addKnowledge 归一化后不出现 recurrence
   const ws = tmpWs();
   try {
-    const { item } = await addKnowledge(ws, { rule: '复发条目', repos: ['lib'], source: [{ issue: '70' }, { issue: '72' }] });
+    const { item } = await addKnowledge(ws, { rule: '复发条目', repos: ['lib'], source: [{ issue: '70', role: 'worker' }, { issue: '72', role: 'worker' }] });
     assert.equal('recurrence' in item, false, '不得新增 recurrence 字段');
     assert.equal(recurrenceOf(item), 2);
     // 排序：hits 打平时复发多的排前面
@@ -75,9 +75,9 @@ test('promotionCandidates：nongate 且复发 ≥2 入选；复发 1 不入选�
   const ws = tmpWs();
   try {
     // 词集互不相交，避免被去重判据并成一条。
-    await addKnowledge(ws, { rule: '主观经验甲 @x', repos: ['lib'], nongate: '机器判不了甲', source: [{ issue: '70' }, { issue: '72' }] });
-    await addKnowledge(ws, { rule: '主观经验乙 @y', repos: ['lib'], nongate: '机器判不了乙', source: [{ issue: '71' }] });
-    await addKnowledge(ws, { rule: '带闸经验', repos: ['lib'], gate: 'secret-in-code', source: [{ issue: '70' }, { issue: '72' }] });
+    await addKnowledge(ws, { rule: '主观经验甲 @x', repos: ['lib'], nongate: '机器判不了甲', source: [{ issue: '70', role: 'worker' }, { issue: '72', role: 'worker' }] });
+    await addKnowledge(ws, { rule: '主观经验乙 @y', repos: ['lib'], nongate: '机器判不了乙', source: [{ issue: '71', role: 'worker' }] });
+    await addKnowledge(ws, { rule: '带闸经验', repos: ['lib'], gate: 'secret-in-code', source: [{ issue: '70', role: 'worker' }, { issue: '72', role: 'worker' }] });
     const cands = await promotionCandidates(ws);
     assert.deepEqual(cands.map((c) => c.rule), ['主观经验甲 @x']);
     // min 显式放宽：min=1 时乙也入选
@@ -89,7 +89,7 @@ test('promotionCandidates：nongate 且复发 ≥2 入选；复发 1 不入选�
 test('archiveStale：复发 ≥ PROMOTE_MIN 的候选不被 90 天降级', async () => {
   const ws = tmpWs();
   try {
-    const { item: cand } = await addKnowledge(ws, { rule: '候选不降级', repos: ['lib'], nongate: '机器判不了', source: [{ issue: '70' }, { issue: '72' }] });
+    const { item: cand } = await addKnowledge(ws, { rule: '候选不降级', repos: ['lib'], nongate: '机器判不了', source: [{ issue: '70', role: 'worker' }, { issue: '72', role: 'worker' }] });
     await addKnowledge(ws, { rule: '普通条目照样降级', repos: ['lib'], source: [{ issue: '1' }] });
     assert.equal(await archiveStale(ws, 0), 1, '只有普通条目被降级');
     const store = await listKnowledge(ws);
@@ -107,7 +107,7 @@ test('promote：候选铸 READY 单（title/body/写域/标签），不改知识
       repos: ['lib'],
       tags: ['merge', 'git'],
       nongate: '「该保留哪边」要人看语义',
-      source: [{ issue: '70' }, { issue: '72' }],
+      source: [{ issue: '70', role: 'worker' }, { issue: '72', role: 'worker' }],
     });
     const tools = createTools({ workDir: () => ws, isAuthorizedWorkspace: () => true, config: {} });
     const res = await tools.opRegistry.run('promote', { work: ws, knowledge: item.id }, { dir: ws, exec });
@@ -134,8 +134,8 @@ test('promote：候选铸 READY 单（title/body/写域/标签），不改知识
 test('promote：非候选 → NOT_CANDIDATE（带原因），不写台账', async () => {
   const ws = tmpWs();
   try {
-    const { item: gateItem } = await addKnowledge(ws, { rule: '带闸不升格', repos: ['lib'], gate: 'secret-in-code', source: [{ issue: '70' }, { issue: '72' }] });
-    const { item: freshItem } = await addKnowledge(ws, { rule: '复发不够', repos: ['lib'], nongate: '机器判不了', source: [{ issue: '71' }] });
+    const { item: gateItem } = await addKnowledge(ws, { rule: '带闸不升格', repos: ['lib'], gate: 'secret-in-code', source: [{ issue: '70', role: 'worker' }, { issue: '72', role: 'worker' }] });
+    const { item: freshItem } = await addKnowledge(ws, { rule: '复发不够', repos: ['lib'], nongate: '机器判不了', source: [{ issue: '71', role: 'worker' }] });
     const tools = createTools({ workDir: () => ws, isAuthorizedWorkspace: () => true, config: {} });
     const run = (kid) => tools.opRegistry.run('promote', { work: ws, knowledge: kid }, { dir: ws, exec });
 
@@ -159,7 +159,7 @@ test('promote：非候选 → NOT_CANDIDATE（带原因），不写台账', asyn
 test('code_memory action=knowledge 末尾出「升格候选」段（撞空路径也要有）', async () => {
   const ws = tmpWs();
   try {
-    await addKnowledge(ws, { rule: '候选条目', tags: ['real-tag'], repos: ['lib'], nongate: '机器判不了', source: [{ issue: '70' }, { issue: '72' }] });
+    await addKnowledge(ws, { rule: '候选条目', tags: ['real-tag'], repos: ['lib'], nongate: '机器判不了', source: [{ issue: '70', role: 'worker' }, { issue: '72', role: 'worker' }] });
     const tools = createTools({ workDir: () => ws, isAuthorizedWorkspace: () => true });
     const mem = tools.tools.find((x) => x.name === 'code_memory');
     const out = await mem.execute({ action: 'knowledge', tags: ['no-match'] }, {});

@@ -3,6 +3,11 @@
 ## [Unreleased]
 
 ### Added
+- #91：删掉 demo 自检文件，自检迁进 `npm test`。
+  - 删除 `scripts/demo-dispatch.mjs`（1219 行，#89 外迁出来的那块）与 `lib/studio-dispatch.js` 尾部 `process.argv[1]` 自跑提示块 —— 一个引擎把功能模块和 demo 全塞一起（用户 m45853 称「屎山代码」）这件事，从「有 demo 文件」阶段彻底清掉。
+  - 新增 `test/e2e-lifecycle.test.mjs`：真建仓 → 真提交 → 真合并的全生命周期，跑真 git、3 秒级、无 skip。它是 demo 的唯一替代品：demo 被删后测试就是唯一的行为回归网。
+  - `README.md` 的「每个 `studio-*.js` 自带 demo」改成「回归网是 `npm test`」。
+  - 未覆盖清单（demo 有、测试暂无）已随报告交回：`decideDispatch` 决策矩阵、`TOO_MANY_GROUPS`/`REPO_QUEUED`、triage 拒派、`GIT_INIT_PROPOSE`、semanticRoute、durable catalog、结算钩子写知识库。它们不属本单（本单只做搬迁），另开单补。
 - #90：`shell-template-injection` 加搬家豁免 —— 本 diff 里删掉的行搬到别处不算本单新引入。
   - `lib/studio-constraints.js`：新增 `baseLinesOf(ctx)`（每个 ctx 只构建一次，把 `ctx.diff.removed` 的 `-` 行 trim 后收成 `Set`）；判据对每个新增行先 `baseLines.has(a.text.trim())` → 命中即跳过。豁免只认「本 diff 的 `-` 行」而非「基线任一文件的全部行」：后者会让源文件任意一次无关改动成为「所有裸插值行可被复制到新上下文」的通行证（#90 审校实测）。语义是「只拦新引入的模板注入」，不是白名单；改了任何一个字符（变量名/参数）就不再豁免。
   - 重命名天然覆盖：整文件 100% 重命名不产生 `+` 行，无需豁免；重命名 + 拆出片段时被拆走的行在 hunk 里有对应 `-` 行。审校称「rename 后复制进新文件仍 FAIL」是 bug——那是真新增的复制，按设计就该拦，遂以正例入库。

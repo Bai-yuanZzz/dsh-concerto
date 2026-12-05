@@ -217,7 +217,7 @@ lib/                    index.js(注册) dispatch.js executor.js ops.js runner.j
 skills/agent-team-autonomy/ SKILL.md（操作手册，bundled 扫描自动进技能目录）
 ```
 
-每个 `studio-*.js` 都是可独立自测的纯逻辑模块（`node lib/studio-store.js` 等自带 demo）。
+回归网是 `npm test`（`test/*.test.mjs`，含真 git 全生命周期 `test/e2e-lifecycle.test.mjs`）。
 
 ### 操作表（`lib/ops.js`）
 
