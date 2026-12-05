@@ -4,9 +4,13 @@
 
 ### Added
 - #102：判据 `gate-engine-no-static-import` 补模板字面量动态 import 形态。
-  - `lib/studio-constraints.js`：`run` 里新增 `TEMPLATE_DYNAMIC_IMPORT = /\bimport\s*\(\s*`/`，与原有 `STATIC_IMPORT` 并列判定（同一路径过滤、同一个 `gate: safe` 出口，不另起扫描器）。只认形状、不解析插值目标：`import(`${name}.js`)` 整行没有引擎名字面量，解析不了就按引擎导入处理（fail-closed）。`when`/`check` 文案同步。
-  - `test/constraints-injection.test.mjs`：`ENGINE_IMPORTS` 增两例（`` import(`./studio-constraints.js`) ``、`` import(`${name}.js`) ``），两个引擎文件各 FAIL；另加一例模板形 + `gate: safe` 仍放行。
+  - `lib/studio-constraints.js`：`run` 里新增 `TEMPLATE_DYNAMIC_IMPORT`（匹配 `import` 后跟反引号），与原有 `STATIC_IMPORT` 并列判定（同一路径过滤、同一个 `gate: safe` 出口，不另起扫描器）。只认形状、不解析插值目标：插值拼出来的模块名整行没有引擎名字面量，解析不了就按引擎导入处理（fail-closed）。`when`/`check` 文案同步。
+  - `test/constraints-injection.test.mjs`：`ENGINE_IMPORTS` 增两例（反引号字面量、反引号 + 插值拼接），两个引擎文件各 FAIL；另加一例模板形 + `gate: safe` 仍放行。
   - 动机：#98 的四种形态都要求引擎名字面量带引号，反引号写成动态 import 能整行绕过去 —— 而这正是该判据最该拦的形态。
+- #101：出厂规则身份快照 + 删除侧按身份记账。
+  - `test/factory-rules-snapshot.test.mjs`：10 条出厂规则的 `id → 规范化正文` 硬编码快照，逐条 `deepEqual`；改 id、改正文、增删条目都必须显式更新快照（文件头写了更新流程与「已装用户旧措辞」的判断）。
+  - `lib/studio-rules.js`：`removeRule` 记 `disabledFactoryRules` 的条件从 `source==='factory'` 改为「有 `factoryId` 就记 id」——迁移层给同文 `source:'chat'` 规则补盖过身份，按 source 判会漏记、删了又复活；无 `factoryId` 的老数据仍记归一化文本。
+>>>>>>> main
 - #95：出厂内置规则 —— `assets/default-rules.json` 随包带插件自身用法约束，首启只补缺、删过的不复活。
   - `assets/default-rules.json`：10 条跨仓库成立的用法纪律（堵机制不堵症状 / 路径先 resolve+normalize / 证据日志入参压平 / 改共享函数逐字段对照 / shell 插值先锚定 / 闸改动走真实进程验证 / 删文件扫死命令 / 报告落盘 / 经验声明归宿 / 查表先 grep 写入方），每条 `{text,tags,scope}`、≤200 字。
   - `lib/studio-factory-rules.js`：`loadFactoryRules()`（坏文件返回空数组，不炸启动）+ `ensureFactoryRules(wsRoot,{disabled,file})`（按归一化文本键只补缺，已有条目不动 tags/scope/顺序；`disabledFactoryRules` 里的键跳过；新增条目 `source:"factory"`、`createdBy:"factory"`；满 `MAX_RULES` 停止）。
