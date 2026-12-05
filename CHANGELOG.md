@@ -3,6 +3,15 @@
 ## [Unreleased]
 
 ### Added
+- #95：出厂内置规则 —— `assets/default-rules.json` 随包带插件自身用法约束，首启只补缺、删过的不复活。
+  - `assets/default-rules.json`：10 条跨仓库成立的用法纪律（堵机制不堵症状 / 路径先 resolve+normalize / 证据日志入参压平 / 改共享函数逐字段对照 / shell 插值先锚定 / 闸改动走真实进程验证 / 删文件扫死命令 / 报告落盘 / 经验声明归宿 / 查表先 grep 写入方），每条 `{text,tags,scope}`、≤200 字。
+  - `lib/studio-factory-rules.js`：`loadFactoryRules()`（坏文件返回空数组，不炸启动）+ `ensureFactoryRules(wsRoot,{disabled,file})`（按归一化文本键只补缺，已有条目不动 tags/scope/顺序；`disabledFactoryRules` 里的键跳过；新增条目 `source:"factory"`、`createdBy:"factory"`；满 `MAX_RULES` 停止）。
+  - `lib/watcher.js`：`ensureStudio`（打开面板/派单/写规则/开监听/绑仓库的幂等入口）在 `ensureWorkspaceDir` 后调 `ensureFactoryRules`，补入时 `logger.info` + `console.log`「补入 N 条出厂规则（M 条已存在、K 条已被禁用）」。
+  - `lib/studio-rules.js`：`loadRules` 改为保留文档其它字段（否则任何一次 `addRule` 回写都会抹掉 `disabledFactoryRules`，删过的规则复活）；`removeRule` 把删掉的 `source:"factory"` 条目按归一化文本记进 `disabledFactoryRules`（上限 500）；导出 `writeJsonAtomic` / `dedupeKey` 供迁移层复用。
+  - `lib/index.js`：`config.disableFactoryRules`（默认 false）= 完全不迁移的总开关。
+  - `package.json`：`files` 加 `assets`（`npm pack --dry-run` 实测含 `assets/default-rules.json`）。
+  - 出厂规则**不是**自动规则（`source:"factory"` ≠ `lesson:` 前缀）：`rulesSectionText` 的 2000 字预算只裁自动规则，出厂条目永不被裁。
+  - `test/factory-rules.test.mjs` 七例：文件合规且含三条必收 / 打包清单含 assets / 空工作区补全 / 只补缺且用户字段不动 / 删过不复活 / 开关全关 / 升级只补新增。
 - #91：删掉 demo 自检文件，自检迁进 `npm test`。
   - 删除 `scripts/demo-dispatch.mjs`（1219 行，#89 外迁出来的那块）与 `lib/studio-dispatch.js` 尾部 `process.argv[1]` 自跑提示块 —— 一个引擎把功能模块和 demo 全塞一起（用户 m45853 称「屎山代码」）这件事，从「有 demo 文件」阶段彻底清掉。
   - 新增 `test/e2e-lifecycle.test.mjs`：真建仓 → 真提交 → 真合并的全生命周期，跑真 git、3 秒级、无 skip。它是 demo 的唯一替代品：demo 被删后测试就是唯一的行为回归网。

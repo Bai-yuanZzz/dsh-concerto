@@ -1,0 +1,129 @@
+/**
+ * 出厂内置规则（#95）：首启只补缺不覆盖、删过的不复活、开关生效、打包清单含 assets。
+ * 直接打真实的 lib 模块 + 临时工作区，不 mock 文件系统。
+ */
+import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+
+import { ensureFactoryRules, FACTORY_FILE, loadFactoryRules } from '../lib/studio-factory-rules.js';
+import { addRule, listRules, loadRules, MAX_TEXT, removeRule, rulesPath, rulesSectionText } from '../lib/studio-rules.js';
+
+const mkws = () => mkdtempSync(join(tmpdir(), 'cs-factory-rules-'));
+
+test('出厂文件随包：assets/default-rules.json 存在、可解析、条目合规', () => {
+  assert.ok(existsSync(FACTORY_FILE), 'assets/default-rules.json 必须存在');
+  const rules = loadFactoryRules();
+  assert.ok(rules.length >= 3, '至少三条出厂规则');
+  for (const r of rules) {
+    assert.ok(r.text.length <= MAX_TEXT, `出厂规则超 ${MAX_TEXT} 字：${r.text.slice(0, 20)}…`);
+    assert.equal(r.scope.kind, 'all');
+  }
+  const keys = rules.map((r) => r.text.replace(/\s+/g, ''));
+  assert.equal(new Set(keys).size, keys.length, '出厂规则不许有重复文本');
+
+  // 三条必收：堵机制不堵症状 / 路径先 resolve+normalize / 证据日志入参压平
+  const all = rules.map((r) => r.text).join('\n');
+  assert.match(all, /机制/);
+  assert.match(all, /resolve/);
+  assert.match(all, /压平/);
+});
+
+test('打包清单含 assets（tarball 里必须有默认规则）', () => {
+  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  assert.ok(pkg.files.includes('assets'), 'package.json files 必须含 assets');
+});
+
+test('空 rules.json → 补入全部出厂条目，source=factory，且不会当自动规则被裁', () => {
+  const ws = mkws();
+  try {
+    const factory = loadFactoryRules();
+    const res = ensureFactoryRules(ws);
+    assert.equal(res.added, factory.length);
+    const doc = loadRules(ws);
+    assert.equal(doc.rules.length, factory.length);
+    assert.ok(doc.rules.every((r) => r.source === 'factory'));
+    // 出厂规则不是 `lesson:` 自动规则：注入块里一条都不会因预算被裁掉
+    const text = rulesSectionText(ws);
+    for (const r of factory) assert.ok(text.includes(r.text), `注入块缺出厂规则：${r.text.slice(0, 12)}…`);
+  } finally { rmSync(ws, { recursive: true, force: true }); }
+});
+
+test('只补缺：已有的同文本规则不重复、原有 tags/scope/顺序不被改', () => {
+  const ws = mkws();
+  try {
+    const factory = loadFactoryRules();
+    const userText = factory[0].text;
+    const add = addRule(ws, { text: userText, scope: 'reviewer', tags: ['我的'], createdBy: 'me', source: 'chat' });
+    assert.equal(add.ok, true);
+    const before = loadRules(ws);
+    assert.equal(before.rules.length, 1);
+
+    const res = ensureFactoryRules(ws);
+    assert.equal(res.existed >= 1, true);
+    assert.equal(res.added, factory.length - 1);
+    const after = loadRules(ws);
+    const mine = after.rules[0];
+    assert.equal(mine.text, userText);
+    assert.equal(mine.createdBy, 'me');
+    assert.deepEqual(mine.tags, ['我的']);
+    assert.deepEqual(mine.scope, { kind: 'roles', roles: ['reviewer'] });
+    // 已有条目仍在最前，出厂补在后面
+    assert.equal(after.rules.length, factory.length);
+
+    // 再跑一次幂等
+    const again = ensureFactoryRules(ws);
+    assert.equal(again.added, 0);
+    assert.equal(loadRules(ws).rules.length, factory.length);
+  } finally { rmSync(ws, { recursive: true, force: true }); }
+});
+
+test('删过的出厂规则不复活：removeRule 记 disabledFactoryRules，重启迁移跳过', () => {
+  const ws = mkws();
+  try {
+    ensureFactoryRules(ws);
+    const factory = loadFactoryRules();
+    const victim = factory[0].text;
+    const del = removeRule(ws, victim);
+    assert.equal(del.ok, true);
+    const doc = loadRules(ws);
+    assert.equal(doc.rules.some((r) => r.text === victim), false);
+    assert.equal(Array.isArray(doc.disabledFactoryRules) && doc.disabledFactoryRules.length, 1, '删出厂规则要留禁用记录');
+
+    const res = ensureFactoryRules(ws);
+    assert.equal(res.added, 0);
+    assert.equal(res.disabled >= 1, true);
+    assert.equal(loadRules(ws).rules.some((r) => r.text === victim), false, '删过的出厂规则不许复活');
+
+    // 用户自己写一条同文本规则后，再迁移也不该被当缺项
+    addRule(ws, { text: factory[1].text, source: 'chat' });
+    assert.equal(ensureFactoryRules(ws).added, 0);
+  } finally { rmSync(ws, { recursive: true, force: true }); }
+});
+
+test('disableFactoryRules=true → 一条不加，用户文件不被创建', () => {
+  const ws = mkws();
+  try {
+    const res = ensureFactoryRules(ws, { disabled: true });
+    assert.equal(res.added, 0);
+    assert.equal(existsSync(rulesPath(ws)), false);
+  } finally { rmSync(ws, { recursive: true, force: true }); }
+});
+
+test('升级路径：出厂文件新增条目时，已装用户下次启动只补新增的', () => {
+  const ws = mkws();
+  const file = join(ws, 'factory-next.json');
+  try {
+    const factory = loadFactoryRules();
+    ensureFactoryRules(ws, { file: FACTORY_FILE });
+    // 模拟新版出厂文件：多一条规则
+    const next = { version: 1, rules: [...factory, { text: '新增的出厂纪律', tags: [], scope: 'all' }] };
+    writeFileSync(file, JSON.stringify(next), 'utf8');
+    const res = ensureFactoryRules(ws, { file });
+    assert.equal(res.added, 1);
+    assert.equal(res.existed, factory.length);
+    assert.ok(listRules(ws).rules.some((r) => r.text === '新增的出厂纪律'));
+  } finally { rmSync(ws, { recursive: true, force: true }); }
+});

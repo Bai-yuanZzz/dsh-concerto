@@ -51,7 +51,7 @@ code_op { op: "messenger", sessionId: "session-xxxx", text: "结论与证据" }
 | `code_check` | 自动机器门：按给定命令逐条跑，全过才 PASS（主管跑命令的唯一窄通道） |
 | `code_state` | 账本视图：任务按状态分组，看下一步该派谁 |
 | `code_review` | 静态审校扫描：待办标记 / console.log / debugger / any / 空 catch / 超长函数 / 硬编码密钥 |
-| `code_constraints` | 审计判据引擎：三层判据（内置 13 条 + `docs/constraints.md` + `rules.json`）合并；`action=check` 跑 diff 出 `VERDICT: PASS\|FAIL\|WARN\|UNKNOWN`（跑不动/基分支解析不出就是 UNKNOWN，不静默放行）。判据规则在合并闸里只从**合并目标**读，副本内改规则只产生 `constraint-rules-modified` 告警 |
+| `code_constraints` | 审计判据引擎：三层判据（内置 14 条 + `docs/constraints.md` + `rules.json`）合并；`action=check` 跑 diff 出 `VERDICT: PASS\|FAIL\|WARN\|UNKNOWN`（跑不动/基分支解析不出就是 UNKNOWN，不静默放行）。合并闸**不静态 import 引擎**，每次起 `lib/constraint-cli.mjs` 子进程现读盘上代码（否则引擎改动合进 main 后，运行中的闸仍跑旧模块）。判据规则在合并闸里只从**合并目标**读，副本内改规则只产生 `constraint-rules-modified` 告警 |
 | `code_map` | 依赖图：扫各包清单建内部依赖有向图、列外部依赖、找循环依赖 |
 | `code_kb` | 代码范例库：按语义（bge-m3 向量，退词法）沉淀/检索「写对了的代码」范例 |
 | `code_studio` | 工作室规格化操作入口：18 个 op（submit/dispatch/pending/merge/mergeStatus/cancel/issues/set/repos/messenger/pr/autoMerge/publish/linkRemote/rule/watch/authorize/unauthorize），备单、合并、台账、监听、授权、传话都在这 |
@@ -174,6 +174,12 @@ code_studio { action:"rule", op:"list" }        // 看当前规则
 - **自动创建**：不必手动建 `.coordinate`。以下任一操作会自动在**工作区根（会话 cwd）**建好骨架：
   打开工作室面板（`/code-studio-watch init`）· `code_studio submit|dispatch` 派单 · `code_studio action:"rule" op:"add"` 写规则 · `/code-studio-watch on` 开监听 · 绑 GitHub 源。
   纯读账（`issues` / `repos` / `code_check` / `code_state`）**不会**创建。要关掉自动创建：在 `cordis.patch.yml` 的 `code-studio` 条目里写 `config: { autoCreate: false }`；也可随时 `/code-studio-watch init` 手动建。
+
+- **出厂规则**：`assets/default-rules.json` 随包带一批插件自身用法约束（堵机制不堵症状、路径先 resolve+normalize、证据日志入参压平…）。首次进入某个工作区时补进它的 `.coordinate/memory/rules.json`，每条 `source:"factory"`：
+  - **只补缺**：同文本已存在就不动（保留你的 tags/scope/顺序），升级只补新增的那几条。
+  - **删过的不会回来**：用 `code_studio action:"rule" ruleOp:"remove"` 删掉的出厂规则记进 `disabledFactoryRules`，之后不再补。
+  - **不进预算裁剪**：出厂规则不是自动规则，`rulesSectionText` 的 2000 字预算只裁 `lesson:` 来源的自动规则。
+  - 完全不想被迁移：`config: { disableFactoryRules: true }`。
 
 ### 多仓库工作区（一个工作区里有多个 git 仓库）
 
