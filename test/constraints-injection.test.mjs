@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { BUILTIN, checkDiff } from '../lib/studio-constraints.js';
@@ -345,4 +345,169 @@ test('#80 已知边界（不修）：跨行实参列表维持放过', () => {
     '}',
   ]);
   assert.equal(res.mine.length, 0, JSON.stringify(res.mine));
+});
+
+// ---------------------------------------------------------------------------
+// #90：搬家豁免 —— 基线里已有的同文本行不算本单新引入，拆分/重命名文件不再被闸锁死
+// ---------------------------------------------------------------------------
+
+/**
+ * 仓库基线含 baseFiles（path → 行数组），提交后由 change 函数改工作区。
+ * 基线是 main 上的提交，改动留在工作区 → collectDiff 看到的就是「相对 main 的改动」。
+ */
+function repoWithBase(baseFiles, change) {
+  const dir = mkdtempSync(join(tmpdir(), 'cs-move-'));
+  git(dir, ['init', '-q', '-b', 'main']);
+  git(dir, ['config', 'user.email', 't@e.com']);
+  git(dir, ['config', 'user.name', 't']);
+  for (const [path, lines] of Object.entries(baseFiles)) {
+    const full = join(dir, path);
+    mkdirSync(dirname(full), { recursive: true });
+    writeFileSync(full, `${lines.join('\n')}\n`, 'utf8');
+  }
+  git(dir, ['add', '-A']);
+  git(dir, ['commit', '-q', '-m', 'base']);
+  change(dir);
+  return dir;
+}
+
+function runMoved(baseFiles, change, opts = {}) {
+  const dir = repoWithBase(baseFiles, change);
+  try {
+    const res = checkDiff(dir, { scope: ['lib'], constraints: BUILTIN, ...opts });
+    return { ...res, mine: res.hits.filter((h) => h.id === ID) };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const DANGER = 'export function removeWorktree(runCommand, dir, worktree) {';
+// gate: safe 测试夹具（字符串，不是真 sink）：这一行是喂给临时 repo 的用例正文
+const DANGER_LINE = '  return runCommand(`git worktree remove --force "${worktree}"`);'; // gate: safe 测试夹具：字符串常量，不是真 sink，本文件永不执行
+
+test('#90 搬家豁免：同一行从 A 文件搬到 B 文件 → 不命中（既有代码换位置，不是新注入）', () => {
+  const res = runMoved(
+    { 'lib/a.js': [DANGER, DANGER_LINE, '}'] },
+    (dir) => {
+      rmSync(join(dir, 'lib/a.js'));
+      writeFileSync(join(dir, 'lib/b.js'), `${[DANGER, DANGER_LINE, '}'].join('\n')}\n`, 'utf8');
+    },
+    { declaredDeletes: ['lib/a.js'] },
+  );
+  assert.equal(res.mine.length, 0, JSON.stringify(res.mine));
+  // 整体可能是 WARN：`irreversible` 这类 WARN 判据仍会咬搬家的行（#90 明确只修这条，见报告）。
+  assert.notEqual(res.verdict, 'FAIL', JSON.stringify(res.hits));
+  assert.ok(res.hits.every((h) => h.id !== ID));
+});
+
+test('#90 豁免不漏真注入：同形状的行在新文件里新增（基线没有）→ 仍 FAIL', () => {
+  const res = runMoved(
+    { 'lib/a.js': ['export function ok(runCommand) {', "  return runCommand('git status');", '}'] },
+    (dir) => {
+      writeFileSync(join(dir, 'lib/b.js'), `${[DANGER, DANGER_LINE, '}'].join('\n')}\n`, 'utf8');
+    },
+  );
+  assert.equal(res.verdict, 'FAIL', JSON.stringify(res.hits));
+  assert.equal(res.mine.length, 1, JSON.stringify(res.mine));
+  assert.match(res.mine[0].evidence, /\$\{worktree\}/);
+});
+
+test('#90 豁免不漏真注入：全新模板注入 runCommand(`x ${userInput}`) → FAIL', () => { // gate: safe 测试夹具：用例标题是说明文本，不是真实 sink
+  const res = runMoved(
+    { 'lib/a.js': ['export function ok(runCommand) {', "  return runCommand('git status');", '}'] },
+    (dir) => {
+      writeFileSync(
+        join(dir, 'lib/b.js'),
+        `${['export function f(runCommand, userInput) {', '  return runCommand(`x ${userInput}`);', '}'].join('\n')}\n`, // gate: safe 测试夹具：待写文件正文是字符串常量，不是真 sink
+        'utf8',
+      );
+    },
+  );
+  assert.equal(res.verdict, 'FAIL', JSON.stringify(res.hits));
+  assert.equal(res.mine.length, 1, JSON.stringify(res.mine));
+  assert.match(res.mine[0].evidence, /\$\{userInput\}/);
+});
+
+test('#90 豁免只认同文本：基线行改一个变量名就不算搬家 → FAIL', () => {
+  const res = runMoved(
+    { 'lib/a.js': [DANGER, DANGER_LINE, '}'] },
+    (dir) => {
+      writeFileSync(
+        join(dir, 'lib/b.js'),
+        // gate: safe 测试夹具（字符串，不是真 sink）
+        `${[DANGER, '  return runCommand(`git worktree remove --force "${other}"`);', '}'].join('\n')}\n`, // gate: safe 测试夹具：待写文件正文是字符串常量，不是真 sink
+        'utf8',
+      );
+    },
+  );
+  assert.equal(res.mine.length, 1, JSON.stringify(res.mine));
+  assert.match(res.mine[0].evidence, /\$\{other\}/);
+});
+
+test('#90 豁免不认「复制」：源文件只是被无关改动、该行原样复制进新文件 → FAIL', () => {
+  // 审校实测过的洞：按「基线任一文件的全部行」豁免时，对 a.js 做任意一次无关改动，
+  // 它的裸插值行就能被复制到 b.js 且不被拦。豁免只认本 diff 的 - 行，复制源没删 → 照判。
+  const res = runMoved(
+    { 'lib/a.js': [DANGER, DANGER_LINE, '}'] },
+    (dir) => {
+      writeFileSync(join(dir, 'lib/a.js'), `${[DANGER, DANGER_LINE, '}', '// 无关改动'].join('\n')}\n`, 'utf8');
+      writeFileSync(join(dir, 'lib/b.js'), `${[DANGER, DANGER_LINE, '}'].join('\n')}\n`, 'utf8');
+    },
+  );
+  assert.equal(res.verdict, 'FAIL', JSON.stringify(res.hits));
+  assert.equal(res.mine.length, 1, JSON.stringify(res.mine));
+  assert.equal(res.mine[0].path, 'lib/b.js');
+});
+
+test('#90 搬家豁免认「重命名 + 拆出片段」：git mv 后把行从新文件搬去另一个文件 → 不命中', () => {
+  // 审校发现的 rename 盲区：之前按基线新路径读内容，rename 后 git show base:新路径 恒空。
+  // 按 - 行判定后天然成立：拆走的行在重命名后的文件 hunk 里有对应 - 行。
+  const res = runMoved(
+    { 'lib/a.js': [DANGER, DANGER_LINE, '}'] },
+    (dir) => {
+      git(dir, ['mv', 'lib/a.js', 'lib/b.js']);
+      writeFileSync(join(dir, 'lib/b.js'), `${[DANGER, '}'].join('\n')}\n`, 'utf8');
+      writeFileSync(join(dir, 'lib/c.js'), `${[DANGER, DANGER_LINE, '}'].join('\n')}\n`, 'utf8');
+    },
+  );
+  assert.equal(res.mine.length, 0, JSON.stringify(res.mine));
+});
+
+test('#90 纯 rename（无内容改动）→ 0 命中：重命名本身不产生新增行，无需豁免', () => {
+  const res = runMoved(
+    { 'lib/a.js': [DANGER, DANGER_LINE, '}'] },
+    (dir) => { git(dir, ['mv', 'lib/a.js', 'lib/b.js']); },
+  );
+  assert.equal(res.mine.length, 0, JSON.stringify(res.mine));
+});
+
+test('#90 rename 同时把旧行复制进新文件（源文件仍在）→ 仍 FAIL：那是复制不是搬家', () => {
+  // 审校把这条叫「重命名场景仍被锁死」，定性错误：c.js 那行是真新增的复制，恰恰要拦；
+  // 纯 rename 不产生 + 行，不存在「被锁死」。
+  const res = runMoved(
+    { 'lib/a.js': [DANGER, DANGER_LINE, '}'] },
+    (dir) => {
+      git(dir, ['mv', 'lib/a.js', 'lib/b.js']);
+      writeFileSync(join(dir, 'lib/c.js'), `${[DANGER, DANGER_LINE, '}'].join('\n')}\n`, 'utf8');
+    },
+  );
+  assert.equal(res.verdict, 'FAIL', JSON.stringify(res.hits));
+  assert.equal(res.mine.length, 1, JSON.stringify(res.mine));
+  assert.equal(res.mine[0].path, 'lib/c.js');
+});
+
+test('#90 无基线（空仓）时豁免不生效：既有用例口径不变', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cs-move-legacy-'));
+  try {
+    git(dir, ['init', '-q', '-b', 'main']);
+    git(dir, ['config', 'user.email', 't@e.com']);
+    git(dir, ['config', 'user.name', 't']);
+    git(dir, ['commit', '-q', '--allow-empty', '-m', 'base']);
+    mkdirSync(join(dir, 'lib'), { recursive: true });
+    writeFileSync(join(dir, 'lib', 'a.js'), `${[DANGER, DANGER_LINE, '}'].join('\n')}\n`, 'utf8');
+    const res = checkDiff(dir, { scope: ['lib'], constraints: BUILTIN });
+    assert.equal(res.hits.filter((h) => h.id === ID).length, 1, '空基线里没有可豁免的行');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
