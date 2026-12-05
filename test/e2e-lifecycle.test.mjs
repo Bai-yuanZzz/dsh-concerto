@@ -21,6 +21,7 @@ import { getIssue } from '../lib/studio-store.js';
 const ID = '9001';
 
 async function git(cwd, args) {
+  // gate: safe cwd 是 mkdtempSync 现建的临时目录、args 全是本文件硬编码的固定串，不接用户输入
   const r = await runCommand(`git -C "${cwd}" ${args}`, { cwd, timeoutMs: 60000 });
   assert.equal(r.code, 0, `git ${args} 失败（exit ${r.code}）：${r.stderr || r.stdout}`);
   return r;
@@ -31,6 +32,7 @@ test('issue 全生命周期：真 git 副本 → 提交 → 审校绑定 → 合
   const startedAt = Date.now();
   try {
     // 真仓库：main 上一个基线提交。默认分支固定 main，判据闸的基线才稳定。
+    // gate: safe dir 是 mkdtempSync 现建的临时目录，不接用户输入
     const init = await runCommand(`git init -q -b main "${dir}"`, { cwd: tmpdir(), timeoutMs: 60000 });
     assert.equal(init.code, 0, `git 不可用（init exit ${init.code}）：${init.stderr}`);
     writeFileSync(join(dir, '.gitignore'), '.coordinate/\n');
@@ -44,7 +46,7 @@ test('issue 全生命周期：真 git 副本 → 提交 → 审校绑定 → 合
     const worktree = prepared.worktree;
     assert.equal(worktree, join(dir, '.coordinate', 'worktrees', `issue-${ID}`));
     assert.equal(existsSync(worktree), true);
-    assert.match((await git(dir, `branch --list issue-${ID}`)).stdout, new RegExp(`issue-${ID}`));
+    assert.ok((await git(dir, `branch --list issue-${ID}`)).stdout.includes(`issue-${ID}`), '分支已建');
 
     // 2. 派单：注入假 executor，只验证调度与台账，不真起会话
     const started = [];
