@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Fixed
+- #100：审校任务书的计划段改从台账取 —— `code_op dispatch id=N role=reviewer` 不带 body 时「偏离判定」不再空转。
+  - `lib/studio-review.js`：`buildReviewPrompt` 的计划段优先取调用方传入的 body，取不到时经新增的 `ledgerBodyOf(dir, id)`（复用 `loadIssues`，不新造读盘函数；异常返回空串）从台账 `issue.body` 再取一次；两处都读不到则退回现状（任务书无计划原文，不炸、不冒充「无偏离」）。最常用派单方式（不带 body）此前 `args.body` 恒为空，审校任务书永远没有计划可对照。
+  - `lib/studio-intake.js`：`planSectionOf` 扫描时跳过代码围栏（``` 与 ~~~，配对闭合才出围栏；反引号 info string 含反引号不算开栏；闭合需同字符、长度 ≥ 开栏）——围栏内的 `## 怎么做` 是示例不是施工单标题，围栏内的 `##` 标题也不再截断计划段。其余边界不动（`##验收` 在 CommonMark 本就不是标题，不为其加规则）。
+  - `test/plan-section.test.mjs`：reviewer 分支断言从「靠 harness 未注入 `resolveIssueDir` 抛错」改为注入桩真跑通（断言越过 `BODY_NO_PLAN` 闸、走到后段的「没有可用执行器」）；新增回归用例「dispatch id=N role=reviewer 不带 body：审校任务书仍含台账里的计划原文」（临时 git 仓 + fake executor 捕获任务书正文）。
+
 ### Added
 - #101：出厂规则身份快照 + 删除侧按身份记账。
   - `test/factory-rules-snapshot.test.mjs`：10 条出厂规则的 `id → 规范化正文` 硬编码快照，逐条 `deepEqual`；改 id、改正文、增删条目都必须显式更新快照（文件头写了更新流程与「已装用户旧措辞」的判断）。
