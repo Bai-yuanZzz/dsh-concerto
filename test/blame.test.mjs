@@ -1,0 +1,216 @@
+// #92 教训归因：blame 记「谁在哪个阶段犯的错」，与 source[].role（谁说的）分开。
+// 钉住（lead 变更版）：解析优先级 asserted > signal 查表 > implied > unknown（不许猜）；
+// asserted 证据必填；lead/gate/unknown 不许升格；audit 报 unknownShare 与 byBlame。
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { harvest, harvestAndStore } from '../lib/studio-experience.js';
+import {
+  addKnowledge, auditKnowledge, promotionCandidates, listKnowledge,
+  signalFromIssue, blameFromSignal, BLAME_TABLE,
+} from '../lib/studio-knowledge.js';
+import { createTools } from '../lib/tools.js';
+
+function tmpWs() {
+  const root = mkdtempSync(join(tmpdir(), 'blame-'));
+  mkdirSync(join(root, '.coordinate', 'memory'), { recursive: true });
+  return root;
+}
+const line = (s) => `- [经验] ${s}`;
+const exec = { agent: { agentName: 'test-agent' } };
+
+test('harvest 解析 @blame：三个后缀任意顺序任意组合都能剥出，tag 不被吞', () => {
+  const a = harvest(line('两个会话同写一个副本 @blame:lead/dispatch 结算钩子自动起了新实现者 @nongate:流程问题 @x'));
+  assert.equal(a.items[0].rule, '两个会话同写一个副本');
+  assert.deepEqual(a.items[0].blame, { role: 'lead', stage: 'dispatch', evidence: '结算钩子自动起了新实现者', source: 'asserted' });
+  assert.equal(a.items[0].nongate, '流程问题');
+  assert.ok(a.items[0].tags.includes('x'));
+
+  const b = harvest(line('同写副本 @gate:secret-in-code @blame:lead/dispatch lead 没拦住 @tail'));
+  assert.equal(b.items[0].gate, 'secret-in-code');
+  assert.equal(b.items[0].blame.evidence, 'lead 没拦住');
+  assert.ok(b.items[0].tags.includes('tail'));
+
+  const c = harvest(line('先声明后闸 @blame:implementer/implement 没消毒 #c @nongate:主观'));
+  assert.equal(c.items[0].blame.evidence, '没消毒');
+  assert.equal(c.items[0].nongate, '主观');
+  assert.ok(c.items[0].tags.includes('c'), '证据后的 tag 要拆回 tags');
+});
+
+test('缺省补全：worker 写的无后缀教训 → implied；reviewer/auditor/main 各有映射', () => {
+  assert.deepEqual(harvest(line('经验一条'), { role: 'worker' }).items[0].blame,
+    { role: 'implementer', stage: 'implement', evidence: '', source: 'implied' });
+  assert.deepEqual(harvest(line('经验一条'), { role: 'reviewer' }).items[0].blame,
+    { role: 'reviewer', stage: 'review', evidence: '', source: 'implied' });
+  assert.deepEqual(harvest(line('经验一条'), { role: 'auditor' }).items[0].blame,
+    { role: 'auditor', stage: 'audit', evidence: '', source: 'implied' });
+  assert.deepEqual(harvest(line('经验一条'), { role: 'main' }).items[0].blame,
+    { role: 'lead', stage: 'dispatch', evidence: '', source: 'implied' });
+  // 写入者角色不在映射表 → unknown，不许猜。
+  assert.deepEqual(harvest(line('经验一条'), { role: 'weird' }).items[0].blame,
+    { role: 'unknown', stage: 'unknown', evidence: '', source: 'unknown' });
+});
+
+test('解析优先级：同一行既有 @blame: 又有可查信号 → asserted 赢', () => {
+  const got = harvest(line('归因声明优先 @blame:implementer/implement 我亲眼看见'), { signal: { kind: 'git', code: 'WORKTREE_UNMERGED' } });
+  assert.equal(got.items[0].blame.source, 'asserted');
+  assert.equal(got.items[0].blame.role, 'implementer');
+});
+
+test('信号映射：issue.error 的码查表归因，每个 kind 至少一条覆盖', () => {
+  const cases = [
+    ['TEST_FAILED', 'implementer', 'test'],
+    ['shell-template-injection', 'implementer', 'implement'],
+    ['CHILD_CONFLICT', 'lead', 'dispatch'],
+    ['MERGE_CONFLICT', 'implementer', 'merge'],
+    ['EPERM_SPAWN', 'gate', 'test'],
+    ['WORKTREE_UNMERGED', 'lead', 'dispatch'],
+    ['outside-write-scope', 'unknown', 'unknown'],
+    ['REVIEW_REQUIRED', 'lead', 'merge'],
+  ];
+  for (const [code, role, stage] of cases) {
+    const sig = signalFromIssue({ error: code });
+    assert.equal(sig.code, code);
+    const got = harvest(line('一条经验'), { signal: sig });
+    // outside-write-scope 在表内（kind=constraint）但角色判不出：source 仍是 signal，unknown 由 audit 计数。
+    assert.deepEqual(got.items[0].blame, { role, stage, evidence: '', source: code === 'outside-write-scope' ? 'signal' : 'unknown' === role ? 'unknown' : 'signal' }, code);
+  }
+  // signalFromIssue：没 error → undefined；表外的码照带出 kind=unknown。
+  assert.equal(signalFromIssue({}), undefined);
+  assert.deepEqual(signalFromIssue({ error: 'SOMETHING_NEW' }), { kind: 'unknown', code: 'SOMETHING_NEW' });
+  // 表覆盖五个 kind。
+  assert.deepEqual(new Set(Object.values(BLAME_TABLE).map((v) => v.kind)),
+    new Set(['test', 'constraint', 'state', 'git', 'env']));
+});
+
+test('未映射码：blame unknown、blameSource unknown，条目仍入库', async () => {
+  const ws = tmpWs();
+  try {
+    const { item } = await addKnowledge(ws, {
+      rule: '新码的经验', repos: ['lib'], source: { issue: '92', role: 'worker' },
+      signal: { kind: 'unknown', code: 'SOMETHING_NEW' }, blame: { role: 'unknown', stage: 'unknown', evidence: '', source: 'unknown' },
+    });
+    assert.deepEqual(item.blame, { role: 'unknown', stage: 'unknown', evidence: '', source: 'unknown' });
+    assert.deepEqual(item.signal, { kind: 'unknown', code: 'SOMETHING_NEW' });
+    assert.equal(item.invalidBlame, undefined);
+  } finally { rmSync(ws, { recursive: true, force: true }); }
+});
+
+test('非法值/缺证据：invalidBlame 非空、条目仍入库、audit 报出来', async () => {
+  const ws = tmpWs();
+  try {
+    const { item } = await addKnowledge(ws, {
+      rule: '归因写错了的经验', repos: ['lib'],
+      source: { issue: '92', role: 'worker' },
+      blame: { role: 'someone', stage: 'planning', evidence: '', source: 'asserted' },
+    });
+    assert.match(item.invalidBlame, /不在闭集/);
+    const noEv = await addKnowledge(ws, { rule: '缺证据的经验', repos: ['web'], blame: { role: 'lead', stage: 'dispatch', evidence: '', source: 'asserted' } });
+    assert.match(noEv.item.invalidBlame, /缺证据/);
+    const audit = await auditKnowledge(ws);
+    assert.equal(audit.invalidBlame.length, 2);
+    assert.ok(audit.invalidBlame.some((b) => b.id === item.id));
+  } finally { rmSync(ws, { recursive: true, force: true }); }
+});
+
+test('归一化往返：写入后读回 blame/signal 仍在（防白名单漏项）', async () => {
+  const ws = tmpWs();
+  try {
+    const { item } = await addKnowledge(ws, {
+      rule: '往返经验', repos: ['lib'], source: { issue: '92', role: 'worker' },
+      blame: { role: 'lead', stage: 'dispatch', evidence: '同一副本两个会话', source: 'asserted' },
+      signal: { kind: 'git', code: 'WORKTREE_UNMERGED' },
+    });
+    const back = (await listKnowledge(ws, { blame: 'lead' })).items[0];
+    assert.deepEqual(back.blame, item.blame);
+    assert.deepEqual(back.signal, item.signal);
+  } finally { rmSync(ws, { recursive: true, force: true }); }
+});
+
+test('存量回填：按 source[].role 派生 implied；audit 报 unknownShare 与 byBlame', async () => {
+  const ws = tmpWs();
+  try {
+    await addKnowledge(ws, { rule: '旧 worker 条目', repos: ['lib'], source: { issue: '1', role: 'worker' } });
+    await addKnowledge(ws, { rule: '旧 main 条目', repos: ['lib'], source: { issue: '2', role: 'main' } });
+    await addKnowledge(ws, { rule: '旧 reviewer 条目', repos: ['lib'], source: { issue: '3', role: 'reviewer' } });
+    await addKnowledge(ws, { rule: '没角色条目', repos: ['lib'], source: { issue: '4' } });
+    const store = (await listKnowledge(ws)).items;
+    assert.equal(store[3].blame.source, 'implied', '回填不是 derived（#92 变更：四值闭集）');
+    assert.deepEqual([store.find((x) => x.rule === '旧 worker 条目').blame.role,
+      store.find((x) => x.rule === '旧 main 条目').blame.role,
+      store.find((x) => x.rule === '旧 reviewer 条目').blame.role], ['implementer', 'lead', 'reviewer']);
+    const audit = await auditKnowledge(ws);
+    assert.equal(audit.unknownShare, 0.25, '没角色的那条归不出来');
+    assert.equal(audit.byBlame['implementer/implement'], 1);
+    assert.equal(audit.byBlame['lead/dispatch'], 1);
+    assert.equal(audit.byBlame['unknown/unknown'], 1);
+  } finally { rmSync(ws, { recursive: true, force: true }); }
+});
+
+test('merge 升级：老条目 implied 被这次采集的 asserted/signal 顶掉', async () => {
+  const ws = tmpWs();
+  try {
+    await addKnowledge(ws, { rule: '同文经验', repos: ['lib'], source: { issue: '1', role: 'worker' } });
+    const { item } = await addKnowledge(ws, {
+      rule: '同文经验', repos: ['lib'], source: { issue: '2', role: 'worker' },
+      blame: { role: 'lead', stage: 'dispatch', evidence: 'lead 手动叫醒了原实现者', source: 'asserted' },
+    });
+    assert.equal(item.blame.source, 'asserted');
+    assert.equal(item.hits, 1);
+  } finally { rmSync(ws, { recursive: true, force: true }); }
+});
+
+test('blameFromSignal：表内查表、表外 unknown、无码不归', () => {
+  assert.deepEqual(blameFromSignal({ code: 'USER_DRIFT' }), { role: 'lead', stage: 'merge', evidence: '', source: 'signal' });
+  assert.deepEqual(blameFromSignal({ code: 'NOPE_NEW' }), { role: 'unknown', stage: 'unknown', evidence: '', source: 'unknown' });
+  assert.equal(blameFromSignal({}), undefined);
+  assert.equal(blameFromSignal(undefined), undefined);
+});
+
+test('升格门槛：lead/gate/unknown 都不入选；implementer 的照常入选', async () => {
+  const ws = tmpWs();
+  try {
+    await addKnowledge(ws, { rule: '流程教训', repos: ['lib'], nongate: '机器判不了', source: [{ issue: '70', role: 'worker' }, { issue: '72', role: 'worker' }], blame: { role: 'lead', stage: 'dispatch', evidence: '', source: 'signal' } });
+    await addKnowledge(ws, { rule: '环境教训', repos: ['lib'], nongate: '机器判不了', source: [{ issue: '71', role: 'worker' }, { issue: '73', role: 'worker' }], blame: { role: 'gate', stage: 'test', evidence: '', source: 'signal' } });
+    await addKnowledge(ws, { rule: '没归出来的教训', repos: ['lib'], nongate: '机器判不了', source: [{ issue: '74', role: 'x' }, { issue: '75', role: 'y' }] });
+    await addKnowledge(ws, { rule: '实现者教训', repos: ['lib'], nongate: '机器判不了', source: [{ issue: '76', role: 'worker' }, { issue: '77', role: 'worker' }] });
+    const cands = await promotionCandidates(ws);
+    assert.deepEqual(cands.map((c) => c.rule), ['实现者教训']);
+  } finally { rmSync(ws, { recursive: true, force: true }); }
+});
+
+test('promote op：lead 归因 → NOT_CANDIDATE（带原因），不写台账', async () => {
+  const ws = tmpWs();
+  try {
+    const { item } = await addKnowledge(ws, {
+      rule: '两个会话同写一个副本', repos: ['lib'], nongate: '判据看不到谁在同时写',
+      source: [{ issue: '90', role: 'main' }, { issue: '91', role: 'main' }],
+    });
+    const tools = createTools({ workDir: () => ws, isAuthorizedWorkspace: () => true, config: {} });
+    const res = await tools.opRegistry.run('promote', { work: ws, knowledge: item.id }, { dir: ws, exec });
+    assert.equal(res.ok, false);
+    assert.equal(res.data?.code, 'NOT_CANDIDATE');
+    assert.match(res.text, /lead\/dispatch/);
+  } finally { rmSync(ws, { recursive: true, force: true }); }
+});
+
+test('harvestAndStore 端到端：worker 报告 + 结算信号 → signal 落条目、blame 用声明', async () => {
+  const ws = tmpWs();
+  try {
+    const res = await harvestAndStore(ws, {
+      text: line('副本没提交完就被拆 @blame:lead/dispatch 结算钩子抢跑 #git'),
+      issue: '92', role: 'worker',
+      signal: signalFromIssue({ error: 'WORKTREE_COMMIT_FAILED' }),
+    });
+    const it = res.items[0];
+    assert.deepEqual(it.blame, { role: 'lead', stage: 'dispatch', evidence: '结算钩子抢跑', source: 'asserted' });
+    assert.deepEqual(it.signal, { kind: 'git', code: 'WORKTREE_COMMIT_FAILED' });
+    assert.ok(it.tags.includes('git'));
+    const back = (await listKnowledge(ws)).items[0];
+    assert.deepEqual(back.blame, it.blame, '往返不丢 blame');
+    assert.deepEqual(back.signal, it.signal, '往返不丢 signal');
+  } finally { rmSync(ws, { recursive: true, force: true }); }
+});
