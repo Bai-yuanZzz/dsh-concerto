@@ -514,7 +514,8 @@ test('#90 无基线（空仓）时豁免不生效：既有用例口径不变', (
 
 // ---------------------------------------------------------------------------
 // #98：gate-engine-no-static-import —— 合并闸不得静态 import 判据引擎。
-// 钉住四形态：from-import / require / 副作用 import / 动态 import()；出口复用 #68
+// 钉住五形态：from-import / require / 副作用 import / 动态 import() / 模板字面量动态 import；
+// 出口复用 #68
 // 的 `// gate: safe <理由>`（空理由不放行）；允许 ./constraint-cli.mjs。
 // ---------------------------------------------------------------------------
 
@@ -536,6 +537,10 @@ const ENGINE_IMPORTS = {
   esmSideEffect: "import './studio-constraints.js';",
   cjs: "const engine = require('./studio-constraints.js');",
   dynamic: "const engine = await import('./studio-constraints.js');",
+  // #102：模板字面量形动态 import —— 引号换成反引号就不该绕过。
+  dynamicTemplate: 'const engine = await import(`./studio-constraints.js`);',
+  // #102：插值里拼模块名，整行没有引擎名字面量 —— 只认形状、不解析插值。
+  dynamicTemplateExpr: 'const engine = await import(`${name}.js`);',
 };
 
 const ENGINE_FILES = ['studio-gates-merge.js', 'studio-gate-policy.js'];
@@ -560,8 +565,7 @@ test('#98 引擎子进程导入 ./constraint-cli.mjs → 不命中', () => {
   assert.equal(res.mine.length, 0, JSON.stringify(res.mine));
 });
 
-test('#98 gate: safe 带理由 → 放行（复用 #68 出口，非行首也认）', () => {
-  const res = runGate('studio-gate-policy.js', [
+test('#98 gate: safe 带理由 → 放行（复用 #68 出口，非行首也认）', () => {  const res = runGate('studio-gate-policy.js', [
     `import { formatReport } from './studio-constraints.js'; // gate: safe 仅做报告格式化兜底`,
   ]);
   assert.equal(res.mine.length, 0, JSON.stringify(res.mine));
@@ -578,6 +582,13 @@ test('#98 gate: safe 理由写在紧邻上一行 → 也放行（与 shell 规�
   const res = runGate('studio-gates-merge.js', [
     '// gate: safe 报告格式化兜底，判定仍走子进程',
     "import { formatReport } from './studio-constraints.js';",
+  ]);
+  assert.equal(res.mine.length, 0, JSON.stringify(res.mine));
+});
+
+test('#102 模板字面量动态 import 带 gate: safe 理由 → 仍可放行（不封死出口）', () => {
+  const res = runGate('studio-gates-merge.js', [
+    'const engine = await import(`./studio-constraints.js`); // gate: safe 历史兜底，判定仍走子进程',
   ]);
   assert.equal(res.mine.length, 0, JSON.stringify(res.mine));
 });
