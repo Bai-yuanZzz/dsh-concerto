@@ -391,7 +391,7 @@ export function resume?(childId)       // 可选：dsh 有（常驻会话按 id 
 
 **人怎么参与**：不懂技术的用户只维护 `constraints.md` 里的话术条目，甚至不写也行（内置集先兜底）；想加约束就说一句话，主管把它转成条目。审计者不判断「这个功能是否合理」——那是主管的活，审计只判「是否踩了已知红线」。
 
-**附录 A：内置默认判据集（v1，13 条）**
+**附录 A：内置默认判据集（v1，14 条）**
 
 | id | 层级 | 判据 | 动作 |
 |---|---|---|---|
@@ -406,6 +406,7 @@ export function resume?(childId)       // 可选：dsh 有（常驻会话按 id 
 | `irreversible` | WARN | 新增行出现 `rm -rf` / `DROP TABLE` / `git reset --hard` / `--force` | 记录，确认回滚路径 |
 | `test-removed-idle` | WARN | 删掉 `*.test.*` / `demo()` 且没新增测试 | 记录 |
 | `contract-key-added` | WARN | 改动的 `.json` / `.yml` / `.yaml` 里出现了基线没有的键名（新建/删除的文件不算，基线已有该键只是挪位置也不算） | 记录并确认：新增功能还是改了对外契约 |
+| `gate-engine-no-static-import` | FAIL（`fixed`） | 新增行里 `lib/studio-gates-merge.js` / `lib/studio-gate-policy.js` 静态 import（`import … from` 或 `require(`）判据引擎 `studio-constraints`。判据必须由子进程现读盘上代码跑（`lib/constraint-cli.mjs`），进程内静态引用会让闸的执行版本退回到宿主启动那一刻 | 打回：改走 `constraint-cli.mjs`；确需静态引用则 `// gate: safe <理由>` 留痕。**这条不能被项目层降级** |
 | `constraint-rules-modified` | WARN（`fixed`） | diff 里出现 `docs/constraints.md` 或 `.coordinate/memory/rules.json` | 人工确认规则变更；**这条不能被项目层降级** |
 | `shell-template-injection` | FAIL（`fixed`） | 新增行把模板插值 `${…}` 拼进 shell / 正则 / eval 类 sink（认 sink 实参列表里任意位置的模板字面量，含数组元素与非首参、嵌套模板的内层插值；跨行实参列表与跨行模板、字符串拼接判不了，花括号未配平报人工）。三个出口：表达式自带消毒器 / 同函数内调用行之前该标识符由消毒器赋值 / 当前 sink 段内或上一行 `// gate: safe <理由>`。**搬家豁免**：新增行 trim 后与**本 diff 的 `-` 行**某行完全相同 → 旧位置已删、这是搬家，不是本单新引入的用法，不判（否则拆分/重命名文件会被逼着逐行补 `// gate: safe`，那是给误报打补丁）。按 `-` 行而不是「基线任一文件的全部行」：后者会让源文件任意一次无关改动都成为「所有裸插值行可被复制到新上下文」的通行证（#90 审校实测）。 | 打回：插值先过白名单或加 `// gate: safe 理由` 留痕；**这条不能被项目层降级** |
 
@@ -415,6 +416,7 @@ export function resume?(childId)       // 可选：dsh 有（常驻会话按 id 
 
 1. **判据规则从合并目标读，不从副本读。** 合并闸 `loadConstraints(主仓)` 后把 `constraints` 传给 `checkDiff(副本, …)`；副本里那份 `docs/constraints.md` 对本次判定完全无效，只会额外触发 `constraint-rules-modified`（WARN，人工确认）。否则实现者写一行 `outside-write-scope | WARN` 就给自己降级了，而这条降级本身又落在 diff 里被判成 WARN——自证循环。
 2. **基线解析不出就是 `UNKNOWN`，不退回 `HEAD`。** 主/从分支（`main`/`master`）都找不到时退 `HEAD` 只会比工作区，已 commit 的改动全部隐身，空 diff 静默 `PASS`——那比「判不了」严重得多。`UNKNOWN` 由合并闸按 `CONSTRAINT_UNVERIFIED` 拒。
+3. **判据引擎用独立子进程现读盘上代码，合并闸不得静态 import 它。** 合并闸在宿主进程里跑，ESM 在进程启动那一刻就把 `lib/studio-constraints.js` 装进了内存：引擎改动合进 `main` 之后，运行中的闸仍旧跑旧模块（#89 实测：同一份 diff，进程内判 17 条 `FAIL`，用盘上代码重跑是 `WARN`）。执行边界因此必须挪到子进程——`lib/constraint-cli.mjs` 每次现 `import()` 盘上引擎，闸只读它的 stdout。**危险是单向的**：闸变松也看不见，旧代码持续误报，人就拿 `skipAudit=true` 绕过去，插件被自己拆掉。这条纪律由判据 `gate-engine-no-static-import` 机器守着，不靠记性。
 
 #### 6.7.1 落地的那一半：审计会话 + 合并闸（S4b）
 
@@ -519,7 +521,7 @@ export function resume?(childId)       // 可选：dsh 有（常驻会话按 id 
 
 **仍待定**
 - **实施阶段计划**：本节偏设计稿，落地需要一份可执行的阶段计划（依赖排序、每阶段的验收物、可回滚点）。待设计稿定稿后单独出 `docs/implementation-plan.md`。
-- ~~安全审计判据从哪来~~ → **已定**：三层判据（内置 13 条 + `docs/constraints.md` + `rules.json` 派生），格式与判定顺序见 §6.7，用户不需要懂技术，内置集先兜底。
+- ~~安全审计判据从哪来~~ → **已定**：三层判据（内置 14 条 + `docs/constraints.md` + `rules.json` 派生），格式与判定顺序见 §6.7，用户不需要懂技术，内置集先兜底。
 - ~~信使角色卡是否单独成节~~ → **已定**：§6.8 独立成卡，含禁则与最小工具集。
 
 ## 11. 约束反推
