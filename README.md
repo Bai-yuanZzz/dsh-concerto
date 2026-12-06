@@ -221,10 +221,12 @@ lib/                    index.js(注册) dispatch.js executor.js ops.js runner.j
                         studio-store.js studio-memory.js studio-dispatch.js studio-watch.js
                         studio-github.js studio-pr.js studio-intake.js studio-route.js
                         studio-workspace.js studio-rules.js studio-repo.js studio-web.js studio-theme.js mcp.js
+                        studio-review.js studio-worktree.js studio-gates-merge.js studio-gates-npm.js studio-ids.js
+scripts/                demo-dispatch.mjs（studio-dispatch 的整块 demo 自检，#89 从 lib 外迁）
 skills/agent-team-autonomy/ SKILL.md（操作手册，bundled 扫描自动进技能目录）
 ```
 
-回归网是 `npm test`（`test/*.test.mjs`，含真 git 全生命周期 `test/e2e-lifecycle.test.mjs`）。
+回归网是 `npm test`（`test/*.test.mjs`，含真 git 全生命周期 `test/e2e-lifecycle.test.mjs`）。直接 `node lib/studio-*.js` 跑 demo 只对**仍带 `demo()` 的模块**成立（如 `lib/studio-factory-rules.js`）；`studio-dispatch` 的 demo 已外迁到 `node scripts/demo-dispatch.mjs`（#89）。
 
 ### 操作表（`lib/ops.js`）
 
