@@ -473,6 +473,39 @@ test('#90 搬家豁免认「重命名 + 拆出片段」：git mv 后把行从新
   assert.equal(res.mine.length, 0, JSON.stringify(res.mine));
 });
 
+test('#110 搬家豁免按空白归一化：同一行文本、缩进层级不同（旧文件删+新文件加）→ 不命中', () => {
+  // 函数从模块级搬进嵌套/类里，缩进变多但文本内容相同——之前 trim() 逐字比对会误报 FAIL。
+  const res = runMoved(
+    { 'lib/a.js': [DANGER, DANGER_LINE, '}'] },
+    (dir) => {
+      rmSync(join(dir, 'lib/a.js'));
+      writeFileSync(
+        join(dir, 'lib/b.js'),
+        `${[DANGER, '    return runCommand(`git worktree remove --force "${worktree}"`);', '}'].join('\n')}\n`, // gate: safe 测试夹具：待写文件正文是字符串常量，不是真 sink
+        'utf8',
+      );
+    },
+    { declaredDeletes: ['lib/a.js'] },
+  );
+  assert.equal(res.mine.length, 0, JSON.stringify(res.mine));
+  assert.notEqual(res.verdict, 'FAIL', JSON.stringify(res.hits));
+});
+
+test('#110 归一化不扩大豁免：缩进不同但内容不同的行（换变量名）→ 仍 FAIL', () => {
+  const res = runMoved(
+    { 'lib/a.js': [DANGER, DANGER_LINE, '}'] },
+    (dir) => {
+      writeFileSync(
+        join(dir, 'lib/b.js'),
+        `${[DANGER, '    return runCommand(`git worktree remove --force "${other}"`);', '}'].join('\n')}\n`, // gate: safe 测试夹具：待写文件正文是字符串常量，不是真 sink
+        'utf8',
+      );
+    },
+  );
+  assert.equal(res.mine.length, 1, JSON.stringify(res.mine));
+  assert.match(res.mine[0].evidence, /\$\{other\}/);
+});
+
 test('#90 纯 rename（无内容改动）→ 0 命中：重命名本身不产生新增行，无需豁免', () => {
   const res = runMoved(
     { 'lib/a.js': [DANGER, DANGER_LINE, '}'] },
