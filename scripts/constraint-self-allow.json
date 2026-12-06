@@ -6,10 +6,10 @@
     "reason": "body 由 scopePattern 逐段 escape 正则元字符后拼成（split('*') → replace(/[.*+?^${}()|[\\]\\\\]/g) → join('[^/]*')），插值无法注入元字符"
   },
   {
-    "path": "lib/studio-constraints.js",
-    "line": 78,
+    "path": "lib/constraint-util.js",
+    "line": 48,
     "snippet": "return new RegExp(`^${body}$`).test(p);",
-    "reason": "同上：body 由 glob 逐段 escape 后拼成，`*` 先被 split 掉再进正则"
+    "reason": "同上：body 由 glob 逐段 escape 后拼成，`*` 先被 split 掉再进正则。#107 从 lib/studio-constraints.js:73 原样搬来"
   },
   {
     "path": "lib/studio-tool-gate.js",
