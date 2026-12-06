@@ -120,8 +120,16 @@ test('promote：候选铸 READY 单（title/body/写域/标签），不改知识
     assert.ok(created.body.includes(`原教训（${item.id}）`), created.body);
     assert.ok(created.body.includes('@nongate:（为什么机器判不了）：「该保留哪边」'), created.body);
     assert.ok(created.body.includes('复发来源 issue：#70、#72'), created.body);
-    assert.ok(created.body.includes('lib/studio-constraints.js'), 'body 必须指向 DEFS');
-    assert.deepEqual(created.write_scope, ['lib/studio-constraints.js', 'test/**', 'docs/**', 'CHANGELOG.md']);
+    assert.ok(created.body.includes('lib/constraint-defs.js'), 'body 必须指向 DEFS（拆分后的判据本体）');
+    assert.deepEqual(created.write_scope, [
+      'lib/constraint-defs.js',
+      'lib/constraint-defs-core.js',
+      'lib/constraint-defs-injection.js',
+      'lib/studio-constraints.js',
+      'test/**',
+      'docs/**',
+      'CHANGELOG.md',
+    ]);
     assert.deepEqual(new Set(created.tags), new Set(['升格', 'merge', 'git']));
     assert.ok(res.text.includes('op:"submit"'), res.text);
     // 只成单：知识条目原样（status 仍 active，没被删/改）

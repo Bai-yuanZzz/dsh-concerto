@@ -9,7 +9,7 @@
     "path": "lib/constraint-util.js",
     "line": 48,
     "snippet": "return new RegExp(`^${body}$`).test(p);",
-    "reason": "同上：body 由 glob 逐段 escape 后拼成，`*` 先被 split 掉再进正则。#107 从 lib/studio-constraints.js:73 原样搬来"
+    "reason": "同上：body 由 glob 逐段 escape 后拼成，`*` 先被 split 掉再进正则。#107 从 lib/studio-constraints.js:78 原样搬来"
   },
   {
     "path": "lib/studio-tool-gate.js",
