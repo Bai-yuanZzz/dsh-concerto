@@ -14,7 +14,7 @@ const ALLOWED = [
   { file: 'remote-store.js', why: '远端导入/墓碑/publish 快照：整表替换写 seq/tombstones/remote 映射，执行状态原样带回，不改执行状态' },
   { file: 'studio-reconcile.js', why: '启动恢复：只把本进程不可能在跑的孤儿 RUNNING 收回 READY，无并发写入者' },
   { file: 'remote-outbox.js', why: 'demo 构造「本地映射缺失」场景，不写执行状态' },
-  { file: 'tools.js', why: 'regress/promote 先落新分配的 seq（否则 upsertIssue 会用旧 seq 覆盖），status 随后由 upsertIssue 写' },
+  { file: 'tools-studio-regress.js', why: 'regress/promote 先落新分配的 seq（否则 upsertIssue 会用旧 seq 覆盖），status 随后由 upsertIssue 写' },
 ];
 const EXEMPT = new Set(ALLOWED.map((entry) => entry.file));
 

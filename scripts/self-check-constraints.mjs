@@ -5,7 +5,7 @@
 //      判据扫自己就 FAIL，靠人工发现）。做法：把 lib/**/*.js 全量当「新增行」跑一遍
 //      shell-template-injection，命中集合必须等于 scripts/constraint-self-allow.json。
 //      新增命中 → 失败；白名单条目不再命中 → 也失败（白名单会腐烂，得有人删）。
-//   2. 条数漂移：全仓 .md 与 lib/tools.js 里的「内置 N 条」必须等于 BUILTIN.length。
+//   2. 条数漂移：全仓 .md 与 lib/tools*.js 里的「内置 N 条」必须等于 BUILTIN.length。
 //   3. gate: safe 台账：把生产代码里的 `// gate: safe` 出口全量列出并计数，只统计不判定。
 //
 // 白名单用「路径 + 该行原文」做身份，不用行号：行号会在任何人往上面插一行时全部失效，
@@ -242,9 +242,9 @@ function snippetAt(path, line) {
   }
 }
 
-/** 2. 条数漂移：.md 与 lib/tools.js 里的「内置 N 条」（历史性文档除外，见 HISTORICAL_COUNT_DOCS）。 */
+/** 2. 条数漂移：.md 与 lib/tools*.js 里的「内置 N 条」（历史性文档除外，见 HISTORICAL_COUNT_DOCS）。 */
 function scanCountDrift(want) {
-  const files = walk().filter((p) => p.endsWith('.md') || p === 'lib/tools.js');
+  const files = walk().filter((p) => p.endsWith('.md') || /^lib\/tools(-[\w-]+)?\.js$/.test(p.replace(/\\/g, '/')));
   const problems = [];
   for (const path of files) {
     let text;

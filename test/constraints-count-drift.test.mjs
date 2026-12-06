@@ -35,7 +35,7 @@ test('#98 当前状态文档：README 条数正确 → 不报', () => {
 });
 
 test('#98 真仓现状：README / 附录 A 等当前文档此刻就是 14，零漂移', () => {
-  for (const path of ['README.md', 'docs/constraints.template.md', 'docs/scheduling-architecture.md', 'lib/tools.js']) {
+  for (const path of ['README.md', 'docs/constraints.template.md', 'docs/scheduling-architecture.md', 'lib/tools-introspect.js']) {
     const text = readFileSync(join(ROOT, ...path.split('/')), 'utf8');
     assert.deepEqual(countDriftIn(path, text, 14), [], `${path} 应与 BUILTIN.length=14 一致`);
   }
