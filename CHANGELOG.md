@@ -3,6 +3,9 @@
 ## [Unreleased]
 
 ### Fixed
+- #110：搬家豁免按空白归一化比对 —— 函数搬去别的缩进层级不再被 `shell-template-injection` 误报 FAIL。
+  - `lib/constraint-shell-scan.js`：`baseLinesOf` 收 `-` 行与 `constraint-defs-injection.js` 比对新增行都改用 `normLine`（`line.replace(/\s+/g, ' ').trim()`），缩进/排版空白变化不影响豁免；行文本内容改一个字符仍不算搬家，豁免范围没有扩大。判据语义（sink/消毒器/gate: safe）与导出名不变（`normLine` 为新增导出）。
+  - `test/constraints-injection.test.mjs`：新增两条 #110 用例 —— 同一行文本不同缩进（旧文件删+新文件加）→ 不命中；缩进不同但换变量名 → 仍 FAIL。
 - #104：派审校/审计不再把调用方的提示 body 写进台账 —— 台账里的计划原文（#100 的兜底来源）不再被一句「重点看 X」整条覆盖。
   - `lib/studio-dispatch.js`：落账时 `title`/`body` 只由 worker 写（沿用「非空才写」）；reviewer/auditor 是元角色，它们的「任务」是审这堆 commit，调用方传的正文只用于本次提示，不落账（没有「审校改写单子」的正当场景，也不开 `forceBody` 之类开关）。
   - `test/dispatch-ledger-body.test.mjs`：已有计划原文的台账 → 派 `role=reviewer` 且带 `body:"重点看 X"` → 台账 `body`/`title` 不变、任务书里的计划段仍是原文；`role=auditor` 同样不写；worker 带正文照旧更新台账（非回归）。
