@@ -32,6 +32,7 @@ async function makeRepo(label, targetScripts = null) {
   const wt = join(repo, '..', `${repo.split(/[\\/]/).pop()}-wt`);
   await g(`worktree add -q -b issue-69 "${wt}"`);
   writeFileSync(join(wt, 'src.txt'), 'CHANGED\n');
+  await commitCopy(wt);
   const issue = {
     id: '69',
     worktree: wt,
@@ -51,6 +52,12 @@ async function makeRepo(label, targetScripts = null) {
   return { repo, wt, issue, gate };
 }
 
+/** #138：副本里的改动必须由副本所有者自己提交 —— 合并只取已提交的 commit，不再替它快照。 */
+async function commitCopy(wt) {
+  const r = await rc(`git -C "${wt}" add -A && git -C "${wt}" -c user.name=t -c user.email=t@t commit -q -m copy-changes`, { timeoutMs: 60000 });
+  if (r.code !== 0) throw new Error(`commit copy => ${r.code} ${r.stderr}`);
+}
+
 /** 副本建在 repo 外，收尾要两个一起删，否则每条测试在 tmpdir 留一个 -wt。 */
 function cleanup(repo) {
   rmSync(repo, { recursive: true, force: true });
@@ -61,6 +68,7 @@ test('测试闸①：npm test 通过 → 继续合并，回执带通过注记', 
   const { repo, wt, issue, gate } = await makeRepo('pass');
   try {
     writeFileSync(join(wt, 'package.json'), JSON.stringify({ name: 'x', scripts: { test: 'node -e ""' } }));
+    await commitCopy(wt);
     const calls = [];
     const res = await mergeWorkspace({ issue, dir: repo, runCommand: gate(() => ({ code: 0, timedOut: false, stdout: 'ok\n', stderr: '' }), calls) });
     assert.equal(res.ok, true, `应合并成功：${JSON.stringify(res)}`);
@@ -98,6 +106,7 @@ test('测试闸③：副本没有 test 脚本 → 跳过不拒（TEST_SKIPPED）
   const { repo, wt, issue, gate } = await makeRepo('noscript');
   try {
     writeFileSync(join(wt, 'package.json'), JSON.stringify({ name: 'x', scripts: { build: 'true' } }));
+    await commitCopy(wt);
     const calls = [];
     const res = await mergeWorkspace({ issue, dir: repo, runCommand: gate(() => ({ code: 0, stdout: '', stderr: '' }), calls) });
     assert.equal(res.ok, true, `无 test 脚本应照常合并：${JSON.stringify(res)}`);
@@ -112,6 +121,7 @@ test('测试闸④：skipTest=true → 跳过测试闸且账本留痕 testSkip',
   const { repo, wt, issue, gate } = await makeRepo('skip');
   try {
     writeFileSync(join(wt, 'package.json'), JSON.stringify({ name: 'x', scripts: { test: 'exit 1' } }));
+    await commitCopy(wt);
     const res = await mergeWorkspace({
       issue, dir: repo, skipTest: true,
       runCommand: gate(() => ({ code: 1, timedOut: false, stdout: 'not ok\n', stderr: '' })),
@@ -174,6 +184,7 @@ test('测试闸⑦：合并目标没有、副本新增了 test 脚本 → 仍然
   const { repo, wt, issue, gate } = await makeRepo('addnew');
   try {
     writeFileSync(join(wt, 'package.json'), JSON.stringify({ name: 'x', scripts: { test: 'node -e ""' } }));
+    await commitCopy(wt);
     const calls = [];
     const res = await mergeWorkspace({
       issue, dir: repo,
@@ -234,6 +245,7 @@ test('测试闸⑨：目标与副本脚本相同 → 仍走 npm test（不回归
     const script = 'node -e ""';
     await commitTargetPackage(repo, { test: script });
     writeFileSync(join(wt, 'package.json'), JSON.stringify({ name: 'x', scripts: { test: script } }));
+    await commitCopy(wt);
     const calls = [];
     const res = await mergeWorkspace({
       issue, dir: repo,
@@ -274,6 +286,7 @@ test('测试闸⑪：目标有 pretest → 改写路径按 pretest → test 顺�
   const { repo, wt, issue } = await makeRepo('pretest', { pretest: pre, test: body });
   try {
     writeFileSync(join(wt, 'package.json'), JSON.stringify({ name: 'x', scripts: { test: 'node -e "process.exit(1)"' } }));
+    await commitCopy(wt);
     const calls = [];
     const res = await mergeWorkspace({
       issue, dir: repo,

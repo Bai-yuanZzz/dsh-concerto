@@ -124,6 +124,11 @@ test('③ 子进程协议：dir=副本、rulesRoot=合并目标、scope 原样�
   const { repo, wt, issue } = await makeWorktreeRepo('protocol');
   try {
     writeFileSync(join(wt, 'src.txt'), 'CHANGED\n');
+    // #138：干净副本才允许合并 —— 改动要先由副本所有者自己提交。
+    {
+      const c = await rc(`git -C "${wt}" add -A && git -C "${wt}" -c user.name=t -c user.email=t@t commit -q -m copy`, { timeoutMs: 60000 });
+      if (c.code !== 0) throw new Error(`commit copy => ${c.code} ${c.stderr}`);
+    }
     const calls = [];
     const run = async (command, opts) => {
       if (isCli(command)) calls.push({ command, opts });
