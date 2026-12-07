@@ -81,7 +81,18 @@
 2. `mergeWorkspace` 进来时读一次台账快照（`lib/studio-gates-merge.js:90-98`），跑完 60s 量级的闸就过时了；
    `isShellWorkspace`（同文件 `:115`）只认**全空壳**，删到一半的树挡不住。
 
-## 四、机制备注
+## 五、交接书 §三 逐项核对
+
+| 项 | 结论 |
+|---|---|
+| 1 `docs/memory-architecture.md:88-89,168` 指错文件 | **不成立**：该文件不存在（`docs/` 下是 `memory-layers.md` / `studio-memory.md`）。全量扫 `docs/*.md` 里引用的 `lib/*.js`，唯一不存在的引用是 `docs/forms-comparison.md:81` 的 `lib/studio-form.js`，其原文已标「（提议；未实现）」——设计稿，不是坏引用。**无需修**，结案。 |
+| 2 `test/self-check-demos.test.mjs` 平台跳过前移到 assert 之前 | 已由 **#136** 一起改完（该文件 `:39-43`），并入 `9b14a63`。 |
+| 3 `mergeWorkspace` 不回 `mergedTree` | 已开 **#135**，审校 PASS，卡在判据闸（`${dir}` 插值缺 `// gate: safe`），返工中。 |
+| 4 win32 下 `demo()` 路径大小写失败 | 已开 **#136**，已合并 `9b14a63`；`node lib/web-server.js` 在本机 Win32 exit 0。 |
+| 5 CHANGELOG 同处追加必冲突 | 证据见本文 §二。碎片方案属机制变更，**待批**，已记进待办 `changelog-fragment-scheme`(#2)，未开单。 |
+| 6 台账 `folders`/`write_scope` 旧垃圾值 | 已清 16 条，见 §一。写域抽取逻辑 #124 已修，旧值不再产生。 |
+
+## 六、机制备注
 
 - PowerShell 输出中文会按 GBK 解码 UTF-8，`CHANGELOG.md` 显示乱码属控制台现象，文件未损坏；
   读中文文件用 read 工具。
