@@ -1,0 +1,186 @@
+From 2c90aa08b2dca48fb2de801f4ed051625a25a9a8 Mon Sep 17 00:00:00 2001
+From: White abyss <2431824348@QQ.com>
+Date: Fri, 4 Dec 2026 07:43:44 +0800
+Subject: [PATCH 5/6] =?UTF-8?q?#53=20dock=20=E5=9B=BE=E6=A0=87=E6=9D=A1?=
+ =?UTF-8?q?=E6=94=B9=E4=BD=8D=EF=BC=9A=E6=92=A4=20channelSidebar=20?=
+ =?UTF-8?q?=E9=87=8D=E5=A4=8D=E5=85=A5=E5=8F=A3=20+=20=E8=AE=BE=E7=BD=AE?=
+ =?UTF-8?q?=E5=9E=AB=E5=BA=95=20+=20=E7=9B=91=E6=8E=A7=E4=B8=8D=E5=86=8D?=
+ =?UTF-8?q?=E6=B3=A8=E5=86=8C=E6=8C=89=E9=92=AE?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+撤掉 #52 的 channelSidebar 注册；dock 面板只留 code-studio-repos(81) 与 code-studio-settings(999)；删掉监控面板懒注册与 cs-open-monitor 分支，App 改成 iframe 内 location.search 自导航。
+---
+ lib/client.js   | 93 ++++++++++---------------------------------------
+ web/src/App.jsx | 15 ++++----
+ 2 files changed, 28 insertions(+), 80 deletions(-)
+
+diff --git a/lib/client.js b/lib/client.js
+index f15db32..243f64b 100644
+--- a/lib/client.js
++++ b/lib/client.js
+@@ -718,38 +718,8 @@ window.__ModuleLoader__.load({
+             src: '/code-studio/' + (view ? '?view=' + view : ''),
+             style: { width: '100%', height: '100%', border: '0', display: 'block' },
+           });
+-          /* 单入口：面板列表只留 📁 仓库列表。监控面板懒注册——点仓库才临时
+-             注册并打开，关掉后 1s 内注销，按钮不会一直占面板列表。 */
+-          const monitorDef = () => ({
+-            id: 'code-studio',
+-            title: 'Code Studio',
+-            icon: '🛠',
+-            scope: 'global',
+-            order: 80,
+-            defaultPosition: { zone: 'right' },
+-            component: iframe('monitor'),
+-          });
+-          let monOff = undefined;
+-          const ensureMonitor = () => {
+-            if (monOff) { try { dock.open('code-studio'); } catch { /* 已开着 */ } return; }
+-            try { monOff = dock.register(monitorDef()); } catch { /* 重复 id 等意外 */ return; }
+-            try { dock.open('code-studio'); } catch { /* 打不开就算了 */ }
+-          };
+-          const gcTimer = setInterval(() => {
+-            if (!monOff) return;
+-            let open = true;
+-            try { open = dock.isOpen('code-studio'); } catch { open = true; }
+-            if (!open) { try { monOff(); } catch { /* 已注销 */ } monOff = undefined; }
+-          }, 1000);
+-          /* 反向通道：监控 iframe 点「仓库列表」→ 打开已常驻注册的仓库列表面板。
+-             面板不存在（老宿主/注册失败）就忽略，不抛。 */
+-          const onMsg = (ev) => {
+-            const d = ev && ev.data;
+-            if (!d) return;
+-            if (d.type === 'cs-open-monitor') ensureMonitor();
+-            else if (d.type === 'cs-open-repos') { try { dock.open('code-studio-repos'); } catch { /* 打不开就算了 */ } }
+-          };
+-          window.addEventListener('message', onMsg);
++          /* 图标条只留两个常驻入口：📁 仓库列表 + ⚙ 设置（order 垫底，落在底部）。
++             监控不再是独立按钮——列表与监控是同一个 iframe 的两个视图，iframe 内自导航切换。 */
+           const offs = [
+             dock.register({
+               id: 'code-studio-repos',
+@@ -760,57 +730,32 @@ window.__ModuleLoader__.load({
+               defaultPosition: { zone: 'left' },
+               component: iframe('repos'),
+             }),
++            dock.register({
++              id: 'code-studio-settings',
++              title: '设置',
++              icon: '⚙',
++              scope: 'global',
++              order: 999,
++              defaultPosition: { zone: 'right' },
++              component: iframe('settings'),
++            }),
+           ];
++          /* 反向通道：老宿主里的 iframe 仍可能发 cs-open-repos，打开已注册的仓库列表面板。
++             面板不存在（注册失败）就忽略，不抛。 */
++          const onMsg = (ev) => {
++            const d = ev && ev.data;
++            if (!d || d.type !== 'cs-open-repos') return;
++            try { dock.open('code-studio-repos'); } catch { /* 打不开就算了 */ }
++          };
++          window.addEventListener('message', onMsg);
+           return () => {
+-            clearInterval(gcTimer);
+             window.removeEventListener('message', onMsg);
+-            if (monOff) { try { monOff(); } catch { /* 已注销 */ } }
+             for (const off of offs) { try { off(); } catch { /* 已注销 */ } }
+           };
+         }, 500);
+         return () => clearInterval(timer);
+       }, `${NS}: botharness dock panel`);
+ 
+-      // BH 左侧栏（channelSidebar，BotHarness packages/client/src/client/channel-sidebar.ts:113-119）：
+-      // 顶部「仓库列表」+ 底部「设置」。纯 DSH 没有 channelSidebar 服务，同样轮询
+-      // 20 次放弃，零副作用。重复注册（同 id）BH 会抛，try/catch 兜住不影响宿主。
+-      ctx.effect(() => {
+-        if (typeof window === 'undefined') return () => undefined;
+-        let sidebar = undefined;
+-        let offs = undefined;
+-        let tries = 0;
+-        const timer = setInterval(() => {
+-          tries += 1;
+-          if (sidebar === undefined) {
+-            const found = ctx.get ? ctx.get('channelSidebar') : undefined;
+-            if (found === undefined || typeof found.register !== 'function') {
+-              if (tries >= 20) clearInterval(timer);
+-              return;
+-            }
+-            sidebar = found;
+-          }
+-          clearInterval(timer);
+-          const iframeFor = (src) => () => h('iframe', {
+-            src,
+-            style: { width: '100%', height: '100%', border: '0', display: 'block' },
+-          });
+-          const entries = [
+-            { id: 'code-studio-repos', label: '仓库列表', icon: '📁', order: 5, scope: 'both', component: iframeFor('/code-studio/') },
+-            { id: 'code-studio-settings', label: '设置', icon: '⚙', order: 900, scope: 'both', surface: 'settings', component: iframeFor('/code-studio/?view=settings') },
+-          ];
+-          offs = [];
+-          for (const entry of entries) {
+-            try { offs.push(sidebar.register(entry)); }
+-            catch (e) { /* duplicate id（热重载等）——不抛出去，把宿主搞崩 */ }
+-          }
+-          if (!offs.length) offs = undefined;
+-        }, 500);
+-        return () => {
+-          clearInterval(timer);
+-          if (offs) for (const off of offs) { try { off(); } catch { /* 已注销 */ } }
+-        };
+-      }, `${NS}: botharness channel sidebar`);
+-
+     }
+ 
+     const exported = {
+diff --git a/web/src/App.jsx b/web/src/App.jsx
+index d59e700..92c0123 100644
+--- a/web/src/App.jsx
++++ b/web/src/App.jsx
+@@ -290,14 +290,16 @@ export default function App({ boot }) {
+     try { localStorage.setItem('code-studio.sel', String(id)); } catch { /* 无痕模式忽略 */ }
+   };
+ 
+-  /* 仓库列表 → 监控：写 code-studio.repo（+ 首个 issue 进 code-studio.sel），再让宿主打开监控面板；
+-     dir 为空（「仓库列表」按钮 / 看全部）= 只清选中、退出监控，不惊动宿主。 */
++  /* 仓库列表 → 监控：写 code-studio.repo（+ 首个 issue 进 code-studio.sel）。
++     BH 双面板里列表与监控是同一个 iframe 的两个视图，选仓库就在 iframe 内自导航到
++     ?view=monitor；纯 DSH / 独立页面不开 iframe，留在本页由监控窗格就地跟随。 */
+   const pickRepo = (dir, firstId) => {
+     setRepo(dir || '');
+     try { localStorage.setItem('code-studio.repo', dir || ''); } catch { /* 无痕模式忽略 */ }
+     /* 换仓库时清掉旧选中，报告不再串仓（除非调用方指定了该仓的首个 issue） */
+     if (firstId) pickSel(firstId); else pickSel('');
+-    try { if (dir && window.parent && window.parent !== window) window.parent.postMessage({ type: 'cs-open-monitor' }, location.origin); } catch { /* 跨域忽略 */ }
++    const inFrame = typeof window !== 'undefined' && window.parent && window.parent !== window;
++    if (dir && inFrame) window.location.search = '?view=monitor';
+   };
+ 
+   const act = useCallback(async (op, extra, opts) => {
+@@ -317,7 +319,7 @@ export default function App({ boot }) {
+   const issues = (snap && snap.issues) || [];
+ 
+   /* 待办悬浮窗（#49）：设置订阅 + 挂载/卸载 + 数据灌入。
+-     「讨论」没有宿主注入 API（web 侧只暴露 cs-open-monitor 一种 postMessage），
++     「讨论」没有宿主注入 API（web 侧与宿主之间已无 postMessage 通道），
+      所以降级为复制到剪贴板 + toast，不伪造投递。 */
+   const discuss = useCallback(async (text) => {
+     try {
+@@ -423,8 +425,9 @@ export default function App({ boot }) {
+ 
+   const railClick = (id) => {
+     if (id === 'rRepos') {
+-      /* iframe 形态（BH 双面板）里列表在另一个窗格：发反向通道让宿主打开仓库列表面板 */
+-      if (SOLO_MONITOR || SOLO_REPOS) { try { window.parent.postMessage({ type: 'cs-open-repos' }, location.origin); } catch { /* 跨域忽略 */ } return; }
++      /* iframe 形态（BH 面板）里「回列表」是同一个 iframe 内切视图，不经宿主 */
++      if (SOLO_REPOS) return;
++      if (SOLO_MONITOR) { window.location.search = '?view=repos'; return; }
+       pickRepo(''); return;
+     }
+     if (id === 'rRegion') { setSideCollapsed((v) => !v); return; }
+-- 
+2.53.0.windows.1
+

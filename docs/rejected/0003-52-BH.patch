@@ -1,0 +1,82 @@
+From 75234c8d3f2a232677341b373037d0f7cafdf187 Mon Sep 17 00:00:00 2001
+From: White abyss <2431824348@QQ.com>
+Date: Fri, 4 Dec 2026 07:11:34 +0800
+Subject: [PATCH 3/6] =?UTF-8?q?#52=20BH=20=E5=B7=A6=E4=BE=A7=E6=A0=8F?=
+ =?UTF-8?q?=E5=85=A5=E5=8F=A3=EF=BC=9A=E4=BB=93=E5=BA=93=E5=88=97=E8=A1=A8?=
+ =?UTF-8?q?=20+=20=E8=AE=BE=E7=BD=AE?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ lib/client.js   | 40 ++++++++++++++++++++++++++++++++++++++++
+ web/src/App.jsx |  2 +-
+ 2 files changed, 41 insertions(+), 1 deletion(-)
+
+diff --git a/lib/client.js b/lib/client.js
+index d917f0b..f15db32 100644
+--- a/lib/client.js
++++ b/lib/client.js
+@@ -771,6 +771,46 @@ window.__ModuleLoader__.load({
+         return () => clearInterval(timer);
+       }, `${NS}: botharness dock panel`);
+ 
++      // BH 左侧栏（channelSidebar，BotHarness packages/client/src/client/channel-sidebar.ts:113-119）：
++      // 顶部「仓库列表」+ 底部「设置」。纯 DSH 没有 channelSidebar 服务，同样轮询
++      // 20 次放弃，零副作用。重复注册（同 id）BH 会抛，try/catch 兜住不影响宿主。
++      ctx.effect(() => {
++        if (typeof window === 'undefined') return () => undefined;
++        let sidebar = undefined;
++        let offs = undefined;
++        let tries = 0;
++        const timer = setInterval(() => {
++          tries += 1;
++          if (sidebar === undefined) {
++            const found = ctx.get ? ctx.get('channelSidebar') : undefined;
++            if (found === undefined || typeof found.register !== 'function') {
++              if (tries >= 20) clearInterval(timer);
++              return;
++            }
++            sidebar = found;
++          }
++          clearInterval(timer);
++          const iframeFor = (src) => () => h('iframe', {
++            src,
++            style: { width: '100%', height: '100%', border: '0', display: 'block' },
++          });
++          const entries = [
++            { id: 'code-studio-repos', label: '仓库列表', icon: '📁', order: 5, scope: 'both', component: iframeFor('/code-studio/') },
++            { id: 'code-studio-settings', label: '设置', icon: '⚙', order: 900, scope: 'both', surface: 'settings', component: iframeFor('/code-studio/?view=settings') },
++          ];
++          offs = [];
++          for (const entry of entries) {
++            try { offs.push(sidebar.register(entry)); }
++            catch (e) { /* duplicate id（热重载等）——不抛出去，把宿主搞崩 */ }
++          }
++          if (!offs.length) offs = undefined;
++        }, 500);
++        return () => {
++          clearInterval(timer);
++          if (offs) for (const off of offs) { try { off(); } catch { /* 已注销 */ } }
++        };
++      }, `${NS}: botharness channel sidebar`);
++
+     }
+ 
+     const exported = {
+diff --git a/web/src/App.jsx b/web/src/App.jsx
+index d873501..d59e700 100644
+--- a/web/src/App.jsx
++++ b/web/src/App.jsx
+@@ -236,7 +236,7 @@ export default function App({ boot }) {
+   const [sideCollapsed, setSideCollapsed] = useState(false);
+   const [srcOpen, setSrcOpen] = useState(false);
+   const [ghOpen, setGhOpen] = useState(false);
+-  const [settingsOpen, setSettingsOpen] = useState(false);
++  const [settingsOpen, setSettingsOpen] = useState(() => VIEW === 'settings');
+   const [toastMsg, setToastMsg] = useState(null);
+   const [loadErr, setLoadErr] = useState(null);
+   const [openItems, setOpenItems] = useState(null);
+-- 
+2.53.0.windows.1
+

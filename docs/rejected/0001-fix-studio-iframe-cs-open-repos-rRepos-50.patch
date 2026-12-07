@@ -1,0 +1,123 @@
+From 6bbe602db06e1ed567fe0b71c362bdc6119379b0 Mon Sep 17 00:00:00 2001
+From: worker <worker@local>
+Date: Fri, 4 Dec 2026 02:00:48 +0800
+Subject: [PATCH 1/6] =?UTF-8?q?fix(studio):=20=E7=9B=91=E6=8E=A7=20iframe?=
+ =?UTF-8?q?=20=E8=A1=A5=E5=9B=9E=E5=88=97=E8=A1=A8=E9=80=9A=E9=81=93=20cs-?=
+ =?UTF-8?q?open-repos=20+=20rRepos=20=E6=94=B9=E6=88=90=E7=9B=AE=E7=9A=84?=
+ =?UTF-8?q?=E5=9C=B0=E6=8C=89=E9=92=AE=20(#50)?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- lib/client.js: onMsg 收 cs-open-repos -> dock.open('code-studio-repos')，面板不在就忽略不抛
+- App.jsx: rRepos 在 ?view=monitor|repos 里 postMessage 给宿主，整页照旧 pickRepo('')；railOn 去掉 rRepos 的恒亮选中态
+- App.jsx: 监控 iframe 渲染最小左轨（回列表 + 设置），整套 rail 会挤压生长树
+- studio.css: .rail-mini 收窄 46px / 按钮 34px
+---
+ lib/client.js   |  6 +++++-
+ web/src/App.jsx | 35 +++++++++++++++++++++++++++++++++--
+ web/studio.css  |  4 ++++
+ 3 files changed, 42 insertions(+), 3 deletions(-)
+
+diff --git a/lib/client.js b/lib/client.js
+index 5786799..d917f0b 100644
+--- a/lib/client.js
++++ b/lib/client.js
+@@ -741,9 +741,13 @@ window.__ModuleLoader__.load({
+             try { open = dock.isOpen('code-studio'); } catch { open = true; }
+             if (!open) { try { monOff(); } catch { /* 已注销 */ } monOff = undefined; }
+           }, 1000);
++          /* 反向通道：监控 iframe 点「仓库列表」→ 打开已常驻注册的仓库列表面板。
++             面板不存在（老宿主/注册失败）就忽略，不抛。 */
+           const onMsg = (ev) => {
+             const d = ev && ev.data;
+-            if (d && d.type === 'cs-open-monitor') ensureMonitor();
++            if (!d) return;
++            if (d.type === 'cs-open-monitor') ensureMonitor();
++            else if (d.type === 'cs-open-repos') { try { dock.open('code-studio-repos'); } catch { /* 打不开就算了 */ } }
+           };
+           window.addEventListener('message', onMsg);
+           const offs = [
+diff --git a/web/src/App.jsx b/web/src/App.jsx
+index 5b1e625..4981877 100644
+--- a/web/src/App.jsx
++++ b/web/src/App.jsx
+@@ -214,6 +214,9 @@ const RAIL_BOT = [
+   { id: 'rRefresh', icon: '⟳', title: '刷新' },
+   { id: 'rSettings', icon: '⚙', title: '设置' },
+ ];
++/* 监控 iframe 里的最小左轨：只留「回仓库列表」+「设置」，整套 rail 会挤压生长树布局 */
++const RAIL_MINI_TOP = RAIL.filter((r) => r.id === 'rRepos');
++const RAIL_MINI_BOT = RAIL_BOT.filter((r) => r.id === 'rSettings');
+ 
+ /* BH 双面板模式：?view=repos 只渲染仓库列表；?view=monitor 只渲染监控。
+    两个 iframe 同源共享 localStorage，选中的 issue 互相跟随。 */
+@@ -352,13 +355,18 @@ export default function App({ boot }) {
+   const selIssue = (SOLO_MONITOR && repo ? monIssues : issues).find((i) => String(i.id) === sel);
+ 
+   const railClick = (id) => {
+-    if (id === 'rRepos') { pickRepo(''); return; }
++    if (id === 'rRepos') {
++      /* iframe 形态（BH 双面板）里列表在另一个窗格：发反向通道让宿主打开仓库列表面板 */
++      if (SOLO_MONITOR || SOLO_REPOS) { try { window.parent.postMessage({ type: 'cs-open-repos' }, location.origin); } catch { /* 跨域忽略 */ } return; }
++      pickRepo(''); return;
++    }
+     if (id === 'rRegion') { setSideCollapsed((v) => !v); return; }
+     if (id === 'rSrc') { setSrcOpen((v) => !v); return; }
+     if (id === 'rRefresh') { act('scan'); return; }
+     if (id === 'rSettings') { setSettingsOpen(true); return; }
+   };
+-  const railOn = (id) => (id === 'rRepos' ? !repo : id === 'rRegion' ? !sideCollapsed : id === 'rSrc' ? srcOpen : false);
++  /* rRepos 是「回到列表」的目的地按钮，不是状态：不再用 !repo 做恒亮选中 */
++  const railOn = (id) => (id === 'rRegion' ? !sideCollapsed : id === 'rSrc' ? srcOpen : false);
+ 
+   const watchOn = !!(snap && snap.watch && snap.watch.enabled);
+   const headTitle = repoMeta ? repoMeta.name : (repo ? repo.split(/[\\/]/).pop() : '代码总编');
+@@ -392,6 +400,29 @@ export default function App({ boot }) {
+         </div>
+       </aside>
+       )}
++      {/* 监控 iframe 的最小左轨：整套 rail 会挤压生长树布局，只留回列表 + 设置 */}
++      {SOLO_MONITOR && (
++      <aside className="rail rail-mini">
++        <nav className="railnav">
++          {RAIL_MINI_TOP.map((r) => (
++            <Tooltip key={r.id} content={r.title}>
++              <Button isIconOnly variant="light" className="rbtn" onPress={() => railClick(r.id)}>
++                <i>{r.icon}</i>
++              </Button>
++            </Tooltip>
++          ))}
++        </nav>
++        <div className="railbot">
++          {RAIL_MINI_BOT.map((r) => (
++            <Tooltip key={r.id} content={r.title}>
++              <Button isIconOnly variant="light" className="rbtn" onPress={() => railClick(r.id)}>
++                <i>{r.icon}</i>
++              </Button>
++            </Tooltip>
++          ))}
++        </div>
++      </aside>
++      )}
+ 
+       <div className="main">
+         {!SOLO_REPOS && (
+diff --git a/web/studio.css b/web/studio.css
+index 2c31492..b2ef745 100644
+--- a/web/studio.css
++++ b/web/studio.css
+@@ -56,6 +56,10 @@ html[data-embed],html[data-embed] body{background:transparent!important}
+ .rbtn:hover{background:var(--card-2);color:var(--text)}
+ .rbtn.on,.rbtn:active{background:var(--accent-weak);color:var(--accent)}
+ .rbtn.on::before{content:"";position:absolute;left:-14px;top:50%;transform:translateY(-50%);width:3px;height:20px;border-radius:3px;background:var(--accent)}
++/* 监控 iframe（?view=monitor）的最小左轨：面板本身窄，rail 收成两枚窄按钮 */
++.rail-mini{width:46px;padding:10px 0}
++.rail-mini .rbtn{width:34px;height:34px;border-radius:10px;font-size:15px}
++.rail-mini .rbtn.on::before{display:none}
+ .main{flex:1;min-width:0;display:flex;flex-direction:column;height:100vh;overflow:hidden}
+ .top{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:16px 20px 8px}
+ .ttl{display:flex;align-items:center;gap:9px;min-width:0}
+-- 
+2.53.0.windows.1
+
