@@ -20,8 +20,8 @@ async function makeRepo(tag) {
   const init = await runCommand(`git init -q -b main "${dir}"`, { cwd: tmpdir(), timeoutMs: 60000 });
   assert.equal(init.code, 0, `git 不可用：${init.stderr}`);
   writeFileSync(join(dir, 'README.md'), 'BASE\n');
-  await runCommand(`git -C "${dir}" add -A`, { cwd: dir, timeoutMs: 60000 });
-  const commit = await runCommand(`git -C "${dir}" -c user.name=t -c user.email=t@t commit -q -m base`, { cwd: dir, timeoutMs: 60000 });
+  await runCommand('git add -A', { cwd: dir, timeoutMs: 60000 });
+  const commit = await runCommand('git -c user.name=t -c user.email=t@t commit -q -m base', { cwd: dir, timeoutMs: 60000 });
   assert.equal(commit.code, 0, `commit 失败：${commit.stderr}`);
   // 模拟副本路径：主仓内部、未登记为 worktree
   const shell = join(dir, '.coordinate', 'worktrees', 'issue-x');
@@ -34,9 +34,9 @@ test('真仓内部的空目录（副本被清空且未登记）→ 空壳；放�
   try {
     // 前提：在这个残留目录里跑 git，回答的是主仓（这正是 #134 判错的来源）
     // gate: safe dir 是 mkdtempSync 现建的临时目录
-    const ls = await runCommand(`git -C "${shell}" ls-files`, { cwd: shell, timeoutMs: 30000 });
+    const ls = await runCommand('git ls-files', { cwd: shell, timeoutMs: 30000 });
     assert.equal(ls.code, 0);
-    const top = await runCommand(`git -C "${shell}" rev-parse --show-toplevel`, { cwd: shell, timeoutMs: 30000 });
+    const top = await runCommand('git rev-parse --show-toplevel', { cwd: shell, timeoutMs: 30000 });
     assert.equal(top.code, 0);
     const norm = (p) => String(p).trim().replace(/\//g, '\\').toLowerCase();
     assert.notEqual(norm(top.stdout), norm(shell), '前提：git 会向上找到主仓，回答的不是这棵副本');
