@@ -166,7 +166,33 @@
 3. 「mergeCommit 已写、DONE 未写」的中断窗口，此后只能拿到 `ALREADY_MERGED`，重试无法补 `DONE`，需给人工收尾的明示出路。
 
 **本轮新发现、待批开单的两处环境缺口**（都不是本仓逻辑错，但会咬人）：
-- **`npm test` 曾会清空生产 `~/.dsh/coordinate/marks.json`（#147 已修）**：测试里的 `clearMarks()` 写的是生产路径，实测跑完全量测试后该文件只剩当次新写入的一条，`w144`/`w145` 等副本会话的磁盘登记被抹掉（宿主内存里的还在，重启即丢）。修法：`lib/session-roles.js` 的落盘根改为 `COORDINATE_DIR`（`DSH_COORDINATE_DIR` 可注入，缺省仍是生产路径），写盘前有硬闸（测试上下文 + 未注入 + 目标是生产路径 → throw `拒绝写生产路径`）；碰 marks 的测试统一先 `import './helpers/coordinate-home.mjs'`（设 `DSH_COORDINATE_DIR` 到 `mkdtempSync` 目录），`self-check-demos` 给子进程注入同一变量。回归用例见 `test/marks-path-guard.test.mjs`。
-- **`code_op set childId=<子会话名>` 与写闸的身份查找不一致**：`marks.json` 里按会话名（`w144`）登记，而 `studio-tool-gate` 按会话 uuid 查 `markOf`，查不到就没有 worktree 白名单 → 副本会话被误判成主 Agent、`edit lib/...` 被 #143 写域拒掉。本会话子会话靠临时把真实 uuid 别名到会话名那条 mark 绕过，事后已删别名，主干代码未动。
+- **`npm test` 曾会清空生产 `~/.dsh/coordinate/marks.json`（#147 已修）**：测试里的 `clearMarks()` 写的是生产路径，实测跑完全量测试后该文件只剩当次新写入的一条，`w144`/`w145` 等副本会话的磁盘登记被抹掉（宿主内存里的还在，重启即丢）。修法：`lib/session-roles.js` 的落盘根改为 `COORDINATE_DIR`（`DSH_COORDINATE_DIR` 可注入，缺省仍是生产路径），写盘前有硬闸（测试上下文 + 目标是生产路径 → throw `拒绝写生产路径`；`resolve`+小写归一后比较，**显式把 `DSH_COORDINATE_DIR` 指成生产目录也会被拒**）；碰 marks 的测试统一先 `import './helpers/coordinate-home.mjs'`（设 `DSH_COORDINATE_DIR` 到 `mkdtempSync` 目录），`self-check-demos` 给子进程注入同一变量。**注意合并闸跑的是 `node --test test/*.test.mjs`、不走 `npm test`**，所以经 `dispatchSubmitAction → markChild` 落盘的测试文件必须自己第一行 import helper（`plan-section`、`receipt-scope-notes`）。回归用例见 `test/marks-path-guard.test.mjs`。
+- **`code_op set childId=<子会话名>` 与写闸的身份查找不一致（#148 已修）**：`marks.json` 里按会话名（`w144`）登记，而 `studio-tool-gate` 按会话 uuid 查 `markOf`，查不到就没有 worktree 白名单 → 副本会话被误判成主 Agent、`edit lib/...` 被 #143 写域拒掉。权威键定为第 0 键（会话 id）、名字是第 1 键的后备：`session-roles.resolveMark([会话 id, 会话名])` 按序取第一个命中（名字由宿主 `subagents.namesOf(agent).self` 取，不是 `exec.name`——那是工具名），命中哪个键写进 `.coordinate/tool-gate.log` 第 7 列 `via`（`id`/`name`/空），按**位置**判、不按「键像不像 uuid」判（生产会话 id 形如 `cs-148-...`，按形状判会把它误记成 `name`）。别名绕闸那条后门不再需要。**已知缺口**：名字键是全局键，宿主名字只在创建者目录内唯一，两棵树同名会话会互相覆盖登记并串掉副本白名单，`via` 只留痕不隔离。
+
 
 **#143 的台账/主干分叉（本轮查实的第三处缺口，已人工补齐）**：主干有 `7196524 merge issue-143`（3 文件），但台账行一直停在 `REVIEW`、无 `mergeCommit` —— 原因是自动合并落地后写回台账时撞 Windows 瞬时 `EPERM: rename issues.json.tmp -> issues.json`（该行 10:21:54 的 progress 里就记着这个错误），git 落了、台账没落。副本已在清理阶段移除，重试只会得到 `NO_WORKSPACE`。已按 git 权威手写 `status=DONE` + `progress` 留痕（`code_op set id=143 status=DONE`）。**这是第三种形态的「两条合并路径/写盘不稳」缺口**：`writeAtomic` 的 rename 在生产路径上会被宿主持有的文件句柄挡住，且失败后没有任何补偿（既不重试也不告警），结果就是 git 与台账永久分叉、而要补的时候副本可能已经被清理。建议与上面两处环境缺口一起排期。
+
+## 十一、本轮收口（#146–#149 落地 · 主干 `02040cf`）
+
+**主干实测**：`npm test` **369 pass / 0 fail**（129s，在主干根目录跑，不是副本）。工作树只剩 `issue-147` / `issue-148` 两单在飞，`issue-146` 空壳已 `git worktree prune` + 目录删除。
+
+| 单 | 内容 | 结果 |
+| --- | --- | --- |
+| #146 | 并发合并与半拆副本的假 `TEST_FAILED`（`isLanded` 唯一谓词 + 真并发用例） | `d3cbd16` |
+| #149 | 台账写回 `EPERM` 无补偿（复核 + 重试一次 + `recovery` 留档，失败不拆副本） | `02040cf` |
+| #147 | `npm test` 清空生产 `marks.json`（`DSH_COORDINATE_DIR` 注入 + 写盘瞬间硬闸 + `--import` helper） | 待审校，提交 `403555a` |
+| #148 | 身份键：uuid 权威、会话名后备，命中键进证据日志 | 待审校，提交 `25e8230` |
+
+**本轮查实的一条环境事实（会误导人，必须记住）**：**宿主进程不热重载 `lib/`**。19:21:04 `#146` 自动合并落地 `d3cbd16`，19:29:41 我手动 `code_merge id=146` 时，闸把 `gate.code=TEST_UNVERIFIED` 盖到了这张**已 DONE** 的单上——正是 #146/#149 要灭掉的那类假指标。根因不是修复失效，而是运行中的插件仍加载开工时那版 `lib/studio-gates-merge.js`。子会话是新起的 node 进程（读盘上的新代码），插件自身逻辑要等 DSH 完全重启才换。
+
+**同理**：合并闸的「测试超时 10 分钟」在慢机上会误报 `TEST_UNVERIFIED`（一次 369 项全量 129s，但并发跑两三个副本时会翻几倍）。别急着 `skipTest`，先看 `git log -1 --format=%ci` 确认不是「已自动合并、我在半拆副本上重复合」。
+
+**待开单的机制缺口（都已在报告里实证，别让它们烂在报告里）**：
+
+1. `appendProgress` 仍是读-改-写：并发两次 `set progress` 会丢更新（`#149` 实现时自己撞到一次，开工那条被覆盖）。
+2. 「同一结论、同一谓词」在 `lib/studio-store.js:178`（closed 守卫）、`lib/studio-dispatch-land.js:124`、`lib/studio-gates-merge.js:79-93` 三处各写一份，无用例钉住一致性。
+3. `lib/studio-store.js:104` 的 `fs.mkdirSync` 在 try 之外：它抛 `EPERM` 时既不重试也不落 recovery，`landMerge` 只认 `code==='LEDGER_WRITE_FAILED'`，于是又回到「失败无补偿」。
+4. `recordGate` 的 `getIssue` → `upsertIssue` 仍是读改写：另一路恰在毫秒间隙落地，闸码仍会写进已落地单（窗口从 60 秒缩到毫秒，机制未除）。
+5. `landMerge` 里 `settleIssue` 之后的第二次 `upsertIssue(reportUnverified)`（`lib/studio-dispatch-land.js:147-149`）失败会被报成「整单未落地」，实际 DONE 已写。
+6. `isShellWorkspace` 分支（`lib/studio-gates-merge.js:142`）回 `ALREADY_MERGED` 时不拼「已落地但未结案」文案，不给人工收尾命令。
+7. 审校沙箱跑不了 `npm test`（`spawn EPERM`）：审校员的「测试未执行」目前只能靠合并闸兜底，而合并闸自己会超时。需要一个「审校阶段可跑测试」的通道，否则 `#146`/#149 这类单的测试证据永远依赖实现者自述。
