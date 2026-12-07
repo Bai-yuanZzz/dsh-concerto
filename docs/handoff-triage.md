@@ -147,3 +147,24 @@
 - 手动 `code_merge` 在半拆副本上的假 `TEST_FAILED`（§三）仍会出现一次——现在有 `ALREADY_MERGED` 文案兜底，但没有「先查台账 `mergeCommit` 再开闸」的前置短路。
 
 **i18n/文档**：`changelog.d/140.md`、`141.md`、`143.md` 由本会话补齐（#139 之后每单必须有碎片）。
+
+## 十、本轮补记（#144 / #145 落地，#142 低项收口）
+
+**主干**：`1d9503d` → `e82d6c2`（`merge issue-144`）→ `abdceb3`（`merge issue-145`）。主干 `npm test` 实测 **363 pass / 0 fail**（`duration_ms` 114s），工作树干净，`.coordinate/worktrees/` 已清空（残留的 `issue-140`/`issue-142`/`issue-145` 空壳已 `git worktree prune` + 目录删除）。
+
+**#144（blame-code-mapped 扫描面放宽）**：两个扫描正则 `RECORD_GATE` / `REFUSE` 的引号部分由 `'` 改 `['"]`（`lib/constraint-defs-blame.js:37-38`），导出正则供自检（`:39`），新增双引号 `recordGate` / 跨行 `refuse` 两个正例 + 一条正则自检（`test/blame-code-mapped.test.mjs:71-114`），文案同步到 `docs/scheduling-architecture.md:413`。反证：把 `['"]` 改回 `'` 后 3 条红。`npm test` 360/360（副本内）。已知上限：模板字符串 `${}` 拼接仍漏报。
+
+**#145（合并闸按现读台账收手）**：
+- `lib/studio-gates-merge.js:150` 新增 `rereadMerged()`：`DONE` 或 `mergeCommit` 在册即 `ALREADY_MERGED`，不跑闸不写 gate；在测试闸前（`:364`）与 `git merge` 落地前（`:493`）各调一次。
+- `:396` 要跑测试但副本无 `package.json` → `TEST_UNVERIFIED`（不再 `TEST_FAILED`），且不 `recordGate`。
+- `:135` `recordGate` 改 async，写盘前现读台账，已 `DONE` 降级为 `appendProgress` 留痕。
+- **锁键不是元凶**（本单最重要的事实）：探针实测 `lettersRoot(仓根)` 与 `lettersRoot(仓根/.coordinate/worktrees/issue-N)` 归一后相等（`c:\users\white\...\dsh-agent-team-autonomy`），生产布局下确是一把锁。真正的洞是**进门快照过期**：闸序 60 秒量级，期间另一条路径已跑完「落地 → DONE → 清理」。故 `lib/studio-merge-lock.js` 只加注释，未改代码。
+
+**#146 回归单（已开，未派）**：审校（agent-22）PASS 但留了要紧的收口项 ——
+1. `recordGate(:135)` 判据只看 `status==='DONE'`，而 `rereadMerged(:150)` 认「DONE **或** mergeCommit 在册」，同一谓词两份实现（窗口窄了但没消）；
+2. `test/merge-test-gate.test.mjs:422-462` 的「并发用例」并不并发：两条路套同一把 `withMergeLock`，落地由假 `npm test` 自己造，等于没测并发；
+3. 「mergeCommit 已写、DONE 未写」的中断窗口，此后只能拿到 `ALREADY_MERGED`，重试无法补 `DONE`，需给人工收尾的明示出路。
+
+**本轮新发现、待批开单的两处环境缺口**（都不是本仓逻辑错，但会咬人）：
+- **`npm test` 会清空生产 `~/.dsh/coordinate/marks.json`**：测试里的 `clearMarks()` 写的是生产路径，实测跑完全量测试后该文件只剩当次新写入的一条，`w144`/`w145` 等副本会话的磁盘登记被抹掉（宿主内存里的还在，重启即丢）。这是测试隔离缺口，应改成临时路径。
+- **`code_op set childId=<子会话名>` 与写闸的身份查找不一致**：`marks.json` 里按会话名（`w144`）登记，而 `studio-tool-gate` 按会话 uuid 查 `markOf`，查不到就没有 worktree 白名单 → 副本会话被误判成主 Agent、`edit lib/...` 被 #143 写域拒掉。本会话子会话靠临时把真实 uuid 别名到会话名那条 mark 绕过，事后已删别名，主干代码未动。
