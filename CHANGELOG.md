@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Changed
+- #133：`removeWorktree`（`lib/studio-worktree.js`）补上「`git worktree remove --force` 退出 0 但顶目录还在」这条路径 —— 有进程 cwd 钉在副本内时 git 会删光内容、留下空壳顶目录且退出码为 0，此前判成功直接返回，空壳就留在 `.coordinate/worktrees/issue-<id>`（实证 7 个）。现在 exit=0 后再查现场：目录消失原样 ok；空目录 `rmSync` 补删（reason「顶目录已补删」）；非空回 `ok:false` 带 path，不静默当成功。#130 的非零退出分支保持不动。`test/worktree-cleanup.test.mjs` 加 ④⑤ 两条（stub 让 remove 假成功、磁盘不动）。
 - #131：拆分 `lib/index.js`（原 658 行）为三个职责模块 + 装配壳，纯搬家、逻辑零改动；对外 6 个导出名（`apply`/`autoMergeAfterPass`/`withMergeLock`/`name`/`description`/`inject`）逐名不变。
   - 新增 `lib/index-paths.js`：`createPaths(config)` 工厂（`sessionCwd`/`projectsRootDir`/`isWorkDir`/`workDir` 的路径解析原样迁出，唯一闭包变量 `config.projectsRoot` 改工厂参数）。
   - 新增 `lib/index-compaction.js`：`installCompactionWatch({ ctx })` 返回 disposer（原 COMPACTION_NUDGE 压缩提醒 watch 原样迁出）。

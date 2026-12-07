@@ -9,7 +9,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
@@ -83,6 +83,45 @@ test('② 残留清不掉（占用仍在）→ ok:false，reason 带路径，不
   } finally {
     child.kill();
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300);
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(wt, { recursive: true, force: true });
+  }
+});
+
+/** 让 `git worktree remove` 假装成功（exit 0）但不动磁盘，模拟 #133 的「退出 0 后剩空壳」。 */
+function okButKeep(runCommand) {
+  return async (cmd, opts) => (/^git worktree remove\b/.test(String(cmd))
+    ? { code: 0, stdout: '', stderr: '' }
+    : runCommand(cmd, opts));
+}
+
+test('④ git remove 退出 0 但只剩空壳 → 顶目录补删，ok:true', async () => {
+  const { dir, wt } = makeRepo('cs-zero-shell-', '133a');
+  try {
+    // 删光副本内容（含 .git 文件），只留顶目录 —— 即「git 删完内容、顶目录没删掉」的现场。
+    for (const name of readdirSync(wt)) rmSync(join(wt, name), { recursive: true, force: true });
+    assert.deepEqual(readdirSync(wt), [], '前置：确是空壳目录');
+
+    const res = await removeWorktree({ worktree: wt, repoRoot: dir, runCommand: okButKeep(rc) });
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.match(String(res.reason), /补删/);
+    assert.ok(!existsSync(wt), '空壳顶目录已被补删');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(wt, { recursive: true, force: true });
+  }
+});
+
+test('⑤ git remove 退出 0 但目录非空 → ok:false，带 path，如实回报', async () => {
+  const { dir, wt } = makeRepo('cs-zero-residue-', '133b');
+  try {
+    writeFileSync(join(wt, 'residue.txt'), 'x\n');
+    const res = await removeWorktree({ worktree: wt, repoRoot: dir, runCommand: okButKeep(rc) });
+    assert.equal(res.ok, false, JSON.stringify(res));
+    assert.equal(res.path, wt);
+    assert.match(String(res.reason), /非空/);
+    assert.ok(existsSync(wt), '真残留不静默');
+  } finally {
     rmSync(dir, { recursive: true, force: true });
     rmSync(wt, { recursive: true, force: true });
   }
