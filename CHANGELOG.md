@@ -3,6 +3,10 @@
 ## [Unreleased]
 
 ### Changed
+- #122：`lib/web-server.js`（583 行）按职责拆成 barrel + 四个职责模块，纯搬家、零逻辑改动；对外 8 个导出名逐名不变。
+  - 新增 `lib/web-server-targeting.js`（150 行：`repoWorkspaceDir` / `resolveAuthorizedRepoDir` / `githubConfigPatch` / `collectRepos` / `sessionCwdsFile` / `resolveGithubAuthRoot` / `clearSessionAndLegacyToken` 与内部 `repoPathKey`/`authorizedRepos`/`repoDesc`/`appendPanelLog`）；`lib/web-server-intake.js`（69 行：`installIntakeRoute`）；`lib/web-server-panel.js`（167 行：`installPanelRoutes`，页面与 state 两条 GET）；`lib/web-server-actions.js`（178 行：`createActionHandler`，POST 动作分发）。每个新文件 ≤300 行。
+  - `lib/web-server.js` 只剩 `export … from './web-server-targeting.js'` 簿记、`installWebServer`（按序调两个 install 函数）与尾部 `demo()`（触发条件 `node lib/web-server.js` 不变）。
+  - 验证：同一份假 Host 起真 http，分别装载拆分前（`git archive HEAD lib`）与拆分后的 lib，比对路由表、导出名、GET 页面 / GET state / POST 动作 / 未知 op 的响应 —— 归一化临时目录名与每次启动随机生成的 panelToken 后逐字相同；`npm test` 244 通过。
 - #116：`lib/studio-knowledge.js`（707 行）按职责拆成 barrel + 四个职责模块，纯搬家、零逻辑改动；对外 26 个导出名逐名不变。
   - 新增 `lib/studio-knowledge-base.js`：落盘位置/阈值常量 + `materializeKnowledge`；`lib/studio-knowledge-blame.js`：归因闭集与信号查表；`lib/studio-knowledge-store.js`：读写基元（坏 JSON 降级、tmp+rename、进程内串行队列）、条目归一与 `addKnowledge`/`bumpUsed`；`lib/studio-knowledge-audit.js`：`listKnowledge`/`archiveStale`/`auditKnowledge`/`promotionCandidates` 与 `recurrenceOf`/`PROMOTE_MIN`。每个新文件 ≤300 行。
   - `lib/studio-knowledge.js` 只剩 `export` 簿记与尾部自跑 demo（触发条件 `node lib/studio-knowledge.js` 不变）。

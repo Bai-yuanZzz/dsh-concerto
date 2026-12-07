@@ -222,6 +222,7 @@ lib/                    index.js(注册) dispatch.js executor.js ops.js runner.j
                         studio-github.js studio-pr.js studio-intake.js studio-route.js
                         studio-workspace.js studio-rules.js studio-repo.js studio-web.js studio-theme.js mcp.js
                         studio-review.js studio-worktree.js studio-gates-merge.js studio-gates-npm.js studio-ids.js
+                        web-server.js web-server-targeting.js web-server-intake.js web-server-panel.js web-server-actions.js
 skills/agent-team-autonomy/ SKILL.md（操作手册，bundled 扫描自动进技能目录）
 ```
 
