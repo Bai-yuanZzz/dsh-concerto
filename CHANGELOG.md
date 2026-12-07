@@ -28,6 +28,10 @@
   - 边界取舍：`listKnowledge`、`recurrenceOf`、`PROMOTE_MIN` 同放 audit 侧，避免 store ↔ audit 循环导入；store 向 audit 单向导出 5 个内部 helper（`normalizeTags`/`normalizeRepo`/`intersects`/`writeStore`/`withWriteLock`），不进 barrel 公共面。
 
 ### Fixed
+- #129：已合并单的残留空壳副本再走 `code_merge` 会报假的 `TEST_FAILED` —— `cleanupWorkspace` 把 worktree 从 git 摘掉后目录可能留在原地，合并闸看到路径存在就在空壳里跑 `npm test`，满屏 `MODULE_NOT_FOUND`，把「其实早就合完了」误报成测试失败（#123、#126 各踩一次）。
+  - `lib/studio-gates-merge.js`：`mergeWorkspace` 在漂移/审校/判据/测试任何闸之前先判「已经合过了」——台账 `mergeCommit` 非空且 `status=DONE` → `ALREADY_MERGED`（带 mergeCommit 与合并时间，且排在两处 `NO_WORKSPACE` 之前，副本目录被删也先说已合并）；否则副本目录是空壳（`readdir` 无条目，或 `git ls-files` 无输出且 `rev-parse --show-toplevel` 不是它自己 —— 后者避免把「真实副本但零受控文件」误判成空壳）→ 同样 `ALREADY_MERGED`，reason 带副本路径并提示重建副本/开回归单。没有合并证据的单目录不存在仍是 `NO_WORKSPACE`，语义未改。
+  - `lib/tools-merge.js`：`mergeStatus` 对已合并单第一行直接写「已合并（主干 `<sha8>`），无需再合」，不再提示「直接 action=merge」；`code_merge` 收到 `ALREADY_MERGED` 时回 `ok:true` 并原样转述原因，不再落进「合并未完成（UNKNOWN）」的兜底文案。
+  - `test/merge-already-merged.test.mjs`：临时真 git 仓里跑完 `mergeWorkspace` + `landMerge` 使其实打实 DONE，复现 #126 的「指针还在 + 目录空壳」现场后再次合并 —— 断言 `ALREADY_MERGED`、mergeCommit 不变、`git rev-list --count HEAD` 不变；另一例造无合并记录的空壳副本断言同样回 `ALREADY_MERGED`，删掉目录仍回 `NO_WORKSPACE`。
 - #126：自检闸收尾 —— `lib/studio-memory-index.js` demo 断言用字面量 `sessions/s2/` 匹配 `e.path`，但记忆正文实际在 `memoryDirOf` 产出的 `.coordinate/directors/<sid>/` 下，三条断言恒真/恒假等于没测。改用 `memoryDirOf(ws,'s2')` 求相对路径前缀；负向验证：注释掉 `canSee` 的 `kind==='all'` 分支后 `kind=all` 断言确实变红，恢复后复绿。
   - `test/self-check-allow-fail.json`：删掉 `lib/studio-memory-index.js` 误判豁免；结构改为 `{_note, entries}`，`lib/web-server.js` 条目加 `"platform":"win32"`。
   - `test/self-check-demos.test.mjs`：按 `process.platform` 过滤平台条件豁免（不匹配 = 跳过，匹配却变绿 = 仍 fail）；注释不再声称「用文件收输出」，改为实话说明走默认管道。
