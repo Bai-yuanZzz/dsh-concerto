@@ -206,3 +206,24 @@ test('⑦ 同仓两单同时收尾也不交叠：autoMergeAfterPass 自带串行
     cleanup(repo);
   }
 });
+
+test('⑧ PASS 迁移（#141）的理由进回执与台账：自动路径不再丢掉 mergeWorkspace 的 note', async () => {
+  const { repo, wt, g } = await makeRepo('patch-migrate');
+  try {
+    await recordReview(repo, '86', { verdict: 'PASS', by: 'reviewer-1', byRole: 'reviewer', report: 'VERDICT: PASS' });
+    const reviewed = await getIssue(repo, '86');
+    assert.match(String(reviewed.review?.patchId ?? ''), /^[0-9a-f]{40}$/, '审校时记下 patch-id');
+    // 审校之后副本多一条空提交：sha 变了，diff 一个字节没变 → 合并闸按 patch-id 迁移 PASS。
+    await g('-c user.name=t -c user.email=t@t commit -q --allow-empty -m noise', wt);
+    const nowHead = String((await g('rev-parse HEAD', wt)).stdout ?? '').trim();
+    assert.notEqual(nowHead, reviewed.review.sha, 'sha 确实变了');
+
+    const res = await autoMergeAfterPass({ dir: repo, issueId: '86', runCommand: rc });
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.match(String(res.note ?? ''), /PASS 迁移/, '回执保留迁移理由');
+    const row = await getIssue(repo, '86');
+    assert.match(String(row.progress?.at(-1)?.text ?? ''), /PASS 迁移/, 'progress 留了迁移理由（不是只写「已自动合并」）');
+  } finally {
+    cleanup(repo);
+  }
+});
