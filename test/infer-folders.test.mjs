@@ -30,6 +30,23 @@ test('foldersFromMarker：显式值里的 `>`、行内注释、闭合括号不�
   assert.deepEqual(foldersFromMarker('folders: lib, test <!-- 说明 -->'), ['lib', 'test']);
 });
 
+test('foldersFromMarker：注释声明的每种包裹符都逐一剥离（#127）', () => {
+  // 字符类漏一个符号不报错、只静默产出脏值 —— 所以逐种循环，别只测逗号分隔
+  for (const [marker, label] of [
+    ["folders: 'lib'", '单引号'],
+    ['folders: `lib`', '反引号'],
+    ['folders: [lib]', '方括号'],
+    ['folders: (lib)', '半角圆括号'],
+    ['folders: （lib）', '全角圆括号'],
+    ['folders: "lib"', '双引号'],
+  ]) {
+    assert.deepEqual(foldersFromMarker(marker), ['lib'], `${label}未剥离: ${marker}`);
+  }
+  // 组合与合法斜杠：`(docs` 不得残留在目录名里，值内斜杠不被当包裹符切
+  assert.deepEqual(foldersFromMarker('folders: `lib` [test] (docs)'), ['lib', 'test', 'docs']);
+  assert.deepEqual(foldersFromMarker('folders: lib/test'), ['lib/test']);
+});
+
 test('deriveWriteScope：只吃显式 folders，语义初判的 hint 不进写域', () => {
   assert.deepEqual(deriveWriteScope({ folders: ['lib'] }, ['lib']), ['lib/**']);
   assert.deepEqual(deriveWriteScope({}, []), []);
