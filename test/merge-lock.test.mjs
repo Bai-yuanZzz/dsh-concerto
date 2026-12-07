@@ -1,0 +1,110 @@
+/**
+ * #137：手动 code_merge 与自动合并必须共用同一把进程内锁，且台账快照在锁内读。
+ *
+ * 根因现场：自动合并走 withMergeLock，手动 code_merge 完全没拿锁 —— 一条在拆副本、
+ * 一条还在同一棵副本里跑 npm test。以及 mergeWorkspace 进来时读一次台账、之后跑 60s
+ * 量级闸，期间并发落地已把 mergeCommit/DONE 写进台账。
+ *
+ * 这里真建仓、真合并，不 mock git；锁的行为用「排队期间改台账」来观测。
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { runCommand } from '../lib/runner.js';
+import { prepareIssue, commitWorktreePending, recordReview } from '../lib/studio-dispatch.js';
+import { getIssue, upsertIssue } from '../lib/studio-store.js';
+import { buildMergeTool } from '../lib/tools-merge.js';
+import { withMergeLock } from '../lib/studio-merge-lock.js';
+import * as pluginRoot from '../lib/index.js';
+
+const ID = '9101';
+const WAIT_ID = '9102';
+
+async function makeRepo(tag) {
+  const dir = mkdtempSync(join(tmpdir(), `cs-merge-lock-${tag}-`));
+  // gate: safe dir 是 mkdtempSync 现建的临时目录
+  const init = await runCommand(`git init -q -b main "${dir}"`, { cwd: tmpdir(), timeoutMs: 60000 });
+  assert.equal(init.code, 0, `git 不可用：${init.stderr}`);
+  // gate: safe dir 是 mkdtempSync 现建的临时目录
+  const git = (args) => runCommand(`git -C "${dir}" ${args}`, { cwd: dir, timeoutMs: 60000 });
+  writeFileSync(join(dir, '.gitignore'), '.coordinate/\n');
+  writeFileSync(join(dir, 'README.md'), 'BASE\n');
+  await git('add -A');
+  const commit = await git('-c user.name=t -c user.email=t@t commit -q -m base');
+  assert.equal(commit.code, 0, `base commit 失败：${commit.stderr}`);
+  return dir;
+}
+
+/** 建一个能真的合回主干的单：副本里有改动 + 审校 PASS。 */
+async function preparedIssue(dir, id) {
+  const prepared = await prepareIssue({ dir, issue: { id, title: `t${id}`, folders: ['src'] }, runCommand });
+  assert.equal(prepared.ok, true, JSON.stringify(prepared));
+  mkdirSync(join(prepared.worktree, 'src'), { recursive: true });
+  writeFileSync(join(prepared.worktree, 'src', 'a.txt'), `CHANGED-${id}\n`);
+  assert.equal((await commitWorktreePending(prepared.worktree, id, runCommand)).ok, true);
+  assert.equal((await recordReview(dir, id, { verdict: 'PASS', by: 'rv-137', byRole: 'reviewer' })).ok, true);
+  return prepared;
+}
+
+test('锁：同根（大小写/尾斜杠不同）串行执行，且 index.js 的 re-export 是同一个函数', async () => {
+  assert.equal(pluginRoot.withMergeLock, withMergeLock, 'index.js 必须 re-export 同一个实现，不许有第二份');
+
+  const dir = mkdtempSync(join(tmpdir(), 'cs-lock-key-'));
+  const order = [];
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  try {
+    const first = withMergeLock(dir, async () => { order.push('a-start'); await gate; order.push('a-end'); });
+    // 同一个根，换个写法（尾分隔符 + 大小写）也必须排到同一条队上
+    const second = withMergeLock(`${dir}\\`, async () => { order.push('b-start'); });
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(order, ['a-start'], '前一个没释放，后一个不许开始');
+    release();
+    await Promise.all([first, second]);
+    assert.deepEqual(order, ['a-start', 'a-end', 'b-start']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('code_merge：排队期间写的台账必须在锁内被读到（快照不是进门前那次读）', async () => {
+  const dir = await makeRepo('snapshot');
+  const tool = buildMergeTool({ workDir: () => dir, runCommand });
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  try {
+    const holding = withMergeLock(dir, () => gate);
+    const merging = tool.execute({ id: WAIT_ID, action: 'merge' }, { agent: null });
+    await new Promise((r) => setImmediate(r));
+    // 锁还没放：此时台账里根本没有这条单。若 getIssue 在锁外读，结果会是 NO_ISSUE。
+    assert.equal(await getIssue(dir, WAIT_ID), undefined);
+    await upsertIssue(dir, { id: WAIT_ID, title: 'late', status: 'REVIEW', review: { verdict: 'PASS', by: 't' } });
+    release();
+    await holding;
+    const res = await merging;
+    assert.notEqual(res.code, 'NO_ISSUE', `锁内读不到新写的台账：${JSON.stringify(res)}`);
+    assert.equal(res.code, 'NO_WORKSPACE', JSON.stringify(res));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('code_merge：包进锁之后真合并照常走通（转 DONE、副本已拆）', async () => {
+  const dir = await makeRepo('e2e');
+  const tool = buildMergeTool({ workDir: () => dir, runCommand });
+  try {
+    const prepared = await preparedIssue(dir, ID);
+    const res = await tool.execute({ id: ID, action: 'merge' }, { agent: null });
+    assert.equal(res.ok, true, JSON.stringify(res));
+    const row = await getIssue(dir, ID);
+    assert.equal(row.status, 'DONE');
+    assert.match(String(row.mergeCommit), /^[0-9a-f]{7,40}$/);
+    // gate: 副本路径来自 prepareIssue，是本文件刚建的临时目录
+    const list = await runCommand(`git -C "${dir}" worktree list --porcelain`, { cwd: dir, timeoutMs: 30000 });
+    assert.equal(String(list.stdout).includes(prepared.worktree), false, '副本确实已摘掉');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
