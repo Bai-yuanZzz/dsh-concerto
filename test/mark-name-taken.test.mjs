@@ -6,8 +6,9 @@
 // 这里钉住：登记不许静默覆盖（`MARK_NAME_TAKEN`），同 issue 重复登记仍幂等，
 // 名字命中的放行在证据日志第 8 列留 `name-only`。
 //
-// 落盘路径在 `session-roles.js` 加载时从 `homedir()` 算出，所以先把「家」指到本进程
-// 独占的临时目录再动态 import —— 否则会写进生产 marks.json（脚本目前没带 #147 的注入 helper）。
+// 落盘目录经 #147 的 helper 注入到本进程独占的临时目录（`DSH_COORDINATE_DIR`）；
+// 不这么做，测试上下文里写盘会被「拒写生产路径」硬闸直接拦掉。
+import './helpers/coordinate-home.mjs'; // 必须第一行：#147 让 marks 落盘目录指向本进程独占的临时目录
 import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
@@ -16,9 +17,7 @@ import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const HOME = mkdtempSync(join(tmpdir(), 'mark-taken-home-'));
-process.env.USERPROFILE = HOME;
-process.env.HOME = HOME;
+import { COORDINATE_DIR } from './helpers/coordinate-home.mjs';
 
 const { clearMarks, markChild, markOf, unmarkChild } = await import('../lib/session-roles.js');
 const { createToolGate } = await import('../lib/studio-tool-gate.js');
@@ -129,7 +128,7 @@ test('bindExisting：会话键已被别的 issue 占着 → 拒，账本不写�
 // ---- 落盘并发：读合并写 + 落盘复核（#150 同源缺陷） ----
 // 多进程（主 Agent / 各子会话 / 审校）共用一份 marks.json。写盘若拿本进程的内存快照整表覆写，
 // 后写者的表里没有别人的键，别人的登记就没了 —— 现场连 `.tmp` 残留都没有，查不出来。
-const MARKS_FILE = join(HOME, '.dsh', 'coordinate', 'marks.json');
+const MARKS_FILE = join(COORDINATE_DIR, 'marks.json');
 const SESSION_ROLES_URL = new URL('../lib/session-roles.js', import.meta.url).href;
 const readDiskMarks = () => JSON.parse(readFileSync(MARKS_FILE, 'utf8'));
 
