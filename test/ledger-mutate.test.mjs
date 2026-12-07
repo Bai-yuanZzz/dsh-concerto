@@ -5,7 +5,8 @@ import './helpers/coordinate-home.mjs';
 // ③ fn 没改动 → 不落盘、revision 不动（拒绝的写不假装成功）；
 // ④ 「已落地」谓词只有 studio-store 一份，三种形态（DONE / 有 mergeCommit / 副本已拆）都认；
 // ⑤ 结算第二次写失败要在回执里说清；
-// ⑥ 建锁失败按「锁文件是否存在」分类：盘上没锁就是建不出来（原错误外抛），不许谎报锁被占。
+// ⑥ 建锁失败按「锁文件是否存在」分类：stat 报非 ENOENT（目录不可读/不可写）→ 原错误外抛；
+// ⑦ 「盘上没锁 + 'wx' 建不出来」= 真写故障（只读盘/满盘）→ 立即 LEDGER_WRITE_FAILED，不进重试。
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -192,6 +193,45 @@ test('⑥ 建锁失败按「锁文件是否存在」分类：不在盘上 → �
       },
     );
     assert.ok(Date.now() - started < 1000, '不该为一把不存在的锁重试 1s');
+  } finally {
+    fs.openSync = realOpen;
+    fs.statSync = realStat;
+    cleanup(repo);
+  }
+});
+
+test('⑦ 只读盘/满盘：锁文件不存在却建不出来 → 立即 LEDGER_WRITE_FAILED，不进重试', async () => {
+  const repo = makeRepo('cs-lockwrite156-');
+  const realOpen = fs.openSync;
+  const realStat = fs.statSync;
+  let statCalls = 0;
+  try {
+    // EROFS / ENOSPC 的真实形态：openSync(file,'wx') 因盘写不了而失败，压根没建出文件；
+    // 紧接着 statSync（纯读）对该路径只能报 ENOENT。旧实现把它当「锁刚被释放」，白等 1s 后谎报超时。
+    fs.openSync = (p, ...rest) => {
+      if (String(p).endsWith(LEDGER_LOCK_FILE)) {
+        const error = new Error(`ENOSPC: no space left on device, open '${p}'`);
+        error.code = 'ENOSPC';
+        throw error;
+      }
+      return realOpen(p, ...rest);
+    };
+    fs.statSync = (p, ...rest) => {
+      if (String(p).endsWith(LEDGER_LOCK_FILE)) statCalls += 1;
+      return realStat(p, ...rest);
+    };
+    const started = Date.now();
+    await assert.rejects(
+      () => mutateLedger(repo, () => {}, { ids: [] }),
+      (error) => {
+        assert.equal(error.code, 'LEDGER_WRITE_FAILED', `盘写不了不许伪装成锁超时：${error.code}`);
+        assert.match(String(error.reason ?? ''), /ENOSPC/, `原因里要保留原始 errno：${error.reason}`);
+        assert.match(String(error.reason ?? ''), /issues\.json\.lock/, `原因里要带路径：${error.reason}`);
+        return true;
+      },
+    );
+    assert.ok(Date.now() - started < 1000, '不该为一把不存在的锁重试 1s');
+    assert.equal(statCalls, 1, `只该 stat 一次就判死，实际 ${statCalls} 次（进了重试循环）`);
   } finally {
     fs.openSync = realOpen;
     fs.statSync = realStat;
