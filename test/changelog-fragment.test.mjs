@@ -39,8 +39,9 @@ function commit(dir, message) {
   sh(dir, 'commit', '-q', '-m', message);
 }
 
-/** main 上有基线 + CHANGELOG.md，切出 issue-139 分支在上面干活（base 显式给 main）。 */
-function makeRepo(t) {
+/** main 上有基线 + CHANGELOG.md，切出 issue-139 分支在上面干活（base 显式给 main）。
+ *  mainRelease=true 时主干 tip 是一条 `chore(release): …`（复现「分支起点就是发版提交」）。 */
+function makeRepo(t, { mainRelease = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'changelog-frag-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   sh(dir, 'init', '-q', '-b', 'main');
@@ -49,12 +50,16 @@ function makeRepo(t) {
   sh(dir, 'config', 'commit.gpgsign', 'false');
   put(dir, 'CHANGELOG.md', '# Changelog\n\n## [Unreleased]\n\n### Fixed\n- #1：旧条目\n');
   commit(dir, 'base');
+  if (mainRelease) {
+    put(dir, 'CHANGELOG.md', '# Changelog\n\n## 2026-12-07\n- #1：发版\n\n## [Unreleased]\n\n### Fixed\n- #1：旧条目\n');
+    commit(dir, 'chore(release): 2026-12-07');
+  }
   sh(dir, 'checkout', '-q', '-b', 'issue-139');
   return dir;
 }
 
-function check(dir) {
-  return checkDiff(dir, { base: 'main', scope: ['**'], constraints: BUILTIN });
+function check(dir, opts = {}) {
+  return checkDiff(dir, { base: 'main', scope: ['**'], constraints: BUILTIN, ...opts });
 }
 
 const ours = (result) => result.hits.filter((h) => h.id === ID);
@@ -73,7 +78,7 @@ test('② 同时往 CHANGELOG.md 顶部追加一行（普通提交）→ 判据 
   const changelog = readFileSync(join(dir, 'CHANGELOG.md'), 'utf8');
   put(dir, 'CHANGELOG.md', changelog.replace('## [Unreleased]', '## [Unreleased]\n- #139：抢同一行\n'));
   commit(dir, 'fix(#139): 顺手改 CHANGELOG');
-  const result = check(dir);
+  const result = check(dir, { head: 'HEAD' });
   const hits = ours(result);
   // 一次插入可能被 git 拆成多条 + 行（换行处），所以断言「至少一条、全在 CHANGELOG.md」。
   assert.ok(hits.length >= 1, `应命中：${JSON.stringify(result.hits)}`);
@@ -83,12 +88,28 @@ test('② 同时往 CHANGELOG.md 顶部追加一行（普通提交）→ 判据 
   assert.equal(result.verdict, 'FAIL');
 });
 
-test('③ 发版提交（subject 为 chore(release): …）改 CHANGELOG.md → 放行', (t) => {
+test('③ 发版提交（subject 为 chore(release): …、head 明确、工作区干净）→ 放行', (t) => {
   const dir = makeRepo(t);
   const changelog = readFileSync(join(dir, 'CHANGELOG.md'), 'utf8');
   put(dir, 'CHANGELOG.md', changelog.replace('## [Unreleased]', '## 2026-12-07\n- #139：拼装\n\n## [Unreleased]'));
   commit(dir, 'chore(release): 2026-12-07');
-  assert.deepEqual(ours(check(dir)), []);
+  assert.deepEqual(ours(check(dir, { head: 'HEAD' })), []);
+});
+
+// 审校抓到的洞：合并闸判据（runConstraintGate）早于 commitWorktreePending，payload 不带 head，
+// 此时 HEAD 是分支起点（主干 tip）。主干 tip 恰是 chore(release) 时，拿 HEAD 的 subject 当证据
+// 会把「还没提交的单点追加」静默放行——那正是这道闸要挡的。现实现改成按提交归属判：
+// 未提交的 `+` 行不在任何提交里、不可能是发版提交 → FAIL。
+test('⑧ 主干 tip 是 chore(release) 但改动未提交 → FAIL，不放行', (t) => {
+  const dir = makeRepo(t, { mainRelease: true });
+  const changelog = readFileSync(join(dir, 'CHANGELOG.md'), 'utf8');
+  put(dir, 'CHANGELOG.md', changelog.replace('## [Unreleased]', '## [Unreleased]\n- #139：抢同一行\n'));
+  const result = check(dir); // 不传 head = 合并闸的形态（WORKTREE）
+  const hits = ours(result);
+  assert.ok(hits.length >= 1, `应命中：${JSON.stringify(result.hits)}`);
+  assert.ok(hits.every((h) => h.level === 'FAIL'));
+  assert.match(hits[0].evidence, /未提交/);
+  assert.equal(result.verdict, 'FAIL');
 });
 
 test('④ 拿不到提交 subject → 降级 WARN 且写进 warnings（不静默放行）', () => {
@@ -178,4 +199,20 @@ test('⑦ 空碎片（没有 bullet）被跳过且不移动', (t) => {
   assert.equal(result.skipped.length, 1);
   assert.equal(readFileSync(join(dir, 'CHANGELOG.md'), 'utf8'), '# Changelog\n\n## [Unreleased]\n');
   assert.equal(existsSync(join(dir, 'changelog.d', '139.md')), true);
+});
+
+test('⑨ 碎片文件名带前导零 → 直接拒（报文件名，不靠重名后缀蒙）', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'changelog-zero-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  put(dir, 'CHANGELOG.md', '# Changelog\n\n## [Unreleased]\n');
+  put(dir, 'changelog.d/7.md', '- #7：先到\n');
+  put(dir, 'changelog.d/007.md', '- #7：同一个单\n');
+  assert.throws(
+    () => collectFragments(dir),
+    (error) => error.code === 'FRAGMENT_NAME' && /007\.md/.test(error.message) && /7\.md/.test(error.message),
+  );
+  assert.throws(() => release({ root: dir, date: '2026-12-07' }), /前导零/);
+  // 拒了就一条都没动
+  assert.ok(existsSync(join(dir, 'changelog.d', '7.md')));
+  assert.ok(!existsSync(join(dir, 'changelog.d', '.released')));
 });

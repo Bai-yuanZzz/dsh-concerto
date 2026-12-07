@@ -42,6 +42,15 @@ export function collectFragments(root) {
   const out = [];
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     if (!entry.isFile()) continue;
+    // 前导零直接拒：`007.md` 与 `7.md` 是同一单，收下来会在 .released/ 里撞名、
+    // 后者覆盖前者的留痕。README 本来就禁，这里做成硬错（exit 1），不靠「重名加后缀」蒙。
+    if (/^0\d+\.md$/.test(entry.name)) {
+      const error = new Error(
+        `碎片文件名带前导零：${entry.name}（应为 ${entry.name.replace(/^0+/, '')}）`,
+      );
+      error.code = 'FRAGMENT_NAME';
+      throw error;
+    }
     const m = /^(\d+)\.md$/.exec(entry.name);
     if (!m) continue;
     const bullets = readFileSync(join(dir, entry.name), 'utf8')
@@ -131,6 +140,17 @@ function parseArgs(argv) {
 }
 
 function main() {
+  try {
+    run();
+  } catch (error) {
+    console.error(`changelog-release: ${error?.message ?? error}`);
+    // 碎片名不合约定是作者要改的东西（exit 1，与「无碎片」同一档：跑完但没发版）；
+    // 其余（读/写/移动失败）是环境问题，exit 2 —— 头注释承诺的就是这个码。
+    process.exitCode = error?.code === 'FRAGMENT_NAME' ? 1 : 2;
+  }
+}
+
+function run() {
   const opts = parseArgs(process.argv.slice(2));
   if (opts.error) {
     console.error(`changelog-release: ${opts.error}`);

@@ -39,7 +39,9 @@ const COUNT_TEXT = /内置\s*(\d+)\s*条/g;
 // 描述、本文件的说明）不算出口。判据那边不锚是因为它要认整行任意位置，这里统计的是「谁在用」。
 const GATE_SAFE = /^\/\/\s*gate:\s*safe\s+(\S.*)$/;
 
-const SKIP_DIRS = new Set(['node_modules', '.git', '.coordinate', 'dist', 'coverage', '.vite']);
+// .released 是已发版的历史碎片（changelog.d/.released/）：那是「当时」的记录，
+// 条数一变不该逼人去改历史碎片。
+const SKIP_DIRS = new Set(['node_modules', '.git', '.coordinate', 'dist', 'coverage', '.vite', '.released']);
 // 台账只扫生产代码：test/ 里的 gate 是被测样例，不是真的豁免。
 const LEDGER_DIRS = ['lib', 'scripts'];
 
