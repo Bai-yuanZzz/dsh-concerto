@@ -1,5 +1,6 @@
 /**
  * #147 `npm test` 不得写生产 `~/.dsh/coordinate/marks.json`。
+ * #151 起 `clearMarks()` 对生产路径**无条件**拒绝（不再依赖测试上下文标志）。
  *
  * 三条判据都在**子进程**里跑：`MARKS_FILE` 是模块加载时算的，改 env 再 import 同一个
  * 模块实例不会生效。子进程用 `USERPROFILE`/`HOME` 指向临时目录模拟「生产路径」，
@@ -21,16 +22,25 @@ const MODULE_URL = pathToFileURL(path.join(repoRoot, 'lib', 'session-roles.js'))
 const CHILD = `
 const roles = await import(process.env.CS_MARKS_MODULE);
 const mode = process.env.CS_MARKS_MODE;
-if (mode === 'guard') {
+if (mode === 'temp') {
+  roles.clearMarks();
+  console.log(roles.COORDINATE_DIR);
+} else {
+  // #151：清空整表是破坏性操作，不在测试上下文时也必须拒写生产路径；
+  // 普通登记不受影响（生产进程本来就要写这张表），测试上下文里它仍会被硬闸拒。
+  console.log(roles.COORDINATE_DIR);
   try {
     roles.clearMarks();
     console.log('NO_THROW');
   } catch (error) {
     console.log(String(error && error.message));
   }
-} else {
-  roles.clearMarks();
-  console.log(roles.COORDINATE_DIR);
+  try {
+    roles.markChild('prod-1', { role: 'worker', label: 'issue:1' });
+    console.log('MARK_OK');
+  } catch (error) {
+    console.log(String(error && error.message));
+  }
 }
 `;
 
@@ -84,15 +94,22 @@ test('#147 测试上下文 + 未注入目录：写生产路径被硬闸拒绝', 
   const { home, productionFile, sentinel } = makeHome(t);
 
   const r = runChild(home, 'guard', { DSH_TEST_GUARD: '1' });
-  assert.match(r.stdout, /拒绝写生产路径/, `硬闸未生效，输出：${r.stdout}${r.stderr}`);
+  assert.match(r.stdout, /拒绝抹除生产登记表/, `clearMarks 硬闸未生效，输出：${r.stdout}${r.stderr}`);
+  assert.match(r.stdout, /拒绝写生产路径/, `markChild 硬闸未生效，输出：${r.stdout}${r.stderr}`);
   assert.equal(readFileSync(productionFile, 'utf8'), sentinel, '被拒绝时生产文件必须原样');
 });
 
-test('#147 非测试上下文（不设任何变量）：走生产路径且不抛', (t) => {
-  const { home, productionDir, productionFile } = makeHome(t);
+test('#151 非测试上下文（不设任何变量）：clearMarks 仍拒写生产，普通登记照旧', (t) => {
+  const { home, productionDir, productionFile, sentinel } = makeHome(t);
 
   const r = runChild(home, 'default');
   assert.equal(r.status, 0, r.stderr);
-  assert.equal(r.stdout.trim(), productionDir, '缺省行为不变：仍解析到 <home>/.dsh/coordinate');
-  assert.equal(readFileSync(productionFile, 'utf8'), '{}', '非测试上下文正常写盘');
+  const [dir, verdict] = r.stdout.trim().split(/\r?\n/);
+  assert.equal(dir, productionDir, '缺省行为不变：仍解析到 <home>/.dsh/coordinate');
+  assert.match(verdict, /拒绝抹除生产登记表/, `clearMarks 必须无条件拒写生产路径，输出：${r.stdout}${r.stderr}`);
+
+  const after = JSON.parse(readFileSync(productionFile, 'utf8'));
+  assert.ok(after['prod-1'], '普通 markChild 仍写生产路径（只禁「清空整表」）');
+  assert.ok(after.w144, '登记是读-合并-写：原有条目不被顺手删掉');
+  assert.ok(!sentinel.includes('prod-1'), '探针键原本不在生产文件里');
 });

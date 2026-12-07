@@ -1,0 +1,175 @@
+// #151：marks.json 的跨进程互斥与写前重读。
+//
+// 根源不是「各自先 clear 再写」，而是**写盘这一步没有互斥、也不核对盘上现状**：
+// 主 Agent、各子会话、审校共用一份 `marks.json`，A 读到快照、B 在窗口里写进自己的键，
+// A 再整表落盘就把 B 的键冲掉了 —— 双方都以为写成功。
+//
+// 并发用例必须真起两个 node 进程：单进程里 `await` 两次写是顺序的，测不出窗口。
+import './helpers/coordinate-home.mjs'; // 必须第一行：#147 落盘目录指向本进程独占的临时目录
+import test, { beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { closeSync, existsSync, mkdirSync, readFileSync, writeFileSync, openSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
+
+import { COORDINATE_DIR } from './helpers/coordinate-home.mjs';
+
+const repoRoot = join(fileURLToPath(new URL('.', import.meta.url)), '..');
+const MODULE_URL = pathToFileURL(join(repoRoot, 'lib', 'session-roles.js')).href;
+const MARKS_FILE = join(COORDINATE_DIR, 'marks.json');
+const LOCK_FILE = `${MARKS_FILE}.lock`;
+
+const { clearMarks, markChild, markOf } = await import('../lib/session-roles.js');
+const { updateMarksFile } = await import('../lib/session-roles.js');
+
+beforeEach(() => { clearMarks(); });
+
+// 子进程：各自等同一个 barrier 文件，然后连写 N 个互不相同的键。
+const CHILD = `
+const { existsSync } = await import('node:fs');
+const roles = await import(process.env.CS_MARKS_MODULE);
+const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+const barrier = process.env.CS_MARKS_BARRIER;
+// 等 barrier 有**自己的**超时（慢机 / 全量并行负载下起进程要几秒）。超时算「环境没就绪」，
+// 不能和「锁等待超时」「真丢键」混成同一条红灯 —— 三种失败要分开报。
+const deadline = Date.now() + 30_000;
+while (!existsSync(barrier)) {
+  if (Date.now() > deadline) {
+    console.error('BARRIER_TIMEOUT');
+    process.exit(2);
+  }
+  sleep(5);
+}
+const count = Number(process.env.CS_MARKS_COUNT);
+for (let i = 0; i < count; i += 1) {
+  roles.markChild(\`\${process.env.CS_MARKS_PREFIX}-\${i}\`, { role: 'worker', label: \`issue:\${i}\` });
+}
+console.log('wrote', count);
+`;
+
+function runChild(prefix, count, barrier) {
+  const child = spawn(process.execPath, ['--input-type=module', '-e', CHILD], {
+    cwd: repoRoot,
+    env: {
+      ...process.env,
+      DSH_COORDINATE_DIR: COORDINATE_DIR,
+      DSH_TEST_GUARD: '1',
+      CS_MARKS_MODULE: MODULE_URL,
+      CS_MARKS_PREFIX: prefix,
+      CS_MARKS_COUNT: String(count),
+      CS_MARKS_BARRIER: barrier,
+    },
+  });
+  let out = '';
+  let err = '';
+  child.stdout.on('data', (chunk) => { out += chunk; });
+  child.stderr.on('data', (chunk) => { err += chunk; });
+  const closed = new Promise((resolve) => child.on('close', (code) => resolve({ code, out, err })));
+  return { child, closed };
+}
+
+test('两个真实进程同时登记：两边的键一条都不丢，锁不残留', async (t) => {
+  const barrier = join(COORDINATE_DIR, 'barrier');
+  t.after(() => rmSync(barrier, { force: true }));
+
+  const a = runChild('proc-a', 15, barrier);
+  const b = runChild('proc-b', 15, barrier);
+  writeFileSync(barrier, 'go', 'utf8');
+
+  const [ra, rb] = await Promise.all([a.closed, b.closed]);
+  for (const [label, r] of [['A', ra], ['B', rb]]) {
+    assert.notEqual(r.code, 2, `进程 ${label} 等 barrier 超时（30s）—— 环境没就绪，不是丢键：${r.err}`);
+    assert.doesNotMatch(r.err, /MARKS_LOCK_TIMEOUT/, `进程 ${label} 锁等待超时 —— 这是等锁窗口不够，不是丢键：${r.err}`);
+    assert.equal(r.code, 0, `进程 ${label} 失败：${r.err}`);
+    assert.match(r.out, /wrote 15/, `进程 ${label} 没写完：${r.out}${r.err}`);
+  }
+
+  const onDisk = JSON.parse(readFileSync(MARKS_FILE, 'utf8'));
+  for (let i = 0; i < 15; i += 1) {
+    assert.ok(onDisk[`proc-a-${i}`], `proc-a-${i} 真丢了（两进程都写成功但盘上没有；盘上：${Object.keys(onDisk).sort().join(',')}）`);
+    assert.ok(onDisk[`proc-b-${i}`], `proc-b-${i} 真丢了（两进程都写成功但盘上没有；盘上：${Object.keys(onDisk).sort().join(',')}）`);
+  }
+  assert.equal(Object.keys(onDisk).length, 30, '只该有这 30 个键（TTL 清理不误删新键）');
+  assert.equal(existsSync(LOCK_FILE), false, '锁必须在 finally 里删掉');
+});
+
+test('持锁进程卡住：等锁约 1s 后抛 MARKS_LOCK_TIMEOUT，不静默丢写', () => {
+  mkdirSync(COORDINATE_DIR, { recursive: true });
+  const fd = openSync(LOCK_FILE, 'wx');
+  writeFileSync(fd, JSON.stringify({ pid: process.pid === 0 ? -1 : 999999, at: new Date().toISOString() }));
+  closeSync(fd);
+  try {
+    let error;
+    try { markChild('blocked', { role: 'worker', label: 'issue:1' }); } catch (e) { error = e; }
+    assert.equal(error?.code, 'MARKS_LOCK_TIMEOUT');
+    assert.match(error.message, /锁抢占超时/);
+  } finally {
+    rmSync(LOCK_FILE, { force: true });
+  }
+});
+
+test('空锁文件（对方刚 open 还没写内容）不算 stale：重试到超时，绝不接管', () => {
+  mkdirSync(COORDINATE_DIR, { recursive: true });
+  closeSync(openSync(LOCK_FILE, 'wx'));   // 只建文件、不写 {pid, at}
+  try {
+    let error;
+    try { markChild('blocked-empty', { role: 'worker', label: 'issue:1' }); } catch (e) { error = e; }
+    assert.equal(error?.code, 'MARKS_LOCK_TIMEOUT', '空锁被当成 stale 会让两个进程同时写整表（键互相覆盖）');
+    assert.equal(existsSync(LOCK_FILE), true, '不是我们的锁，不许删');
+  } finally {
+    rmSync(LOCK_FILE, { force: true });
+  }
+});
+
+test('stale 锁（超过 60s）可接管：写入照常成功，接管留日志', () => {
+  mkdirSync(COORDINATE_DIR, { recursive: true });
+  const fd = openSync(LOCK_FILE, 'wx');
+  writeFileSync(fd, JSON.stringify({ pid: 1, at: new Date(Date.now() - 61_000).toISOString() }));
+  closeSync(fd);
+
+  const warn = console.warn;
+  const lines = [];
+  console.warn = (...args) => { lines.push(args.join(' ')); };
+  try {
+    markChild('after-stale', { role: 'worker', label: 'issue:1' });
+  } finally {
+    console.warn = warn;
+  }
+  assert.ok(markOf('after-stale'), '接管后写入生效');
+  assert.equal(existsSync(LOCK_FILE), false, '接管后锁由写入方 finally 删掉');
+  assert.match(lines.join('\n'), /stale/, '接管要留一行日志，别让静默接管变成惯例');
+});
+
+test('写前重读：锁内被绕过写入的键 → MARKS_WRITE_CONFLICT，本次改动不落地（lost 收紧）', () => {
+  markChild('before', { role: 'worker', label: 'issue:1' });
+  let error;
+  try {
+    updateMarksFile((base) => {
+      // 模拟「绕过锁的第三方写入」：写进一个本次 mutator 并不知道的键。
+      writeFileSync(MARKS_FILE, JSON.stringify({ ...base, intruder: { role: 'worker', at: new Date().toISOString() } }), 'utf8');
+      return { ...base, mine: { role: 'worker', label: 'issue:2', at: new Date().toISOString() } };
+    });
+  } catch (e) { error = e; }
+  assert.equal(error?.code, 'MARKS_WRITE_CONFLICT');
+  assert.match(error.message, /intruder/);
+  // 冲突后不落地：本次的键不在盘上（没有拿旧快照把别人的键冲掉）。
+  const onDisk = JSON.parse(readFileSync(MARKS_FILE, 'utf8'));
+  assert.ok(onDisk.intruder, '第三方写入保留');
+  assert.equal(onDisk.mine, undefined, '冲突时本次改动不写盘');
+});
+
+test('mutator 只跑一次：冲突后不重放（副作用不会执行两遍）', () => {
+  markChild('before', { role: 'worker', label: 'issue:1' });
+  let runs = 0;
+  try {
+    updateMarksFile((base) => {
+      runs += 1;
+      writeFileSync(MARKS_FILE, JSON.stringify({ ...base, intruder: { role: 'worker', at: new Date().toISOString() } }), 'utf8');
+      return base;
+    });
+  } catch { /* 预期冲突 */ }
+  assert.equal(runs, 1, '冲突后面不重试 mutator');
+});

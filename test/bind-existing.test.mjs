@@ -37,7 +37,7 @@ test('绑定建副本 + 记 childId + parentId 落进标记，状态不动', asy
     assert.equal(b2.ok, true);
     assert.equal(b2.reused, true);
   } finally {
-    unmarkChild('bot-1');
+    unmarkChild('bot-1', { issue: '950' });
   }
 });
 
@@ -53,8 +53,8 @@ test('换绑：无 force 撞 CHILD_CONFLICT，force 放行', async () => {
     assert.equal((await getIssue(dir, '950'))?.childId, 'bot-2');
     assert.equal(markOf('bot-2')?.parentId, 'lead');
   } finally {
-    unmarkChild('bot-1');
-    unmarkChild('bot-2');
+    unmarkChild('bot-1', { issue: '950' });
+    unmarkChild('bot-2', { issue: '950' });
   }
 });
 
@@ -69,6 +69,6 @@ test('FAILED 可绑（重做正常流程），DONE 拒', async () => {
     assert.equal(done.ok, false);
     assert.equal(done.code, 'ISSUE_CLOSED');
   } finally {
-    unmarkChild('bot-3');
+    unmarkChild('bot-3', { issue: '951' });
   }
 });

@@ -84,7 +84,7 @@ test('marks 只有会话名键 → 命中，via=name，副本白名单生效（�
     assert.equal(lines[0][6], 'name', '证据日志第 7 列记下这次是拿名字命中的');
     assert.equal(lines[1][6], 'name');
   } finally {
-    unmarkChild(NAME);
+    unmarkChild(NAME, { issue: '148' });
   }
 });
 
@@ -95,7 +95,7 @@ test('marks 只有会话 id 键 → 命中，via=id', async () => {
     assert.notEqual(out.kind, 'deny');
     assert.equal(log()[0][6], 'id');
   } finally {
-    unmarkChild(UUID);
+    unmarkChild(UUID, { issue: '148' });
   }
 });
 
@@ -109,7 +109,7 @@ test('会话 id 是非 uuid 形制（cs-148-…）→ 仍记 via=id，不按形�
     assert.notEqual(out.kind, 'deny');
     assert.equal(log()[0][6], 'id', '第 0 键命中就是 id，跟它像不像 uuid 无关');
   } finally {
-    unmarkChild(PROD_ID);
+    unmarkChild(PROD_ID, { issue: '148' });
   }
 });
 
@@ -122,12 +122,12 @@ test('两个键都没有 → 照旧拒，via 为空（没登记就说没登记�
     assert.match(out.reason, /没有在飞单认领/);
     assert.equal(log()[0][6], '');
   } finally {
-    unmarkChild('someone-else');
+    unmarkChild('someone-else', { issue: '148' });
   }
 });
 
 test('resolveMark：via 按命中位置取（第 0 键 id / 第 1 键 name），空串/null 跳过', () => {
-  markChild(NAME, { role: 'worker' });
+  markChild(NAME, { role: 'worker', label: 'issue:148' });
   try {
     const hit = resolveMark([UUID, NAME]);
     assert.ok(hit, 'id 键未命中时退到名字键');
@@ -135,27 +135,27 @@ test('resolveMark：via 按命中位置取（第 0 键 id / 第 1 键 name），
     assert.equal(hit.key, NAME);
 
     // 第一个键命中就不再看后备键。
-    markChild(UUID, { role: 'worker' });
+    markChild(UUID, { role: 'worker', label: 'issue:148' });
     try {
       assert.equal(resolveMark([UUID, NAME])?.via, 'id');
       assert.equal(resolveMark([UUID, NAME])?.key, UUID);
     } finally {
-      unmarkChild(UUID);
+      unmarkChild(UUID, { issue: '148' });
     }
 
     // 位置决定 via：非 uuid 的 id 放在第 0 位也记 id（旧实现会错记 name）。
     const PROD_ID = 'cs-148-mxd6vc0j-t';
-    markChild(PROD_ID, { role: 'worker' });
+    markChild(PROD_ID, { role: 'worker', label: 'issue:148' });
     try {
       assert.equal(resolveMark([PROD_ID, NAME])?.via, 'id');
       assert.equal(resolveMark(['', NAME])?.via, 'name', '空键跳过，名字键仍占第 1 位 → name');
     } finally {
-      unmarkChild(PROD_ID);
+      unmarkChild(PROD_ID, { issue: '148' });
     }
 
     assert.equal(resolveMark(['', null, undefined]), undefined, '空键跳过，全空 → undefined');
     assert.equal(resolveMark([]), undefined);
   } finally {
-    unmarkChild(NAME);
+    unmarkChild(NAME, { issue: '148' });
   }
 });

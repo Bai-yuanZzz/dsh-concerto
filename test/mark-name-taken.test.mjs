@@ -70,7 +70,7 @@ test('跨仓同号：两个仓库各自的 issue-12 + 同名键 writer → 后�
   assert.match(error.message, /issue #12/);
   assert.equal(markOf('writer')?.worktree, wtA, '先登记者原样，没被另一个仓的副本顶掉');
   // 显式 repo（dispatch 那条路没有 worktree 时）同样参与归属。
-  unmarkChild('writer');
+  unmarkChild('writer', { issue: '12' });
   markChild('writer', { role: 'worker', label: 'issue:12', repo: repoA });
   let explicit;
   try {
@@ -145,7 +145,7 @@ test('markFor 靠名字命中 → 证据日志第 8 列 name-only；靠 id 命�
   assert.equal(logLines()[0][6], 'name');
   assert.equal(logLines()[0][7], 'name-only', '靠全局名字键命中的那次必须留痕');
 
-  unmarkChild(NAME);
+  unmarkChild(NAME, { issue: '150' });
   markChild(UUID, { role: 'worker', label: 'issue:150', worktree: dir });
   await run();
   assert.equal(logLines()[1][6], 'id');
@@ -174,8 +174,8 @@ test('同 issue 换会话（重派/重绑新名字）→ 仍能登记，不误�
     assert.equal((await getIssue(dir, '960'))?.childId, 'bot-b');
     assert.equal(markOf('bot-b')?.worktree, second.worktree);
   } finally {
-    unmarkChild('bot-a');
-    unmarkChild('bot-b');
+    unmarkChild('bot-a', { issue: '960' });
+    unmarkChild('bot-b', { issue: '960' });
   }
 });
 
@@ -190,7 +190,7 @@ test('bindExisting：会话键已被别的 issue 占着 → 拒，账本不写�
     assert.equal((await getIssue(dir, '961'))?.childId, undefined, '绑不上就不许留下 childId');
     assert.equal(markOf('writer')?.label, 'issue:150', '原登记仍是 #150 的');
   } finally {
-    unmarkChild('writer');
+    unmarkChild('writer', { issue: '150' });
   }
 });
 
@@ -204,7 +204,7 @@ test('bindExisting：repoIdentity 与已登记的仓根不同 → 仍按同一�
     assert.equal(again.ok, true, `重登记被误判成跨仓：${JSON.stringify(again)}`);
     assert.equal(markOf('bot-x')?.repo, dir.replaceAll('\\', '/').toLowerCase(), '登记里的仓根以副本路径为准');
   } finally {
-    unmarkChild('bot-x');
+    unmarkChild('bot-x', { issue: '960' });
   }
 });
 
