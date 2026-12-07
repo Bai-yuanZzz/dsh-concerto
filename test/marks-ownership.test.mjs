@@ -7,7 +7,7 @@
 import './helpers/coordinate-home.mjs'; // 必须第一行：#147 落盘目录指向本进程独占的临时目录
 import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -33,12 +33,28 @@ function opRegistry() {
 }
 
 test('登记里判不出 issue → MARK_OWNERSHIP_UNKNOWN，登记原样留着（不靠猜删）', () => {
-  markChild('mystery', { role: 'worker' });
+  markChild('mystery', { role: 'worker' });   // 没有 issue 字段 / label / issue-N 副本路径
   let error;
-  try { unmarkChild('mystery'); } catch (e) { error = e; }
+  // 传了 expect 才不会命中「调用方没声明归属」那条分支 —— 这里要钉的是登记自身判不出。
+  try { unmarkChild('mystery', { issue: '151' }); } catch (e) { error = e; }
   assert.equal(error?.code, 'MARK_OWNERSHIP_UNKNOWN');
+  assert.match(error.message, /判不出 issue/);
   assert.equal(markOf('mystery')?.role, 'worker', '拒删时登记必须还在');
   assert.ok(JSON.parse(readFileSync(join(COORDINATE_DIR, 'marks.json'), 'utf8')).mystery, '盘上也还在');
+});
+
+test('快照过期：盘上同名键已被另一进程登记给别单 → 拒删（锁内按盘上现值判，不信快表）', () => {
+  markChild('reuse', { role: 'worker', label: 'issue:11' });
+  // 模拟另一进程结算后把同名键登记给 #22：本进程快表仍停留在 #11。
+  const file = join(COORDINATE_DIR, 'marks.json');
+  const onDisk = JSON.parse(readFileSync(file, 'utf8'));
+  onDisk.reuse = { ...onDisk.reuse, issue: '22', label: 'issue:22' };
+  writeFileSync(file, JSON.stringify(onDisk), 'utf8');
+
+  let error;
+  try { unmarkChild('reuse', { issue: '11' }); } catch (e) { error = e; }
+  assert.equal(error?.code, 'MARK_OWNERSHIP_MISMATCH', '按快表删会抹掉别单的登记');
+  assert.ok(JSON.parse(readFileSync(file, 'utf8')).reuse, '别单的登记必须还在');
 });
 
 test('归属能判出、但调用方不给 expect → 仍拒（不允许按会话键裸删）', () => {
@@ -101,6 +117,20 @@ test('code_op op=unmark：账本记的 childId 实际属于别的单 → 拒（�
   assert.equal(res.ok, false);
   assert.equal(res.data?.code, 'MARK_OWNERSHIP_MISMATCH');
   assert.ok(markOf('cs-152'), '属于别的单的登记必须活着');
+});
+
+test('code_op op=unmark：多目标里有一条归属不符 → 整批不删（不留「删了一半」）', async (t) => {
+  const dir = tempRepo(t, 'unmark-op-atomic');
+  const worktree = join(dir, '.coordinate', 'worktrees', 'issue-151');
+  markChild('cs-151-mine', { role: 'worker', label: 'issue:151', worktree });
+  markChild('cs-152-other', { role: 'worker', label: 'issue:152', worktree });
+  await upsertIssue(dir, { id: '151', title: 't', childId: 'cs-151-mine' });
+
+  const res = await opRegistry().run('unmark', { id: '151', name: 'cs-152-other' }, { dir });
+  assert.equal(res.ok, false);
+  assert.equal(res.data?.code, 'MARK_OWNERSHIP_MISMATCH');
+  assert.ok(markOf('cs-151-mine'), '兄弟目标不能先被删掉');
+  assert.ok(markOf('cs-152-other'), '别单的登记必须活着');
 });
 
 // 生产结算路径（lib/index-child-end.js）过去只传一个 childId，「带归属扫除」在真实调用点上是关的。
