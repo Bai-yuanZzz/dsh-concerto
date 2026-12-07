@@ -1,0 +1,98 @@
+/**
+ * #147 `npm test` 不得写生产 `~/.dsh/coordinate/marks.json`。
+ *
+ * 三条判据都在**子进程**里跑：`MARKS_FILE` 是模块加载时算的，改 env 再 import 同一个
+ * 模块实例不会生效。子进程用 `USERPROFILE`/`HOME` 指向临时目录模拟「生产路径」，
+ * 于是本用例既不读也不写真实的 `~/.dsh`。
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const MODULE_URL = pathToFileURL(path.join(repoRoot, 'lib', 'session-roles.js')).href;
+
+// 模块 URL 走环境变量而不是 argv[1]：lib/session-roles.js 的尾部自检以
+// `process.argv[1].endsWith('session-roles.js')` 判定「被直接运行」，用 argv 传 URL 会误触。
+const CHILD = `
+const roles = await import(process.env.CS_MARKS_MODULE);
+const mode = process.env.CS_MARKS_MODE;
+if (mode === 'guard') {
+  try {
+    roles.clearMarks();
+    console.log('NO_THROW');
+  } catch (error) {
+    console.log(String(error && error.message));
+  }
+} else {
+  roles.clearMarks();
+  console.log(roles.COORDINATE_DIR);
+}
+`;
+
+/**
+ * 起一个子进程，home 指向 tempHome（于是「生产路径」= tempHome/.dsh/coordinate），
+ * 并显式清掉三个环境变量，由调用方按用例注入。
+ */
+function runChild(tempHome, mode, extraEnv = {}) {
+  const env = {
+    ...process.env,
+    USERPROFILE: tempHome,
+    HOME: tempHome,
+    CS_MARKS_MODULE: MODULE_URL,
+    CS_MARKS_MODE: mode,
+    ...extraEnv,
+  };
+  for (const key of ['DSH_COORDINATE_DIR', 'DSH_TEST_GUARD', 'NODE_TEST_CONTEXT']) {
+    if (!(key in extraEnv)) delete env[key];
+  }
+  return spawnSync(process.execPath, ['--input-type=module', '-e', CHILD], {
+    cwd: repoRoot,
+    encoding: 'utf8',
+    env,
+  });
+}
+
+function makeHome(t) {
+  const home = mkdtempSync(path.join(tmpdir(), 'cs-marks-guard-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const productionDir = path.join(home, '.dsh', 'coordinate');
+  mkdirSync(productionDir, { recursive: true });
+  const productionFile = path.join(productionDir, 'marks.json');
+  const sentinel = '{"w144":{"role":"worker"}}';
+  writeFileSync(productionFile, sentinel, 'utf8');
+  return { home, productionDir, productionFile, sentinel };
+}
+
+test('#147 设了 DSH_COORDINATE_DIR：clearMarks 只动临时目录，生产文件逐字节不变', (t) => {
+  const { home, productionFile, sentinel } = makeHome(t);
+  const tempDir = mkdtempSync(path.join(tmpdir(), 'cs-marks-temp-'));
+  t.after(() => rmSync(tempDir, { recursive: true, force: true }));
+
+  const r = runChild(home, 'temp', { DSH_COORDINATE_DIR: tempDir, DSH_TEST_GUARD: '1' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), tempDir, 'COORDINATE_DIR 必须来自注入');
+  assert.equal(readFileSync(productionFile, 'utf8'), sentinel, '生产文件不得被改动');
+  assert.equal(readFileSync(path.join(tempDir, 'marks.json'), 'utf8'), '{}', '临时目录里写出空登记表');
+});
+
+test('#147 测试上下文 + 未注入目录：写生产路径被硬闸拒绝', (t) => {
+  const { home, productionFile, sentinel } = makeHome(t);
+
+  const r = runChild(home, 'guard', { DSH_TEST_GUARD: '1' });
+  assert.match(r.stdout, /拒绝写生产路径/, `硬闸未生效，输出：${r.stdout}${r.stderr}`);
+  assert.equal(readFileSync(productionFile, 'utf8'), sentinel, '被拒绝时生产文件必须原样');
+});
+
+test('#147 非测试上下文（不设任何变量）：走生产路径且不抛', (t) => {
+  const { home, productionDir, productionFile } = makeHome(t);
+
+  const r = runChild(home, 'default');
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), productionDir, '缺省行为不变：仍解析到 <home>/.dsh/coordinate');
+  assert.equal(readFileSync(productionFile, 'utf8'), '{}', '非测试上下文正常写盘');
+});

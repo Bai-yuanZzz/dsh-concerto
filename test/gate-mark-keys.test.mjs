@@ -4,29 +4,29 @@
 // 登记的就是名字键；写闸过去只按会话 uuid 查，查不到就把副本会话误判成主 Agent。
 // 这里钉住：uuid 是权威键，名字是后备键，命中哪个键要进证据日志第 7 列（`via`）。
 //
-// ## 为什么先把 homedir 指到临时目录再动态 import
+// ## 为什么用隔离 helper，而不是把 homedir 指到临时目录
 //
-// 本文件会**真的登记子会话**（`markChild` → 落盘 `~/.dsh/coordinate/marks.json`）。落盘路径
-// 在 `session-roles.js` 模块加载时就从 `homedir()` 算好了，而 `node --test test/*.test.mjs`
+// 本文件会**真的登记子会话**（`markChild` → 落盘 `marks.json`）。`node --test test/*.test.mjs`
 // 是**多个测试文件、多个进程并发**跑的：它们共享同一份生产 marks.json，一个进程的
 // `forgetMark` 会被另一个进程回写的旧快照撤销 —— 键被「复活」。合并闸实测过后果：
 // 「一个 mark 都没有」的用例拿到了别人 `w148` 的 mark（写成 issue:148 的副本会话越界），
 // `resolveMark([UUID, NAME])` 也因 UUID 被复活直接命中第 0 键（actual 'id'）。
-// 所以这里把 homedir 换成本进程独占的临时目录，模块里的 `MARKS_FILE` 跟着隔离；
-// 必须用 `await import()`：静态 import 会先求值，env 就白设了。
+// 所以每个进程都要拿到**自己独占**的 marks 目录。
+//
+// 过去这里靠把 `USERPROFILE`/`HOME` 指到临时目录来间接挪 `homedir()`；那与
+// `test/helpers/coordinate-home.mjs` 的手段重复，而且裸跑（没有 `--import`）时
+// `homedir()` 推出的目录在闸眼里**就是生产路径**，`beforeEach(clearMarks)` 整文件全红。
+// 现在统一用 helper：它直接注入 `DSH_COORDINATE_DIR`（优先于 `homedir()` 派生值）——
+// 一条路、一个开关。helper 必须是第一个 import（ESM 按出现顺序求值）。
+import './helpers/coordinate-home.mjs'; // 必须第一行：#147 让 marks 落盘目录指向本进程独占的临时目录
 import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-// 本进程独占的「家」：`os.homedir()` 在 Windows 认 USERPROFILE，POSIX 认 HOME。
-const HOME = mkdtempSync(join(tmpdir(), 'gate-keys-home-'));
-process.env.USERPROFILE = HOME;
-process.env.HOME = HOME;
-
-const { createToolGate } = await import('../lib/studio-tool-gate.js');
-const { clearMarks, markChild, resolveMark, unmarkChild } = await import('../lib/session-roles.js');
+import { createToolGate } from '../lib/studio-tool-gate.js';
+import { clearMarks, markChild, resolveMark, unmarkChild } from '../lib/session-roles.js';
 
 // 用例之间不留 mark：不依赖执行顺序，也不靠上一个用例恰好自己 unmark 干净。
 beforeEach(() => { clearMarks(); });

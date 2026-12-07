@@ -6,10 +6,18 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import path from 'node:path';
+import { tmpdir } from 'node:os';
+import path, { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+// #147：self-check demo 里有会 `clearMarks()` 的模块（lib/session-roles.js），
+// 子进程必须把落盘目录指向临时目录，否则跑一次自检就抹掉生产 marks.json。
+const demoCoordinateDir = fs.mkdtempSync(join(tmpdir(), 'cs-selfcheck-coord-'));
+process.on('exit', () => {
+  try { fs.rmSync(demoCoordinateDir, { recursive: true, force: true }); } catch { /* 忽略 */ }
+});
 
 const allowFailConfig = JSON.parse(
   fs.readFileSync(path.join(repoRoot, 'test', 'self-check-allow-fail.json'), 'utf8'),
@@ -46,6 +54,7 @@ for (const file of modules) {
       cwd: repoRoot,
       timeout: 120_000,
       encoding: 'utf8',
+      env: { ...process.env, DSH_COORDINATE_DIR: demoCoordinateDir, DSH_TEST_GUARD: '1' },
     });
     const detail = `exit=${r.status} signal=${r.signal}\n--stdout--\n${r.stdout ?? ''}\n--stderr--\n${r.stderr ?? ''}`;
     if (r.status === 0) {

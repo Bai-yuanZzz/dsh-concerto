@@ -1,5 +1,7 @@
 // 未登记会话（Bot 那种 botharness-<uuid>）的判定矩阵：它们既不是副本会话，也不是「主 Agent」，
 // 但走的是同一条 R2 路径。这里钉住行为，免得将来加登记逻辑时把 Bot 从闸里漏掉。
+// #147：会写 marks 的测试先把落盘目录挪到临时目录（必须在 session-roles 之前 import）。
+import './helpers/coordinate-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync } from 'node:fs';

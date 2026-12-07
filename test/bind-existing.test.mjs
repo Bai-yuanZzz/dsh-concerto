@@ -1,6 +1,8 @@
 // dispatch.bindExisting：外部执行器自己起的会话绑到单上。
 // 钉住四条边界：换绑要 force、无 force 撞 CHILD_CONFLICT、FAILED 可绑 / DONE 拒、parentId 要落进会话标记
 // （漏了 parentId，lib/index.js 的记忆回写与压缩提醒会静默降级成 issue 目录）。
+// #147：会写 marks 的测试先把落盘目录挪到临时目录（必须在 session-roles 之前 import）。
+import './helpers/coordinate-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, writeFile } from 'node:fs/promises';
