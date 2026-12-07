@@ -39,7 +39,7 @@ function cleanup(repo, wt) {
   rmSync(wt, { recursive: true, force: true });
 }
 
-test('mergeWorkspace + landMerge 落台账 mergeCommit，已合并单再合回 NO_WORKSPACE 且说明已合并', async () => {
+test('mergeWorkspace + landMerge 落台账 mergeCommit，已合并单再合回 ALREADY_MERGED 且说明已合并', async () => {
   const { repo, wt } = await makeRepo();
   try {
     const res = await mergeWorkspace({ issue: await getIssue(repo, '128'), dir: repo, runCommand: (cmd, opts) => rc(cmd, opts) });
@@ -62,11 +62,12 @@ test('mergeWorkspace + landMerge 落台账 mergeCommit，已合并单再合回 N
     const { existsSync } = await import('node:fs');
     assert.equal(existsSync(wt), false, '副本 worktree 应已拆');
 
-    // (d) 再合一次：NO_WORKSPACE 且 reason 说清「已合并」
+    // (d) 再合一次：ALREADY_MERGED 且 reason 说清「已合并」
+    // #129 起这个码由 NO_WORKSPACE 换成 ALREADY_MERGED（判定排在 NO_WORKSPACE 之前）。
     const again = await mergeWorkspace({ issue: await getIssue(repo, '128'), dir: repo, runCommand: (cmd, opts) => rc(cmd, opts) });
     assert.equal(again.ok, false);
-    assert.equal(again.code, 'NO_WORKSPACE');
-    assert.match(again.reason, /已合并/, `reason 应指向已合并：${again.reason}`);
+    assert.equal(again.code, 'ALREADY_MERGED');
+    assert.match(again.reason, /已于 .* 合进主干/, `reason 应指向已合一事：${again.reason}`);
     assert.ok(again.reason.includes(String(row.mergeCommit).slice(0, 8)), `reason 应带上可追溯的提交号前缀：${again.reason}`);
   } finally {
     cleanup(repo, wt);
