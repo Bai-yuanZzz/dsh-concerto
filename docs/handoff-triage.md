@@ -105,3 +105,11 @@
 - 绕法（本次采用，可直接抄）：在副本里用 node 直调引擎 —— 注意签名是 `checkDiff(dir, opts)`，**不是**对象式首参：
   `import { checkDiff, formatReport } from '<副本>/lib/studio-constraints.js'; checkDiff(process.cwd(), { head: 'WORKTREE', scope: [...] })`
 - 根治建议（待开单）：授权清单接受当前仓的 `.coordinate/worktrees/*`，或让 `code_constraints` 对「台账已登记的 worktree」放行。
+
+## 八、`commitWorktreePending` 会扫走副本所有者正在写的中间态（#137 合并实测，2026-12-07）
+
+- 现场：我在副本里改 `lib/studio-merge-lock.js`（键归一）、再改 `test/merge-lock.test.mjs`（新增用例），两次编辑之间被自动合并的收尾流程扫了一次工作区 —— 主干 `e066f79` 里**键归一进去了、回归用例丢了**。
+- 证据：`git show 22afb2f` 的父提交是 `b576f01`（不是我的 `0ee71f9`，说明它不是合我的提交，而是把工作区当时的中间态单独落成的）；`git diff HEAD 0ee71f9` 只剩 `test/merge-lock.test.mjs` 20 行。
+- 修法（本次）：`git checkout 0ee71f9 -- test/merge-lock.test.mjs` 补回，主干 `npm test` 324/324。补回的是审校已 PASS 的同一份 diff，不是新改动。
+- 机制问题（待开单）：合并收尾对「仍在被所有者编辑的副本」执行 commit 快照，快照时机不可控 —— 换个说法，主子会话与插手副本的 lead 之间没有握手。至少应做到：收尾快照前确认副本 HEAD 未被新提交推进（或只在 `code_merge` 自己的锁内快照，且锁覆盖所有者写盘）。
+- 相关：#137 修的是「两条合并路径抢同一棵副本」，本条是「合并收尾抢副本所有者的键盘」——同一族竞态的不同侧面。
