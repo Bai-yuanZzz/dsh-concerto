@@ -3,6 +3,10 @@
 ## [Unreleased]
 
 ### Changed
+- #121：`lib/studio-dispatch-run.js` 的 `dispatchIssue`（336 非空行）按阶段拆成私有子函数，`dispatchIssue` 对外签名与导出位置不变、返回值与台账写入顺序一字不改。
+  - 新增 `lib/studio-dispatch-prepare.js`（166 行：`forgeOutgoing`/`resolveIssueFields`/`checkTriage`/`resolveExecutor`/`checkCaps`）、`lib/studio-dispatch-send.js`（178 行：`sendExisting`/`withMemory`/`startNew`/`recordLedger`）；`lib/studio-dispatch-run.js` 降到 189 行（`dispatchIssue:41-160` 恰好 120 行只留编排，`decidePlan` 承接追回判定）。
+  - 无 `ctx` 对象穿参，每个子函数只收它需要的值；`lib/studio-dispatch.js` barrel 结构注释对齐七文件，六个文件补末行换行。所有消费方（`lib/index.js`、`lib/tools-studio-dispatch.js`、`lib/watcher-poll.js`）仍走 barrel，无一处改指内部模块。
+  - 验证：导出面 54 名前后逐名相等；行多重集 old 289 / new 348，only-old 仅 10 行且全是闭包搬移与变量形态（无分支条件/错误码/文案）；`npm test` 244 通过。
 - #122：`lib/web-server.js`（583 行）按职责拆成 barrel + 四个职责模块，纯搬家、零逻辑改动；对外 8 个导出名逐名不变。
   - 新增 `lib/web-server-targeting.js`（150 行：`repoWorkspaceDir` / `resolveAuthorizedRepoDir` / `githubConfigPatch` / `collectRepos` / `sessionCwdsFile` / `resolveGithubAuthRoot` / `clearSessionAndLegacyToken` 与内部 `repoPathKey`/`authorizedRepos`/`repoDesc`/`appendPanelLog`）；`lib/web-server-intake.js`（69 行：`installIntakeRoute`）；`lib/web-server-panel.js`（167 行：`installPanelRoutes`，页面与 state 两条 GET）；`lib/web-server-actions.js`（178 行：`createActionHandler`，POST 动作分发）。每个新文件 ≤300 行。
   - `lib/web-server.js` 只剩 `export … from './web-server-targeting.js'` 簿记、`installWebServer`（按序调两个 install 函数）与尾部 `demo()`（触发条件 `node lib/web-server.js` 不变）。

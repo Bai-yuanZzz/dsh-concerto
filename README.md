@@ -219,6 +219,8 @@ code_studio { action:"rule", op:"list" }        // 看当前规则
 ```
 lib/                    index.js(注册) dispatch.js executor.js ops.js runner.js packet.js session-roles.js
                         studio-store.js studio-memory.js studio-dispatch.js studio-watch.js
+                        studio-dispatch-decide.js studio-dispatch-caps.js studio-dispatch-prepare.js
+                        studio-dispatch-send.js studio-dispatch-bind.js studio-dispatch-land.js studio-dispatch-run.js
                         studio-github.js studio-pr.js studio-pr-create.js studio-pr-gh.js studio-pr-demo.js
                         studio-intake.js studio-route.js
                         studio-workspace.js studio-rules.js studio-repo.js studio-web.js studio-theme.js mcp.js
