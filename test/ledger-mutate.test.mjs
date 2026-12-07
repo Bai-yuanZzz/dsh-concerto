@@ -1,0 +1,155 @@
+import './helpers/coordinate-home.mjs';
+// #152：台账写链的收口用例。四条各自钉一个机制，不再靠「读代码觉得对」：
+// ① 两个真进程并发自增，一次都别丢（旧实现 load→改→整表回写会丢）；
+// ② fn 声明之外有人改了台账 → LEDGER_WRITE_CONFLICT，且本次一个字都不落盘；
+// ③ fn 没改动 → 不落盘、revision 不动（拒绝的写不假装成功）；
+// ④ 「已落地」谓词只有 studio-store 一份，三种形态（DONE / 有 mergeCommit / 副本已拆）都认。
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+import {
+  LEDGER_LOCK_FILE, STUDIO_DIR, appendProgress, getIssue, isLanded, loadIssues,
+  mutateLedger, saveIssues, upsertIssue,
+} from '../lib/studio-store.js';
+import { settleIssue } from '../lib/studio-dispatch-land.js';
+import { mergeWorkspace } from '../lib/studio-gates-merge.js';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const STORE_URL = pathToFileURL(join(ROOT, 'lib', 'studio-store.js')).href;
+
+function makeRepo(prefix = 'cs-lock152-') {
+  return mkdtempSync(join(tmpdir(), prefix));
+}
+
+function cleanup(dir) {
+  try { rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }); } catch { /* Windows 偶发占用，临时目录无所谓 */ }
+}
+
+test('① 两个真进程各写 50 次：一次都不丢，revision 单调递增', async () => {
+  const repo = makeRepo();
+  try {
+    await upsertIssue(repo, { id: 'c1', status: 'RUNNING', hits: 0 });
+    const script = `
+      import { mutateLedger } from ${JSON.stringify(STORE_URL)};
+      for (let i = 0; i < 50; i += 1) {
+        await mutateLedger(${JSON.stringify(repo)}, (data) => {
+          const row = data.issues.find((item) => String(item.id) === 'c1');
+          row.hits = (row.hits || 0) + 1;
+        }, { ids: ['c1'] });
+      }
+    `;
+    const spawn = () => spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', timeout: 120000 });
+    const [a, b] = await Promise.all([Promise.resolve().then(spawn), Promise.resolve().then(spawn)]);
+    for (const r of [a, b]) assert.equal(r.status, 0, `子进程应成功：${r.stderr}`);
+
+    const row = await getIssue(repo, 'c1');
+    assert.equal(row.hits, 100, `并发自增不许丢：期望 100，实际 ${row.hits}`);
+    const { revision } = await loadIssues(repo);
+    assert.ok(revision >= 100, `每次落盘都该 bump revision：${revision}`);
+    assert.ok(!readdirSync(join(repo, STUDIO_DIR)).includes(LEDGER_LOCK_FILE), '锁文件用完要删掉');
+  } finally { cleanup(repo); }
+});
+
+test('② 声明之外被别路改过 → LEDGER_WRITE_CONFLICT，本次不落盘', async () => {
+  const repo = makeRepo();
+  try {
+    await upsertIssue(repo, { id: 'c1', status: 'RUNNING', report: 'orig' });
+    await upsertIssue(repo, { id: 'c2', status: 'RUNNING' });
+    await assert.rejects(
+      () => mutateLedger(repo, async (data) => {
+        data.issues.find((i) => String(i.id) === 'c1').report = 'mine';
+        // 旁路写：绕过本锁直接整表落盘，正是要防的那种插队。
+        const { issues } = await loadIssues(repo);
+        await saveIssues(repo, { ...data, issues: [...issues, { id: 'c2', status: 'DONE', sneaked: true }] });
+      }, { ids: ['c1'] }),
+      (error) => {
+        assert.equal(error.code, 'LEDGER_WRITE_CONFLICT');
+        assert.deepEqual(error.ids, ['c2'], `冲突条目应是声明之外的 c2：${JSON.stringify(error.ids)}`);
+        return true;
+      },
+    );
+    const after = await getIssue(repo, 'c1');
+    assert.equal(after.report, 'orig', '冲突时本次改动不许落盘');
+    assert.equal((await getIssue(repo, 'c2')).sneaked, undefined, '冲突时也不许把 fn 里的旁路内容写进去');
+  } finally { cleanup(repo); }
+});
+
+test('③ fn 没改动 → 不落盘、revision 不动', async () => {
+  const repo = makeRepo();
+  try {
+    await upsertIssue(repo, { id: 'c1', status: 'RUNNING' });
+    const before = (await loadIssues(repo)).revision;
+    const value = await mutateLedger(repo, (data) => {
+      assert.ok(data.issues.some((i) => i.id === 'c1'), 'fn 拿到的是最新快照');
+      return 'noop';
+    }, { ids: ['c1'] });
+    assert.equal(value, 'noop');
+    assert.equal((await loadIssues(repo)).revision, before, '空改动不该 bump revision');
+  } finally { cleanup(repo); }
+});
+
+test('④ 「已落地」谓词只剩一份：DONE / mergeCommit / 副本已拆都认', async () => {
+  assert.equal(isLanded({ status: 'DONE' }), true);
+  assert.equal(isLanded({ status: 'REVIEW', mergeCommit: 'abc1234' }), true, 'mergeCommit 在册 = 已落地（settle 还没写 DONE 的窗口）');
+  assert.equal(isLanded({ status: 'REVIEW' }), false);
+  assert.equal(isLanded(null), false);
+
+  const defining = readdirSync(join(ROOT, 'lib'))
+    .filter((name) => name.endsWith('.js'))
+    .filter((name) => /function\s+isLanded\s*\(/.test(readFileSync(join(ROOT, 'lib', name), 'utf8')));
+  assert.deepEqual(defining, ['studio-store.js'], `isLanded 只许定义一次，实际：${defining.join(',')}`);
+
+  // 副本已拆（空壳）+ 中断窗口（mergeCommit 在册、status 仍 REVIEW）：文案必须给出人工收尾命令。
+  const repo = makeRepo('cs-shell152-');
+  try {
+    const shell = join(repo, '..', `${repo.split(/[\\/]/).pop()}-shell`);
+    fs.mkdirSync(shell, { recursive: true });
+    await upsertIssue(repo, { id: '9', status: 'REVIEW', worktree: shell, mergeCommit: 'deadbeefcafe' });
+    const res = await mergeWorkspace({ issue: await getIssue(repo, '9'), dir: repo, runCommand: async () => ({ code: 0, stdout: '', stderr: '' }) });
+    assert.equal(res.code, 'ALREADY_MERGED');
+    assert.match(res.reason, /空壳/);
+    assert.match(res.reason, /已落地但未结案/);
+    assert.match(res.reason, /code_op set id=9 status=DONE/);
+    cleanup(shell);
+  } finally { cleanup(repo); }
+});
+
+test('⑤ settleIssue 第二次写失败：回执说清「已结案、标记没写入」而不是谎报未落地', async () => {
+  const repo = makeRepo('cs-settle152-');
+  const realRename = fs.renameSync;
+  try {
+    const git = spawnSync('git', ['-C', repo, 'init', '-q', '-b', 'main'], { encoding: 'utf8' });
+    assert.equal(git.status, 0, `git init 失败：${git.stderr}`);
+    await upsertIssue(repo, { id: '7', status: 'RUNNING' });
+    await appendProgress(repo, '7', 'before');
+    // 第一次落盘成功（rename #1），之后的每次 rename 都失败 → 只有第二次写（reportUnverified）挂。
+    let calls = 0;
+    fs.renameSync = (...args) => {
+      calls += 1;
+      if (calls > 1) {
+        const error = new Error('EPERM: injected');
+        error.code = 'EPERM';
+        throw error;
+      }
+      return realRename(...args);
+    };
+    const res = await settleIssue(repo, '7', { ok: true, merged: true, report: '改了一个不存在的提交 abcdef0' });
+    fs.renameSync = realRename;
+    assert.equal(res.ok, true, `结算本身应成功：${JSON.stringify(res)}`);
+    assert.equal(res.status, 'DONE');
+    assert.match(String(res.note ?? ''), /已结算为 DONE/, `回执必须说清已结案：${res.note}`);
+    assert.match(String(res.note ?? ''), /reportUnverified/, `回执必须点名没写入的字段：${res.note}`);
+    const row = await getIssue(repo, '7');
+    assert.equal(row.status, 'DONE', '第一次写已经落盘，状态不许回退');
+    assert.equal(row.reportUnverified, undefined, '第二次写确实没落盘');
+  } finally {
+    fs.renameSync = realRename;
+    cleanup(repo);
+  }
+});
