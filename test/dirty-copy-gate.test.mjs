@@ -24,6 +24,7 @@ async function makeRepo(tag) {
   // gate: safe dir 是 mkdtempSync 现建的临时目录
   const init = await runCommand(`git init -q -b main "${dir}"`, { cwd: tmpdir(), timeoutMs: 60000 });
   assert.equal(init.code, 0, `git 不可用：${init.stderr}`);
+  // gate: safe dir 是 mkdtempSync 现建的临时目录、双引号包裹；args 只接收本文件里写死的 git 子命令字面量，不接外部输入
   const git = (args) => runCommand(`git -C "${dir}" ${args}`, { cwd: dir, timeoutMs: 60000 });
   writeFileSync(join(dir, '.gitignore'), '.coordinate/\n');
   writeFileSync(join(dir, 'README.md'), 'BASE\n');
@@ -73,8 +74,10 @@ test('① 副本有未提交改动 → code_merge 回 DIRTY_COPY：不提交、�
     assert.equal(row.gate?.code, 'DIRTY_COPY', '闸码落盘（#92 归因要读它）');
     assert.ok(existsSync(prepared.worktree), '副本仍在（改动是现场，不许拆）');
     // 合并闸没替所有者提交：中间态还在工作区，没变成 commit
+    // gate: safe prepared.worktree 是 prepareIssue 在 mkdtemp 下自建的副本路径、双引号包裹；其余是常量参数
     const st = await runCommand(`git -C "${prepared.worktree}" status --porcelain -uall`, { cwd: prepared.worktree, timeoutMs: 30000 });
     assert.match(String(st.stdout ?? ''), /src[/\\]a\.txt/, '中间态仍留在工作区');
+    // gate: safe 同上：prepared.worktree 是 mkdtemp 下的自建副本路径、双引号包裹；log 参数是常量
     const subject = String((await runCommand(`git -C "${prepared.worktree}" log --format=%s -n 2`, { cwd: prepared.worktree, timeoutMs: 30000 })).stdout);
     assert.equal(/HALF-WRITTEN/.test(subject), false, '没有把中间态落成提交');
   } finally {
@@ -100,6 +103,7 @@ test('② 写域外改动 → commitWorktreePending 拒提交（COMMIT_OUT_OF_SC
     assert.deepEqual(refused.files, ['stray.txt'], '回执列出域外文件');
     assert.match(refused.reason, /写域/, '回执说明写域');
     // 整体拒：域内那个也没被偷偷提交（不留半个 commit）
+    // gate: safe 同上：prepared.worktree 是 mkdtemp 下的自建副本路径、双引号包裹；status 参数是常量
     const st1 = await runCommand(`git -C "${prepared.worktree}" status --porcelain -uall`, { cwd: prepared.worktree, timeoutMs: 30000 });
     assert.match(String(st1.stdout ?? ''), /src[/\\]a\.txt/, '域内改动还在工作区');
     assert.match(String(st1.stdout ?? ''), /stray\.txt/, '域外改动还在工作区');
@@ -109,6 +113,7 @@ test('② 写域外改动 → commitWorktreePending 拒提交（COMMIT_OUT_OF_SC
     const ok = await commitWorktreePending(prepared.worktree, id, runCommand, row);
     assert.equal(ok.ok, true, JSON.stringify(ok));
     assert.equal(ok.committed, true);
+    // gate: safe 同上：prepared.worktree 是 mkdtemp 下的自建副本路径、双引号包裹；status 参数是常量
     const st2 = await runCommand(`git -C "${prepared.worktree}" status --porcelain -uall`, { cwd: prepared.worktree, timeoutMs: 30000 });
     assert.equal(String(st2.stdout ?? '').trim(), '', '提交后工作区干净');
   } finally {
