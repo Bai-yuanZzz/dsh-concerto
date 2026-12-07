@@ -33,13 +33,17 @@ function makeHarness(dir, extra = {}) {
   });
 }
 
+// 会话 id 全局递增：生产里 `mintChildId` 按单生成（`cs-<slug>-<时间>-<seq>`），
+// 同一个 id 不会重复出现在两张单上；替身也用单调计数，别模拟出「一 id 两单」（#150 起会被登记闸拒）。
+let childSeq = 0;
+
 function fakeExecutor(captured) {
   return {
     adapter: 'fake',
     caps: {},
     list: async () => ({}),
     isLive: () => false,
-    start: async (spec) => { captured.push(String(spec?.prompt ?? '')); return { childId: `fake-132-${captured.length}` }; },
+    start: async (spec) => { captured.push(String(spec?.prompt ?? '')); return { childId: `fake-132-${++childSeq}` }; },
     send: async () => {},
   };
 }

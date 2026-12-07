@@ -67,14 +67,14 @@ test('仓库外路径 → allow', async () => {
 
 // ---- 观测日志：闸拒了谁、放了谁必须落盘（#60 主交付） ----
 
-test('deny 记一行：7 段、verdict=deny、目标是绝对路径、理由里没有裸换行', async () => {
+test('deny 记一行：8 段、verdict=deny、目标是绝对路径、理由里没有裸换行', async () => {
   const { dir, run } = makeGate([{ id: '42', title: '改闸', status: 'RUNNING', write_scope: ['lib/**'] }]);
   const target = join(dir, 'lib/a.js');
   const out = await run('edit', { file_path: target });
   assert.equal(out.kind, 'deny');
   const lines = logLines(dir);
   assert.equal(lines.length, 1);
-  const [at, verdict, session, tool, logged, reason, via] = lines[0];
+  const [at, verdict, session, tool, logged, reason, via, nameOnly] = lines[0];
   assert.ok(!Number.isNaN(Date.parse(at)), '第一段是 ISO 时间');
   assert.equal(verdict, 'deny');
   assert.equal(session, BOT.session.header.id);
@@ -82,7 +82,8 @@ test('deny 记一行：7 段、verdict=deny、目标是绝对路径、理由里�
   assert.equal(logged, normalizePath(target));
   assert.match(reason, /#42/);
   assert.equal(via, '', '没有登记 → via 为空（stub 里没有 subagents 服务）');
-  assert.equal(lines[0].length, 7, '理由里的换行/制表符已压平，不会多出字段');
+  assert.equal(nameOnly, '', '#150 第 8 列：没靠名字命中就为空');
+  assert.equal(lines[0].length, 8, '理由里的换行/制表符已压平，不会多出字段');
 });
 
 test('allow 也记一行（否则「闸放过了什么」依旧不可见）', async () => {
@@ -156,11 +157,11 @@ test('未登记会话的相对路径按会话 cwd 解析：在飞单写域内 �
   assert.equal(abs.kind, 'deny');
 });
 
-test('target 里的换行/制表符被压平：日志仍是 7 段，伪造不出 allow 行', async () => {
+test('target 里的换行/制表符被压平：日志仍是 8 段，伪造不出 allow 行', async () => {
   const { dir, run } = makeGate([]);
   await run('write', { file_path: `${dir}/docs/a\nb\tc.md`, content: '' });
   const lines = logLines(dir);
   assert.equal(lines.length, 1, '一个换行不能变成两行');
-  assert.equal(lines[0].length, 7, '制表符不能多出字段');
+  assert.equal(lines[0].length, 8, '制表符不能多出字段');
   assert.equal(lines[0][1], 'allow');
 });
