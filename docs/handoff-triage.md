@@ -87,10 +87,11 @@
 |---|---|
 | 1 `docs/memory-architecture.md:88-89,168` 指错文件 | **已不成立（内容早被后续单修正）**，文件在、18.5KB。逐条核过：`:88` 的 `settleIssue` 确在 `lib/studio-dispatch-land.js:111`、`sessionMemorySectionText` 在 `lib/studio-memory.js:140`；`:89` 的结算钩子同为该函数；`:168` 提到的 `lib/index-child-end.js` 存在，`harvestAndStore` 的三个生产调用点正是 `studio-dispatch-land.js:142`、`index-child-end.js:133/176/256`、`tools-studio-set.js:184`，与文档一致。**无需修**，结案。（另：`docs/` 全量扫 `lib/*.js` 引用，唯一不存在的是 `forms-comparison.md:81` 的 `lib/studio-form.js`，原文已标「提议；未实现」。） |
 | 2 `test/self-check-demos.test.mjs` 平台跳过前移到 assert 之前 | 已由 **#136** 一起改完（该文件 `:39-43`），并入 `9b14a63`。 |
-| 3 `mergeWorkspace` 不回 `mergedTree` | 已开 **#135**，审校 PASS，卡在判据闸（`${dir}` 插值缺 `// gate: safe`），返工中。 |
+| 3 `mergeWorkspace` 不回 `mergedTree` | 已开 **#135**，**已合并 `0d3da45`**（两次判据闸/冲突返工后落地）。 |
 | 4 win32 下 `demo()` 路径大小写失败 | 已开 **#136**，已合并 `9b14a63`；`node lib/web-server.js` 在本机 Win32 exit 0。 |
 | 5 CHANGELOG 同处追加必冲突 | 证据见本文 §二。碎片方案属机制变更，**待批**，已记进待办 `changelog-fragment-scheme`(#2)，未开单。 |
 | 6 台账 `folders`/`write_scope` 旧垃圾值 | 已清 16 条，见 §一。写域抽取逻辑 #124 已修，旧值不再产生。 |
+| 7 合并并发（手动 vs 自动撞同一棵副本） | 现场为 §三。已开 **#137**，**已合并 `e066f79`**（锁键归一用例因 §八 竞态丢过一次，已在 `931b0eb` 补回）。 |
 
 ## 六、机制备注
 
