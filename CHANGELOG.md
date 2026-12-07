@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Fixed
+- #134：空壳判定只问盘、不问 git —— `isShellWorkspace`（`lib/studio-gates-merge.js`）原判据依赖 `git ls-files` 输出为空 + `rev-parse --show-toplevel` 向上走到主仓；但副本路径本身就在主仓目录内部（`.coordinate/worktrees/issue-<id>`），残留目录里跑 git 回答的永远是主仓 —— 于是「目录里明明还有一个散落文件」也会被主仓的输出判成空壳，回 `ALREADY_MERGED`，把「还没合」谎报成「已合过」（实证：真仓内部建残留目录放一个文件，旧实现判 true）。改为纯文件系统递归判定：整棵树没有任何文件（含符号链接）才是空壳；目录读不了按「不是空壳」处理，不为探不到的答案新增误拒。`test/shell-workspace-under-parent-repo.test.mjs` 两条真 git 仓用例（真仓内部空目录→true、放一个文件→false、空子目录骨架→true）。
+
 ### Changed
 - #133：`removeWorktree`（`lib/studio-worktree.js`）补上「`git worktree remove --force` 退出 0 但顶目录还在」这条路径 —— 有进程 cwd 钉在副本内时 git 会删光内容、留下空壳顶目录且退出码为 0，此前判成功直接返回，空壳就留在 `.coordinate/worktrees/issue-<id>`（实证 7 个）。现在 exit=0 后再查现场：目录消失原样 ok；空目录 `rmSync` 补删（reason「顶目录已补删」）；非空回 `ok:false` 带 path，不静默当成功。#130 的非零退出分支保持不动。`test/worktree-cleanup.test.mjs` 加 ④⑤ 两条（stub 让 remove 假成功、磁盘不动）。
 - #131：拆分 `lib/index.js`（原 658 行）为三个职责模块 + 装配壳，纯搬家、逻辑零改动；对外 6 个导出名（`apply`/`autoMergeAfterPass`/`withMergeLock`/`name`/`description`/`inject`）逐名不变。
