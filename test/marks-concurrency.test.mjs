@@ -33,7 +33,16 @@ const { existsSync } = await import('node:fs');
 const roles = await import(process.env.CS_MARKS_MODULE);
 const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const barrier = process.env.CS_MARKS_BARRIER;
-while (!existsSync(barrier)) sleep(5);
+// 等 barrier 有**自己的**超时（慢机 / 全量并行负载下起进程要几秒）。超时算「环境没就绪」，
+// 不能和「锁等待超时」「真丢键」混成同一条红灯 —— 三种失败要分开报。
+const deadline = Date.now() + 30_000;
+while (!existsSync(barrier)) {
+  if (Date.now() > deadline) {
+    console.error('BARRIER_TIMEOUT');
+    process.exit(2);
+  }
+  sleep(5);
+}
 const count = Number(process.env.CS_MARKS_COUNT);
 for (let i = 0; i < count; i += 1) {
   roles.markChild(\`\${process.env.CS_MARKS_PREFIX}-\${i}\`, { role: 'worker', label: \`issue:\${i}\` });
@@ -71,21 +80,23 @@ test('两个真实进程同时登记：两边的键一条都不丢，锁不残�
   writeFileSync(barrier, 'go', 'utf8');
 
   const [ra, rb] = await Promise.all([a.closed, b.closed]);
-  assert.equal(ra.code, 0, `进程 A 失败：${ra.err}`);
-  assert.equal(rb.code, 0, `进程 B 失败：${rb.err}`);
-  assert.match(ra.out, /wrote 15/, `进程 A 没写完：${ra.out}${ra.err}`);
-  assert.match(rb.out, /wrote 15/, `进程 B 没写完：${rb.out}${rb.err}`);
+  for (const [label, r] of [['A', ra], ['B', rb]]) {
+    assert.notEqual(r.code, 2, `进程 ${label} 等 barrier 超时（30s）—— 环境没就绪，不是丢键：${r.err}`);
+    assert.doesNotMatch(r.err, /MARKS_LOCK_TIMEOUT/, `进程 ${label} 锁等待超时 —— 这是等锁窗口不够，不是丢键：${r.err}`);
+    assert.equal(r.code, 0, `进程 ${label} 失败：${r.err}`);
+    assert.match(r.out, /wrote 15/, `进程 ${label} 没写完：${r.out}${r.err}`);
+  }
 
   const onDisk = JSON.parse(readFileSync(MARKS_FILE, 'utf8'));
   for (let i = 0; i < 15; i += 1) {
-    assert.ok(onDisk[`proc-a-${i}`], `proc-a-${i} 被别路覆盖了（盘上：${Object.keys(onDisk).sort().join(',')}）`);
-    assert.ok(onDisk[`proc-b-${i}`], `proc-b-${i} 被别路覆盖了（盘上：${Object.keys(onDisk).sort().join(',')}）`);
+    assert.ok(onDisk[`proc-a-${i}`], `proc-a-${i} 真丢了（两进程都写成功但盘上没有；盘上：${Object.keys(onDisk).sort().join(',')}）`);
+    assert.ok(onDisk[`proc-b-${i}`], `proc-b-${i} 真丢了（两进程都写成功但盘上没有；盘上：${Object.keys(onDisk).sort().join(',')}）`);
   }
   assert.equal(Object.keys(onDisk).length, 30, '只该有这 30 个键（TTL 清理不误删新键）');
   assert.equal(existsSync(LOCK_FILE), false, '锁必须在 finally 里删掉');
 });
 
-test('持锁进程卡住：有限重试后抛 MARKS_LOCK_TIMEOUT，不静默丢写', () => {
+test('持锁进程卡住：等锁约 1s 后抛 MARKS_LOCK_TIMEOUT，不静默丢写', () => {
   mkdirSync(COORDINATE_DIR, { recursive: true });
   const fd = openSync(LOCK_FILE, 'wx');
   writeFileSync(fd, JSON.stringify({ pid: process.pid === 0 ? -1 : 999999, at: new Date().toISOString() }));
