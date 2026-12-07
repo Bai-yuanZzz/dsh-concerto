@@ -125,7 +125,7 @@ test('副本会话的相对路径：放行/拒绝都记一行，目标是按副�
     assert.ok(lines[1][4].endsWith('evil.js'), '拒绝行记的是解析后的绝对路径');
     assert.ok(!lines[1][4].includes('..'), '拒绝行不是原样的相对路径');
   } finally {
-    unmarkChild('botharness-child-60');
+    unmarkChild('botharness-child-60', { issue: '7' });
   }
 });
 
@@ -142,7 +142,7 @@ test('副本会话用绝对路径 + `..` 越界 → deny（不能靠前缀比较
     assert.match(out.reason, /越界/);
     assert.equal(logLines(dir).length, 1);
   } finally {
-    unmarkChild('botharness-child-60');
+    unmarkChild('botharness-child-60', { issue: '7' });
   }
 });
 

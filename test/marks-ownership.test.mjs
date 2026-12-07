@@ -41,6 +41,15 @@ test('登记里判不出 issue → MARK_OWNERSHIP_UNKNOWN，登记原样留着�
   assert.ok(JSON.parse(readFileSync(join(COORDINATE_DIR, 'marks.json'), 'utf8')).mystery, '盘上也还在');
 });
 
+test('归属能判出、但调用方不给 expect → 仍拒（不允许按会话键裸删）', () => {
+  markChild('w', { role: 'worker', label: 'issue:151' });
+  let error;
+  try { unmarkChild('w'); } catch (e) { error = e; }
+  assert.equal(error?.code, 'MARK_OWNERSHIP_UNKNOWN', '不传 expect 一律拒，哪怕登记自己是 #151 的');
+  assert.match(error.message, /没声明/);
+  assert.ok(markOf('w'), '拒删时登记必须还在');
+});
+
 test('声明了别的 issue → MARK_OWNERSHIP_MISMATCH，登记不被抹掉', () => {
   markChild('w', { role: 'worker', label: 'issue:150' });
   let error;
@@ -139,6 +148,14 @@ test('结算抹除带上账本归属：归属对上 → 登记被删', async (t)
   STUDIO_CHILDREN.set('agent-2', { issueIds: ['151'], dir });
   handleChildEnd({ childId: 'agent-2', lastAssistantMessage: 'done' });
   assert.equal(await waitFor(() => markOf('agent-2') === undefined), true, '归属对上时结算必须把登记抹掉');
+});
+
+test('code_op op=unmark：只给 sessionId、不给 id → 拒绝（无从来校验归属）', async (t) => {
+  const dir = tempRepo(t, 'unmark-op-keyonly');
+  markChild('cs-151-x', { role: 'worker', label: 'issue:151', worktree: join(dir, '.coordinate', 'worktrees', 'issue-151') });
+  const res = await opRegistry().run('unmark', { sessionId: 'cs-151-x' }, { dir });
+  assert.equal(res.ok, false, '只有会话键不能删');
+  assert.ok(markOf('cs-151-x'), '登记必须还在');
 });
 
 test('code_op op=unmark：既没 id 也没会话键 → 拒绝（抹除必须能说出抹的是谁）', async () => {

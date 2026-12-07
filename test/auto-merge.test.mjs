@@ -169,7 +169,7 @@ test('⑥ 审计让位：auditRequired / auditor 在飞 → 不自动合并、�
       row = await getIssue(repo, '86');
       assert.equal(row.status, 'REVIEW', '单子仍留在 REVIEW');
     } finally {
-      unmarkChild('fake-auditor-86');
+      unmarkChild('fake-auditor-86', { issue: '86' });
     }
   } finally {
     cleanup(repo);
