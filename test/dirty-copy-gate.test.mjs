@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runCommand } from '../lib/runner.js';
 import { prepareIssue, commitWorktreePending, recordReview, mergeWorkspace } from '../lib/studio-dispatch.js';
-import { getIssue } from '../lib/studio-store.js';
+import { LEDGER_LOCK_FILE, getIssue } from '../lib/studio-store.js';
 import { buildMergeTool } from '../lib/tools-merge.js';
 
 async function makeRepo(tag) {
@@ -164,6 +164,31 @@ test('③ 写域内改动已提交 → 合并照常走通（防回归）', async
     assert.equal(readFileSync(join(dir, 'src', 'a.txt'), 'utf8').replace(/\r\n/g, '\n'), `COMMITTED-${id}\n`, '主干落地了副本里的改动');
     assert.equal(existsSync(prepared.worktree), true, 'mergeWorkspace 不拆副本（落地序列由 landMerge 负责）');
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// #152：闸码写不进台账（锁被占）时不许静默 —— 拒绝照旧发生，回执必须说「闸码未写入」。
+// 旧实现把整个 mutateLedger 包进 try/catch{}：锁超时/写冲突连日志都不留，归因（signalFromIssue
+// 只读 issue.gate.code）凭空少一条，事后看像「这单从没被闸拒过」。
+test('⑤ 台账锁被占 → 拒绝照旧发生，回执明说闸码未写入（gateWriteFailed / LEDGER_LOCK_TIMEOUT）', async () => {
+  const { dir } = await makeRepo('lockfail');
+  const id = '9204';
+  const lockFile = join(dir, '.coordinate', LEDGER_LOCK_FILE);
+  try {
+    const prepared = await preparedIssue(dir, id);
+    writeFileSync(join(prepared.worktree, 'src', 'a.txt'), 'HALF-WRITTEN\n');
+    // 新鲜锁（at=现在，不是 60s 超龄锁）：acquireLedgerLock 按 50×20ms 重试后抛 LEDGER_LOCK_TIMEOUT。
+    writeFileSync(lockFile, JSON.stringify({ pid: process.pid, at: Date.now(), token: 'held-by-test' }));
+
+    // 不开 skipAudit：skipAudit 自己要先 upsert 一条 auditSkip，锁被占会先在那里抛，测不到 recordGate。
+    const merged = await mergeWorkspace({ issue: await getIssue(dir, id), dir, runCommand });
+    assert.equal(merged.ok, false, '锁被占不改变「拒合并」这个结论');
+    assert.deepEqual(merged.gateWriteFailed, ['LEDGER_LOCK_TIMEOUT'], `失败事实要带回调用方，不许静默：${JSON.stringify(merged)}`);
+    assert.match(merged.reason, /闸码未写入台账（LEDGER_LOCK_TIMEOUT）/, `回执应明写：${merged.reason}`);
+    assert.equal((await getIssue(dir, id)).gate, undefined, '闸码确实没写进台账（事实与文案一致）');
+  } finally {
+    rmSync(lockFile, { force: true });
     rmSync(dir, { recursive: true, force: true });
   }
 });

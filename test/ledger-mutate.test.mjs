@@ -8,7 +8,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -31,6 +31,22 @@ function cleanup(dir) {
   try { rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }); } catch { /* Windows 偶发占用，临时目录无所谓 */ }
 }
 
+/**
+ * 异步起一个子进程（`node --input-type=module -e <script>`）并等它退出。
+ *
+ * 为什么不能用 spawnSync：它同步阻塞事件循环，两次调用实际串行，两个进程的读-改-写窗口
+ * 永远不重叠 —— 并发用例会「无论实现有没有锁都通过」（审校 #152 抓的死测试）。
+ */
+function runChild(script) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', script], { stdio: ['ignore', 'ignore', 'pipe'] });
+    let stderr = '';
+    child.stderr.on('data', (chunk) => { stderr += chunk; });
+    child.on('error', reject);
+    child.on('close', (code) => (code === 0 ? resolve() : reject(new Error(`子进程 exit ${code}：${stderr}`))));
+  });
+}
+
 test('① 两个真进程各写 50 次：一次都不丢，revision 单调递增', async () => {
   const repo = makeRepo();
   try {
@@ -42,11 +58,11 @@ test('① 两个真进程各写 50 次：一次都不丢，revision 单调递增
           const row = data.issues.find((item) => String(item.id) === 'c1');
           row.hits = (row.hits || 0) + 1;
         }, { ids: ['c1'] });
+        // 随机让出事件循环，逼两个进程的读-改-写窗口真的重叠（串行跑出来的 100 不算证据）。
+        await new Promise((r) => setTimeout(r, Math.random() * 3));
       }
     `;
-    const spawn = () => spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', timeout: 120000 });
-    const [a, b] = await Promise.all([Promise.resolve().then(spawn), Promise.resolve().then(spawn)]);
-    for (const r of [a, b]) assert.equal(r.status, 0, `子进程应成功：${r.stderr}`);
+    await Promise.all([runChild(script), runChild(script)]);
 
     const row = await getIssue(repo, 'c1');
     assert.equal(row.hits, 100, `并发自增不许丢：期望 100，实际 ${row.hits}`);
