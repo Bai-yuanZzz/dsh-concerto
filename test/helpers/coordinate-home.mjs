@@ -7,15 +7,25 @@
  *   import './helpers/coordinate-home.mjs';
  *   import { markChild } from '../lib/session-roles.js';
  *
- * 覆盖两条跑法，缺一条就会漏：
+ * 为什么这份 import 必须写在每个文件里，而不是指望跑法代劳：
  *
- * 1. `npm test` —— `package.json` 用 `--import ./test/helpers/coordinate-home.mjs` 预加载
- *    （Node 24 的内嵌 runner 会把 `execArgv` 塞进测试子进程的 runArgs，所以 `--import`
- *    确实生效，`--test` 之前带它即可）。
- * 2. 合并闸 / 人工直跑 `node --test test/*.test.mjs` —— 不走 `package.json`，`--import`
- *    不存在。所以**凡是在本进程里经 `dispatchSubmitAction` → `markChild` 落盘的测试文件，
- *    都必须自己把本模块放在第一个 import**（实测只有 `test/plan-section.test.mjs` 与
- *    `test/receipt-scope-notes.test.mjs` 两条路径这样做；漏了会被闸拦成 4 条红）。
+ * 合并闸 `lib/studio-gates-merge.js:419` 是 `const source = targetStages.length > 0 ? targetStages
+ * : wtStages;` —— 取的**优先是合并目标（主干）的 scripts.test 原文**，不是副本的。所以分支在
+ * 副本 `package.json` 里加 `--import` 对闸无效；副本靠 `--import` 拿隔离就会在闸里裸跑（#147
+ * 第二轮就是这么红的：当时主干脚本还没带 `--import`）。闸后来顺带有了预加载，只是因为合并后
+ * 主干脚本自己带了它 —— 那是运气，不是契约。
+ *
+ * 三条跑法共用一条兜底：**文件第一行自己 import 本模块**。
+ *
+ * 1. 合并闸：`npm test`（`:449`）或改写时跑主干脚本三段原文 —— 读的是主干，与分支怎么写无关。
+ * 2. 人工直跑 `node --test test/*.test.mjs` —— 不经过 `package.json`。
+ * 3. 任何跑法里子进程继承不到 env 的场合。
+ *
+ * 本模块自己会设 `DSH_COORDINATE_DIR` + `DSH_TEST_GUARD=1`，所以只要 import 到了，写生产路径
+ * 就会被改成写本次进程独占的临时目录；漏了这行也不会静默放过 —— 硬闸把它拦成
+ * `PRODUCTION_WRITE_REFUSED` 红（`test/marks-path-guard.test.mjs` 守这条）。
+ * 当前带这行首 import 的文件：plan-section / receipt-scope-notes / auto-merge / bind-existing /
+ * gate-sessions / gate-mark-keys。
  */
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
