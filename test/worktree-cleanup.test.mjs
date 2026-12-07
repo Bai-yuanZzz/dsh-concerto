@@ -1,0 +1,110 @@
+/**
+ * #130：`git worktree remove --force` 非零退出 ≠ 目录完整。
+ * 实测：子进程 cwd 钉在副本里时，git 把内容删光、根目录留在原地退 255
+ * （stderr: failed to delete ... Permission denied）—— 残留空壳目录就是
+ * #123/#126/#128 的 MODULE_NOT_FOUND 现场。removeWorktree 必须清掉残留，
+ * 清不掉就如实回报 ok:false + path；landMerge 对 ok:false 落进度留痕。
+ *
+ * 走真实 git + 真实子进程占用（lib/runner.js 的 runCommand），不做同进程 stub。
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawn } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
+import { removeWorktree } from '../lib/studio-dispatch.js';
+import { landMerge } from '../lib/studio-dispatch-land.js';
+import { upsertIssue, getIssue } from '../lib/studio-store.js';
+import { runCommand as rc } from '../lib/runner.js';
+
+const git = (args, cwd) =>
+  execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+const commit = (args, cwd) => git(['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], cwd);
+
+/** 真仓 + 干净副本（worktree add 后无改动，remove 时不会被未合并闸挡）。 */
+function makeRepo(prefix, id) {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  git(['init', '-q'], dir);
+  const current = git(['symbolic-ref', '--short', 'HEAD'], dir).trim();
+  if (current !== 'main') git(['branch', '-m', current, 'main'], dir);
+  writeFileSync(join(dir, 'f.txt'), 'BASE\n');
+  git(['add', '-A'], dir);
+  commit(['commit', '-q', '-m', 'base'], dir);
+  const wt = join(dir, `.coordinate`, 'worktrees', `issue-${id}`);
+  mkdirSync(wt, { recursive: true });
+  git(['worktree', 'add', '-q', '-b', `issue-${id}`, wt], dir);
+  return { dir, wt };
+}
+
+/** 起一个 cwd 钉在副本里的子进程，制造 Windows 上删不掉的目录占用。 */
+function lockCwd(wt) {
+  return spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], { cwd: wt, stdio: 'ignore' });
+}
+
+test('① git remove 失败但残留可清 → 残留目录被手动清掉，ok:true，git 记录 prune 干净', async () => {
+  const { dir, wt } = makeRepo('cs-clean-ok-', '130a');
+  const child = lockCwd(wt);
+  try {
+    // 前置：确认这条失败路径真实存在（git 真的删不掉）
+    const pre = await rc(`git worktree remove --force "${wt}"`, { cwd: dir, timeoutMs: 60000 });
+    assert.notEqual(pre?.code, 0, '前置：占用中 git worktree remove 必须失败（否则本测试环境不复现 #130）');
+    assert.ok(existsSync(wt), '前置：git 失败后目录确实残留');
+
+    // 占用进程退出后（句柄释放），removeWorktree 的手动清理腿就能清掉残留。
+    child.kill();
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300);
+    const res = await removeWorktree({ worktree: wt, branch: 'issue-130a', repoRoot: dir, runCommand: rc });
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.match(String(res.reason), /手动清掉/);
+    assert.ok(!existsSync(wt), '残留目录已被清掉');
+    assert.equal(git(['branch', '--list', 'issue-130a'], dir).trim(), '', '分支删掉');
+    const list = git(['worktree', 'list', '--porcelain'], dir);
+    assert.doesNotMatch(list, new RegExp(`issue-130a`, 'm'), 'git 的 worktree 记录已 prune');
+  } finally {
+    child.kill();
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300);
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(wt, { recursive: true, force: true });
+  }
+});
+
+test('② 残留清不掉（占用仍在）→ ok:false，reason 带路径，不谎报成功', async () => {
+  const { dir, wt } = makeRepo('cs-clean-fail-', '130b');
+  const child = lockCwd(wt);
+  try {
+    const res = await removeWorktree({ worktree: wt, branch: 'issue-130b', repoRoot: dir, runCommand: rc });
+    assert.equal(res.ok, false, JSON.stringify(res));
+    assert.equal(res.path, wt, '返回体带可断言的 path 字段');
+    assert.match(String(res.reason), /清不掉/);
+    assert.match(String(res.reason), new RegExp(`${wt.replace(/[\\/]/g, '[\\\\/]')}`), 'reason 含残留路径');
+    assert.ok(existsSync(wt), '目录确实还在（如实，不是静默）');
+  } finally {
+    child.kill();
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300);
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(wt, { recursive: true, force: true });
+  }
+});
+
+test('③ landMerge：cleanupWorkspace ok:false → 台账落进度「副本清理失败」，不静默转 DONE', async () => {
+  const { dir, wt } = makeRepo('cs-clean-land-', '130c');
+  const child = lockCwd(wt);
+  try {
+    await upsertIssue(dir, { id: '130c', title: 'x', worktree: wt });
+    const out = await landMerge({ dir, issue: { id: '130c', worktree: wt }, id: '130c', runCommand: rc, mergeCommit: git(['rev-parse', 'HEAD'], dir).trim() });
+    assert.equal(out.ok, true, '合并本身落地：' + JSON.stringify(out));
+    const row = await getIssue(dir, '130c');
+    assert.equal(row.status, 'DONE', '状态照常 DONE（合并已发生，不因清理失败回退）');
+    const note = (row.progress ?? []).map((p) => (typeof p === 'string' ? p : p?.text ?? '')).join('\n');
+    assert.match(note, /副本清理失败/, '进度里必须留痕：' + JSON.stringify(row.progress));
+    assert.match(note, /130c|worktrees/, '进度里带路径/单号，可定位现场');
+    assert.ok(existsSync(wt), '现场仍在（cleaned ok:false，指针保留）');
+  } finally {
+    child.kill();
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300);
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(wt, { recursive: true, force: true });
+  }
+});
