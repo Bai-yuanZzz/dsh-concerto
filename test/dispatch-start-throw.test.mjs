@@ -19,7 +19,7 @@ import { join } from 'node:path';
 import { runCommand } from '../lib/runner.js';
 import { dispatchIssue, prepareIssue } from '../lib/studio-dispatch.js';
 import { getIssue, upsertIssue } from '../lib/studio-store.js';
-import { clearMarks, markChild } from '../lib/session-roles.js';
+import { clearMarks, markChild, markOf } from '../lib/session-roles.js';
 import { createChildEnd } from '../lib/index-child-end.js';
 
 async function git(cwd, args) {
@@ -59,7 +59,9 @@ test('#154 直派：ex.start 抛异常 → 结构化 START_FAILED 且 childId �
   const dir = await makeRepo('direct');
   try {
     await upsertIssue(dir, { id: '15401', title: 't', folders: ['lib'], status: 'READY' });
+    clearMarks();
     const asked = {};
+    const tracked = [];
     const r = await dispatchIssue({
       dir,
       issue: { id: '15401', title: 't', folders: ['lib'] },
@@ -68,18 +70,61 @@ test('#154 直派：ex.start 抛异常 → 结构化 START_FAILED 且 childId �
       subagents: throwingSubagents(asked)(),
       agents: {},
       runCommand,
+      trackStudioChild: (childId, d, issueId) => tracked.push({ childId, dir: d, issueId }),
     });
     assert.equal(r.ok, false, `应返回结构化失败而不是抛：${JSON.stringify(r)}`);
     assert.equal(r.code, 'START_FAILED');
     assert.ok(r.childId, `失败回执必须带回 childId：${JSON.stringify(r)}`);
     assert.equal(r.childId, asked.id, '带回的就是执行器手上的那个 childId');
+    assert.ok(r.worktree, `失败回执要带副本路径（调用方拿不到就没法去现场看）：${JSON.stringify(r)}`);
     assert.match(r.reason, /boom/, '原因原样带上，不吞');
+
+    // 失败出口的认领：身份 + 在飞表各登记一次，且登记的就是回执上那条会话。
+    assert.deepEqual(tracked.map((t) => [t.childId, t.issueId]), [[r.childId, '15401']], `在飞表必须恰好登记一次：${JSON.stringify(tracked)}`);
+    assert.equal(markOf(r.childId)?.role, 'worker', '身份标记必须落在同一个 childId 上（只 track 不 mark 会走错分支）');
+    assert.match(String(r.adopted ?? ''), /已登记/, `回执要说明已认领：${JSON.stringify(r)}`);
 
     const row = await getIssue(dir, '15401');
     assert.equal(row.childId, r.childId, 'childId 已落台账（重派才能追回同一条会话）');
     assert.equal(row.status, 'RUNNING', '会话可能已在跑，状态不能停在 READY');
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('#154 落账失败（会话确定已建出）：回执带 childId + worktree，不抛裸异常', async () => {
+  const dir = await makeRepo('ledger');
+  const lock = join(dir, '.coordinate', 'issues.json.lock');
+  try {
+    await upsertIssue(dir, { id: '15403', title: 't', folders: ['lib'], status: 'READY' });
+    clearMarks();
+    const tracked = [];
+    // 用「台账写锁被占」让 recordLedger 的 upsertIssue 必失败：别的失败方式都可能在 start 之前，
+    // 只有这里能稳定复现「会话已经建出来、落账才失败」——正是审校点出的那条路径。
+    writeFileSync(lock, JSON.stringify({ pid: process.pid, at: new Date().toISOString(), token: 'test-held' }));
+    const r = await dispatchIssue({
+      dir,
+      issue: { id: '15403', title: 't', folders: ['lib'] },
+      prompt: '实现',
+      parent: { id: 'p-15403' },
+      executor: {
+        kind: 'fake', list: async () => [], isLive: () => false, send: async () => {},
+        start: async ({ childId }) => ({ childId }),
+      },
+      runCommand,
+      trackStudioChild: (childId, d, issueId) => tracked.push({ childId, dir: d, issueId }),
+    });
+    assert.equal(r.ok, false, `落账失败必须返回结构化回执而不是抛：${JSON.stringify(r)}`);
+    assert.equal(r.code, 'LEDGER_FAILED');
+    assert.ok(r.childId, `回执必须带回已建出的 childId：${JSON.stringify(r)}`);
+    assert.ok(r.worktree, `回执要带副本路径：${JSON.stringify(r)}`);
+    assert.equal(r.reason.includes(r.childId), true, 'reason 里同样点名那条会话');
+    // 审校点名的路径：落账失败也不许把会话丢成孤儿 —— 身份 + 在飞表各一次。
+    assert.deepEqual(tracked.map((t) => [t.childId, t.issueId]), [[r.childId, '15403']], `在飞表必须恰好登记一次：${JSON.stringify(tracked)}`);
+    assert.equal(markOf(r.childId)?.role, 'worker', '身份标记必须落在同一个 childId 上');
+  } finally {
+    rmSync(lock, { force: true });
+    try { rmSync(dir, { recursive: true, force: true }); } catch { /* Windows 占用清不掉不影响断言 */ }
   }
 });
 
@@ -94,6 +139,7 @@ test('#154 打回：审校 FAIL 触发 bounce，起会话抛异常时 reviewNote
     const REVIEWER = 'rev-15402';
     markChild(REVIEWER, { role: 'reviewer', parentId: parent.id, label: 'issue:15402' });
     const asked = {};
+    const tracked = [];
     const { handleChildEnd } = createChildEnd({
       ctx: {
         get: (svc) => (svc === 'agents' ? { get: (id) => (id === parent.id ? parent : null) } : undefined),
@@ -101,7 +147,7 @@ test('#154 打回：审校 FAIL 触发 bounce，起会话抛异常时 reviewNote
       },
       config: { autoMerge: false },
       STUDIO_CHILDREN: new Map([[REVIEWER, { dir, issueIds: ['15402'] }]]),
-      trackStudioChild: () => {},
+      trackStudioChild: (childId, d, issueId) => tracked.push({ childId, dir: d, issueId }),
       executorFor: () => ({
         adapter: 'fake',
         caps: {},
@@ -134,6 +180,11 @@ test('#154 打回：审校 FAIL 触发 bounce，起会话抛异常时 reviewNote
     assert.match(row.reviewNote, /未确认/, '会话可能已建出时不许写成「打回失败」');
     assert.doesNotMatch(row.reviewNote, /打回失败/, '不许再压成一句「打回失败」');
     assert.match(row.reviewNote, /已记入台账/, '明确告诉人：id 没丢，重派可追回');
+    assert.deepEqual(
+      tracked.filter((t) => t.childId === asked.id).map((t) => t.issueId),
+      ['15402'],
+      `已建出/可能已建出的会话必须照常进在飞表（否则结束时报告无处回写）：${JSON.stringify(tracked)}`,
+    );
     const after = await getIssue(dir, '15402');
     assert.equal(after.childId, asked.id, '打回路径同样把 childId 落进了台账');
   } finally {
