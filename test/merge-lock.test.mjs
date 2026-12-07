@@ -69,6 +69,26 @@ test('锁：同根（大小写/尾斜杠不同）串行执行，且 index.js 的
   }
 });
 
+test('锁：仓根与 .coordinate/worktrees/<id> 必须是同一把锁（否则手动路径仍绕开自动合并）', async () => {
+  // lettersRoot 对两种入参返回两种分隔符（根：existsSync 循环 → `\`；副本：正则 cut → `/`），
+  // 键不归一就会开出两条队，而手动 code_merge 的 dir 取自会话 cwd —— 在副本里发起正是副本路径。
+  const dir = mkdtempSync(join(tmpdir(), 'cs-lock-wt-'));
+  const order = [];
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  try {
+    const first = withMergeLock(dir, async () => { order.push('root-start'); await gate; order.push('root-end'); });
+    const second = withMergeLock(join(dir, '.coordinate', 'worktrees', 'issue-1'), async () => { order.push('wt-start'); });
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(order, ['root-start'], '副本路径没排到仓根那条队上 → 同一棵副本会被两条路同时动');
+    release();
+    await Promise.all([first, second]);
+    assert.deepEqual(order, ['root-start', 'root-end', 'wt-start']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('code_merge：排队期间写的台账必须在锁内被读到（快照不是进门前那次读）', async () => {
   const dir = await makeRepo('snapshot');
   const tool = buildMergeTool({ workDir: () => dir, runCommand });
