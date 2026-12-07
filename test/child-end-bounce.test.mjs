@@ -20,7 +20,7 @@ import { clearMarks, markChild, markOf, unmarkChild } from '../lib/session-roles
 import { createChildEnd } from '../lib/index-child-end.js';
 
 async function git(cwd, args) {
-  // gate: cwd 是 mkdtempSync 现建的临时目录，args 全是本文件硬编码串，不接用户输入
+  // gate: safe cwd 是 mkdtempSync 现建的临时目录，args 全是本文件硬编码串，不接用户输入
   const r = await runCommand(`git -C "${cwd}" ${args}`, { cwd, timeoutMs: 60000 });
   assert.equal(r.code, 0, `git ${args} 失败：${r.stderr || r.stdout}`);
   return r;
@@ -28,6 +28,7 @@ async function git(cwd, args) {
 
 async function makeRepo() {
   const dir = mkdtempSync(join(tmpdir(), 'cs-child-end-'));
+  // gate: safe dir 由上一行 mkdtempSync 现建，其余是写死字面量
   const init = await runCommand(`git init -q -b main "${dir}"`, { cwd: tmpdir(), timeoutMs: 60000 });
   assert.equal(init.code, 0, `git 不可用：${init.stderr}`);
   writeFileSync(join(dir, '.gitignore'), '.coordinate/\n');
