@@ -1,0 +1,75 @@
+// #140 机制①：code_constraints / code_memory 允许读授权根的子目录（副本 worktree）。
+// 核心边界：必须带分隔符比较 —— `C:\repo-evil` 不能被 `C:\repo` 命中；相对路径不放行。
+import assert from 'node:assert/strict';
+import { basename, join, sep } from 'node:path';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { after, test } from 'node:test';
+import {
+  authorizeWorkspace,
+  isAuthorizedWorkspace,
+  isAuthorizedWorkspaceOrChild,
+  loadWorkspaces,
+} from '../lib/studio-workspaces.js';
+
+const caseInsensitive = process.platform === 'win32' || process.platform === 'darwin';
+const home = await mkdtemp(join(tmpdir(), 'ws-auth-child-'));
+const saved = { USERPROFILE: process.env.USERPROFILE, HOME: process.env.HOME };
+process.env.USERPROFILE = home;
+process.env.HOME = home;
+
+// 注意：不能在模块体里 finally 还原环境 —— node:test 的用例在模块体之后才跑，
+// 提前还原会让用例读到真实 ~/.dsh 清单。清理放到 after()。
+after(async () => {
+  process.env.USERPROFILE = saved.USERPROFILE;
+  process.env.HOME = saved.HOME;
+  await rm(home, { recursive: true, force: true });
+});
+
+// 空清单：没配清单就没有门（与旧函数一致）
+assert.equal(isAuthorizedWorkspaceOrChild(join(home, 'anything')), true);
+assert.equal(loadWorkspaces().length, 0);
+
+const root = await mkdtemp(join(home, 'repo-'));
+assert.equal(authorizeWorkspace(root).ok, true);
+assert.equal(loadWorkspaces().length, 1);
+
+test('授权根本身 true', () => {
+  assert.equal(isAuthorizedWorkspaceOrChild(root), true);
+  assert.equal(isAuthorizedWorkspaceOrChild(root + sep), true);
+  assert.equal(isAuthorizedWorkspaceOrChild(root + '/'), true);
+});
+
+test('根下子目录（副本）true', () => {
+  assert.equal(isAuthorizedWorkspaceOrChild(join(root, '.coordinate', 'worktrees', 'issue-140')), true);
+  assert.equal(isAuthorizedWorkspaceOrChild(join(root, 'sub', 'deeper')), true);
+});
+
+test('<根>-evil 不能命中', () => {
+  assert.equal(isAuthorizedWorkspaceOrChild(root + '-evil'), false);
+  assert.equal(isAuthorizedWorkspaceOrChild(join(root + '-evil', 'sub')), false);
+  // a/../b 形式：归一后是兄弟 evil 目录，不是根的子目录
+  assert.equal(isAuthorizedWorkspaceOrChild(join(root, '..', basename(root) + '-evil')), false);
+});
+
+test('兄弟目录 false', () => {
+  assert.equal(isAuthorizedWorkspaceOrChild(join(home, 'other')), false);
+  assert.equal(isAuthorizedWorkspaceOrChild(join(home, `${basename(root)}-sibling`)), false);
+});
+
+test('相对路径 / 空串 false（不 resolve 放行）', () => {
+  assert.equal(isAuthorizedWorkspaceOrChild('.'), false);
+  assert.equal(isAuthorizedWorkspaceOrChild('..'), false);
+  assert.equal(isAuthorizedWorkspaceOrChild(''), false);
+  assert.equal(isAuthorizedWorkspaceOrChild(join(root, '.', '..', '..', '..')), false);
+});
+
+test('精确匹配保持旧行为（子目录不放宽）', () => {
+  assert.equal(isAuthorizedWorkspace(root), true);
+  assert.equal(isAuthorizedWorkspace(join(root, 'sub')), false);
+});
+
+test('win/mac 大小写差异（其他平台跳过）', { skip: !caseInsensitive }, () => {
+  assert.equal(isAuthorizedWorkspaceOrChild(root.toUpperCase()), true);
+  assert.equal(isAuthorizedWorkspaceOrChild(root.toLowerCase() + sep + 'sub'), true);
+});
