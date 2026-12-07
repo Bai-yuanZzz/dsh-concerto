@@ -86,7 +86,7 @@ test('markFor 靠名字命中 → 证据日志第 8 列 name-only；靠 id 命�
 });
 
 async function makeRepo() {  const dir = await mkdtemp(join(tmpdir(), 'mark-taken-repo-'));
-  const git = (cmd) => runCommand(`git -C "${dir}" ${cmd}`, { timeoutMs: 60000 });
+  const git = (cmd) => runCommand(`git -C "${dir}" ${cmd}`, { timeoutMs: 60000 }); // gate: safe dir 是 mkdtempSync 生成的临时仓库绝对路径，cmd 全部是本文件内写死的 git 子命令字面量，无外部输入
   await git('init -q');
   await writeFile(join(dir, 'a.txt'), 'x\n');
   await git('add .');
