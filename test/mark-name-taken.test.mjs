@@ -52,6 +52,44 @@ test('同一会话同 issue 重复登记 → 幂等更新，不抛', () => {
   assert.deepEqual(markOf('writer')?.writeScope, ['test/**']);
 });
 
+// #150 三审·高：单号按仓库独立编号，`issue:12` 在两个仓库里是两张单。归属必须带仓库维度，
+// 否则两棵树各自的 `issue-12` + 同名 `writer` 会被判成同一张单，后登记直接覆盖前者的副本白名单。
+test('跨仓同号：两个仓库各自的 issue-12 + 同名键 writer → 后登记抛 MARK_NAME_TAKEN，先登记者原样', () => {
+  const repoA = mkdtempSync(join(tmpdir(), 'cross-repo-a-'));
+  const repoB = mkdtempSync(join(tmpdir(), 'cross-repo-b-'));
+  const wtA = join(repoA, '.coordinate', 'worktrees', 'issue-12');
+  const wtB = join(repoB, '.coordinate', 'worktrees', 'issue-12');
+  // 不显式给 repo：仓库根从副本路径回推，钉住回推这条路。
+  markChild('writer', { role: 'worker', label: 'issue:12', worktree: wtA });
+  assert.equal(markOf('writer')?.repo, repoA.replaceAll('\\', '/').toLowerCase());
+  let error;
+  try {
+    markChild('writer', { role: 'worker', label: 'issue:12', worktree: wtB });
+  } catch (e) { error = e; }
+  assert.equal(error?.code, 'MARK_NAME_TAKEN', '跨仓同号不是同一张单，必须拦（只比单号会静默覆盖）');
+  assert.match(error.message, /issue #12/);
+  assert.equal(markOf('writer')?.worktree, wtA, '先登记者原样，没被另一个仓的副本顶掉');
+  // 显式 repo（dispatch 那条路没有 worktree 时）同样参与归属。
+  unmarkChild('writer');
+  markChild('writer', { role: 'worker', label: 'issue:12', repo: repoA });
+  let explicit;
+  try {
+    markChild('writer', { role: 'worker', label: 'issue:12', repo: repoB });
+  } catch (e) { explicit = e; }
+  assert.equal(explicit?.code, 'MARK_NAME_TAKEN', '显式 repo 也必须挡跨仓同号');
+});
+
+test('同仓同号换会话（不同名字键）→ 都放行；同键重登记幂等', () => {
+  const repo = mkdtempSync(join(tmpdir(), 'same-repo-'));
+  const wt = join(repo, '.coordinate', 'worktrees', 'issue-12');
+  markChild('bot-old', { role: 'worker', label: 'issue:12', worktree: wt });
+  markChild('bot-new', { role: 'worker', label: 'issue:12', worktree: wt });
+  markChild('bot-old', { role: 'worker', label: 'issue:12', worktree: wt, writeScope: ['lib/**'] });
+  assert.deepEqual(markOf('bot-old')?.writeScope, ['lib/**']);
+  assert.equal(markOf('bot-new')?.issue, '12');
+  assert.equal(markOf('bot-new')?.repo, repo.replaceAll('\\', '/').toLowerCase());
+});
+
 test('markFor 靠名字命中 → 证据日志第 8 列 name-only；靠 id 命中不带', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'mark-taken-gate-'));
   mkdirSync(join(dir, '.coordinate'));
