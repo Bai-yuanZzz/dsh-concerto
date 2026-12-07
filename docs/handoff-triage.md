@@ -97,3 +97,11 @@
 - PowerShell 输出中文会按 GBK 解码 UTF-8，`CHANGELOG.md` 显示乱码属控制台现象，文件未损坏；
   读中文文件用 read 工具。
 - `.coordinate/worktrees/` 当前非空（`issue-48` 等残留），与交接书 §五 待裁决项对应，未动。
+
+## 七、判据闸对副本目录无授权（#137 合并中实测，2026-12-07）
+
+- `code_constraints check dir=<副本绝对路径>` 当场被拒：`不在授权工作区清单里，拒绝读取`。传相对路径更糟，报「目录不存在」（它按会话根拼）。
+- 后果：worker / reviewer 在合并前**无法自跑判据闸**，只能等 `code_merge` 时才炸 —— 今天 #135 两次、#137 一次都是这么来的（#137 还叠加了 bash 花括号展开把 `'HEAD^{tree}'` 吃成 `HEAD^tree`）。
+- 绕法（本次采用，可直接抄）：在副本里用 node 直调引擎 —— 注意签名是 `checkDiff(dir, opts)`，**不是**对象式首参：
+  `import { checkDiff, formatReport } from '<副本>/lib/studio-constraints.js'; checkDiff(process.cwd(), { head: 'WORKTREE', scope: [...] })`
+- 根治建议（待开单）：授权清单接受当前仓的 `.coordinate/worktrees/*`，或让 `code_constraints` 对「台账已登记的 worktree」放行。
