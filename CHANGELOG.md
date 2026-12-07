@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Changed
+- #128：`landMerge`（`lib/studio-dispatch-land.js`）真正按注释承诺的顺序先落 `mergeCommit` 再转 DONE —— 此前它只调 `settleIssue`，从不写 `mergeCommit`，自动合并后台账丢合并提交号（#127 实证：主干有 `merge issue-127` 但台账 `mergeCommit:""`），之后 `code_merge` 对已合并单回 `NO_WORKSPACE` 却不说「已合并」。现在 `landMerge` 接收调用方回执的 `mergeCommit`（选「调用方传」方案：`mergeWorkspace` 在 `lib/studio-gates-merge.js` 刚 `rev-parse` 过，重算等于第二个真相源），`lib/index.js` 与 `lib/tools-merge.js` 两个调用方补传 `res.mergeCommit`（缺时退化 `mergedTree`/`branch` 走 `appendProgress` 留痕，不写空串）；`mergeWorkspace` 对 DONE/mergeCommit 在册且无副本的单，`NO_WORKSPACE` 的 `reason` 明说「该单其实已合并（主干提交 xxxxxxx）」而不是空白。新增 `test/land-merge-commit.test.mjs`（真 git 时序四断言：DONE、sha 可 `git cat-file`、副本已拆、重复合并回执指向已合并）。
 - #127：`foldersFromMarker` 剥包裹符的字符类补上 `(` 与全角 `（）`（注释声明含圆括号但此前只剥了 `)`），`folders: \`lib\` [test] (docs)` 现产出 `["lib","test","docs"]` 而非 `["lib","test","(docs"]`；`test/infer-folders.test.mjs` 新增逐种包裹符循环断言。
 - #121：`lib/studio-dispatch-run.js` 的 `dispatchIssue`（336 非空行）按阶段拆成私有子函数，`dispatchIssue` 对外签名与导出位置不变、返回值与台账写入顺序一字不改。
   - 新增 `lib/studio-dispatch-prepare.js`（166 行：`forgeOutgoing`/`resolveIssueFields`/`checkTriage`/`resolveExecutor`/`checkCaps`）、`lib/studio-dispatch-send.js`（178 行：`sendExisting`/`withMemory`/`startNew`/`recordLedger`）；`lib/studio-dispatch-run.js` 降到 189 行（`dispatchIssue:41-160` 恰好 120 行只留编排，`decidePlan` 承接追回判定）。
