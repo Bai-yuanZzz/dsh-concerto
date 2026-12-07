@@ -1,5 +1,6 @@
 // #125 自检 demo 闸：每个带 `process.argv[1]` 自检块的 lib 模块必须能独立跑通。
-// 清单动态发现（git grep -F），allow-fail 显式登记在 test/self-check-allow-fail.json，不许静默吞掉。
+// 清单动态发现（git grep -F），allow-fail 显式登记在 test/self-check-allow-fail.json（{_note, entries}），不许静默吞掉。
+// 条目修好变绿即失败；带 platform 的条目在其它平台跳过。
 // 注意：test/self-check.test.mjs 已被 #83 占用（测 scripts/self-check-constraints.mjs），故本文件另名。
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -10,10 +11,10 @@ import { fileURLToPath } from 'node:url';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-const allowFail = JSON.parse(
+const allowFailConfig = JSON.parse(
   fs.readFileSync(path.join(repoRoot, 'test', 'self-check-allow-fail.json'), 'utf8'),
 );
-const allowFailMap = new Map(allowFail.map((e) => [e.file, e]));
+const allowFailMap = new Map(allowFailConfig.entries.map((e) => [e.file, e]));
 
 // 动态发现：lib 下带自检块的模块，排除 web-dist（浏览器 bundle）。
 function discoverModules() {
@@ -35,12 +36,17 @@ test('self-check demo blocks: discovery finds modules', () => {
 for (const file of modules) {
   test(`self-check demo passes: ${file}`, (t) => {
     const allowed = allowFailMap.get(file);
-    // 用文件收输出而非管道：管道在受限环境会 status=null/stdout=''（见 #85）。
+    // 走默认管道（spawnSync stdio='pipe'）；受限沙箱里子进程 spawn 本身 EPERM 会让本测试失败，属环境前提，不在豁免表覆盖范围内。
     const r = spawnSync(process.execPath, [file], {
       cwd: repoRoot,
       timeout: 120_000,
       encoding: 'utf8',
     });
+    // 平台条件豁免：条目存在但当前平台不是登记平台 → 跳过且不判失败（例如 Win32 特有缺陷在 Linux CI 上会通过）。
+    if (allowed?.platform && allowed.platform !== process.platform) {
+      t.skip(`${file} allow-fail registered for ${allowed.platform}, current platform is ${process.platform}`);
+      return;
+    }
     const detail = `exit=${r.status} signal=${r.signal}\n--stdout--\n${r.stdout ?? ''}\n--stderr--\n${r.stderr ?? ''}`;
     if (r.status === 0) {
       if (allowed) {
