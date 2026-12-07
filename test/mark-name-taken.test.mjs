@@ -19,7 +19,7 @@ import { join } from 'node:path';
 
 import { COORDINATE_DIR } from './helpers/coordinate-home.mjs';
 
-const { clearMarks, markChild, markOf, unmarkChild } = await import('../lib/session-roles.js');
+const { clearMarks, markChild, markOf, unmarkChild, markNameTaken } = await import('../lib/session-roles.js');
 const { createToolGate } = await import('../lib/studio-tool-gate.js');
 const { bindExisting, prepareIssue } = await import('../lib/studio-dispatch.js');
 const { getIssue, upsertIssue } = await import('../lib/studio-store.js');
@@ -90,6 +90,36 @@ test('同仓同号换会话（不同名字键）→ 都放行；同键重登记�
   assert.equal(markOf('bot-new')?.repo, repo.replaceAll('\\', '/').toLowerCase());
 });
 
+// #150 四审：同一张单被两个写入方各取各的仓库根（`set` 传工作区根、`dispatch` 传子仓目录），
+// 若先信调用方传的 repo，就会把同一张单判成两张、把正常重登记误拦成跨仓。
+test('同一张单：repo 传子仓目录 vs 工作区根（worktree 回推优先）→ 幂等，不误判跨仓', () => {
+  const wt = 'C:/ws/repoA/.coordinate/worktrees/issue-7';
+  markChild('writer', { role: 'worker', label: 'issue:7', repo: 'C:/ws/repoA', worktree: wt });
+  markChild('writer', { role: 'worker', label: 'issue:7', repo: 'C:/ws', worktree: wt, writeScope: ['lib/**'] });
+  assert.equal(markOf('writer')?.repo, 'c:/ws/repoa', '仓库根以 worktree 回推为准，不被调用方的工作区根带偏');
+  assert.deepEqual(markOf('writer')?.writeScope, ['lib/**']);
+});
+
+test('显式把副本路径当 repo 传（无 worktree）→ 与仓根判同一张单', () => {
+  markChild('bot-a', { role: 'worker', label: 'issue:12', repo: 'C:/repoA/.coordinate/worktrees/issue-12' });
+  markChild('bot-a', { role: 'worker', label: 'issue:12', repo: 'C:/repoA', writeScope: ['lib/**'] });
+  assert.equal(markOf('bot-a')?.repo, 'c:/repoa', '副本路径先剥回仓根再比');
+  markChild('bot-b', { role: 'worker', label: 'issue:12', repo: 'C:/repoA' });
+  assert.equal(markOf('bot-b')?.repo, 'c:/repoa');
+});
+
+// #150 四审·发现 1 的另一半：set 的预检（tools-studio-set 的 markNameTaken）不一定拿得到
+// 已解析的仓根，但它手上有台账里的副本路径 —— 有副本路径时以副本为准，工作区根不算跨仓。
+test('预检带副本路径、repo 传工作区根 → 同仓同号不误拦；跨仓同号仍拦', () => {
+  const wt = 'C:/ws/repoA/.coordinate/worktrees/issue-7';
+  markChild('cs-7-abc-1', { role: 'worker', label: 'issue:7', repo: 'C:/ws/repoA', worktree: wt });
+  assert.equal(markNameTaken('cs-7-abc-1', { issue: '7', repo: 'C:/ws', worktree: wt }), undefined,
+    '副本落在 repoA，工作区根只是调用方的视角，不是另一张单');
+  const other = 'C:/ws/repoB/.coordinate/worktrees/issue-7';
+  assert.equal(markNameTaken('cs-7-abc-1', { issue: '7', repo: 'C:/ws/repoB', worktree: other })?.code,
+    'MARK_NAME_TAKEN', '兄弟仓的同号单仍然是另一张单');
+});
+
 test('markFor 靠名字命中 → 证据日志第 8 列 name-only；靠 id 命中不带', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'mark-taken-gate-'));
   mkdirSync(join(dir, '.coordinate'));
@@ -128,7 +158,8 @@ async function makeRepo() {  const dir = await mkdtemp(join(tmpdir(), 'mark-take
   await writeFile(join(dir, 'a.txt'), 'x\n');
   await git('add .');
   await git('-c user.name=t -c user.email=t@t commit -q -m base');
-  await prepareIssue({ dir, issue: { id: '960', title: 't', body: '' }, runCommand });
+  const prepared = await prepareIssue({ dir, issue: { id: '960', title: 't', body: '' }, runCommand });
+  assert.equal(prepared?.ok, true, `建单失败：${JSON.stringify(prepared)}`);
   return dir;
 }
 
@@ -160,6 +191,20 @@ test('bindExisting：会话键已被别的 issue 占着 → 拒，账本不写�
     assert.equal(markOf('writer')?.label, 'issue:150', '原登记仍是 #150 的');
   } finally {
     unmarkChild('writer');
+  }
+});
+
+// #150 四审·发现 1：dispatch 按子仓目录登记、set 按工作区根登记，同一张单重登记不许被判成跨仓。
+test('bindExisting：repoIdentity 与已登记的仓根不同 → 仍按同一张单放行（副本路径为准）', async () => {
+  const dir = await makeRepo();
+  try {
+    const first = await bindExisting({ repoDir: dir, repoIdentity: 'C:/ws-root-view', issueId: '960', sessionId: 'bot-x', runCommand });
+    assert.equal(first.ok, true, JSON.stringify(first));
+    const again = await bindExisting({ repoDir: dir, repoIdentity: dir, issueId: '960', sessionId: 'bot-x', force: true, runCommand });
+    assert.equal(again.ok, true, `重登记被误判成跨仓：${JSON.stringify(again)}`);
+    assert.equal(markOf('bot-x')?.repo, dir.replaceAll('\\', '/').toLowerCase(), '登记里的仓根以副本路径为准');
+  } finally {
+    unmarkChild('bot-x');
   }
 });
 
