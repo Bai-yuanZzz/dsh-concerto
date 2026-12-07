@@ -18,14 +18,14 @@
     "reason": "同上：globOf 逐段 escape 后拼正则体"
   },
   {
-    "path": "lib/studio-review.js",
-    "line": 205,
+    "path": "lib/studio-review-bounce.js",
+    "line": 72,
     "snippet": "const cur = await runCommand(`git -C \"${dir}\" rev-parse --abbrev-ref HEAD`, { cwd: dir, timeoutMs: 15000 });",
     "reason": "dir 是本进程的仓库根（宿主/配置给的绝对路径），不是工具入参；且值在双引号内。#89 从 lib/studio-dispatch.js:320 原样搬来"
   },
   {
-    "path": "lib/studio-review.js",
-    "line": 290,
+    "path": "lib/studio-review-bounce.js",
+    "line": 157,
     "snippet": "const cur = await runCommand(`git -C \"${dir}\" rev-parse --abbrev-ref HEAD`, { cwd: dir, timeoutMs: 15000 });",
     "reason": "同上：dir 是仓库根，双引号包裹。#89 从 lib/studio-dispatch.js:391 原样搬来"
   },
