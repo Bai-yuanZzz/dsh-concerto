@@ -9,8 +9,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { mergeWorkspace, delegatesToNpm } from '../lib/studio-dispatch.js';
+import { landMerge } from '../lib/studio-dispatch-land.js';
 import { getIssue, upsertIssue } from '../lib/studio-store.js';
-import { withMergeLock } from '../lib/studio-merge-lock.js';
 import { runCommand as rc } from '../lib/runner.js';
 
 /** #93：判据闸是一次性子进程（现读盘上引擎）。假闸只该替身 npm，不该替身「跑判据」——
@@ -419,44 +419,91 @@ async function seedIssue(repo, wt, extra = {}) {
   });
 }
 
-test('#145①：闸跑动期间另一条路径落地 → 收手 ALREADY_MERGED，台账不落 TEST_*，只落地一次', async () => {
-  const { repo, wt, issue } = await makeRepo('race', { test: 'node -e ""' });
+test('#146①：真并发 —— 第一路挂在 npm test、第二路已写 mergeCommit 未写 DONE，失败闸码不得落盘', async () => {
+  const { repo, wt, issue } = await makeRepo('race-real', { test: 'node -e ""' });
   try {
     await seedIssue(repo, wt);
-    // 副本自带 package.json（makeRepo 的 targetScripts 已提交，副本从它分叉），测试闸跑得起来。
-    let testRuns = 0;
-    let merges = 0;
-    const runCommand = async (command, opts) => {
+    // 第一路（手动合并）挂在 npm test 上；第二路跑完再放行 —— 不靠 setTimeout 猜窗口，
+    // 用可控 runCommand 把顺序钉死。旧用例不是这样：两条路套同一把进程内锁（实际串行），
+    // 「落地」由假 npm test 自己 git merge + upsertIssue(DONE) 造出来，等于没测并发（#146）。
+    let releaseFirst;
+    const held = new Promise((r) => { releaseFirst = r; });
+    let markAtTest;
+    const atTest = new Promise((r) => { markAtTest = r; });
+    const runFirst = async (command, opts) => {
       if (isConstraintCli(command)) return rc(command, opts);
       if (String(command).startsWith('npm test')) {
-        testRuns += 1;
-        if (testRuns === 1) {
-          // 模拟另一条合并路径：它拿到锁/在另一个进程里，正好在这次 npm test 跑着的时候落地。
-          const m = await rc(`git -C "${repo}" -c user.name=t -c user.email=t@t merge --no-ff -m "merge issue-69" issue-69`, { timeoutMs: 60000 });
-          assert.equal(m.code, 0, `模拟落地失败：${m.stderr}`);
-          merges += 1;
-          await upsertIssue(repo, { id: '69', status: 'DONE', mergeCommit: 'deadbeefcafe', mergedAt: new Date().toISOString() });
-        }
-        return { code: 0, timedOut: false, stdout: 'ok\n', stderr: '' };
+        markAtTest();
+        await held;
+        return { code: 1, timedOut: false, stdout: 'not ok 1 - flaky\n', stderr: '' };
       }
       return rc(command, opts);
     };
-    // 两条路各拿一次锁（同一个仓根 → 同一把锁，串行）。详见 #145 报告的锁键探针。
-    const [a, b] = await Promise.all([
-      withMergeLock(repo, () => mergeWorkspace({ issue, dir: repo, runCommand })),
-      withMergeLock(repo, () => mergeWorkspace({ issue, dir: repo, runCommand })),
-    ]);
-    for (const res of [a, b]) {
-      assert.equal(res.ok, false, `不该有第二条路成功再合一次：${JSON.stringify(res)}`);
-      assert.equal(res.code, 'ALREADY_MERGED', `应回 ALREADY_MERGED：${JSON.stringify(res)}`);
-    }
-    assert.equal(testRuns, 1, `第二路必须在测试闸前收手（实测跑了 ${testRuns} 次 npm test）`);
-    assert.equal(merges, 1, '只落地一次');
+    const runSecond = async (command, opts) => {
+      if (isConstraintCli(command)) return rc(command, opts);
+      if (String(command).startsWith('npm test')) return { code: 0, timedOut: false, stdout: 'ok\n', stderr: '' };
+      return rc(command, opts);
+    };
+    const first = mergeWorkspace({ issue: { ...issue }, dir: repo, runCommand: runFirst });
+    await atTest; // 第一路确实停在 npm test 上
+    const second = await mergeWorkspace({ issue: { ...issue }, dir: repo, runCommand: runSecond });
+    assert.equal(second.ok, true, `第二路应落地：${JSON.stringify(second)}`);
+    const mid = await getIssue(repo, '69');
+    assert.equal(String(mid.status).toUpperCase(), 'REVIEW', '此时 settleIssue 还没写 DONE（中断窗口）');
+    assert.ok(mid.mergeCommit, `mergeCommit 应在册：${JSON.stringify(mid.mergeCommit)}`);
+    releaseFirst();
+    const firstRes = await first;
+    assert.equal(firstRes.ok, false);
+    assert.equal(firstRes.code, 'TEST_FAILED', `第一路的闸结论是 TEST_FAILED（只是不得写盘）：${firstRes.code}`);
+    // 第一路跑完才补 DONE（= landMerge 的 settleIssue 落在窗口之后）。
+    const land = await landMerge({ dir: repo, issue: { ...issue }, id: '69', runCommand: runSecond, mergeCommit: second.mergeCommit });
+    assert.equal(land.ok, true, `落地善后应成功：${JSON.stringify(land)}`);
     const log = await rc(`git -C "${repo}" log --oneline`, { timeoutMs: 30000 });
     assert.equal(String(log.stdout).split('\n').filter((l) => l.includes('merge issue-69')).length, 1, '主干只应有一个合并提交');
     const row = await getIssue(repo, '69');
     assert.equal(String(row.status).toUpperCase(), 'DONE');
-    assert.equal(row.gate, undefined, `已 DONE 的单不该被写入闸码：${JSON.stringify(row.gate)}`);
+    assert.equal(row.gate?.code, undefined, `已落地单不该被写入闸码：${JSON.stringify(row.gate)}`);
+    const progress = (row.progress ?? []).map((p) => p.text).join('\n');
+    assert.ok(progress.includes('已落地但未结案'), `进度应明写中断窗口：${progress}`);
+    assert.ok(progress.includes('code_op set id=69 status=DONE'), `进度应给人收尾命令：${progress}`);
+  } finally {
+    cleanup(repo);
+  }
+});
+
+test('#146②：mergeCommit 在册但 DONE 未写 → ALREADY_MERGED 并明示人工收尾', async () => {
+  const { repo, wt, issue } = await makeRepo('interrupt');
+  try {
+    await seedIssue(repo, wt, { mergeCommit: 'fedcba654321' });
+    const calls = [];
+    const res = await mergeWorkspace({
+      issue: { ...issue }, dir: repo,
+      runCommand: commandGate(() => ({ code: 0, timedOut: false, stdout: 'ok\n', stderr: '' }), calls),
+    });
+    assert.equal(res.ok, false);
+    assert.equal(res.code, 'ALREADY_MERGED', `中断窗口应回 ALREADY_MERGED：${res.code}`);
+    assert.equal(res.mergeCommit, 'fedcba654321', '回执应带台账里的合并提交');
+    assert.ok((res.reason ?? '').includes('已落地但未结案'), `回执应说清中断窗口：${res.reason ?? ''}`);
+    assert.ok((res.reason ?? '').includes('code_op set id=69 status=DONE'), `回执应给人工收尾命令：${res.reason ?? ''}`);
+    assert.equal(calls.length, 0, '已落地不该跑测试闸');
+    const row = await getIssue(repo, '69');
+    assert.equal(row.gate, undefined, `不该写入闸码：${JSON.stringify(row.gate)}`);
+  } finally {
+    cleanup(repo);
+  }
+});
+
+test('#146③：mergeCommit 在册但副本没了 → NO_WORKSPACE 也带人工收尾出路', async () => {
+  const { repo, wt, issue } = await makeRepo('interrupt-nowt');
+  try {
+    await seedIssue(repo, wt, { mergeCommit: 'fedcba654321' });
+    // 副本已被拆：台账 worktree 指针没了。旧文案只说「其实已合并」，DONE 补不上也没人知道。
+    const res = await mergeWorkspace({ issue: { ...issue, worktree: undefined, mergeCommit: 'fedcba654321' }, dir: repo, runCommand: rc });
+    assert.equal(res.ok, false);
+    assert.equal(res.code, 'NO_WORKSPACE', `应回 NO_WORKSPACE：${res.code}`);
+    assert.ok((res.reason ?? '').includes('code_op set id=69 status=DONE'), `回执应给人工收尾命令：${res.reason ?? ''}`);
+    const row = await getIssue(repo, '69');
+    assert.equal(String(row.status).toUpperCase(), 'REVIEW', '人工收尾前状态保持原样');
   } finally {
     cleanup(repo);
   }
