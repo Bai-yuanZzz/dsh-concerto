@@ -166,7 +166,7 @@
 3. 「mergeCommit 已写、DONE 未写」的中断窗口，此后只能拿到 `ALREADY_MERGED`，重试无法补 `DONE`，需给人工收尾的明示出路。
 
 **本轮新发现、待批开单的两处环境缺口**（都不是本仓逻辑错，但会咬人）：
-- **`npm test` 会清空生产 `~/.dsh/coordinate/marks.json`**：测试里的 `clearMarks()` 写的是生产路径，实测跑完全量测试后该文件只剩当次新写入的一条，`w144`/`w145` 等副本会话的磁盘登记被抹掉（宿主内存里的还在，重启即丢）。这是测试隔离缺口，应改成临时路径。
+- **`npm test` 曾会清空生产 `~/.dsh/coordinate/marks.json`（#147 已修）**：测试里的 `clearMarks()` 写的是生产路径，实测跑完全量测试后该文件只剩当次新写入的一条，`w144`/`w145` 等副本会话的磁盘登记被抹掉（宿主内存里的还在，重启即丢）。修法：`lib/session-roles.js` 的落盘根改为 `COORDINATE_DIR`（`DSH_COORDINATE_DIR` 可注入，缺省仍是生产路径），写盘前有硬闸（测试上下文 + 未注入 + 目标是生产路径 → throw `拒绝写生产路径`）；碰 marks 的测试统一先 `import './helpers/coordinate-home.mjs'`（设 `DSH_COORDINATE_DIR` 到 `mkdtempSync` 目录），`self-check-demos` 给子进程注入同一变量。回归用例见 `test/marks-path-guard.test.mjs`。
 - **`code_op set childId=<子会话名>` 与写闸的身份查找不一致**：`marks.json` 里按会话名（`w144`）登记，而 `studio-tool-gate` 按会话 uuid 查 `markOf`，查不到就没有 worktree 白名单 → 副本会话被误判成主 Agent、`edit lib/...` 被 #143 写域拒掉。本会话子会话靠临时把真实 uuid 别名到会话名那条 mark 绕过，事后已删别名，主干代码未动。
 
 **#143 的台账/主干分叉（本轮查实的第三处缺口，已人工补齐）**：主干有 `7196524 merge issue-143`（3 文件），但台账行一直停在 `REVIEW`、无 `mergeCommit` —— 原因是自动合并落地后写回台账时撞 Windows 瞬时 `EPERM: rename issues.json.tmp -> issues.json`（该行 10:21:54 的 progress 里就记着这个错误），git 落了、台账没落。副本已在清理阶段移除，重试只会得到 `NO_WORKSPACE`。已按 git 权威手写 `status=DONE` + `progress` 留痕（`code_op set id=143 status=DONE`）。**这是第三种形态的「两条合并路径/写盘不稳」缺口**：`writeAtomic` 的 rename 在生产路径上会被宿主持有的文件句柄挡住，且失败后没有任何补偿（既不重试也不告警），结果就是 git 与台账永久分叉、而要补的时候副本可能已经被清理。建议与上面两处环境缺口一起排期。

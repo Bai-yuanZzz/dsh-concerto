@@ -1,6 +1,8 @@
 // #86：审校 PASS 后自动走合并闸（人只在闸失败时介入）。
 // 钉住：PASS → 真合并转 DONE 并拆副本；APPROVAL_REQUIRED 不自动放行；失败落 reviewNote 不静默；
 // autoMerge:false 不合并；落地序列只有 landMerge 一份实现（tools.js 里不再直接拆副本）。
+// #147：会写 marks 的测试先把落盘目录挪到临时目录（必须在 session-roles 之前 import）。
+import './helpers/coordinate-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
