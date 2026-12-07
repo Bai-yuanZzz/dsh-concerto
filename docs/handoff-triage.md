@@ -5,7 +5,7 @@
 
 ## 一、台账 `folders` 旧垃圾值（item 6）
 
-`.coordinate/issues.json` 共 132 条，命中早期 `inferFolders` 垃圾的 **14 条，全部 DONE**：
+`.coordinate/issues.json` 共 132 条，命中早期 `inferFolders` 垃圾的 **16 条，全部 DONE**（下表 14 条为初查命中，#123/#130 为清理时补齐）：
 
 | # | folders 现值（示例） |
 |---|----------------------|
@@ -57,7 +57,31 @@
 `CHANGELOG.md` 历史提交 78 个。碎片方案（`changelog.d/<id>.md`）有实证支撑，但属机制变更，
 待批。
 
-## 三、机制备注
+## 三、合并并发事故记录（#136，2026-12-07，已开 #137）
+
+**事实链**：
+
+1. `#136` 审校 PASS → 自动合并成功，主干 `9b14a63 merge issue-136`，台账 `status=DONE`、
+   `mergeCommit=9b14a63a19066acb803abdd46665f408d1e84ed2`。
+2. 同一 `landMerge` 序列里的 `cleanupWorkspace` 报「⚠ 副本清理失败（UNKNOWN）…有进程占用或句柄未释放」，
+   副本开始被按文件删除。
+3. 16:37:13 手动 `code_merge id=136` 复核 → 在半删的树上跑测试闸：
+   `test/constraints-injection.test.mjs:632 ENOENT …issue-136\lib\studio-gates-merge.js`、
+   `test/self-check-demos.test.mjs:37 Cannot find module …issue-136\lib\web-server.js`
+   → 318 tests / 316 pass / 2 fail → `TEST_FAILED` 拒合并，并把 `gate.code=TEST_FAILED` 写进台账。
+4. 主干本身是好的：`9b14a63` 上 `npm test` **318 pass / 0 fail**（后台任务实测）。
+
+**结论**：不是代码问题，是两条合并路径并发 + 旧台账快照造成的假失败。给一条已成功合并的单留下了
+误导性 `gate.code=TEST_FAILED`；`.coordinate/worktrees/issue-136` 已 prune 清掉（空壳）。
+
+**根因（已开 #137 修）**：
+
+1. `withMergeLock` 只有自动路径在用（`lib/index.js:76`）；手动路径 `lib/tools-merge.js:57 → :101 → :115`
+   全程没拿锁。
+2. `mergeWorkspace` 进来时读一次台账快照（`lib/studio-gates-merge.js:90-98`），跑完 60s 量级的闸就过时了；
+   `isShellWorkspace`（同文件 `:115`）只认**全空壳**，删到一半的树挡不住。
+
+## 四、机制备注
 
 - PowerShell 输出中文会按 GBK 解码 UTF-8，`CHANGELOG.md` 显示乱码属控制台现象，文件未损坏；
   读中文文件用 read 工具。
