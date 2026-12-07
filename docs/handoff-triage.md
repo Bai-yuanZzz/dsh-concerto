@@ -85,7 +85,7 @@
 
 | 项 | 结论 |
 |---|---|
-| 1 `docs/memory-architecture.md:88-89,168` 指错文件 | **不成立**：该文件不存在（`docs/` 下是 `memory-layers.md` / `studio-memory.md`）。全量扫 `docs/*.md` 里引用的 `lib/*.js`，唯一不存在的引用是 `docs/forms-comparison.md:81` 的 `lib/studio-form.js`，其原文已标「（提议；未实现）」——设计稿，不是坏引用。**无需修**，结案。 |
+| 1 `docs/memory-architecture.md:88-89,168` 指错文件 | **已不成立（内容早被后续单修正）**，文件在、18.5KB。逐条核过：`:88` 的 `settleIssue` 确在 `lib/studio-dispatch-land.js:111`、`sessionMemorySectionText` 在 `lib/studio-memory.js:140`；`:89` 的结算钩子同为该函数；`:168` 提到的 `lib/index-child-end.js` 存在，`harvestAndStore` 的三个生产调用点正是 `studio-dispatch-land.js:142`、`index-child-end.js:133/176/256`、`tools-studio-set.js:184`，与文档一致。**无需修**，结案。（另：`docs/` 全量扫 `lib/*.js` 引用，唯一不存在的是 `forms-comparison.md:81` 的 `lib/studio-form.js`，原文已标「提议；未实现」。） |
 | 2 `test/self-check-demos.test.mjs` 平台跳过前移到 assert 之前 | 已由 **#136** 一起改完（该文件 `:39-43`），并入 `9b14a63`。 |
 | 3 `mergeWorkspace` 不回 `mergedTree` | 已开 **#135**，审校 PASS，卡在判据闸（`${dir}` 插值缺 `// gate: safe`），返工中。 |
 | 4 win32 下 `demo()` 路径大小写失败 | 已开 **#136**，已合并 `9b14a63`；`node lib/web-server.js` 在本机 Win32 exit 0。 |
