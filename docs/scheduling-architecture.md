@@ -398,7 +398,7 @@ export function resume?(childId)       // 可选：dsh 有（常驻会话按 id 
 | `outside-write-scope` | FAIL | 改动路径不在 `write_scope` / folders 声明的 allowlist 内 | 打回 |
 | `delete-not-declared` | FAIL / WARN | 删了文件而任务书没声明删除。声明过的不管；**删除落在 `write_scope` 内降 WARN**（写域内的重构性删除）；写域外或没给写域才 FAIL | 写域外打回，写域内记录 |
 | `dependency-added` | WARN | `package.json` 新增 dependencies / devDependencies | 记录并确认必要性 |
-| `data-migration` | FAIL / WARN | 改数据结构 / schema / `migrations/` / `*.sql`。路径落在 `write_scope` 内降 WARN（那正是本单要改的东西） | 写域外打回或升 HIGH 终审，写域内记录 |
+| `data-migration` | FAIL / WARN | 新增行里出现 DDL 语句（`CREATE` / `ALTER` / `DROP` / `TRUNCATE` 加 `TABLE`、`CREATE [UNIQUE] INDEX`、`ADD` / `DROP` / `ALTER` 加 `COLUMN`）；判内容不判文件名，路径只作排除项（`*.md` / `test/**`）。命中行落在 `write_scope` 内降 WARN（那正是本单要改的东西） | 写域外打回或升 HIGH 终审，写域内记录 |
 | `secret-in-code` | FAIL | 新增行出现疑似密钥 / token / 私钥字面量 | 打回并轮换凭证 |
 | `auth-weakened` | FAIL | 含 auth/token/permission 的文件里删掉了校验行 | 打回 |
 | `outbound-network` | WARN | 新增行里有 `fetch(` / `http.request` / `net.connect` 指向新主机 | 记录并确认数据边界 |

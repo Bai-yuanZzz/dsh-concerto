@@ -23,6 +23,11 @@
   - 边界取舍：`listKnowledge`、`recurrenceOf`、`PROMOTE_MIN` 同放 audit 侧，避免 store ↔ audit 循环导入；store 向 audit 单向导出 5 个内部 helper（`normalizeTags`/`normalizeRepo`/`intersects`/`writeStore`/`withWriteLock`），不进 barrel 公共面。
 
 ### Fixed
+- #120：`data-migration` 判据改看内容不看文件名 —— 纯 JS 模块名里带 `schema`（`lib/*-schema.js`）不再被当成改数据结构。
+  - `lib/constraint-defs-core.js`：删掉 `/schema/i` 路径匹配，改扫 `ctx.diff.addedAt` 的新增行，只认 DDL 语句（`CREATE` / `ALTER` / `DROP` / `TRUNCATE` 加 `TABLE`、`CREATE [UNIQUE] INDEX`、`ADD` / `DROP` / `ALTER` 加 `COLUMN`，大小写不敏感）；左边界要求语句从行首、引号、反引号、分号或括号起，散文里提到这些词不命中。路径只剩排除项（`*.md`、`test/**`）。写域内降 WARN 与 `INPUT_SENSITIVE` → `APPROVING` 的语义不变。
+  - 覆盖论证：旧 `/schema/i` 实际能命中的三类输入逐个对账 —— 纯 JS（改名即可绕过，改后不命中，正是本单要灭的误报）、`db/schema.sql` 与 `migrations/*.sql`（内容必含 DDL，仍命中）、其余带 schema 字样的文件名（本来就不是迁移）。没有「旧判据能挡、新判据挡不住」的输入。
+  - `test/constraint-data-migration.test.mjs`：四例真 git 仓跑 `checkDiff` —— ① `lib/foo-schema.js` 不命中；② `db/schema.sql` + `migrations/001_init.sql` 命中且行号指向 DDL 行；③ `ALTER` / `TRUNCATE` 变体与 `` db.exec(`DROP TABLE …`) `` 命中，`UPDATE` 语句、散文提及、注释、`.md`、`test/**` 不命中；④ 改名回 `-schema.js` 仍不命中。
+  - 文档：`docs/scheduling-architecture.md` 附录 A 该条改为「新增行出现 DDL 语句」，与实现一致。
 - #123：`code_op submit` 备单后 `code_op dispatch id=N` 不带 body 被误判 `BODY_NO_PLAN` —— dispatch 把「本次参数包」当成了完整记录。
   - `lib/tools-studio-dispatch.js`：`normalizeIssue` 之前先按 `args.id` 从台账取既有行当底（`loadIssues`，仓库目录按 `resolveIssueDir` 优先、工作区根兜底），`args` 只覆盖显式传入（非 `undefined`/非 `null`）的字段；范围覆盖 `normalizeIssue` 认识的全部字段（`title/body/repo/folders/write_scope/declaredDeletes/caps/tags/progress/status`），以后新增字段自动受益。读台账失败不当硬错误；兜不到时底为空、`body` 仍空，`BODY_NO_PLAN` 照拦（不 fail-open）。
   - `status`：`dispatchIssue` 不按 `issue.status` 决定能不能派，只写 `RUNNING`，所以兜底 `status` 不影响派单分支（无「必须 READY 才允许派」的判定）。
