@@ -36,6 +36,15 @@
 「写域/判据只认显式声明值」。`.coordinate` 未被 git 跟踪（`git ls-files .coordinate` 为空），
 清理是纯数据操作，不进版本库。
 
+**已执行（2026-12-07，用户批准「清成 []」）**：16 条清空 —— #3 #4 #5 #9 #10 #43 #44 #60 #61 #106
+#107 #108 #109 #122 #123 #130，状态与其它字段未动，备份在 `.coordinate/issues.json.bak-<ts>`。
+清后仍保留 `folders` 的是**合法**文件夹名（`web/src`、`lib`、`web` 等），不是垃圾值。
+
+**踩坑记录**：`code_op set id=N folders=[]` 并发（同一条消息里 14 个）会丢更新 —— 每次 set 都是
+「load 全表 → 改一行 → 整表回写」，14 个并发读同一份旧快照，后写的覆盖前写的，只剩 4 条生效，
+另有 2 条撞出 `EPERM rename issues.json.tmp`。**台账写入必须串行**；批量清数据用一次性脚本
+（load 一次、改多行、写一次）比 N 次 set 稳。
+
 ## 二、CHANGELOG 同处追加的冲突代价（item 5）
 
 `git log --merges` 共 25 条 `Merge branch 'main' into issue-N`，其中明确为解 CHANGELOG 的：
