@@ -57,9 +57,9 @@ test('锁：同根（大小写/尾斜杠不同）串行执行，且 index.js 的
   const gate = new Promise((r) => { release = r; });
   try {
     const first = withMergeLock(dir, async () => { order.push('a-start'); await gate; order.push('a-end'); });
-    // 同一个根，换个写法（尾分隔符 + 大小写）也必须排到同一条队上
-    const second = withMergeLock(`${dir}\\`, async () => { order.push('b-start'); });
-    await new Promise((r) => setImmediate(r));
+    // 同一个根，换个写法（多一层 .、win32 下大小写）也必须排到同一条队上
+    const alt = process.platform === 'win32' ? `${dir}\\.` : join(dir, '.');
+    const second = withMergeLock(alt, async () => { order.push('b-start'); });    await new Promise((r) => setImmediate(r));
     assert.deepEqual(order, ['a-start'], '前一个没释放，后一个不许开始');
     release();
     await Promise.all([first, second]);
