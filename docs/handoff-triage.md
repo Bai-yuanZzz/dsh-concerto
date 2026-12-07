@@ -5,7 +5,7 @@
 
 ## 一、台账 `folders` 旧垃圾值（item 6）
 
-`.coordinate/issues.json` 共 132 条，命中早期 `inferFolders` 垃圾的 **14 条，全部 DONE**：
+`.coordinate/issues.json` 共 132 条，命中早期 `inferFolders` 垃圾的 **16 条，全部 DONE**（下表 14 条为初查命中，#123/#130 为清理时补齐）：
 
 | # | folders 现值（示例） |
 |---|----------------------|
@@ -57,7 +57,42 @@
 `CHANGELOG.md` 历史提交 78 个。碎片方案（`changelog.d/<id>.md`）有实证支撑，但属机制变更，
 待批。
 
-## 三、机制备注
+## 三、合并并发事故记录（#136，2026-12-07，已开 #137）
+
+**事实链**：
+
+1. `#136` 审校 PASS → 自动合并成功，主干 `9b14a63 merge issue-136`，台账 `status=DONE`、
+   `mergeCommit=9b14a63a19066acb803abdd46665f408d1e84ed2`。
+2. 同一 `landMerge` 序列里的 `cleanupWorkspace` 报「⚠ 副本清理失败（UNKNOWN）…有进程占用或句柄未释放」，
+   副本开始被按文件删除。
+3. 16:37:13 手动 `code_merge id=136` 复核 → 在半删的树上跑测试闸：
+   `test/constraints-injection.test.mjs:632 ENOENT …issue-136\lib\studio-gates-merge.js`、
+   `test/self-check-demos.test.mjs:37 Cannot find module …issue-136\lib\web-server.js`
+   → 318 tests / 316 pass / 2 fail → `TEST_FAILED` 拒合并，并把 `gate.code=TEST_FAILED` 写进台账。
+4. 主干本身是好的：`9b14a63` 上 `npm test` **318 pass / 0 fail**（后台任务实测）。
+
+**结论**：不是代码问题，是两条合并路径并发 + 旧台账快照造成的假失败。给一条已成功合并的单留下了
+误导性 `gate.code=TEST_FAILED`；`.coordinate/worktrees/issue-136` 已 prune 清掉（空壳）。
+
+**根因（已开 #137 修）**：
+
+1. `withMergeLock` 只有自动路径在用（`lib/index.js:76`）；手动路径 `lib/tools-merge.js:57 → :101 → :115`
+   全程没拿锁。
+2. `mergeWorkspace` 进来时读一次台账快照（`lib/studio-gates-merge.js:90-98`），跑完 60s 量级的闸就过时了；
+   `isShellWorkspace`（同文件 `:115`）只认**全空壳**，删到一半的树挡不住。
+
+## 五、交接书 §三 逐项核对
+
+| 项 | 结论 |
+|---|---|
+| 1 `docs/memory-architecture.md:88-89,168` 指错文件 | **已不成立（内容早被后续单修正）**，文件在、18.5KB。逐条核过：`:88` 的 `settleIssue` 确在 `lib/studio-dispatch-land.js:111`、`sessionMemorySectionText` 在 `lib/studio-memory.js:140`；`:89` 的结算钩子同为该函数；`:168` 提到的 `lib/index-child-end.js` 存在，`harvestAndStore` 的三个生产调用点正是 `studio-dispatch-land.js:142`、`index-child-end.js:133/176/256`、`tools-studio-set.js:184`，与文档一致。**无需修**，结案。（另：`docs/` 全量扫 `lib/*.js` 引用，唯一不存在的是 `forms-comparison.md:81` 的 `lib/studio-form.js`，原文已标「提议；未实现」。） |
+| 2 `test/self-check-demos.test.mjs` 平台跳过前移到 assert 之前 | 已由 **#136** 一起改完（该文件 `:39-43`），并入 `9b14a63`。 |
+| 3 `mergeWorkspace` 不回 `mergedTree` | 已开 **#135**，审校 PASS，卡在判据闸（`${dir}` 插值缺 `// gate: safe`），返工中。 |
+| 4 win32 下 `demo()` 路径大小写失败 | 已开 **#136**，已合并 `9b14a63`；`node lib/web-server.js` 在本机 Win32 exit 0。 |
+| 5 CHANGELOG 同处追加必冲突 | 证据见本文 §二。碎片方案属机制变更，**待批**，已记进待办 `changelog-fragment-scheme`(#2)，未开单。 |
+| 6 台账 `folders`/`write_scope` 旧垃圾值 | 已清 16 条，见 §一。写域抽取逻辑 #124 已修，旧值不再产生。 |
+
+## 六、机制备注
 
 - PowerShell 输出中文会按 GBK 解码 UTF-8，`CHANGELOG.md` 显示乱码属控制台现象，文件未损坏；
   读中文文件用 read 工具。

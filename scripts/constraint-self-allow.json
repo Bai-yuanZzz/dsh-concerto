@@ -96,12 +96,6 @@
     "reason": "dir 是仓库根，双引号包裹。#89 从 lib/studio-dispatch.js:1802 原样搬来"
   },
   {
-    "path": "lib/studio-gates-merge.js",
-    "line": 398,
-    "snippet": "const head = await runCommand(`git --no-optional-locks -C \"${dir}\" rev-parse HEAD`, { cwd: dir, timeoutMs: 30000 }).catch(() => null);",
-    "reason": "主干 merge commit 记进台账前的取 HEAD 读查询；dir 是仓库根（绝对路径），双引号包裹。#89 从 lib/studio-dispatch.js:1815 原样搬来（原条目同文本）"
-  },
-  {
     "path": "lib/studio-worktree.js",
     "line": 374,
     "snippet": "try { await runCommand(`git branch -D \"${branch}\"`, { cwd, timeoutMs: 30000 }); } catch { /* 分支删不掉不挡 */ }",
