@@ -127,7 +127,7 @@ test('两个键都没有 → 照旧拒，via 为空（没登记就说没登记�
 });
 
 test('resolveMark：via 按命中位置取（第 0 键 id / 第 1 键 name），空串/null 跳过', () => {
-  markChild(NAME, { role: 'worker' });
+  markChild(NAME, { role: 'worker', label: 'issue:148' });
   try {
     const hit = resolveMark([UUID, NAME]);
     assert.ok(hit, 'id 键未命中时退到名字键');
@@ -135,7 +135,7 @@ test('resolveMark：via 按命中位置取（第 0 键 id / 第 1 键 name），
     assert.equal(hit.key, NAME);
 
     // 第一个键命中就不再看后备键。
-    markChild(UUID, { role: 'worker' });
+    markChild(UUID, { role: 'worker', label: 'issue:148' });
     try {
       assert.equal(resolveMark([UUID, NAME])?.via, 'id');
       assert.equal(resolveMark([UUID, NAME])?.key, UUID);
@@ -145,7 +145,7 @@ test('resolveMark：via 按命中位置取（第 0 键 id / 第 1 键 name），
 
     // 位置决定 via：非 uuid 的 id 放在第 0 位也记 id（旧实现会错记 name）。
     const PROD_ID = 'cs-148-mxd6vc0j-t';
-    markChild(PROD_ID, { role: 'worker' });
+    markChild(PROD_ID, { role: 'worker', label: 'issue:148' });
     try {
       assert.equal(resolveMark([PROD_ID, NAME])?.via, 'id');
       assert.equal(resolveMark(['', NAME])?.via, 'name', '空键跳过，名字键仍占第 1 位 → name');
