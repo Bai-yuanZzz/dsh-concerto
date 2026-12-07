@@ -103,7 +103,11 @@ test('生产者真落盘：mergeWorkspace 被 USER_DRIFT 拒绝时把 gate.code 
     await g('-c user.name=t -c user.email=t@t commit --allow-empty -q -m init');
     await g(`worktree add -q -b issue-92gate "${wt}"`);
     writeFileSync(join(wt, 'src.txt'), 'CHANGED\n');
-    await g('-c user.name=t -c user.email=t@t add .');
+    // #138：副本里的改动必须自己提交（合并只取已提交的 commit，不再替所有者快照）。
+    {
+      const c = await rc(`git -C "${wt}" add -A && git -C "${wt}" -c user.name=t -c user.email=t@t commit -q -m copy`, { timeoutMs: 60000 });
+      if (c.code !== 0) throw new Error(`commit copy => ${c.code} ${c.stderr}`);
+    }
     const issue = { id: '92gate', worktree: wt, write_scope: ['**'], review: { verdict: 'PASS', by: 'r1', at: new Date().toISOString() } };
     // 先让主工作树脏：漂移闸拒，拒之前必须把码写进台账。
     writeFileSync(join(repo, 'dirty.txt'), 'x\n');

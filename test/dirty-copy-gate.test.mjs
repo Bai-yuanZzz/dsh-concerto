@@ -1,0 +1,132 @@
+/**
+ * #138：合并收尾不许替副本所有者提交快照（会扫走正在写的中间态）。
+ *
+ * 根因两层：① 合并路径 `git add -A && commit` 把此刻的中间态落成正式提交；
+ * ② 快照时机无握手（所有者可能正写到一半）。
+ * 主修：副本工作区有未提交改动 → code_merge 直接拒（DIRTY_COPY），不 add/commit/reset。
+ * 兜底：commitWorktreePending 只提交写域（write_scope / folders 派生）+ declaredDeletes 的路径，
+ * 域外改动整体拒（COMMIT_OUT_OF_SCOPE）。
+ *
+ * 全部真建仓、真 git，不 mock。
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync, mkdirSync, rmSync, existsSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { runCommand } from '../lib/runner.js';
+import { prepareIssue, commitWorktreePending, recordReview, mergeWorkspace } from '../lib/studio-dispatch.js';
+import { getIssue } from '../lib/studio-store.js';
+import { buildMergeTool } from '../lib/tools-merge.js';
+
+async function makeRepo(tag) {
+  const dir = mkdtempSync(join(tmpdir(), `cs-dirty-copy-${tag}-`));
+  // gate: safe dir 是 mkdtempSync 现建的临时目录
+  const init = await runCommand(`git init -q -b main "${dir}"`, { cwd: tmpdir(), timeoutMs: 60000 });
+  assert.equal(init.code, 0, `git 不可用：${init.stderr}`);
+  const git = (args) => runCommand(`git -C "${dir}" ${args}`, { cwd: dir, timeoutMs: 60000 });
+  writeFileSync(join(dir, '.gitignore'), '.coordinate/\n');
+  writeFileSync(join(dir, 'README.md'), 'BASE\n');
+  await git('add -A');
+  const commit = await git('-c user.name=t -c user.email=t@t commit -q -m base');
+  assert.equal(commit.code, 0, `base commit 失败：${commit.stderr}`);
+  return { dir, git };
+}
+
+/** 建单 + 副本里落一个已提交的写域内改动 + 审校 PASS（合并闸的前置都齐了）。 */
+async function preparedIssue(dir, id) {
+  const prepared = await prepareIssue({ dir, issue: { id, title: `t${id}`, folders: ['src'] }, runCommand });
+  assert.equal(prepared.ok, true, JSON.stringify(prepared));
+  mkdirSync(join(prepared.worktree, 'src'), { recursive: true });
+  writeFileSync(join(prepared.worktree, 'src', 'a.txt'), `COMMITTED-${id}\n`);
+  const row = await getIssue(dir, id);
+  const committed = await commitWorktreePending(prepared.worktree, id, runCommand, row);
+  assert.equal(committed.ok, true, JSON.stringify(committed));
+  assert.equal(committed.committed, true, '写域内改动应提交成 commit');
+  const review = await recordReview(dir, id, { verdict: 'PASS', by: 'rv-138', byRole: 'reviewer' });
+  assert.equal(review.ok, true, JSON.stringify(review));
+  return prepared;
+}
+
+test('① 副本有未提交改动 → code_merge 回 DIRTY_COPY：不提交、主干 HEAD 未变、台账未 DONE、副本仍在', async () => {
+  const { dir, git } = await makeRepo('merge');
+  const id = '9201';
+  try {
+    const prepared = await preparedIssue(dir, id);
+    const headBefore = String((await git('rev-parse HEAD')).stdout).trim();
+    const countBefore = String((await git('rev-list --count HEAD')).stdout).trim();
+
+    // 所有者正在写：中间态只落工作区，不提交
+    writeFileSync(join(prepared.worktree, 'src', 'a.txt'), 'HALF-WRITTEN\n');
+
+    const tool = buildMergeTool({ workDir: () => dir, runCommand });
+    const res = await tool.execute({ id, action: 'merge' }, { agent: null });
+    assert.equal(res.ok, false, '脏副本不许合并');
+    assert.equal(res.code, 'DIRTY_COPY', `拒因：${JSON.stringify(res)}`);
+    assert.match(res.report, /src[/\\]a\.txt|未提交改动/, '回执列出待提交文件');
+    assert.match(res.report, /先在副本里提交/, '回执给出「先提交再合并」的下一步');
+
+    assert.equal(String((await git('rev-parse HEAD')).stdout).trim(), headBefore, '主干 HEAD 未变');
+    assert.equal(String((await git('rev-list --count HEAD')).stdout).trim(), countBefore, '主干没有多出提交');
+    const row = await getIssue(dir, id);
+    assert.notEqual(row.status, 'DONE', '台账未转 DONE');
+    assert.equal(row.gate?.code, 'DIRTY_COPY', '闸码落盘（#92 归因要读它）');
+    assert.ok(existsSync(prepared.worktree), '副本仍在（改动是现场，不许拆）');
+    // 合并闸没替所有者提交：中间态还在工作区，没变成 commit
+    const st = await runCommand(`git -C "${prepared.worktree}" status --porcelain -uall`, { cwd: prepared.worktree, timeoutMs: 30000 });
+    assert.match(String(st.stdout ?? ''), /src[/\\]a\.txt/, '中间态仍留在工作区');
+    const subject = String((await runCommand(`git -C "${prepared.worktree}" log --format=%s -n 2`, { cwd: prepared.worktree, timeoutMs: 30000 })).stdout);
+    assert.equal(/HALF-WRITTEN/.test(subject), false, '没有把中间态落成提交');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('② 写域外改动 → commitWorktreePending 拒提交（COMMIT_OUT_OF_SCOPE）并列出该文件；域内仍可提交', async () => {
+  const { dir } = await makeRepo('scope');
+  const id = '9202';
+  try {
+    const prepared = await prepareIssue({ dir, issue: { id, title: 't', folders: ['src'] }, runCommand });
+    assert.equal(prepared.ok, true, JSON.stringify(prepared));
+    mkdirSync(join(prepared.worktree, 'src'), { recursive: true });
+    writeFileSync(join(prepared.worktree, 'src', 'a.txt'), 'IN-SCOPE\n');
+    writeFileSync(join(prepared.worktree, 'stray.txt'), 'OUT-OF-SCOPE\n');
+
+    const row = await getIssue(dir, id);
+    assert.deepEqual(row.write_scope, ['src/**'], '前提：写域来自 folders');
+    const refused = await commitWorktreePending(prepared.worktree, id, runCommand, row);
+    assert.equal(refused.ok, false, `域外改动不许提交：${JSON.stringify(refused)}`);
+    assert.equal(refused.code, 'COMMIT_OUT_OF_SCOPE');
+    assert.deepEqual(refused.files, ['stray.txt'], '回执列出域外文件');
+    assert.match(refused.reason, /写域/, '回执说明写域');
+    // 整体拒：域内那个也没被偷偷提交（不留半个 commit）
+    const st1 = await runCommand(`git -C "${prepared.worktree}" status --porcelain -uall`, { cwd: prepared.worktree, timeoutMs: 30000 });
+    assert.match(String(st1.stdout ?? ''), /src[/\\]a\.txt/, '域内改动还在工作区');
+    assert.match(String(st1.stdout ?? ''), /stray\.txt/, '域外改动还在工作区');
+
+    // 域外清掉后，域内照常提交
+    rmSync(join(prepared.worktree, 'stray.txt'), { force: true });
+    const ok = await commitWorktreePending(prepared.worktree, id, runCommand, row);
+    assert.equal(ok.ok, true, JSON.stringify(ok));
+    assert.equal(ok.committed, true);
+    const st2 = await runCommand(`git -C "${prepared.worktree}" status --porcelain -uall`, { cwd: prepared.worktree, timeoutMs: 30000 });
+    assert.equal(String(st2.stdout ?? '').trim(), '', '提交后工作区干净');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('③ 写域内改动已提交 → 合并照常走通（防回归）', async () => {
+  const { dir } = await makeRepo('ok');
+  const id = '9203';
+  try {
+    const prepared = await preparedIssue(dir, id);
+    const merged = await mergeWorkspace({ issue: await getIssue(dir, id), dir, runCommand, skipAudit: true });
+    assert.equal(merged.ok, true, `干净副本合并应成功：${JSON.stringify(merged)}`);
+    assert.match(String(merged.mergeCommit ?? ''), /^[0-9a-f]{7,40}$/);
+    assert.equal(readFileSync(join(dir, 'src', 'a.txt'), 'utf8').replace(/\r\n/g, '\n'), `COMMITTED-${id}\n`, '主干落地了副本里的改动');
+    assert.equal(existsSync(prepared.worktree), true, 'mergeWorkspace 不拆副本（落地序列由 landMerge 负责）');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
