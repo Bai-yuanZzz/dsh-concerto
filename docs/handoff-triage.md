@@ -1,0 +1,99 @@
+# 交接勘查：台账旧值 / CHANGELOG 冲突证据
+
+> 2026-12-07 承接旧会话交接书。本文只记**勘察结论与证据**，改动另见各 issue 报告。
+> 基线 `db391c1`，`npm test` 318/318。
+
+## 一、台账 `folders` 旧垃圾值（item 6）
+
+`.coordinate/issues.json` 共 132 条，命中早期 `inferFolders` 垃圾的 **16 条，全部 DONE**（下表 14 条为初查命中，#123/#130 为清理时补齐）：
+
+| # | folders 现值（示例） |
+|---|----------------------|
+| 3 | `auto-merge/CI`、`Agent/UI`、`REVIEW/executionStatus` 一类「斜杠短语」 |
+| 4 | `P3`、`github`、`auto-merge` |
+| 5 | `aria-label/title`、`owner/repo`、`web/src`、`PR/autoMerge` |
+| 9 | `web/src`、`act/run` |
+| 10 | `web/src`、`act/GithubSettings`、`repo/repoMeta` |
+| 43 | `seq/key/title/detail/probe/snapshot/verifiedAt/verifiedBy` |
+| 44 | 同上形态 |
+| 60 | `human-dm/group-mention` |
+| 61 | 同上 |
+| 106 | `HEAD/clean`、`214/220`、`lib/studio-` |
+| 107 | `id/when/check/level/fixed/evidence`、`lib`、`.../lib` |
+| 108 | `lib` 系碎片 |
+| 109 | `lib` 系碎片 |
+| 122 | `import/export`、`schema/i` |
+
+**影响面**：
+
+1. 已合并单不受影响——这 14 条 `write_scope` 均为空，合并判据不读 `folders`。
+2. **真实风险在 `code_op regress`**：`lib/tools-studio-regress.js:40-41` 原样继承老单 folders
+   （`if (Array.isArray(origin.folders) && origin.folders.length) patch.folders = origin.folders;`），
+   `write_scope` 同样照搬 → 从 #122 开回归单会拿到 `["import/export/**","schema/i/**"]`，
+   写域永不命中，判据闸对它是瞎的。
+
+**修法取向**：直接清台账旧值（`[]`），不猜。不在 regress 里加「像不像路径」的启发式——那违反
+「写域/判据只认显式声明值」。`.coordinate` 未被 git 跟踪（`git ls-files .coordinate` 为空），
+清理是纯数据操作，不进版本库。
+
+**已执行（2026-12-07，用户批准「清成 []」）**：16 条清空 —— #3 #4 #5 #9 #10 #43 #44 #60 #61 #106
+#107 #108 #109 #122 #123 #130，状态与其它字段未动，备份在 `.coordinate/issues.json.bak-<ts>`。
+清后仍保留 `folders` 的是**合法**文件夹名（`web/src`、`lib`、`web` 等），不是垃圾值。
+
+**踩坑记录**：`code_op set id=N folders=[]` 并发（同一条消息里 14 个）会丢更新 —— 每次 set 都是
+「load 全表 → 改一行 → 整表回写」，14 个并发读同一份旧快照，后写的覆盖前写的，只剩 4 条生效，
+另有 2 条撞出 `EPERM rename issues.json.tmp`。**台账写入必须串行**；批量清数据用一次性脚本
+（load 一次、改多行、写一次）比 N 次 set 稳。
+
+## 二、CHANGELOG 同处追加的冲突代价（item 5）
+
+`git log --merges` 共 25 条 `Merge branch 'main' into issue-N`，其中明确为解 CHANGELOG 的：
+
+- `93fa1bd merge main (issue-87) into issue-86: resolve CHANGELOG`
+- `289e67f merge main into issue-88：解 CHANGELOG 与 demo 断言冲突（两条断言合并保留）`
+- `509a183 merge main into issue-89: keep both CHANGELOG entries`
+- 另有 `df8da51`(#131)、`592c9ef`(#129)、`cf20218`(#120)、`16420e0`(#122) 等一批「先 rebase 再合」。
+
+`CHANGELOG.md` 历史提交 78 个。碎片方案（`changelog.d/<id>.md`）有实证支撑，但属机制变更，
+待批。
+
+## 三、合并并发事故记录（#136，2026-12-07，已开 #137）
+
+**事实链**：
+
+1. `#136` 审校 PASS → 自动合并成功，主干 `9b14a63 merge issue-136`，台账 `status=DONE`、
+   `mergeCommit=9b14a63a19066acb803abdd46665f408d1e84ed2`。
+2. 同一 `landMerge` 序列里的 `cleanupWorkspace` 报「⚠ 副本清理失败（UNKNOWN）…有进程占用或句柄未释放」，
+   副本开始被按文件删除。
+3. 16:37:13 手动 `code_merge id=136` 复核 → 在半删的树上跑测试闸：
+   `test/constraints-injection.test.mjs:632 ENOENT …issue-136\lib\studio-gates-merge.js`、
+   `test/self-check-demos.test.mjs:37 Cannot find module …issue-136\lib\web-server.js`
+   → 318 tests / 316 pass / 2 fail → `TEST_FAILED` 拒合并，并把 `gate.code=TEST_FAILED` 写进台账。
+4. 主干本身是好的：`9b14a63` 上 `npm test` **318 pass / 0 fail**（后台任务实测）。
+
+**结论**：不是代码问题，是两条合并路径并发 + 旧台账快照造成的假失败。给一条已成功合并的单留下了
+误导性 `gate.code=TEST_FAILED`；`.coordinate/worktrees/issue-136` 已 prune 清掉（空壳）。
+
+**根因（已开 #137 修）**：
+
+1. `withMergeLock` 只有自动路径在用（`lib/index.js:76`）；手动路径 `lib/tools-merge.js:57 → :101 → :115`
+   全程没拿锁。
+2. `mergeWorkspace` 进来时读一次台账快照（`lib/studio-gates-merge.js:90-98`），跑完 60s 量级的闸就过时了；
+   `isShellWorkspace`（同文件 `:115`）只认**全空壳**，删到一半的树挡不住。
+
+## 五、交接书 §三 逐项核对
+
+| 项 | 结论 |
+|---|---|
+| 1 `docs/memory-architecture.md:88-89,168` 指错文件 | **不成立**：该文件不存在（`docs/` 下是 `memory-layers.md` / `studio-memory.md`）。全量扫 `docs/*.md` 里引用的 `lib/*.js`，唯一不存在的引用是 `docs/forms-comparison.md:81` 的 `lib/studio-form.js`，其原文已标「（提议；未实现）」——设计稿，不是坏引用。**无需修**，结案。 |
+| 2 `test/self-check-demos.test.mjs` 平台跳过前移到 assert 之前 | 已由 **#136** 一起改完（该文件 `:39-43`），并入 `9b14a63`。 |
+| 3 `mergeWorkspace` 不回 `mergedTree` | 已开 **#135**，审校 PASS，卡在判据闸（`${dir}` 插值缺 `// gate: safe`），返工中。 |
+| 4 win32 下 `demo()` 路径大小写失败 | 已开 **#136**，已合并 `9b14a63`；`node lib/web-server.js` 在本机 Win32 exit 0。 |
+| 5 CHANGELOG 同处追加必冲突 | 证据见本文 §二。碎片方案属机制变更，**待批**，已记进待办 `changelog-fragment-scheme`(#2)，未开单。 |
+| 6 台账 `folders`/`write_scope` 旧垃圾值 | 已清 16 条，见 §一。写域抽取逻辑 #124 已修，旧值不再产生。 |
+
+## 六、机制备注
+
+- PowerShell 输出中文会按 GBK 解码 UTF-8，`CHANGELOG.md` 显示乱码属控制台现象，文件未损坏；
+  读中文文件用 read 工具。
+- `.coordinate/worktrees/` 当前非空（`issue-48` 等残留），与交接书 §五 待裁决项对应，未动。

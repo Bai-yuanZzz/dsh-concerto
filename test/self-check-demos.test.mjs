@@ -36,17 +36,17 @@ test('self-check demo blocks: discovery finds modules', () => {
 for (const file of modules) {
   test(`self-check demo passes: ${file}`, (t) => {
     const allowed = allowFailMap.get(file);
+    // 平台条件豁免：登记平台与当前平台不符 → 先跳过再 spawn，不在无关平台上白跑子进程，也避免把沙箱建立子进程的 EPERM 混进判定。
+    if (allowed?.platform && allowed.platform !== process.platform) {
+      t.skip(`${file} allow-fail registered for ${allowed.platform}, current platform is ${process.platform}`);
+      return;
+    }
     // 走默认管道（spawnSync stdio='pipe'）；受限沙箱里子进程 spawn 本身 EPERM 会让本测试失败，属环境前提，不在豁免表覆盖范围内。
     const r = spawnSync(process.execPath, [file], {
       cwd: repoRoot,
       timeout: 120_000,
       encoding: 'utf8',
     });
-    // 平台条件豁免：条目存在但当前平台不是登记平台 → 跳过且不判失败（例如 Win32 特有缺陷在 Linux CI 上会通过）。
-    if (allowed?.platform && allowed.platform !== process.platform) {
-      t.skip(`${file} allow-fail registered for ${allowed.platform}, current platform is ${process.platform}`);
-      return;
-    }
     const detail = `exit=${r.status} signal=${r.signal}\n--stdout--\n${r.stdout ?? ''}\n--stderr--\n${r.stderr ?? ''}`;
     if (r.status === 0) {
       if (allowed) {
