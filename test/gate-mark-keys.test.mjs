@@ -16,10 +16,11 @@ const NAME = 'w148';
 
 /**
  * 一个副本会话：marks 里只按某个键登记，宿主 `subagents.namesOf(agent)` 报出 NAME。
- * @param marksKey 登记用的键（uuid / 名字）
+ * @param marksKey 登记用的键（会话 id / 名字）
  * @param issues 台账
+ * @param sessionId 本次调用的会话 id（默认标准 uuid；可传生产的 `cs-...` 形制）
  */
-function makeGate(marksKey, issues = []) {
+function makeGate(marksKey, issues = [], sessionId = UUID) {
   const dir = mkdtempSync(join(tmpdir(), 'gate-keys-'));
   mkdirSync(join(dir, '.coordinate'));
   let handler;
@@ -33,7 +34,7 @@ function makeGate(marksKey, issues = []) {
     loadIssues: async () => ({ issues }),
     repoRoots: () => [tmpdir()],
   });
-  const agent = { session: { header: { id: UUID } } };
+  const agent = { session: { header: { id: sessionId } } };
   markChild(marksKey, { role: 'worker', label: 'issue:148', worktree: dir });
   return {
     dir,
@@ -67,14 +68,28 @@ test('marks 只有会话名键 → 命中，via=name，副本白名单生效（�
   }
 });
 
-test('marks 只有 uuid 键 → 命中，via=uuid', async () => {
+test('marks 只有会话 id 键 → 命中，via=id', async () => {
   const { run, log } = makeGate(UUID);
   try {
     const out = await run('report.md');
     assert.notEqual(out.kind, 'deny');
-    assert.equal(log()[0][6], 'uuid');
+    assert.equal(log()[0][6], 'id');
   } finally {
     unmarkChild(UUID);
+  }
+});
+
+// 生产真实形制：code-studio 子会话 id 形如 `cs-148-mxd6vc0j-t`，不是标准 uuid。
+// 按「键长得像不像 uuid」判 via 的旧实现会把它记成 'name'，这一列就没区分力了（#148 返工）。
+test('会话 id 是非 uuid 形制（cs-148-…）→ 仍记 via=id，不按形状猜', async () => {
+  const PROD_ID = 'cs-148-mxd6vc0j-t';
+  const { run, log } = makeGate(PROD_ID, [], PROD_ID);
+  try {
+    const out = await run('report.md');
+    assert.notEqual(out.kind, 'deny');
+    assert.equal(log()[0][6], 'id', '第 0 键命中就是 id，跟它像不像 uuid 无关');
+  } finally {
+    unmarkChild(PROD_ID);
   }
 });
 
@@ -91,22 +106,31 @@ test('两个键都没有 → 照旧拒，via 为空（没登记就说没登记�
   }
 });
 
-test('resolveMark：按顺序取第一个命中，空串/null 跳过；名字键带 nameKey 标记', () => {
+test('resolveMark：via 按命中位置取（第 0 键 id / 第 1 键 name），空串/null 跳过', () => {
   markChild(NAME, { role: 'worker' });
   try {
     const hit = resolveMark([UUID, NAME]);
-    assert.ok(hit, 'uuid 未命中时退到名字键');
-    assert.equal(hit.via, 'name');
+    assert.ok(hit, 'id 键未命中时退到名字键');
+    assert.equal(hit.via, 'name', '第 1 键命中 → name');
     assert.equal(hit.key, NAME);
-    assert.equal(hit.mark.nameKey, true, '登记侧记住了「这条是名字键」');
 
     // 第一个键命中就不再看后备键。
     markChild(UUID, { role: 'worker' });
     try {
-      assert.equal(resolveMark([UUID, NAME])?.via, 'uuid');
-      assert.equal(resolveMark([UUID, NAME])?.mark.nameKey, false);
+      assert.equal(resolveMark([UUID, NAME])?.via, 'id');
+      assert.equal(resolveMark([UUID, NAME])?.key, UUID);
     } finally {
       unmarkChild(UUID);
+    }
+
+    // 位置决定 via：非 uuid 的 id 放在第 0 位也记 id（旧实现会错记 name）。
+    const PROD_ID = 'cs-148-mxd6vc0j-t';
+    markChild(PROD_ID, { role: 'worker' });
+    try {
+      assert.equal(resolveMark([PROD_ID, NAME])?.via, 'id');
+      assert.equal(resolveMark(['', NAME])?.via, 'name', '空键跳过，名字键仍占第 1 位 → name');
+    } finally {
+      unmarkChild(PROD_ID);
     }
 
     assert.equal(resolveMark(['', null, undefined]), undefined, '空键跳过，全空 → undefined');

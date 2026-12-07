@@ -67,7 +67,7 @@ test('仓库外路径 → allow', async () => {
 
 // ---- 观测日志：闸拒了谁、放了谁必须落盘（#60 主交付） ----
 
-test('deny 记一行：6 段、verdict=deny、目标是绝对路径、理由里没有裸换行', async () => {
+test('deny 记一行：7 段、verdict=deny、目标是绝对路径、理由里没有裸换行', async () => {
   const { dir, run } = makeGate([{ id: '42', title: '改闸', status: 'RUNNING', write_scope: ['lib/**'] }]);
   const target = join(dir, 'lib/a.js');
   const out = await run('edit', { file_path: target });
