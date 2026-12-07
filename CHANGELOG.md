@@ -7,12 +7,26 @@
   - 新增 `lib/web-server-targeting.js`（150 行：`repoWorkspaceDir` / `resolveAuthorizedRepoDir` / `githubConfigPatch` / `collectRepos` / `sessionCwdsFile` / `resolveGithubAuthRoot` / `clearSessionAndLegacyToken` 与内部 `repoPathKey`/`authorizedRepos`/`repoDesc`/`appendPanelLog`）；`lib/web-server-intake.js`（69 行：`installIntakeRoute`）；`lib/web-server-panel.js`（167 行：`installPanelRoutes`，页面与 state 两条 GET）；`lib/web-server-actions.js`（178 行：`createActionHandler`，POST 动作分发）。每个新文件 ≤300 行。
   - `lib/web-server.js` 只剩 `export … from './web-server-targeting.js'` 簿记、`installWebServer`（按序调两个 install 函数）与尾部 `demo()`（触发条件 `node lib/web-server.js` 不变）。
   - 验证：同一份假 Host 起真 http，分别装载拆分前（`git archive HEAD lib`）与拆分后的 lib，比对路由表、导出名、GET 页面 / GET state / POST 动作 / 未知 op 的响应 —— 归一化临时目录名与每次启动随机生成的 panelToken 后逐字相同；`npm test` 244 通过。
+- #118：`lib/studio-pr.js`（527 行）按职责拆成 barrel + 两个职责模块 + 自检文件，纯搬家、零逻辑改动；对外 9 个导出名逐名不变。
+  - 新增 `lib/studio-pr-create.js`（174 行）：`DEFAULT_BASE`/`PR_BRANCH_PREFIX`、`resolvePrDir`/`parsePorcelain`/`persistPrIdentity`/`clearCleanedWorkspace`、PR 正文规范化（`withGithubCloses`）与 `createPr`；`lib/studio-pr-gh.js`（82 行）：`tail`/`ghAuthStatus`/`prIdentity`/`matchingPr`/`listHeadPrs`/`isOldAttempt`/`parsePrUrl`/`readCreatedPr`，只被 create 单向依赖。
+  - `lib/studio-pr-demo.js`（281 行）：尾端自检整段原样搬出，由 barrel 在 `node lib/studio-pr.js` 时动态引入，触发条件与拆分前一致。`lib/studio-pr.js` 只剩 29 行 import/export 簿记。
+  - `gh`/`git` 调用保持原样的 argv 数组与引号形态（`shell-template-injection`、sink 实参两条判据盯着这些行）；`scripts/constraint-self-allow.json` 无指向 `studio-pr.js` 的行号条目，未动。
+  - 偏离任务书建议切法：`linkRemote`/`autoMerge` 不在本文件内（在 `lib/tools-studio-pr.js`），未造空模块，按真实职责切 create/gh。
+- #117：`lib/studio-review.js`（566 行）按职责拆成 barrel + 四个职责模块，纯搬家、零逻辑改动；对外 24 个导出名逐名不变（`Object.keys(await import(...))` 新旧完全相等）。
+  - 新增 `lib/studio-review-identity.js`：`REVIEW_VERDICTS`/`REVIEWER_ROLES`/`META_ROLES`/`isMetaRole`/`reviewIdentityOf`/`AUDIT_VERDICTS`/`AUDITOR_ROLES`/`auditIdentityOf`/`approvalIdentityOf`；`lib/studio-review-parse.js`：`parseVerdict`/`normalizeReview`/`normalizeAudit`/`REPORT_MAX`（`trimReport` 改为模块内导出供 bounce 复用，不进公共面）；`lib/studio-review-bounce.js`：`resolveReviewerOutcome`/`MAX_REVIEW_BOUNCES`/`shouldBounceReview`/`buildReviewPrompt`/`buildAuditPrompt`/`buildBouncePrompt`/`auditCriteria`；`lib/studio-review-record.js`：`recordReview`/`recordAudit`/`reportShas`/`unverifiedShas`。每个新文件 ≤300 行（bounce 249 行为最大）。
+  - 依赖单向：record/bounce → parse → identity，barrel 只做重导出，无环。
+  - 偏离建议切法的一处：`resolveReviewerOutcome` 依赖 parse 的 `trimReport`，故 `trimReport` 在 parse 侧由私有改为导出（内部符号，不新增公共导出）；其余按建议切分。
+  - `scripts/constraint-self-allow.json`：两条 `lib/studio-review.js:205/290` 白名单条目（`buildAuditPrompt`/`buildReviewPrompt` 的 `git -C "${dir}"`）重指到 `lib/studio-review-bounce.js:72/157`。
 - #116：`lib/studio-knowledge.js`（707 行）按职责拆成 barrel + 四个职责模块，纯搬家、零逻辑改动；对外 26 个导出名逐名不变。
   - 新增 `lib/studio-knowledge-base.js`：落盘位置/阈值常量 + `materializeKnowledge`；`lib/studio-knowledge-blame.js`：归因闭集与信号查表；`lib/studio-knowledge-store.js`：读写基元（坏 JSON 降级、tmp+rename、进程内串行队列）、条目归一与 `addKnowledge`/`bumpUsed`；`lib/studio-knowledge-audit.js`：`listKnowledge`/`archiveStale`/`auditKnowledge`/`promotionCandidates` 与 `recurrenceOf`/`PROMOTE_MIN`。每个新文件 ≤300 行。
   - `lib/studio-knowledge.js` 只剩 `export` 簿记与尾部自跑 demo（触发条件 `node lib/studio-knowledge.js` 不变）。
   - 边界取舍：`listKnowledge`、`recurrenceOf`、`PROMOTE_MIN` 同放 audit 侧，避免 store ↔ audit 循环导入；store 向 audit 单向导出 5 个内部 helper（`normalizeTags`/`normalizeRepo`/`intersects`/`writeStore`/`withWriteLock`），不进 barrel 公共面。
 
 ### Fixed
+- #123：`code_op submit` 备单后 `code_op dispatch id=N` 不带 body 被误判 `BODY_NO_PLAN` —— dispatch 把「本次参数包」当成了完整记录。
+  - `lib/tools-studio-dispatch.js`：`normalizeIssue` 之前先按 `args.id` 从台账取既有行当底（`loadIssues`，仓库目录按 `resolveIssueDir` 优先、工作区根兜底），`args` 只覆盖显式传入（非 `undefined`/非 `null`）的字段；范围覆盖 `normalizeIssue` 认识的全部字段（`title/body/repo/folders/write_scope/declaredDeletes/caps/tags/progress/status`），以后新增字段自动受益。读台账失败不当硬错误；兜不到时底为空、`body` 仍空，`BODY_NO_PLAN` 照拦（不 fail-open）。
+  - `status`：`dispatchIssue` 不按 `issue.status` 决定能不能派，只写 `RUNNING`，所以兜底 `status` 不影响派单分支（无「必须 READY 才允许派」的判定）。
+  - `test/plan-section.test.mjs`：新增三条用例 —— ①只传 `id` → 不拒且任务书用台账正文/title；②显式传新 `body` → 用新的，台账不回盖；③台账无该 id + 只传 `id` → 仍 `BODY_NO_PLAN`。
 - #110：搬家豁免按空白归一化比对 —— 函数搬去别的缩进层级不再被 `shell-template-injection` 误报 FAIL。
   - `lib/constraint-shell-scan.js`：`baseLinesOf` 收 `-` 行与 `constraint-defs-injection.js` 比对新增行都改用 `normLine`（`line.replace(/\s+/g, ' ').trim()`），缩进/排版空白变化不影响豁免；行文本内容改一个字符仍不算搬家，豁免范围没有扩大。判据语义（sink/消毒器/gate: safe）与导出名不变（`normLine` 为新增导出）。
   - `test/constraints-injection.test.mjs`：新增两条 #110 用例 —— 同一行文本不同缩进（旧文件删+新文件加）→ 不命中；缩进不同但换变量名 → 仍 FAIL。
