@@ -391,7 +391,7 @@ export function resume?(childId)       // 可选：dsh 有（常驻会话按 id 
 
 **人怎么参与**：不懂技术的用户只维护 `constraints.md` 里的话术条目，甚至不写也行（内置集先兜底）；想加约束就说一句话，主管把它转成条目。审计者不判断「这个功能是否合理」——那是主管的活，审计只判「是否踩了已知红线」。
 
-**附录 A：内置默认判据集（v1，14 条）**
+**附录 A：内置默认判据集（v1，15 条）**
 
 | id | 层级 | 判据 | 动作 |
 |---|---|---|---|
@@ -409,6 +409,7 @@ export function resume?(childId)       // 可选：dsh 有（常驻会话按 id 
 | `gate-engine-no-static-import` | FAIL（`fixed`） | 新增行里 `lib/studio-gates-merge.js` / `lib/studio-gate-policy.js` 静态 import（`import … from` / 副作用 `import '…'` / 动态 `import()` / `require(`）判据引擎 `studio-constraints`。判据必须由子进程现读盘上代码跑（`lib/constraint-cli.mjs`）；进程内静态引用拿到的是宿主启动那一刻的引擎，引擎改动合进 `main` 之后不重启就不生效 | 打回：改走 `constraint-cli.mjs` 子进程；确需静态引用则 `// gate: safe <理由>` 留痕。**这条不能被项目层降级** |
 | `constraint-rules-modified` | WARN（`fixed`） | diff 里出现 `docs/constraints.md` 或 `.coordinate/memory/rules.json` | 人工确认规则变更；**这条不能被项目层降级** |
 | `shell-template-injection` | FAIL（`fixed`） | 新增行把模板插值 `${…}` 拼进 shell / 正则 / eval 类 sink（认 sink 实参列表里任意位置的模板字面量，含数组元素与非首参、嵌套模板的内层插值；跨行实参列表与跨行模板、字符串拼接判不了，花括号未配平报人工）。三个出口：表达式自带消毒器 / 同函数内调用行之前该标识符由消毒器赋值 / 当前 sink 段内或上一行 `// gate: safe <理由>`。**搬家豁免**：新增行按空白归一化（连续空白压成单空格再去首尾）后与**本 diff 的 `-` 行**某行相同 → 旧位置已删、这是搬家，不是本单新引入的用法，不判（否则拆分/重命名文件会被逼着逐行补 `// gate: safe`，那是给误报打补丁）。归一化使函数搬去别的缩进层级（#110）也算搬家；行文本内容改一个字符（变量名/参数）仍不算。按 `-` 行而不是「基线任一文件的全部行」：后者会让源文件任意一次无关改动都成为「所有裸插值行可被复制到新上下文」的通行证（#90 审校实测）。 | 打回：插值先过白名单或加 `// gate: safe 理由` 留痕；**这条不能被项目层降级** |
+| `changelog-fragment-only` | FAIL | diff 里 `CHANGELOG.md` 出现新增行、且本次提交 subject 不匹配 `/^chore\(release\)/` 时判 FAIL。subject 由判据自己现问 `git log -1 --format=%s`（ctx 里没有它）；读不到时降级 WARN 并写进 warnings —— 判不了不等于放行。发版提交（`chore(release): …`）是唯一允许动 `CHANGELOG.md` 的路径 | 打回：这一单的条目写 `changelog.d/<单号>.md`（每条 `- ` 开头），发版时 `node scripts/changelog-release.mjs` 按单号升序拼装（#139） |
 
 实现见 `lib/studio-constraints.js` 的 `BUILTIN`，上表与常量逐条一致；判据集随插件版本演进，项目可在 `constraints.md` 追加同 `id` 覆盖默认 level/action（如把某条 FAIL 降为 WARN，需写明理由）。
 
@@ -521,7 +522,7 @@ export function resume?(childId)       // 可选：dsh 有（常驻会话按 id 
 
 **仍待定**
 - **实施阶段计划**：本节偏设计稿，落地需要一份可执行的阶段计划（依赖排序、每阶段的验收物、可回滚点）。待设计稿定稿后单独出 `docs/implementation-plan.md`。
-- ~~安全审计判据从哪来~~ → **已定**：三层判据（内置 14 条 + `docs/constraints.md` + `rules.json` 派生），格式与判定顺序见 §6.7，用户不需要懂技术，内置集先兜底。
+- ~~安全审计判据从哪来~~ → **已定**：三层判据（内置 15 条 + `docs/constraints.md` + `rules.json` 派生），格式与判定顺序见 §6.7，用户不需要懂技术，内置集先兜底。
 - ~~信使角色卡是否单独成节~~ → **已定**：§6.8 独立成卡，含禁则与最小工具集。
 
 ## 11. 约束反推

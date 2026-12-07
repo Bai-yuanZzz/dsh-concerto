@@ -1,0 +1,181 @@
+/**
+ * #139 CHANGELOG 碎片化。
+ *
+ * 判据 `changelog-fragment-only`：真仓真 git（不 mock git），
+ * 碎片脚本：真目录真文件（mkdtemp），断言排序 / 移动 / 原内容不丢。
+ *
+ * 取舍（任务书第 3 条）：判据 def 的 ctx 里只有 dir / base / head，**没有提交 subject**，
+ * 所以 subject 由判据自己现问 `git log -1 --format=%s`。问不到时降级 WARN 而不是放行
+ * （用例 ④ 直接给一个不存在的 dir，让 git 真的失败，验证降级路径而不是假装通过）。
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import {
+  existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { checkDiff } from '../lib/constraint-engine.js';
+import { BUILTIN } from '../lib/constraint-defs.js';
+import { CHANGELOG_DEFS } from '../lib/constraint-defs-changelog.js';
+import { collectFragments, release } from '../scripts/changelog-release.mjs';
+
+const GIT_STDIO = ['ignore', 'pipe', 'pipe'];
+const ID = 'changelog-fragment-only';
+
+function sh(dir, ...args) {
+  return execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', stdio: GIT_STDIO });
+}
+
+function put(dir, path, text) {
+  const full = join(dir, path);
+  mkdirSync(dirname(full), { recursive: true });
+  writeFileSync(full, text);
+}
+
+function commit(dir, message) {
+  sh(dir, 'add', '-A');
+  sh(dir, 'commit', '-q', '-m', message);
+}
+
+/** main 上有基线 + CHANGELOG.md，切出 issue-139 分支在上面干活（base 显式给 main）。 */
+function makeRepo(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'changelog-frag-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  sh(dir, 'init', '-q', '-b', 'main');
+  sh(dir, 'config', 'user.name', 't');
+  sh(dir, 'config', 'user.email', 't@local');
+  sh(dir, 'config', 'commit.gpgsign', 'false');
+  put(dir, 'CHANGELOG.md', '# Changelog\n\n## [Unreleased]\n\n### Fixed\n- #1：旧条目\n');
+  commit(dir, 'base');
+  sh(dir, 'checkout', '-q', '-b', 'issue-139');
+  return dir;
+}
+
+function check(dir) {
+  return checkDiff(dir, { base: 'main', scope: ['**'], constraints: BUILTIN });
+}
+
+const ours = (result) => result.hits.filter((h) => h.id === ID);
+
+test('① 只写 changelog.d/<id>.md → 判据不命中（PASS）', (t) => {
+  const dir = makeRepo(t);
+  put(dir, 'changelog.d/139.md', '- #139：碎片化\n');
+  commit(dir, 'feat(#139): 只加碎片');
+  const result = check(dir);
+  assert.deepEqual(ours(result), [], `不应命中：${JSON.stringify(result.hits)}`);
+});
+
+test('② 同时往 CHANGELOG.md 顶部追加一行（普通提交）→ 判据 FAIL', (t) => {
+  const dir = makeRepo(t);
+  put(dir, 'changelog.d/139.md', '- #139：碎片化\n');
+  const changelog = readFileSync(join(dir, 'CHANGELOG.md'), 'utf8');
+  put(dir, 'CHANGELOG.md', changelog.replace('## [Unreleased]', '## [Unreleased]\n- #139：抢同一行\n'));
+  commit(dir, 'fix(#139): 顺手改 CHANGELOG');
+  const result = check(dir);
+  const hits = ours(result);
+  // 一次插入可能被 git 拆成多条 + 行（换行处），所以断言「至少一条、全在 CHANGELOG.md」。
+  assert.ok(hits.length >= 1, `应命中：${JSON.stringify(result.hits)}`);
+  assert.ok(hits.every((h) => h.path === 'CHANGELOG.md'));
+  assert.ok(hits.every((h) => h.level === 'FAIL'));
+  assert.match(hits[0].evidence, /changelog\.d/);
+  assert.equal(result.verdict, 'FAIL');
+});
+
+test('③ 发版提交（subject 为 chore(release): …）改 CHANGELOG.md → 放行', (t) => {
+  const dir = makeRepo(t);
+  const changelog = readFileSync(join(dir, 'CHANGELOG.md'), 'utf8');
+  put(dir, 'CHANGELOG.md', changelog.replace('## [Unreleased]', '## 2026-12-07\n- #139：拼装\n\n## [Unreleased]'));
+  commit(dir, 'chore(release): 2026-12-07');
+  assert.deepEqual(ours(check(dir)), []);
+});
+
+test('④ 拿不到提交 subject → 降级 WARN 且写进 warnings（不静默放行）', () => {
+  const warnings = [];
+  const hits = CHANGELOG_DEFS[0].run({
+    dir: join(tmpdir(), 'changelog-frag-no-such-repo-139'),
+    head: 'WORKTREE',
+    diff: { addedAt: [{ path: 'CHANGELOG.md', line: 3, text: '- #139：抢同一行' }] },
+    warnings,
+  });
+  assert.equal(hits.length, 1);
+  assert.equal(hits[0].level, 'WARN');
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /判不了/);
+});
+
+test('⑤ 三个碎片乱序 → 按单号升序拼、碎片进 .released/、原内容一条不丢', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'changelog-rel-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const original = '# Changelog\n\n## [Unreleased]\n\n### Fixed\n- #1：旧条目\n';
+  put(dir, 'CHANGELOG.md', original);
+  put(dir, 'changelog.d/README.md', '# 约定\n');
+  put(dir, 'changelog.d/137.md', '- #137：C\n');
+  put(dir, 'changelog.d/9.md', '- #9：A\n');
+  put(dir, 'changelog.d/42.md', '- #42：B\n  - #42 的子条目\n');
+
+  // README 不是碎片；收集阶段就按号升序。
+  assert.deepEqual(collectFragments(dir).map((f) => f.id), [9, 42, 137]);
+
+  const result = release({ root: dir, date: '2026-12-07' });
+  assert.equal(result.ok, true);
+  assert.equal(result.changed, true);
+
+  const after = readFileSync(join(dir, 'CHANGELOG.md'), 'utf8');
+  // 顺序：9 → 42 → 137
+  const at9 = after.indexOf('- #9：A');
+  const at42 = after.indexOf('- #42：B');
+  const at137 = after.indexOf('- #137：C');
+  assert.ok(at9 > 0 && at9 < at42 && at42 < at137, after);
+  // 新段在最新版本段之前
+  assert.ok(after.indexOf('## 2026-12-07') < after.indexOf('## [Unreleased]'), after);
+  // 子条目缩进原样保留
+  assert.match(after, /\n {2}- #42 的子条目/);
+  // 原内容一条不丢
+  for (const line of original.split('\n')) {
+    if (line) assert.ok(after.includes(line), `丢了原行：${line}`);
+  }
+
+  // 碎片移进 .released/<日期>-<单号>.md（移动、不删）
+  const released = readdirSync(join(dir, 'changelog.d', '.released')).sort();
+  assert.deepEqual(released, ['2026-12-07-137.md', '2026-12-07-42.md', '2026-12-07-9.md']);
+  for (const name of released) {
+    assert.ok(existsSync(join(dir, 'changelog.d', '.released', name)));
+  }
+  assert.equal(existsSync(join(dir, 'changelog.d', '9.md')), false);
+  assert.equal(existsSync(join(dir, 'changelog.d', 'README.md')), true);
+  // 再跑一次：没有碎片了，明说无碎片
+  const again = release({ root: dir, date: '2026-12-08' });
+  assert.equal(again.ok, false);
+  assert.equal(again.reason, '无碎片，未改动');
+});
+
+test('⑥ --dry-run 只打印不落盘', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'changelog-dry-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const original = '# Changelog\n\n## [Unreleased]\n- #1：旧条目\n';
+  put(dir, 'CHANGELOG.md', original);
+  put(dir, 'changelog.d/139.md', '- #139：碎片化\n');
+
+  const result = release({ root: dir, date: '2026-12-07', dryRun: true });
+  assert.equal(result.ok, true);
+  assert.equal(result.changed, false);
+  assert.match(result.section, /## 2026-12-07/);
+  assert.equal(readFileSync(join(dir, 'CHANGELOG.md'), 'utf8'), original);
+  assert.equal(existsSync(join(dir, 'changelog.d', '139.md')), true);
+  assert.equal(existsSync(join(dir, 'changelog.d', '.released')), false);
+});
+
+test('⑦ 空碎片（没有 bullet）被跳过且不移动', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'changelog-empty-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  put(dir, 'CHANGELOG.md', '# Changelog\n\n## [Unreleased]\n');
+  put(dir, 'changelog.d/139.md', '还没想好\n');
+
+  const result = release({ root: dir, date: '2026-12-07' });
+  assert.equal(result.ok, false);
+  assert.equal(result.skipped.length, 1);
+  assert.equal(readFileSync(join(dir, 'CHANGELOG.md'), 'utf8'), '# Changelog\n\n## [Unreleased]\n');
+  assert.equal(existsSync(join(dir, 'changelog.d', '139.md')), true);
+});

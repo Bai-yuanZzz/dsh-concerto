@@ -1,6 +1,6 @@
 # 项目约束（auditor 的项目级判据）
 
-> 把本文件复制到目标仓库的 `docs/constraints.md`。没有这个文件也能跑：审计用内置 14 条判据兜底（见 `scheduling-architecture.md` §6.7 附录 A）。
+> 把本文件复制到目标仓库的 `docs/constraints.md`。没有这个文件也能跑：审计用内置 15 条判据兜底（见 `scheduling-architecture.md` §6.7 附录 A）。
 > 每条一句话说清「什么情况下算踩线」。不懂技术就按自然语言写，主管会把它转成条目。
 
 ## 硬约束（命中即打回）
