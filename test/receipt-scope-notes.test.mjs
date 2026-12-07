@@ -4,6 +4,7 @@
  * - set 写 write_scope/folders 牵动 status（含幽灵新建行）时回执注明；status 没变不写。
  * 判定看 args 的键（write_scope 是否出现），不看归一化后的值 —— 归一化后分不出「没给」。
  */
+import './helpers/coordinate-home.mjs'; // 必须第一行：#147 把 marks.json 落盘目录挪到临时目录
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';

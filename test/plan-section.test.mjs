@@ -4,6 +4,7 @@
  * - submit/dispatch 入口拒单码 BODY_NO_PLAN（历史单不回写，审校/审计任务书由插件铸、豁免）
  * - 派单任务书原样带上这一段；审校任务书含「偏离」判据并引用计划原文
  */
+import './helpers/coordinate-home.mjs'; // 必须第一行：#147 把 marks.json 落盘目录挪到临时目录
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';

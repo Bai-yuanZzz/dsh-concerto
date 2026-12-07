@@ -7,7 +7,15 @@
  *   import './helpers/coordinate-home.mjs';
  *   import { markChild } from '../lib/session-roles.js';
  *
- * 不能靠 `--import`：测试由 `node --test test/*.test.mjs` 逐文件起进程，没有加载钩子。
+ * 覆盖两条跑法，缺一条就会漏：
+ *
+ * 1. `npm test` —— `package.json` 用 `--import ./test/helpers/coordinate-home.mjs` 预加载
+ *    （Node 24 的内嵌 runner 会把 `execArgv` 塞进测试子进程的 runArgs，所以 `--import`
+ *    确实生效，`--test` 之前带它即可）。
+ * 2. 合并闸 / 人工直跑 `node --test test/*.test.mjs` —— 不走 `package.json`，`--import`
+ *    不存在。所以**凡是在本进程里经 `dispatchSubmitAction` → `markChild` 落盘的测试文件，
+ *    都必须自己把本模块放在第一个 import**（实测只有 `test/plan-section.test.mjs` 与
+ *    `test/receipt-scope-notes.test.mjs` 两条路径这样做；漏了会被闸拦成 4 条红）。
  */
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
