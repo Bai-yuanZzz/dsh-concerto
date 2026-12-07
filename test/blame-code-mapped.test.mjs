@@ -19,6 +19,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DEF_BY_ID, BUILTIN } from '../lib/constraint-defs.js';
 import { CODE_KIND, BLAME_TABLE } from '../lib/studio-knowledge-blame.js';
+import { RECORD_GATE, REFUSE } from '../lib/constraint-defs-blame.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(here, '..');
@@ -65,6 +66,51 @@ test('blame-code-mapped：未登记的 recordGate 字面量 → 命中（FAIL）
     assert.match(hits[0].evidence, /BLAME_TABLE/);
     assert.match(hits[0].evidence, /CODE_KIND/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('blame-code-mapped：未登记的双引号 recordGate 字面量 → 命中（#144 反例）', () => {
+  const dir = tmpLib({
+    'lib/gates.js': ['export function g() {', '  return recordGate("DOUBLE_QUOTED_CODE");', '}', ''].join('\n'),
+  });
+  try {
+    const hits = HITS(dir);
+    assert.equal(hits.length, 1, JSON.stringify(hits));
+    assert.equal(hits[0].path, 'lib/gates.js');
+    assert.equal(hits[0].line, 2, '指到字面量那一行');
+    assert.match(hits[0].evidence, /DOUBLE_QUOTED_CODE/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('blame-code-mapped：未登记的双引号 refuse 决策码 → 命中（#144 反例）', () => {
+  const dir = tmpLib({
+    'lib/studio-gate-policy.js': [
+      'function decide() {',
+      '  return refuse(',
+      '    "DOUBLE_QUOTED_DECISION",',
+      '    "原因",',
+      '    null,',
+      '  );',
+      '}',
+      '',
+    ].join('\n'),
+  });
+  try {
+    const hits = HITS(dir);
+    assert.equal(hits.length, 1, JSON.stringify(hits));
+    assert.equal(hits[0].path, 'lib/studio-gate-policy.js');
+    assert.equal(hits[0].line, 2, '指到调用起点那一行');
+    assert.match(hits[0].evidence, /DOUBLE_QUOTED_DECISION/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('blame-code-mapped：两个扫描面同时接受单/双引号字面量（正则自检）', () => {
+  // 每次用同源新正则：带 /g 的 test 会推进 lastIndex，复用会让断言互相污染。
+  const once = (re, text) => new RegExp(re.source, re.flags).test(text);
+  for (const [re, name] of [[RECORD_GATE, 'recordGate'], [REFUSE, 'refuse']]) {
+    assert.ok(once(re, `${name}('CODE')`), `${name} 单引号必须能扫到`);
+    assert.ok(once(re, `${name}("CODE")`), `${name} 双引号必须能扫到`);
+    assert.ok(!once(re, `${name}(\`CODE\`)`), '模板字符串不在覆盖面内（已知上限）');
+  }
 });
 
 test('blame-code-mapped：未登记的 refuse 决策码 → 命中（这是 recordGate(变量) 那条通路）', () => {
