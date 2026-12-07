@@ -3,6 +3,10 @@
 ## [Unreleased]
 
 ### Changed
+- #122：`lib/web-server.js`（583 行）按职责拆成 barrel + 四个职责模块，纯搬家、零逻辑改动；对外 8 个导出名逐名不变。
+  - 新增 `lib/web-server-targeting.js`（150 行：`repoWorkspaceDir` / `resolveAuthorizedRepoDir` / `githubConfigPatch` / `collectRepos` / `sessionCwdsFile` / `resolveGithubAuthRoot` / `clearSessionAndLegacyToken` 与内部 `repoPathKey`/`authorizedRepos`/`repoDesc`/`appendPanelLog`）；`lib/web-server-intake.js`（69 行：`installIntakeRoute`）；`lib/web-server-panel.js`（167 行：`installPanelRoutes`，页面与 state 两条 GET）；`lib/web-server-actions.js`（178 行：`createActionHandler`，POST 动作分发）。每个新文件 ≤300 行。
+  - `lib/web-server.js` 只剩 `export … from './web-server-targeting.js'` 簿记、`installWebServer`（按序调两个 install 函数）与尾部 `demo()`（触发条件 `node lib/web-server.js` 不变）。
+  - 验证：同一份假 Host 起真 http，分别装载拆分前（`git archive HEAD lib`）与拆分后的 lib，比对路由表、导出名、GET 页面 / GET state / POST 动作 / 未知 op 的响应 —— 归一化临时目录名与每次启动随机生成的 panelToken 后逐字相同；`npm test` 244 通过。
 - #118：`lib/studio-pr.js`（527 行）按职责拆成 barrel + 两个职责模块 + 自检文件，纯搬家、零逻辑改动；对外 9 个导出名逐名不变。
   - 新增 `lib/studio-pr-create.js`（174 行）：`DEFAULT_BASE`/`PR_BRANCH_PREFIX`、`resolvePrDir`/`parsePorcelain`/`persistPrIdentity`/`clearCleanedWorkspace`、PR 正文规范化（`withGithubCloses`）与 `createPr`；`lib/studio-pr-gh.js`（82 行）：`tail`/`ghAuthStatus`/`prIdentity`/`matchingPr`/`listHeadPrs`/`isOldAttempt`/`parsePrUrl`/`readCreatedPr`，只被 create 单向依赖。
   - `lib/studio-pr-demo.js`（281 行）：尾端自检整段原样搬出，由 barrel 在 `node lib/studio-pr.js` 时动态引入，触发条件与拆分前一致。`lib/studio-pr.js` 只剩 29 行 import/export 簿记。
