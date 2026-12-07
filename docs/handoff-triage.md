@@ -115,3 +115,35 @@
 - 修法（本次）：`git checkout 0ee71f9 -- test/merge-lock.test.mjs` 补回，主干 `npm test` 324/324。补回的是审校已 PASS 的同一份 diff，不是新改动。
 - 机制问题（待开单）：合并收尾对「仍在被所有者编辑的副本」执行 commit 快照，快照时机不可控 —— 换个说法，主子会话与插手副本的 lead 之间没有握手。至少应做到：收尾快照前确认副本 HEAD 未被新提交推进（或只在 `code_merge` 自己的锁内快照，且锁覆盖所有者写盘）。
 - 相关：#137 修的是「两条合并路径抢同一棵副本」，本条是「合并收尾抢副本所有者的键盘」——同一族竞态的不同侧面。
+
+## 九、本会话执行记录（2026-12-07 16:40–18:30，主干 324 → 349 → 357）
+
+**用户批准后按优先级落地 6 单**（批的是「②→③①→立即做、#5 也开」）：
+
+| 单 | 内容 | 落地 |
+|---|---|---|
+| #135 | `mergeWorkspace` 成功时不回 `mergedTree` | `0d3da45`（判据闸一次返工：`${dir}` 缺 `// gate: safe`、写域漏 `scripts/`） |
+| #136 | win32 `demo()` 路径大小写 + 自检脚本平台豁免 | 由 w136 落地 |
+| #137 | 合并并发：手动 `code_merge` 不走 `withMergeLock` | 由 w137 落地 |
+| #138 | 副本中间态被收尾快照扫走（§八 机制） | 由 w138 落地 |
+| #139 | CHANGELOG 碎片化（`changelog.d/<id>.md`） | 由 w139 落地，机器闸 `changelog-fragment-only` 拦直改 `CHANGELOG.md` |
+| #140 | 判据闸对副本目录无授权（§七 机制） | `d445519`：`isAuthorizedWorkspaceOrChild`，`code_constraints dir=<副本>` 直接可用 |
+| #141 | 审校 PASS 按 patch-id 绑内容（rebase 后不重审） | `2b1fb5a` |
+| #142 | 脏检查前移 + 判据 `blame-code-mapped` 覆盖面 | 见下 |
+| #143 | 自动合并丢弃 `mergeWorkspace` 的 `note`（#141 遗留低项） | `7196524` |
+
+**#142 两轮返工的原因**（记下来免得下次重犯）：首版判据只扫 `recordGate('字面量')`，
+而台账最主要的码源是 `lib/studio-gates-merge.js` 的 `recordGate(code, …)`（`code = decision.code`），
+它的 4 个取值只以 `refuse('X', …)` 形式出现在 `lib/studio-gate-policy.js:93-116`。
+修法：判据改扫两个面 —— `recordGate('X')` 字面量 + `refuse('X',` 字面量（后者即变量通路的唯一来源，
+不必解析 AST）；`code: '<码>'` 返回码（如 `COMMIT_OUT_OF_SCOPE`）从不进台账，明说不覆盖。
+
+**旧会话交接六项**：① `memory-architecture.md` 那三处引用经逐条核对**早已正确**，不需要改（§五 已记）；
+② 平台跳过前移已由 #136 完成；③ → #135；④ → #136；⑤ → #139（已落地）；⑥ 旧垃圾值已清 16 条、逻辑 #124 修。
+
+**仍未修（本会话发现的机制缺口，待批开单）**：
+- `patchIdOf`（`lib/studio-worktree.js`）只试 `refs/heads/main`、`refs/heads/master`，默认分支叫 `develop` 的仓库退回 sha 判定（保守，不误放行，但 #141 在那类仓库不生效）。
+- `git patch-id` 忽略空白与行位置：PASS 后只做重缩进/挪行的提交，旧 PASS 会被迁移。属判定语义（比 sha 宽），要更严需另绑 tree。
+- 手动 `code_merge` 在半拆副本上的假 `TEST_FAILED`（§三）仍会出现一次——现在有 `ALREADY_MERGED` 文案兜底，但没有「先查台账 `mergeCommit` 再开闸」的前置短路。
+
+**i18n/文档**：`changelog.d/140.md`、`141.md`、`143.md` 由本会话补齐（#139 之后每单必须有碎片）。
