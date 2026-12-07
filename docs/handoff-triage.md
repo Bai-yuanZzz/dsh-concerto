@@ -173,17 +173,19 @@
 
 **#143 的台账/主干分叉（本轮查实的第三处缺口，已人工补齐）**：主干有 `7196524 merge issue-143`（3 文件），但台账行一直停在 `REVIEW`、无 `mergeCommit` —— 原因是自动合并落地后写回台账时撞 Windows 瞬时 `EPERM: rename issues.json.tmp -> issues.json`（该行 10:21:54 的 progress 里就记着这个错误），git 落了、台账没落。副本已在清理阶段移除，重试只会得到 `NO_WORKSPACE`。已按 git 权威手写 `status=DONE` + `progress` 留痕（`code_op set id=143 status=DONE`）。**这是第三种形态的「两条合并路径/写盘不稳」缺口**：`writeAtomic` 的 rename 在生产路径上会被宿主持有的文件句柄挡住，且失败后没有任何补偿（既不重试也不告警），结果就是 git 与台账永久分叉、而要补的时候副本可能已经被清理。建议与上面两处环境缺口一起排期。
 
-## 十一、本轮收口（#146–#149 落地 · 主干 `02040cf`）
+## 十一、本轮收口（#146–#150 落地 · 主干 `ed6cc20`）
 
-**主干实测**：`npm test` **369 pass / 0 fail**（129s，在主干根目录跑，不是副本）。工作树只剩 `issue-147` / `issue-148` 两单在飞，`issue-146` 空壳已 `git worktree prune` + 目录删除。
+**主干实测**：`npm test` **390 pass / 0 fail**（60s，主干根目录直跑，`#150` 合入后的 `ed6cc20`）。工作树干净，`.coordinate/worktrees` 已清空。
 
 | 单 | 内容 | 结果 |
 | --- | --- | --- |
 | #146 | 并发合并与半拆副本的假 `TEST_FAILED`（`isLanded` 唯一谓词 + 真并发用例） | `d3cbd16` |
 | #149 | 台账写回 `EPERM` 无补偿（复核 + 重试一次 + `recovery` 留档，失败不拆副本） | `02040cf` |
-| #147 | `npm test` 清空生产 `marks.json`（`DSH_COORDINATE_DIR` 注入 + 写盘瞬间硬闸 + `--import` helper） | 待审校，提交 `403555a` |
-| #148 | 身份键：uuid 权威、会话名后备，命中键进证据日志 | 待审校，提交 `25e8230` |
-| #150 | 名字键是全局键：登记不许静默覆盖（`MARK_NAME_TAKEN`）+ 名字命中留痕（`name-only`）；`marks.json` 落盘改读合并写 + 复核重试（合并 main 带入 #147 的写闸，统一到 `updateMarksFile` 单一落盘出口） | 待审校 |
+| #148 | 身份键：会话 id 权威、会话名后备，命中键进证据日志（按位置判 `via`，不按 uuid 形状） | `3db82534` |
+| #147 | `npm test` 清空生产 `marks.json`（`DSH_COORDINATE_DIR` 注入 + 写盘瞬间硬闸 + 每文件首行 import helper） | `2fa22db` |
+| #150 | 名字键是全局键：登记不许静默覆盖（`MARK_NAME_TAKEN`，身份 = `(repo, issue)`，repo 一律从副本路径回推）+ 名字命中留痕（`name-only`）；`marks.json` 落盘改读合并写 + 逐值复核（冲突抛 `MARKS_WRITE_CONFLICT`） | `ed6cc20` |
+
+**关于「闸跑哪条测试命令」的口径（#147 审校纠过我一次，别再写错）**：`lib/studio-gates-merge.js:419` 取的是**合并目标（主干）**的 `scripts.test` 原文，`:449` 的 `rewritten` 分支跑的也是主干那段原文。所以分支自己在副本里给 `scripts.test` 加 `--import` 对闸**无效** —— 这正是 #147 第二轮闸红的原因（当时主干脚本还是裸 `node --test test/*.test.mjs`）。结论：落盘测试必须**每个文件首行自己 import** `test/helpers/coordinate-home.mjs`，不依赖谁在跑、带不带 `--import`。
 
 **本轮查实的一条环境事实（会误导人，必须记住）**：**宿主进程不热重载 `lib/`**。19:21:04 `#146` 自动合并落地 `d3cbd16`，19:29:41 我手动 `code_merge id=146` 时，闸把 `gate.code=TEST_UNVERIFIED` 盖到了这张**已 DONE** 的单上——正是 #146/#149 要灭掉的那类假指标。根因不是修复失效，而是运行中的插件仍加载开工时那版 `lib/studio-gates-merge.js`。子会话是新起的 node 进程（读盘上的新代码），插件自身逻辑要等 DSH 完全重启才换。
 
@@ -198,3 +200,14 @@
 5. `landMerge` 里 `settleIssue` 之后的第二次 `upsertIssue(reportUnverified)`（`lib/studio-dispatch-land.js:147-149`）失败会被报成「整单未落地」，实际 DONE 已写。
 6. `isShellWorkspace` 分支（`lib/studio-gates-merge.js:142`）回 `ALREADY_MERGED` 时不拼「已落地但未结案」文案，不给人工收尾命令。
 7. 审校沙箱跑不了 `npm test`（`spawn EPERM`）：审校员的「测试未执行」目前只能靠合并闸兜底，而合并闸自己会超时。需要一个「审校阶段可跑测试」的通道，否则 `#146`/#149 这类单的测试证据永远依赖实现者自述。
+
+### #150 落地后新增的待开单缺口（四审/五审逐条实证）
+
+8. `unmarkChild`（`lib/session-roles.js:447`）仍只按会话键无条件删除、不校验归属：掩盖了「登记侧不许覆盖」，但**抹除侧没堵** —— 判不出归属的老登记仍可被先结算者抹掉。
+9. 过期登记没有 `code_op` 解锁入口：会话名被死单占住时，人只能等 24h TTL 或手改 `marks.json`；`MARK_NAME_TAKEN` 的文案却让人「unmark 后再绑」，那个动作用户做不到。
+10. `lib/index-child-end.js:63` `bounceToImplementer`：`markChild` 抛 `MARK_NAME_TAKEN` 会被外层 catch 吞成「打回失败」，此时子会话已建出但 `trackStudioChild` 被跳过 → 该子会话不在在飞表里（概率极低，不崩）。
+11. `updateMarksFile` 的复核只覆盖本次 `before` 快照：读与写之间别的进程**新写入**的键仍会被整表写覆盖且 `lost` 检出不到。要么写前一刻重读、要么上跨进程文件锁 —— 现在只在 `ponytail:` 注释里声明了这条上限。
+12. `clearMarks()` 走 `writeMarksFile({})` 而不是 `updateMarksFile`，与 changelog「唯一落盘出口」的措辞不一致（仅测试用、仍过生产路径闸）。
+13. 手跑 demo 仍能抹生产表：`assertNotProductionWrite` 只在 `NODE_TEST_CONTEXT`/`DSH_TEST_GUARD` 下生效，`node lib/session-roles.js` 的自检第一步就 `clearMarks()`。最小修法是让 `clearMarks()` 无条件拒写生产路径。
+14. 审校沙箱下 `npm test` 与一切带管道 stdio 的子进程都 `EPERM`：本轮 6 次审校里有 5 次靠「直跑测试文件 + 独立探针脚本」取证，`bindExisting` 与真多进程用例在审校侧永远跑不起来，只能靠合并闸兜底（同第 7 条）。
+
