@@ -19,6 +19,10 @@
   - 边界取舍：`listKnowledge`、`recurrenceOf`、`PROMOTE_MIN` 同放 audit 侧，避免 store ↔ audit 循环导入；store 向 audit 单向导出 5 个内部 helper（`normalizeTags`/`normalizeRepo`/`intersects`/`writeStore`/`withWriteLock`），不进 barrel 公共面。
 
 ### Fixed
+- #123：`code_op submit` 备单后 `code_op dispatch id=N` 不带 body 被误判 `BODY_NO_PLAN` —— dispatch 把「本次参数包」当成了完整记录。
+  - `lib/tools-studio-dispatch.js`：`normalizeIssue` 之前先按 `args.id` 从台账取既有行当底（`loadIssues`，仓库目录按 `resolveIssueDir` 优先、工作区根兜底），`args` 只覆盖显式传入（非 `undefined`/非 `null`）的字段；范围覆盖 `normalizeIssue` 认识的全部字段（`title/body/repo/folders/write_scope/declaredDeletes/caps/tags/progress/status`），以后新增字段自动受益。读台账失败不当硬错误；兜不到时底为空、`body` 仍空，`BODY_NO_PLAN` 照拦（不 fail-open）。
+  - `status`：`dispatchIssue` 不按 `issue.status` 决定能不能派，只写 `RUNNING`，所以兜底 `status` 不影响派单分支（无「必须 READY 才允许派」的判定）。
+  - `test/plan-section.test.mjs`：新增三条用例 —— ①只传 `id` → 不拒且任务书用台账正文/title；②显式传新 `body` → 用新的，台账不回盖；③台账无该 id + 只传 `id` → 仍 `BODY_NO_PLAN`。
 - #110：搬家豁免按空白归一化比对 —— 函数搬去别的缩进层级不再被 `shell-template-injection` 误报 FAIL。
   - `lib/constraint-shell-scan.js`：`baseLinesOf` 收 `-` 行与 `constraint-defs-injection.js` 比对新增行都改用 `normLine`（`line.replace(/\s+/g, ' ').trim()`），缩进/排版空白变化不影响豁免；行文本内容改一个字符仍不算搬家，豁免范围没有扩大。判据语义（sink/消毒器/gate: safe）与导出名不变（`normLine` 为新增导出）。
   - `test/constraints-injection.test.mjs`：新增两条 #110 用例 —— 同一行文本不同缩进（旧文件删+新文件加）→ 不命中；缩进不同但换变量名 → 仍 FAIL。

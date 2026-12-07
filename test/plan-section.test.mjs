@@ -135,6 +135,57 @@ test('谁走闸谁不走：dispatch worker 缺段拒；reviewer 豁免；历史�
   }
 });
 
+// #123：dispatch 只传 id 时，台账里已有的完整记录（submit 落 READY 的那行）必须当底 ——
+// 否则 body/title/folders/write_scope/declaredDeletes/caps/tags 全按缺失值走，
+// 正文为空就误判 BODY_NO_PLAN。
+test('#123 dispatch 只传 id：台账正文/字段兜底，显式 body 优先，兜不到仍拒', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cs-dispatch-ledger-base-'));
+  const git = (...argv) => execFileSync('git', argv, { cwd: dir, stdio: ['ignore', 'pipe', 'ignore'] });
+  const captured = [];
+  const executor = {
+    adapter: 'fake',
+    caps: {},
+    list: async () => ({}),
+    isLive: () => false,
+    start: async (spec) => { captured.push(String(spec?.prompt ?? '')); return { childId: `fake-w-${captured.length}` }; },
+    send: async () => {},
+  };
+  try {
+    git('init', '-q', '-b', 'main');
+    git('-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'init');
+    // buildIssuePrompt 走真实口径：任务书里带 issue.body（这样能看出底来自台账还是 args）
+    const { studioTool } = makeHarness(dir, {
+      executorFor: () => executor,
+      buildIssuePrompt: (issue) => `${issue?.title ?? ''}\n${issue?.body ?? ''}`,
+    });
+    const parent = { agent: { id: 'root-1', session: { header: { id: 'root-1' } } } };
+    await upsertIssue(dir, {
+      id: '12301', title: '台账标题', folders: ['lib'], tags: ['gate'], body: `## 问题\nx\n\n${PLAN}`,
+    });
+
+    // ① 只传 id → 不拒，任务书里是台账正文
+    const first = await studioTool.execute({ action: 'dispatch', id: '12301' }, parent);
+    assert.match(String(first.report ?? ''), /子会话/, `只传 id 应派成功：${JSON.stringify(first)}`);
+    assert.ok(captured[0]?.includes('只改 lib/x.js 与 test/x.test.mjs'), `台账正文进任务书：${captured[0]}`);
+    assert.match(captured[0], /台账标题/, '台账 title 也兜上了（不被空值覆盖）');
+
+    // ② 显式传新 body → 用新的，不能被台账反过来盖掉
+    const second = await studioTool.execute({
+      action: 'dispatch', id: '12301', body: '## 问题\ny\n\n## 怎么做\n1. 新计划 NEWPLAN。',
+    }, parent);
+    assert.match(String(second.report ?? ''), /子会话/, `带新 body 应派成功：${JSON.stringify(second)}`);
+    assert.ok(captured[1]?.includes('新计划 NEWPLAN'), `显式 body 优先：${captured[1]}`);
+    assert.ok(!captured[1]?.includes('只改 lib/x.js 与 test/x.test.mjs'), '台账旧正文不能回盖显式 body');
+
+    // ③ 台账没有该 id + 只传 id → 仍 BODY_NO_PLAN（不许因为兜不到就 fail-open）
+    const third = await studioTool.execute({ action: 'dispatch', id: '12399' }, parent);
+    assert.equal(third.code, 'BODY_NO_PLAN', JSON.stringify(third));
+    assert.equal(captured.length, 2, '被拒的单不许派出子会话');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 // #100 的回归防线：文档里最常见的派审方式 `dispatch id=N role=reviewer` 不带 body，
 // 计划原文在台账里 —— 审校任务书必须从台账补上，否则「偏离判定」空转。
 test('dispatch id=N role=reviewer 不带 body：审校任务书仍含台账里的计划原文', async () => {
