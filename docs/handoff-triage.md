@@ -211,3 +211,12 @@
 13. 手跑 demo 仍能抹生产表：`assertNotProductionWrite` 只在 `NODE_TEST_CONTEXT`/`DSH_TEST_GUARD` 下生效，`node lib/session-roles.js` 的自检第一步就 `clearMarks()`。最小修法是让 `clearMarks()` 无条件拒写生产路径。
 14. 审校沙箱下 `npm test` 与一切带管道 stdio 的子进程都 `EPERM`：本轮 6 次审校里有 5 次靠「直跑测试文件 + 独立探针脚本」取证，`bindExisting` 与真多进程用例在审校侧永远跑不起来，只能靠合并闸兜底（同第 7 条）。
 
+### 已接单对照（缺口 → 承接单）
+
+上面 14 条缺口逐条归到当前挂起的单，别让它们停在报告里没人认领：
+
+- **第 1–6 条 → #152**（台账读改写链收口，`.coordinate/issues.json` 已建单）
+- **第 8–13 条 → #151**（marks 归属与并发，`.coordinate/issues.json` 已建单；其中第 10 条归 #153，见下）
+- **第 10 条 → #153**（`bounceToImplementer` 吞 `MARK_NAME_TAKEN` 丢在飞会话，本单）
+- **第 7、14 条 → 未接**：审校沙箱 `spawn EPERM` 边界，需单独讨论通道，暂无承接单
+
