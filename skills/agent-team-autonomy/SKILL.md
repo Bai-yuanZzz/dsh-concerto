@@ -53,7 +53,7 @@ description: 多子 Agent 团队与多项目并行开工的协调工具（agent-
 
 1. **备单**：`code_studio` 工具 `{action:"submit", id, title, body, folders?}`。
    - 它会：git 闸检查（非 git 目录直接拒 `NOT_GIT_REPO`，先让用户 `git init`，别绕过）→ 开副本 `.coordinate/worktrees/issue-<id>` → 台账落 `READY`。
-   - `folders` 可省略，从 body 里的路径自动抽；返回值里有副本路径与任务单。**不要手工改 `.coordinate/*.json`，不要自己拼台账。**
+   - `folders` 要给显式值（写域只认它，正文里的路径不抽）；返回值里有副本路径与任务单。**不要手工改 `.coordinate/*.json`，不要自己拼台账。**
 2. **开工**：自己起一个子会话，`cwd` 必须是返回的副本路径，把任务单投给它。任务单六要素：objective、source_paths、write_paths、contracts、constraints、acceptance（机器门命令 + 人工判据）。缺 objective / source_paths / acceptance 不许派出。
 3. **登记**：开工后 `code_studio` `{action:"set", id:"<编号>", childId:"<子会话id>"}`。登记后子会话结算报告自动回写台账、落 `REVIEW`。跨会话恢复时插件靠这张登记表对号。
 4. **验收**：子会话写完先跑 `code_check`（fmt/lint/typecheck/test，按仓库实际给命令），全绿才算完。

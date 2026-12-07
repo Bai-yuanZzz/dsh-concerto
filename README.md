@@ -66,7 +66,7 @@ code_op { op: "messenger", sessionId: "session-xxxx", text: "结论与证据" }
 
 1. 会话绑到某个仓库文件夹后，`code_studio`（或 `/code-studio-watch on`）开启监听。
 2. 往 `<repo>/.coordinate/inbox/` 丢一个 `*.json`：`{ "id"?: "12", "title": "修登录", "body": "原文", "folders": ["src/auth"] }`
-   —— 轮询器下一轮（默认 60s）把它变成 issue 并派单。folders 可省略，会从 body 里的路径自动抽。
+   —— 轮询器下一轮（默认 60s）把它变成 issue 并派单。写域只认 `folders` 字段（或正文里的 `folders: …` 标记），正文里随手写的路径不算。
 3. **持久子会话按 region 复用**：同一片文件夹的后续 issue 追回同一个子会话串行追加，换片才新建；
    在飞的 region 分组 ≤ 2，子会话不得再派 `tech-lead`。
 4. 子会话结算时，报告回写 `issues.json`（现在统一放在工作区的 `<ws>/.coordinate/issues.json`）。**右侧栏「工作室」页**是三栏：左栏区域目录（点区域即筛下面的 issue 列表）/ 中栏该区域的 issue 列表 / 右栏工作状态图 + 报告，再右边照常是会话区。
@@ -109,7 +109,7 @@ code_studio { action: "submit", id: "12", title: "修登录", body: "改 src/aut
 - 私有仓库或想提额度：**手动存 PAT**。会话里 `/code-studio-watch token <pat>`，或在「工作室」页顶部的 **PAT** 一栏粘贴（password 输入框）点保存；`/code-studio-watch token off`（或点清除）删掉。
 - PAT 单独存 `<repo>/.coordinate/github-token`（纯文本，仅本机），**不进 `github.json`、不进版本库**；`github.json` 里只记 `enabled/repo/labels/assignee/intervalMs`，面板只显示「已存/未存」，永远读不到明文。
 - 也可在「工作室」页顶部的 **GitHub 源** 一栏填 `owner/repo` 点绑定。
-- 拉取规则：只要 `state=open`、排除 PR；issue 正文里写 `folders: src/a, src/b` 或出现像路径的 token，会自动抽成 region 的文件夹。
+- 拉取规则：只要 `state=open`、排除 PR；region/写域只取正文里的显式 `folders: src/a, src/b` 标记（或 `<!-- folders: … -->`），散文里的路径不抽。
 - 轮询带 ETag（304 不重拉），默认 120s；`/code-studio-watch scan` 立即拉一次。
 - 已派过的 issue 编号记在 `issues.json`，重复拉取不会重派。
 
@@ -127,7 +127,7 @@ content-type: application/json
   "id": "77",                        // 可省，省略自动生成
   "title": "登录 token 过期不刷新",   // 必填（或 body 非空）
   "body": "在 src/auth/login.ts 加判空",
-  "folders": ["src/auth"]            // 可省：从 body 抽，抽不到→ unrouted 兜底
+  "folders": ["src/auth"]            // 可省：只认显式 folders/正文标记，抽不到→ unrouted 兜底
 }
 → 200 { ok:true, id:"77", status:"READY", unrouted:false, dir, inbox, file }
 ```
