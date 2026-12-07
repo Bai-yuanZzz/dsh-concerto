@@ -105,7 +105,8 @@
 - 后果：worker / reviewer 在合并前**无法自跑判据闸**，只能等 `code_merge` 时才炸 —— 今天 #135 两次、#137 一次都是这么来的（#137 还叠加了 bash 花括号展开把 `'HEAD^{tree}'` 吃成 `HEAD^tree`）。
 - 绕法（本次采用，可直接抄）：在副本里用 node 直调引擎 —— 注意签名是 `checkDiff(dir, opts)`，**不是**对象式首参：
   `import { checkDiff, formatReport } from '<副本>/lib/studio-constraints.js'; checkDiff(process.cwd(), { head: 'WORKTREE', scope: [...] })`
-- 根治建议（待开单）：授权清单接受当前仓的 `.coordinate/worktrees/*`，或让 `code_constraints` 对「台账已登记的 worktree」放行。
+- 根治（#140 已落地，主干 `d445519`）：`isAuthorizedWorkspaceOrChild`（`lib/studio-workspaces.js:44-59`）让授权根的子目录也放行，`code_constraints dir=<副本>` / `code_memory work=<副本>` 现在直接可用，上面 node 直调引擎的绕法只作历史记录。
+  仍未收窄的代价：授权一个目录 = 授权整棵树，宽根被授权时其后代仓库都可读。
 
 ## 八、`commitWorktreePending` 会扫走副本所有者正在写的中间态（#137 合并实测，2026-12-07）
 
