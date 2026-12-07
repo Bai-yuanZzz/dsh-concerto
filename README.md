@@ -217,7 +217,7 @@ code_studio { action:"rule", op:"list" }        // 看当前规则
 ## 目录
 
 ```
-lib/                    index.js(注册) dispatch.js executor.js ops.js runner.js packet.js session-roles.js
+lib/                    index.js(注册·装配) index-paths.js index-compaction.js index-child-end.js dispatch.js executor.js ops.js runner.js packet.js session-roles.js
                         studio-store.js studio-memory.js studio-dispatch.js studio-watch.js
                         studio-dispatch-decide.js studio-dispatch-caps.js studio-dispatch-prepare.js
                         studio-dispatch-send.js studio-dispatch-bind.js studio-dispatch-land.js studio-dispatch-run.js
