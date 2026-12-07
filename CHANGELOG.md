@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Changed
+- #116：`lib/studio-knowledge.js`（707 行）按职责拆成 barrel + 四个职责模块，纯搬家、零逻辑改动；对外 26 个导出名逐名不变。
+  - 新增 `lib/studio-knowledge-base.js`：落盘位置/阈值常量 + `materializeKnowledge`；`lib/studio-knowledge-blame.js`：归因闭集与信号查表；`lib/studio-knowledge-store.js`：读写基元（坏 JSON 降级、tmp+rename、进程内串行队列）、条目归一与 `addKnowledge`/`bumpUsed`；`lib/studio-knowledge-audit.js`：`listKnowledge`/`archiveStale`/`auditKnowledge`/`promotionCandidates` 与 `recurrenceOf`/`PROMOTE_MIN`。每个新文件 ≤300 行。
+  - `lib/studio-knowledge.js` 只剩 `export` 簿记与尾部自跑 demo（触发条件 `node lib/studio-knowledge.js` 不变）。
+  - 边界取舍：`listKnowledge`、`recurrenceOf`、`PROMOTE_MIN` 同放 audit 侧，避免 store ↔ audit 循环导入；store 向 audit 单向导出 5 个内部 helper（`normalizeTags`/`normalizeRepo`/`intersects`/`writeStore`/`withWriteLock`），不进 barrel 公共面。
+
 ### Fixed
 - #110：搬家豁免按空白归一化比对 —— 函数搬去别的缩进层级不再被 `shell-template-injection` 误报 FAIL。
   - `lib/constraint-shell-scan.js`：`baseLinesOf` 收 `-` 行与 `constraint-defs-injection.js` 比对新增行都改用 `normLine`（`line.replace(/\s+/g, ' ').trim()`），缩进/排版空白变化不影响豁免；行文本内容改一个字符仍不算搬家，豁免范围没有扩大。判据语义（sink/消毒器/gate: safe）与导出名不变（`normLine` 为新增导出）。
