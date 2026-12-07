@@ -101,8 +101,8 @@ test('code_merge：包进锁之后真合并照常走通（转 DONE、副本已�
     const row = await getIssue(dir, ID);
     assert.equal(row.status, 'DONE');
     assert.match(String(row.mergeCommit), /^[0-9a-f]{7,40}$/);
-    // gate: 副本路径来自 prepareIssue，是本文件刚建的临时目录
-    const list = await runCommand(`git -C "${dir}" worktree list --porcelain`, { cwd: dir, timeoutMs: 30000 });
+    // 不过 shell、不拼模板：路径来自 prepareIssue，是本文件刚建的临时目录（#135 同款 argv 写法）
+    const list = await runCommand(['git', '-C', dir, 'worktree', 'list', '--porcelain'], { cwd: dir, timeoutMs: 30000 });
     assert.equal(String(list.stdout).includes(prepared.worktree), false, '副本确实已摘掉');
   } finally {
     rmSync(dir, { recursive: true, force: true });
