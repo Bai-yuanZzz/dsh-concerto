@@ -85,13 +85,13 @@
 | 穿透热冷两层查询 | `queryEvents(root, {since, until, issue, text, limit})` | `lib/studio-memory-events.js` |
 | 热→冷下沉（月份 / 会话结束 / 超 200 条兜底） | `rollEvents(root, now)` | `lib/studio-memory-events.js` |
 | 单会话整份下沉（跨月 `rollEvents` 兜底，不在 `removeSession` 里做） | `sinkSession(root, sid)` | `lib/studio-memory-events.js` |
-| 结算钩子写入 + 注入侧读取 | `lib/index.js`（结单时 `appendEvent`×2 + `rollEvents`）、`lib/studio-memory.js` `sessionMemorySectionText`（读 `readRecentEvents`） | `lib/index.js` / `lib/studio-memory.js` |
-| 结算钩子（只追加事件，失败不挡落账） | — | `lib/index.js`（结算段） |
-| 工具入口 `action=recent` / `action=query` | — | `lib/tools.js` 的 `code_memory` |
+| 结算钩子写入 + 注入侧读取 | `settleIssue`（结单时 `appendEvent`×2 + `rollEvents`）、`sessionMemorySectionText`（读 `readRecentEvents`） | `lib/studio-dispatch-land.js` / `lib/studio-memory.js` |
+| 结算钩子（只追加事件，失败不挡落账） | — | `lib/studio-dispatch-land.js` 的 `settleIssue` |
+| 工具入口 `action=recent` / `action=query` | — | `lib/tools-memory.js` 的 `code_memory` |
 | 旧 md 流水迁移 | `scripts/migrate-memory.mjs` | `scripts/` |
 | 角色锚点路径 / 读 / 原子写 / 决策追加 | `roleDir` / `readRoleState` / `writeRoleState` / `appendDecision` | `lib/studio-roles.js` |
 | 台账摘要 + 注入文本 | `ledgerDigest` / `roleStateSectionText` | `lib/studio-roles.js` |
-| 主管心跳工具 | `code_role_heartbeat` | `lib/tools.js` |
+| 主管心跳工具 | `code_role_heartbeat` | `lib/tools-introspect.js` |
 | 主管锚点注入 | `installPreset` 的 `code-studio: director anchor` 段 | `lib/preset.js` |
 
 
@@ -165,7 +165,7 @@ messenger/
 - 同一 issue 的多个来源在去重时合并成一条，`source` 变数组保追溯（`["issue-15:impl","issue-15:reviewer"]`）。
 - **不自动从报告正文猜经验**：没写 `[经验]` 就没有，宁缺毋滥。
 - 去重比对只在「同 issue + 同 tags」范围内跑，跨 issue 的相似先不合并（避免把不同项目的坑揉成一条）。
-- **落地接线（#22 已接）**：三处都调同一个 `harvestAndStore`——`lib/studio-dispatch.js` 的 `settleIssue`（实现者交付，role=`worker`）、`lib/index.js` 的 reviewer 结算分支（role=`reviewer`）、`lib/tools.js` 的 `set report=`（主管复盘，role=`main`）。采集全包 `try/catch`，抛错只吞不挡落账。
+- **落地接线（#22 已接）**：三处都调同一个 `harvestAndStore`——`lib/studio-dispatch-land.js` 的 `settleIssue`（实现者交付，role=`worker`）、`lib/index-child-end.js` 的 reviewer 结算分支（role=`reviewer`）、`lib/tools-studio-set.js` 的 `set report=`（主管复盘，role=`main`）。采集全包 `try/catch`，抛错只吞不挡落账。
 
 **其它入口：**
 
