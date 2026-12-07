@@ -23,9 +23,18 @@
 
 - `ids` = 本次声明要改的条目；声明之外的条目被别路改过 → 抛 `LEDGER_WRITE_CONFLICT`（`error.ids` 列出被动的条目、
   `error.declaredIds` 列出其中与声明相交的部分），**本次不落盘，也不重放 `fn`**（fn 有副作用，重放会重复追加）。
-- 拿不到锁：10 × 20ms 重试后抛 `LEDGER_LOCK_TIMEOUT`（带 `lockPath`）。
+- 拿不到锁：**50 × 20ms（≈1s）** 重试后抛 `LEDGER_LOCK_TIMEOUT`（带 `lockPath`）。施工单写的是 10 × 20ms（≈200ms），
+  实测不够：`writeAtomic` 在成对写（`issues.json` + `issues.json.bak`）复核失败时会退避 **100ms** 再重试，持锁方一次
+  写入就可能占住 200ms 量级，200ms 窗口的等锁方会被自己的写者踹成超时。1s = 最长一次退避的 10 倍，代价只是真卡住时晚报 0.8s。
+- 「锁被占」按**锁文件是否在盘上**认，不按 errno（审校整改）：`openSync(...,'wx')` 失败后 `statSync` 锁文件
+  还在 → 被别人拿着（Win32 上撞已存在的文件常报 `EPERM`/`EACCES` 而非 `EEXIST`，按错误码分类会把这两类
+  误当致命错）；`statSync` 报 `ENOENT` → 锁刚被释放/接管，继续抢；`statSync` 报其它错（目录不可读/不可写，
+  如 ACL 只读盘）→ 建锁真失败，原始错误外抛，不谎报成「锁被占用」。
 - 锁超龄 60s（持锁进程崩了）自动接管并留 `console.error` 一行。
 - `fn` 什么都没改 → 不落盘、不 bump revision。
+- 闸码（`recordGate`）写不进台账时**不再一刀吞**：`LEDGER_LOCK_TIMEOUT` / `LEDGER_WRITE_CONFLICT` 记 `console.error`
+  并把 `gateWriteFailed` + 「⚠ 闸码未写入台账（…）」写进本次合并回执的 `reason`/`note`（归因采集会缺这一条，得知道）；
+  其它错误（如 `LEDGER_WRITE_FAILED`：盘坏了）照旧外抛。
 
 写点：`appendProgress`、`upsertIssue`、`saveQueue`（studio-store）、`settleIssue`（studio-dispatch-land）、
 `recordGate`（studio-gates-merge）都走它。**别在别处再写 load → 改 → saveIssues**，那就是同一类丢更新的入口。

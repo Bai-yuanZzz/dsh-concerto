@@ -3,12 +3,14 @@ import './helpers/coordinate-home.mjs';
 // ① 两个真进程并发自增，一次都别丢（旧实现 load→改→整表回写会丢）；
 // ② fn 声明之外有人改了台账 → LEDGER_WRITE_CONFLICT，且本次一个字都不落盘；
 // ③ fn 没改动 → 不落盘、revision 不动（拒绝的写不假装成功）；
-// ④ 「已落地」谓词只有 studio-store 一份，三种形态（DONE / 有 mergeCommit / 副本已拆）都认。
+// ④ 「已落地」谓词只有 studio-store 一份，三种形态（DONE / 有 mergeCommit / 副本已拆）都认；
+// ⑤ 结算第二次写失败要在回执里说清；
+// ⑥ 建锁失败按「锁文件是否存在」分类：盘上没锁就是建不出来（原错误外抛），不许谎报锁被占。
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -31,6 +33,22 @@ function cleanup(dir) {
   try { rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }); } catch { /* Windows 偶发占用，临时目录无所谓 */ }
 }
 
+/**
+ * 异步起一个子进程（`node --input-type=module -e <script>`）并等它退出。
+ *
+ * 为什么不能用 spawnSync：它同步阻塞事件循环，两次调用实际串行，两个进程的读-改-写窗口
+ * 永远不重叠 —— 并发用例会「无论实现有没有锁都通过」（审校 #152 抓的死测试）。
+ */
+function runChild(script) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', script], { stdio: ['ignore', 'ignore', 'pipe'] });
+    let stderr = '';
+    child.stderr.on('data', (chunk) => { stderr += chunk; });
+    child.on('error', reject);
+    child.on('close', (code) => (code === 0 ? resolve() : reject(new Error(`子进程 exit ${code}：${stderr}`))));
+  });
+}
+
 test('① 两个真进程各写 50 次：一次都不丢，revision 单调递增', async () => {
   const repo = makeRepo();
   try {
@@ -42,11 +60,11 @@ test('① 两个真进程各写 50 次：一次都不丢，revision 单调递增
           const row = data.issues.find((item) => String(item.id) === 'c1');
           row.hits = (row.hits || 0) + 1;
         }, { ids: ['c1'] });
+        // 随机让出事件循环，逼两个进程的读-改-写窗口真的重叠（串行跑出来的 100 不算证据）。
+        await new Promise((r) => setTimeout(r, Math.random() * 3));
       }
     `;
-    const spawn = () => spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', timeout: 120000 });
-    const [a, b] = await Promise.all([Promise.resolve().then(spawn), Promise.resolve().then(spawn)]);
-    for (const r of [a, b]) assert.equal(r.status, 0, `子进程应成功：${r.stderr}`);
+    await Promise.all([runChild(script), runChild(script)]);
 
     const row = await getIssue(repo, 'c1');
     assert.equal(row.hits, 100, `并发自增不许丢：期望 100，实际 ${row.hits}`);
@@ -150,6 +168,33 @@ test('⑤ settleIssue 第二次写失败：回执说清「已结案、标记没�
     assert.equal(row.reportUnverified, undefined, '第二次写确实没落盘');
   } finally {
     fs.renameSync = realRename;
+    cleanup(repo);
+  }
+});
+
+test('⑥ 建锁失败按「锁文件是否存在」分类：不在盘上 → 原错误外抛，不谎报锁被占', async () => {
+  const repo = makeRepo('cs-lockclass155-');
+  const realOpen = fs.openSync;
+  const realStat = fs.statSync;
+  try {
+    // 模拟 .coordinate 不可写（ACL/只读盘）：openSync 报 EACCES，且锁文件根本不存在。
+    // 旧实现按错误码集合把 EACCES 当「锁被占」，重试 50 次后谎报 LEDGER_LOCK_TIMEOUT。
+    const denied = () => { const e = new Error('EACCES: injected'); e.code = 'EACCES'; throw e; };
+    fs.openSync = denied;
+    fs.statSync = (p, ...rest) => (String(p).endsWith(LEDGER_LOCK_FILE) ? denied() : realStat(p, ...rest));
+    const started = Date.now();
+    await assert.rejects(
+      () => mutateLedger(repo, () => {}, { ids: [] }),
+      (error) => {
+        assert.equal(error.code, 'LEDGER_WRITE_FAILED', `建锁失败不许伪装成锁被占：${error.code}`);
+        assert.match(String(error.reason ?? ''), /EACCES/, `原因里要保留原始 errno：${error.reason}`);
+        return true;
+      },
+    );
+    assert.ok(Date.now() - started < 1000, '不该为一把不存在的锁重试 1s');
+  } finally {
+    fs.openSync = realOpen;
+    fs.statSync = realStat;
     cleanup(repo);
   }
 });
