@@ -97,9 +97,9 @@
   },
   {
     "path": "lib/studio-gates-merge.js",
-    "line": 398,
-    "snippet": "const head = await runCommand(`git --no-optional-locks -C \"${dir}\" rev-parse HEAD`, { cwd: dir, timeoutMs: 30000 }).catch(() => null);",
-    "reason": "主干 merge commit 记进台账前的取 HEAD 读查询；dir 是仓库根（绝对路径），双引号包裹。#89 从 lib/studio-dispatch.js:1815 原样搬来（原条目同文本）"
+    "line": 453,
+    "snippet": "const head = await runCommand(`git --no-optional-locks -C \"${dir}\" rev-parse HEAD \"HEAD^{tree}\"`, { cwd: dir, timeoutMs: 30000 }).catch(() => null);",
+    "reason": "主干 merge commit / tree 记进回执前的取 HEAD 读查询；dir 是仓库根（绝对路径），双引号包裹，`^{tree}` 也整段加引号（cmd.exe 里 ^ 是转义符）。#89 从 lib/studio-dispatch.js:1815 原样搬来（原条目同文本）；#135 同一次 rev-parse 多取一个 tree"
   },
   {
     "path": "lib/studio-worktree.js",
