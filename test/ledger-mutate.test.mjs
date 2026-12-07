@@ -3,7 +3,9 @@ import './helpers/coordinate-home.mjs';
 // ① 两个真进程并发自增，一次都别丢（旧实现 load→改→整表回写会丢）；
 // ② fn 声明之外有人改了台账 → LEDGER_WRITE_CONFLICT，且本次一个字都不落盘；
 // ③ fn 没改动 → 不落盘、revision 不动（拒绝的写不假装成功）；
-// ④ 「已落地」谓词只有 studio-store 一份，三种形态（DONE / 有 mergeCommit / 副本已拆）都认。
+// ④ 「已落地」谓词只有 studio-store 一份，三种形态（DONE / 有 mergeCommit / 副本已拆）都认；
+// ⑤ 结算第二次写失败要在回执里说清；
+// ⑥ 建锁失败按「锁文件是否存在」分类：盘上没锁就是建不出来（原错误外抛），不许谎报锁被占。
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -166,6 +168,33 @@ test('⑤ settleIssue 第二次写失败：回执说清「已结案、标记没�
     assert.equal(row.reportUnverified, undefined, '第二次写确实没落盘');
   } finally {
     fs.renameSync = realRename;
+    cleanup(repo);
+  }
+});
+
+test('⑥ 建锁失败按「锁文件是否存在」分类：不在盘上 → 原错误外抛，不谎报锁被占', async () => {
+  const repo = makeRepo('cs-lockclass155-');
+  const realOpen = fs.openSync;
+  const realStat = fs.statSync;
+  try {
+    // 模拟 .coordinate 不可写（ACL/只读盘）：openSync 报 EACCES，且锁文件根本不存在。
+    // 旧实现按错误码集合把 EACCES 当「锁被占」，重试 50 次后谎报 LEDGER_LOCK_TIMEOUT。
+    const denied = () => { const e = new Error('EACCES: injected'); e.code = 'EACCES'; throw e; };
+    fs.openSync = denied;
+    fs.statSync = (p, ...rest) => (String(p).endsWith(LEDGER_LOCK_FILE) ? denied() : realStat(p, ...rest));
+    const started = Date.now();
+    await assert.rejects(
+      () => mutateLedger(repo, () => {}, { ids: [] }),
+      (error) => {
+        assert.equal(error.code, 'LEDGER_WRITE_FAILED', `建锁失败不许伪装成锁被占：${error.code}`);
+        assert.match(String(error.reason ?? ''), /EACCES/, `原因里要保留原始 errno：${error.reason}`);
+        return true;
+      },
+    );
+    assert.ok(Date.now() - started < 1000, '不该为一把不存在的锁重试 1s');
+  } finally {
+    fs.openSync = realOpen;
+    fs.statSync = realStat;
     cleanup(repo);
   }
 });

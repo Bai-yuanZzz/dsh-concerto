@@ -26,8 +26,10 @@
 - 拿不到锁：**50 × 20ms（≈1s）** 重试后抛 `LEDGER_LOCK_TIMEOUT`（带 `lockPath`）。施工单写的是 10 × 20ms（≈200ms），
   实测不够：`writeAtomic` 在成对写（`issues.json` + `issues.json.bak`）复核失败时会退避 **100ms** 再重试，持锁方一次
   写入就可能占住 200ms 量级，200ms 窗口的等锁方会被自己的写者踹成超时。1s = 最长一次退避的 10 倍，代价只是真卡住时晚报 0.8s。
-- 「锁被占」按 `EEXIST` / `EPERM` / `EACCES` / `EBUSY` 认：Win32 上 `openSync(...,'wx')` 撞到已存在的文件不保证报 `EEXIST`，
-  只认 `EEXIST` 会让并发写者凭空收到 `LEDGER_WRITE_FAILED`（满负荷实测：100 次写里整条失败 1 次）。其它错才按盘故障外抛。
+- 「锁被占」按**锁文件是否在盘上**认，不按 errno（审校整改）：`openSync(...,'wx')` 失败后 `statSync` 锁文件
+  还在 → 被别人拿着（Win32 上撞已存在的文件常报 `EPERM`/`EACCES` 而非 `EEXIST`，按错误码分类会把这两类
+  误当致命错）；`statSync` 报 `ENOENT` → 锁刚被释放/接管，继续抢；`statSync` 报其它错（目录不可读/不可写，
+  如 ACL 只读盘）→ 建锁真失败，原始错误外抛，不谎报成「锁被占用」。
 - 锁超龄 60s（持锁进程崩了）自动接管并留 `console.error` 一行。
 - `fn` 什么都没改 → 不落盘、不 bump revision。
 - 闸码（`recordGate`）写不进台账时**不再一刀吞**：`LEDGER_LOCK_TIMEOUT` / `LEDGER_WRITE_CONFLICT` 记 `console.error`
