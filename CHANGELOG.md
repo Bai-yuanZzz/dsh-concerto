@@ -3,6 +3,10 @@
 ## [Unreleased]
 
 ### Changed
+- #118：`lib/studio-pr.js`（528 行）按职责拆成 barrel + 两个职责模块 + 自检文件，纯搬家、零逻辑改动；对外 9 个导出名逐名不变。
+  - 新增 `lib/studio-pr-create.js`（168 行）：`DEFAULT_BASE`/`PR_BRANCH_PREFIX`、`resolvePrDir`/`parsePorcelain`/`persistPrIdentity`/`clearCleanedWorkspace`、PR 正文规范化（`withGithubCloses`）与 `createPr`；`lib/studio-pr-gh.js`（80 行）：`tail`/`ghAuthStatus`/`prIdentity`/`matchingPr`/`listHeadPrs`/`isOldAttempt`/`parsePrUrl`/`readCreatedPr`，只被 create 单向依赖。
+  - `lib/studio-pr-demo.js`（263 行）：尾端自检整段原样搬出，由 barrel 在 `node lib/studio-pr.js` 时动态引入，触发条件与拆分前一致。`lib/studio-pr.js` 只剩 20 行 import/export 簿记。
+  - `gh`/`git` 调用保持原样的 argv 数组与引号形态（`shell-template-injection`、sink 实参两条判据盯着这些行）；`scripts/constraint-self-allow.json` 无指向 `studio-pr.js` 的行号条目，未动。
 - #116：`lib/studio-knowledge.js`（707 行）按职责拆成 barrel + 四个职责模块，纯搬家、零逻辑改动；对外 26 个导出名逐名不变。
   - 新增 `lib/studio-knowledge-base.js`：落盘位置/阈值常量 + `materializeKnowledge`；`lib/studio-knowledge-blame.js`：归因闭集与信号查表；`lib/studio-knowledge-store.js`：读写基元（坏 JSON 降级、tmp+rename、进程内串行队列）、条目归一与 `addKnowledge`/`bumpUsed`；`lib/studio-knowledge-audit.js`：`listKnowledge`/`archiveStale`/`auditKnowledge`/`promotionCandidates` 与 `recurrenceOf`/`PROMOTE_MIN`。每个新文件 ≤300 行。
   - `lib/studio-knowledge.js` 只剩 `export` 簿记与尾部自跑 demo（触发条件 `node lib/studio-knowledge.js` 不变）。
