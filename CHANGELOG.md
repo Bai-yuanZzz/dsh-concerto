@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Fixed
+- #136：`normalizeWorkspace`（`lib/studio-workspaces.js`）不再在 win32/darwin 把路径小写化 —— 它同时被当成比较键和存储值，小写落进 `workspaces.json`、面板与回执，于是 `node lib/web-server.js` 自检在 Win32 恒红（`live ordinary cwd must be persisted by sid`，actual 全小写）并靠豁免表长期免检。现在拆成两个函数：`normalizeWorkspace` 只做绝对化/去尾分隔符/resolve、**保留大小写**（存储与展示值）；新增 `workspaceKey` 在其上按平台小写，**只用于比较**（`isAuthorizedWorkspace`、`authorizeWorkspace` 去重、`unauthorizeWorkspace` 匹配、`loadWorkspaces` 保序去重）。`lib/web-server-targeting.js` 的 live/saved cwd 是写盘与回取值、不是比较，保持 `normalizeWorkspace`，这正是此前被小写降级的地方。老 `workspaces.json` 里的小写路径不迁移，比较走 key 即可命中。`test/self-check-allow-fail.json` 删除 `lib/web-server.js` 的 win32 豁免（`entries` 现为空）；`test/self-check-demos.test.mjs` 把平台跳过移到 `spawnSync` 之前，不再在无关平台白跑子进程。`lib/studio-workspaces.js` demo 补两条断言（win/mac 下 `workspaceKey` 大小写不敏感、`normalizeWorkspace` 保留大小写）。
 - #134：空壳判定只问盘、不问 git —— `isShellWorkspace`（`lib/studio-gates-merge.js`）原判据依赖 `git ls-files` 输出为空 + `rev-parse --show-toplevel` 向上走到主仓；但副本路径本身就在主仓目录内部（`.coordinate/worktrees/issue-<id>`），残留目录里跑 git 回答的永远是主仓 —— 于是「目录里明明还有一个散落文件」也会被主仓的输出判成空壳，回 `ALREADY_MERGED`，把「还没合」谎报成「已合过」（实证：真仓内部建残留目录放一个文件，旧实现判 true）。改为纯文件系统递归判定：整棵树没有任何文件（含符号链接）才是空壳；目录读不了按「不是空壳」处理，不为探不到的答案新增误拒。`test/shell-workspace-under-parent-repo.test.mjs` 两条真 git 仓用例（真仓内部空目录→true、放一个文件→false、空子目录骨架→true）。
 
 ### Changed

@@ -1,10 +1,4 @@
 {
   "_note": "豁免表只增不减的反面：条目一旦修好（变绿）测试就失败，必须从本表删除。可选 platform 字段限定失败平台（如 win32）：当前平台不匹配时跳过且不判失败；匹配却变绿仍判失败。",
-  "entries": [
-    {
-      "file": "lib/web-server.js",
-      "platform": "win32",
-      "reason": "Win32 大小写缺陷（另开单，本单不修）：demo 断言 live ordinary cwd 原样持久化，实测 actual='c:\\\\users\\\\white\\\\appdata\\\\local\\\\temp\\\\studio-web-token-*\\\\ordinary-cwd' vs expected='C:\\\\Users\\\\White\\\\AppData\\\\Local\\\\Temp\\\\studio-web-token-*\\\\ordinary-cwd' → AssertionError: live ordinary cwd must be persisted by sid"
-    }
-  ]
+  "entries": []
 }
