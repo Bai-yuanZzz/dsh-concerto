@@ -85,6 +85,9 @@ test('测试闸②：npm test 失败 → TEST_FAILED 拒合并，回执含输出
   const { repo, wt, issue, gate } = await makeRepo('fail');
   try {
     writeFileSync(join(wt, 'package.json'), JSON.stringify({ name: 'x', scripts: { test: 'exit 1' } }));
+    // #142：脏检查提到测试闸之前 —— 副本改写必须提交，否则先撞 DIRTY_COPY（合并只取 commit，
+    // 未提交的改写本来也到不了主干）。
+    await commitCopy(wt);
     const res = await mergeWorkspace({
       issue, dir: repo,
       runCommand: gate(() => ({ code: 1, timedOut: false, stdout: 'not ok 1 - src\n', stderr: 'npm ERR!' })),
@@ -140,6 +143,7 @@ test('测试闸⑤：超时 / spawn 失败 → TEST_UNVERIFIED，不静默放行
   const { repo, wt, issue, gate } = await makeRepo('unverified');
   try {
     writeFileSync(join(wt, 'package.json'), JSON.stringify({ name: 'x', scripts: { test: 'sleep 999' } }));
+    await commitCopy(wt); // #142：脏检查在测试闸之前
     const timedOut = await mergeWorkspace({
       issue, dir: repo,
       runCommand: gate(() => ({ code: null, timedOut: true, stdout: '', stderr: '' })),
@@ -167,6 +171,7 @@ test('测试闸⑥：副本删掉 scripts.test 不能自跳闸 —— 脚本定�
     // 主目录（合并目标）有 test 脚本，副本把它删了：待合并的代码不能自己决定这道闸跑不跑。
     writeFileSync(join(repo, 'package.json'), JSON.stringify({ name: 'x', scripts: { test: 'node -e ""' } }));
     writeFileSync(join(wt, 'package.json'), JSON.stringify({ name: 'x', scripts: { build: 'true' } }));
+    await commitCopy(wt); // #142：脏检查在测试闸之前
     const calls = [];
     const res = await mergeWorkspace({
       issue, dir: repo,
@@ -219,6 +224,7 @@ test('测试闸⑧：副本改写 scripts.test 不能自选测试命令 —— �
     const target = 'node -e "process.exit(1)"';
     await commitTargetPackage(repo, { test: target });
     writeFileSync(join(wt, 'package.json'), JSON.stringify({ name: 'x', scripts: { test: 'node -e "process.exit(0)"' } }));
+    await commitCopy(wt); // #142：脏检查在测试闸之前
     const calls = [];
     const res = await mergeWorkspace({
       issue, dir: repo,
@@ -266,6 +272,7 @@ test('测试闸⑩：目标 test 是 npm 系再派发型 → TEST_UNVERIFIED，�
   const { repo, wt, issue } = await makeRepo('redispatch', { test: 'npm run test:unit' });
   try {
     writeFileSync(join(wt, 'package.json'), JSON.stringify({ name: 'x', scripts: { test: 'node -e ""' } }));
+    await commitCopy(wt); // #142：脏检查在测试闸之前
     const calls = [];
     const res = await mergeWorkspace({
       issue, dir: repo,
@@ -307,6 +314,7 @@ test('测试闸⑫：目标 posttest 失败 → TEST_FAILED，回执点名 postt
   const { repo, wt, issue } = await makeRepo('postfail', { test: 'node -e ""', posttest: post });
   try {
     writeFileSync(join(wt, 'package.json'), JSON.stringify({ name: 'x', scripts: { test: 'node -e "process.exit(0)"' } }));
+    await commitCopy(wt); // #142：脏检查在测试闸之前
     const calls = [];
     // 只有 posttest 红：按调用序给结果，test 段必须先绿，否则测不到 posttest。
     const res = await mergeWorkspace({
@@ -328,6 +336,7 @@ test('测试闸⑬：npm 系 pretest（npm run build）→ TEST_UNVERIFIED，不
   const { repo, wt, issue } = await makeRepo('prebuild', { pretest: 'npm run build', test: 'node -e ""' });
   try {
     writeFileSync(join(wt, 'package.json'), JSON.stringify({ name: 'x', scripts: { test: 'node -e "process.exit(0)"' } }));
+    await commitCopy(wt); // #142：脏检查在测试闸之前
     const calls = [];
     const res = await mergeWorkspace({
       issue, dir: repo,
@@ -355,6 +364,7 @@ test('测试闸⑭：npm 系再派发藏在命令中段（&& / ; / |）也要拒
   const { repo, wt, issue } = await makeRepo('delegate', { test: 'node prep.js && npm run test:unit' });
   try {
     writeFileSync(join(wt, 'package.json'), JSON.stringify({ name: 'x', scripts: { test: 'node -e "process.exit(0)"' } }));
+    await commitCopy(wt); // #142：脏检查在测试闸之前
     const calls = [];
     const res = await mergeWorkspace({
       issue, dir: repo,
@@ -378,6 +388,7 @@ test('测试闸⑮：未改写路径也拒再派发 —— 副本只改 test:uni
       name: 'x',
       scripts: { test: 'npm run test:unit', 'test:unit': 'node -e "process.exit(0)"' },
     }));
+    await commitCopy(wt); // #142：脏检查在测试闸之前
     const calls = [];
     const res = await mergeWorkspace({
       issue, dir: repo,

@@ -123,13 +123,16 @@ test('promote：候选铸 READY 单（title/body/写域/标签），不改知识
     assert.ok(created.body.includes('lib/constraint-defs.js'), 'body 必须指向 DEFS（拆分后的判据本体）');
     assert.deepEqual(created.write_scope, [
       'lib/constraint-defs.js',
-      'lib/constraint-defs-core.js',
-      'lib/constraint-defs-injection.js',
+      // #142：判据本体按职责分文件，新 topic（changelog/blame…）要能落地，用通配而不是逐个列
+      'lib/constraint-defs-*.js',
       'lib/studio-constraints.js',
       'test/**',
       'docs/**',
-      'CHANGELOG.md',
+      'changelog.d/**',
     ]);
+    // #142：升格单要记 changelog 时只能写碎片 —— 授权 CHANGELOG.md 等于印一条必被
+    // changelog-fragment-only 判 FAIL 的路标（单点追加必冲突）。
+    assert.equal(created.write_scope.includes('CHANGELOG.md'), false, '不得授权直改 CHANGELOG.md');
     assert.deepEqual(new Set(created.tags), new Set(['升格', 'merge', 'git']));
     assert.ok(res.text.includes('op:"submit"'), res.text);
     // 只成单：知识条目原样（status 仍 active，没被删/改）

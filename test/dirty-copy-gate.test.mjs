@@ -121,6 +121,38 @@ test('② 写域外改动 → commitWorktreePending 拒提交（COMMIT_OUT_OF_SC
   }
 });
 
+test('④ 脏副本 → 在测试闸之前就拒：一次 npm test 都没跑（#142 闸序）', async () => {
+  const { dir, git } = await makeRepo('order');
+  const id = '9204';
+  try {
+    // 让测试闸有得跑：目标仓有 test 脚本。顺序正确时它根本轮不到。
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({
+      name: 'order-probe', version: '1.0.0', scripts: { test: 'node -e "process.exit(0)"' },
+    }));
+    await git('add -A');
+    const pkg = await git('-c user.name=t -c user.email=t@t commit -q -m pkg');
+    assert.equal(pkg.code, 0, `package.json 提交失败：${pkg.stderr}`);
+
+    const prepared = await preparedIssue(dir, id);
+    writeFileSync(join(prepared.worktree, 'src', 'a.txt'), 'HALF-WRITTEN\n');
+
+    const calls = [];
+    const spy = async (cmd, opts) => { calls.push(cmd); return runCommand(cmd, opts); };
+    const merged = await mergeWorkspace({
+      issue: await getIssue(dir, id), dir, runCommand: spy, skipAudit: true,
+    });
+    assert.equal(merged.ok, false, JSON.stringify(merged));
+    assert.equal(merged.code, 'DIRTY_COPY', `拒因应是脏副本，不是测试闸：${JSON.stringify(merged)}`);
+    assert.equal(
+      calls.some((c) => /npm\s+(run\s+)?test|npm\s+run\s+pretest/.test(c)),
+      false,
+      `脏副本不该进测试闸：#142 把脏检查提到测试闸之前。实际命令序列：${JSON.stringify(calls)}`,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('③ 写域内改动已提交 → 合并照常走通（防回归）', async () => {
   const { dir } = await makeRepo('ok');
   const id = '9203';
