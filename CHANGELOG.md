@@ -29,6 +29,10 @@
   - 边界取舍：`listKnowledge`、`recurrenceOf`、`PROMOTE_MIN` 同放 audit 侧，避免 store ↔ audit 循环导入；store 向 audit 单向导出 5 个内部 helper（`normalizeTags`/`normalizeRepo`/`intersects`/`writeStore`/`withWriteLock`），不进 barrel 公共面。
 
 ### Fixed
+- #130：空壳副本的根源实锤并堵住 —— 子进程 cwd 钉在副本里（或句柄占用）时，`git worktree remove --force` 会把内容删光、根目录留在原地退 255（stderr: `failed to delete ... Permission denied`），`removeWorktree` 非零退出只回 `{ok:false}` 不清残留，目录就地成空壳（#123/#126/#128 的 MODULE_NOT_FOUND 现场均来自这条路径；#129 的 `isShellWorkspace` 是下游兜底，不是根源）。
+  - `lib/studio-worktree.js` `removeWorktree`：remove 非零退出后先 `rmSync(worktree,{recursive:true,force:true})` 清残留；清掉则 `git worktree prune` 掉死记录（与 already-gone 路径一致）并回 `ok:true`、reason 注明「手动清掉」；清不掉（占用仍在）回 `ok:false` 且带 `path` 字段与含路径的 reason，不谎报成功。
+  - `lib/studio-dispatch-land.js` `landMerge`：`cleanupWorkspace` 返回 `ok:false`（含 `WORKTREE_DIRTY`/`WORKTREE_UNMERGED`/残留清不掉）时 `appendProgress` 落「副本清理失败，路径仍存在，留作人工现场」，不再静默吞掉 resolved 值；状态照常 DONE（合并已发生，不因清理失败回退）。
+  - `test/worktree-cleanup.test.mjs` 三条真 git + 真子进程占用：①占用退出后残留被清、分支删掉、worktree 记录 prune；②占用仍在时 `ok:false` 带 path；③`landMerge` 对 ok:false 落进度留痕。负向验证：注释掉 `rmSync` 行，①确实变红。`npm test` 307 全绿（基线 304）。
 - #129：已合并单的残留空壳副本再走 `code_merge` 会报假的 `TEST_FAILED` —— `cleanupWorkspace` 把 worktree 从 git 摘掉后目录可能留在原地，合并闸看到路径存在就在空壳里跑 `npm test`，满屏 `MODULE_NOT_FOUND`，把「其实早就合完了」误报成测试失败（#123、#126 各踩一次）。
   - `lib/studio-gates-merge.js`：`mergeWorkspace` 在漂移/审校/判据/测试任何闸之前先判「已经合过了」——台账 `mergeCommit` 非空且 `status=DONE` → `ALREADY_MERGED`（带 mergeCommit 与合并时间，且排在两处 `NO_WORKSPACE` 之前，副本目录被删也先说已合并）；否则副本目录是空壳（`readdir` 无条目，或 `git ls-files` 无输出且 `rev-parse --show-toplevel` 不是它自己 —— 后者避免把「真实副本但零受控文件」误判成空壳）→ 同样 `ALREADY_MERGED`，reason 带副本路径并提示重建副本/开回归单。没有合并证据的单目录不存在仍是 `NO_WORKSPACE`，语义未改。
   - `lib/tools-merge.js`：`mergeStatus` 对已合并单第一行直接写「已合并（主干 `<sha8>`），无需再合」，不再提示「直接 action=merge」；`code_merge` 收到 `ALREADY_MERGED` 时回 `ok:true` 并原样转述原因，不再落进「合并未完成（UNKNOWN）」的兜底文案。
