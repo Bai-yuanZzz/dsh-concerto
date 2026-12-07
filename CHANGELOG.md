@@ -28,6 +28,9 @@
   - 边界取舍：`listKnowledge`、`recurrenceOf`、`PROMOTE_MIN` 同放 audit 侧，避免 store ↔ audit 循环导入；store 向 audit 单向导出 5 个内部 helper（`normalizeTags`/`normalizeRepo`/`intersects`/`writeStore`/`withWriteLock`），不进 barrel 公共面。
 
 ### Fixed
+- #126：自检闸收尾 —— `lib/studio-memory-index.js` demo 断言用字面量 `sessions/s2/` 匹配 `e.path`，但记忆正文实际在 `memoryDirOf` 产出的 `.coordinate/directors/<sid>/` 下，三条断言恒真/恒假等于没测。改用 `memoryDirOf(ws,'s2')` 求相对路径前缀；负向验证：注释掉 `canSee` 的 `kind==='all'` 分支后 `kind=all` 断言确实变红，恢复后复绿。
+  - `test/self-check-allow-fail.json`：删掉 `lib/studio-memory-index.js` 误判豁免；结构改为 `{_note, entries}`，`lib/web-server.js` 条目加 `"platform":"win32"`。
+  - `test/self-check-demos.test.mjs`：按 `process.platform` 过滤平台条件豁免（不匹配 = 跳过，匹配却变绿 = 仍 fail）；注释不再声称「用文件收输出」，改为实话说明走默认管道。
 - #120：`data-migration` 判据改看内容不看文件名 —— 纯 JS 模块名里带 `schema`（`lib/*-schema.js`）不再被当成改数据结构。
   - `lib/constraint-defs-core.js`：删掉 `/schema/i` 路径匹配，改扫 `ctx.diff.addedAt` 的新增行，只认 DDL 语句（`CREATE` / `ALTER` / `DROP` / `TRUNCATE` 加 `TABLE`、`CREATE [UNIQUE] INDEX`、`ADD` / `DROP` / `ALTER` 加 `COLUMN`，大小写不敏感）；左边界要求语句从行首、引号、反引号、分号或括号起，散文里提到这些词不命中。路径只剩排除项（`*.md`、`test/**`）。写域内降 WARN 与 `INPUT_SENSITIVE` → `APPROVING` 的语义不变。
   - 覆盖论证：旧 `/schema/i` 实际能命中的三类输入逐个对账 —— 纯 JS（改名即可绕过，改后不命中，正是本单要灭的误报）、`db/schema.sql` 与 `migrations/*.sql`（内容必含 DDL，仍命中）、其余带 schema 字样的文件名（本来就不是迁移）。没有「旧判据能挡、新判据挡不住」的输入。
