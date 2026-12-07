@@ -106,6 +106,12 @@
   - 测试 `test/promotion.test.mjs` 8 例（weakGate 与 invalidGate 互斥 / WARN+INPUT_SENSITIVE 不算弱闸 / 过滤撞空也要出 / 复发计数按不同 issue / 升格候选筛选 / promote 铸单与写域 / 非候选 NOT_CANDIDATE）。
 
 ### Changed
+- #115：拆分 `lib/studio-dispatch.js`（869 行 → barrel 35 行 + 五个职责模块），**纯搬家、逻辑零改动**。
+  - 新模块：`lib/studio-dispatch-decide.js`（140 行：`MAX_GROUPS` / 注入渲染 / `decideDispatch` / `deriveWriteScope` / `runningCount` + 私有 `folderTags`/`readRecentSafe`）、`lib/studio-dispatch-caps.js`（43 行：`executorCaps`/`requiredCapsFor`/`softCapsFor`）、`lib/studio-dispatch-run.js`（386 行：`dispatchIssue`）、`lib/studio-dispatch-bind.js`（144 行：`bindExisting`/`prepareIssue`）、`lib/studio-dispatch-land.js`（137 行：`buildOnMain`/`landMerge`/`cleanupAfterPr`/`settleIssue`/`pendingMerges`）。
+  - `lib/studio-dispatch.js` 只剩模块头注释 + barrel 重导出（含原有 `studio-review`/`studio-worktree`/`studio-gates-npm`/`studio-gates-merge`/`studio-ids` 那批转发），对外导出面 54 个名字逐名核对后与拆分前完全一致，`index.js`/`tools.js`/`runtime.js`/`watcher.js`/heartbeat/测试的 import 一行未改。
+  - 边界按「派单前决策 / 能力查表 / 派单执行 / 绑定备单 / 合并落地」划；`dispatchIssue` 单函数 356 行，为守住「纯搬家」没有拆函数体，故 `studio-dispatch-run.js` 为 386 行、超 300 行上限（拆它需要改内部结构，不属本单）。
+  - 唯一删掉的三行注释是原 32–34 行那条「#89 之后本文件里只剩 import、没有使用」的历史说明 —— 它指向的死 import 已不在，随拆分退场。
+  - 验证：`npm test` 244/244 通过；导出名集合前后比对一致；去掉 import/export 行后的行多重集比对，拆分前后仅差上述 3 行注释。
 - 移除提示词注入（pozhang）：shim、降级 stub 与 /hz 命令一并删除，`lib/index.js` 不再引用 `@whitegamerzzz/dsh-plugin-pozhang`（中途曾有过「可选加载 + 降级 stub」的过渡实现，已随本次清理移除）。
   - 迁出：原仓 `pozhang/` 整目录（含 `assets/破障v4.md`、`assets/codex-skills-v4/` 63 个 skill）与 `lib/pozhang-settings.js` 全部移入新包 `@whitegamerzzz/dsh-plugin-pozhang`。
   - `cordis.patch.yml`：工作室只剩 `code-studio` + `code-studio-agent-models` 两块；破障设置页 patch（`id: code-studio-pozhang`，服务名 `pozhangSettings`）由新包自带。
