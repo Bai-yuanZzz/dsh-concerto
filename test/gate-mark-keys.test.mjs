@@ -3,13 +3,33 @@
 // 主 Agent 用 `subagent` 起的子会话只拿得到**名字**（`w144`），`code_op set childId=w144`
 // 登记的就是名字键；写闸过去只按会话 uuid 查，查不到就把副本会话误判成主 Agent。
 // 这里钉住：uuid 是权威键，名字是后备键，命中哪个键要进证据日志第 7 列（`via`）。
-import test from 'node:test';
+//
+// ## 为什么先把 homedir 指到临时目录再动态 import
+//
+// 本文件会**真的登记子会话**（`markChild` → 落盘 `~/.dsh/coordinate/marks.json`）。落盘路径
+// 在 `session-roles.js` 模块加载时就从 `homedir()` 算好了，而 `node --test test/*.test.mjs`
+// 是**多个测试文件、多个进程并发**跑的：它们共享同一份生产 marks.json，一个进程的
+// `forgetMark` 会被另一个进程回写的旧快照撤销 —— 键被「复活」。合并闸实测过后果：
+// 「一个 mark 都没有」的用例拿到了别人 `w148` 的 mark（写成 issue:148 的副本会话越界），
+// `resolveMark([UUID, NAME])` 也因 UUID 被复活直接命中第 0 键（actual 'id'）。
+// 所以这里把 homedir 换成本进程独占的临时目录，模块里的 `MARKS_FILE` 跟着隔离；
+// 必须用 `await import()`：静态 import 会先求值，env 就白设了。
+import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createToolGate } from '../lib/studio-tool-gate.js';
-import { markChild, resolveMark, unmarkChild } from '../lib/session-roles.js';
+
+// 本进程独占的「家」：`os.homedir()` 在 Windows 认 USERPROFILE，POSIX 认 HOME。
+const HOME = mkdtempSync(join(tmpdir(), 'gate-keys-home-'));
+process.env.USERPROFILE = HOME;
+process.env.HOME = HOME;
+
+const { createToolGate } = await import('../lib/studio-tool-gate.js');
+const { clearMarks, markChild, resolveMark, unmarkChild } = await import('../lib/session-roles.js');
+
+// 用例之间不留 mark：不依赖执行顺序，也不靠上一个用例恰好自己 unmark 干净。
+beforeEach(() => { clearMarks(); });
 
 const UUID = '3f2504e0-4f89-41d3-9a0c-0305e82c3301';
 const NAME = 'w148';
