@@ -1,0 +1,10 @@
+[
+  {
+    "file": "lib/web-server.js",
+    "reason": "Win32 大小写缺陷（另开单，本单不修）：demo 断言 live ordinary cwd 原样持久化，实测 actual='c:\\\\users\\\\white\\\\appdata\\\\local\\\\temp\\\\studio-web-token-*\\\\ordinary-cwd' vs expected='C:\\\\Users\\\\White\\\\AppData\\\\Local\\\\Temp\\\\studio-web-token-*\\\\ordinary-cwd' → AssertionError: live ordinary cwd must be persisted by sid"
+  },
+  {
+    "file": "lib/studio-memory-index.js",
+    "reason": "本机既存失败，非本单引入（lib/ 零改动，git diff --stat -- lib 为空）：node lib/studio-memory-index.js → Error: assert failed: kind=all 显式规则放行无 roles 信息的会话（demo 第 276 行，期望 kind='all' 规则放行无 roles 的 s2 会话，实现未放行）。demo 与实现行为不一致，属应另开单修的缺陷，本单只加闸不改 demo。"
+  }
+]
