@@ -19,6 +19,7 @@ const EXEC = { agent: { id: 'lead' } };
 
 async function makeRepo(id) {
   const dir = await mkdtemp(join(tmpdir(), 'child-rebind-'));
+  // gate: safe cmd 只取本文件写死的子命令（init -q / add . / commit -q -m base），dir 是 mkdtemp 出来的绝对路径且已加引号
   const git = (cmd) => runCommand(`git -C "${dir}" ${cmd}`, { timeoutMs: 60000 });
   await git('init -q');
   await writeFile(join(dir, 'a.txt'), 'x\n');
