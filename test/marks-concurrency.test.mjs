@@ -9,7 +9,7 @@ import './helpers/coordinate-home.mjs'; // 必须第一行：#147 落盘目录�
 import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { closeSync, existsSync, mkdirSync, readFileSync, writeFileSync, openSync, rmSync, utimesSync } from 'node:fs';
+import fs, { closeSync, existsSync, mkdirSync, readFileSync, writeFileSync, openSync, rmSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -96,7 +96,7 @@ test('两个真实进程同时登记：两边的键一条都不丢，锁不残�
   assert.equal(existsSync(LOCK_FILE), false, '锁必须在 finally 里删掉');
 });
 
-test('持锁进程卡住：等锁约 1s 后抛 MARKS_LOCK_TIMEOUT，不静默丢写', () => {
+test('持锁进程卡住：等锁约 2000ms 后抛 MARKS_LOCK_TIMEOUT，不静默丢写', () => {
   mkdirSync(COORDINATE_DIR, { recursive: true });
   const fd = openSync(LOCK_FILE, 'wx');
   writeFileSync(fd, JSON.stringify({ pid: process.pid === 0 ? -1 : 999999, at: new Date().toISOString() }));
@@ -176,4 +176,49 @@ test('mutator 只跑一次：冲突后不重放（副作用不会执行两遍）
     });
   } catch { /* 预期冲突 */ }
   assert.equal(runs, 1, '冲突后面不重试 mutator');
+});
+
+// #158 回归：同一物理条件（盘上不是本次写的字节）在 #157 前抛 MARKS_WRITE_CONFLICT，改后一度被
+// 「普通 IO 失败静默」的通道吞掉 —— marks.json 是活数据，并发写丢了却没人知道。这条钉住：必须响。
+test('#158 读回不符（盘上不是本次写的字节）→ 抛 MARKS_WRITE_CONFLICT，不许静默', () => {
+  const realRead = fs.readFileSync;
+  const realRename = fs.renameSync;
+  let renamed = false;
+  try {
+    // 制造读回不符：rename 落地之后、读回校验之前，让盘上「变成别人的字节」。
+    fs.renameSync = (from, to, ...rest) => {
+      realRename(from, to, ...rest);
+      if (String(to) === MARKS_FILE) renamed = true;
+    };
+    fs.readFileSync = (p, ...rest) => (renamed && String(p) === MARKS_FILE
+      ? '{"someone-else":{"role":"worker"}}'
+      : realRead(p, ...rest));
+
+    let error;
+    try { markChild('verify-fail', { role: 'worker', label: 'issue:158' }); } catch (e) { error = e; }
+    assert.equal(error?.code, 'MARKS_WRITE_CONFLICT', `读回不符必须响，拿到的是「${error?.code ?? '没抛错'}」`);
+    assert.match(String(error?.reason ?? ''), /读回校验失败/, `原因要保留原语给的差异文案：${error?.reason}`);
+  } finally {
+    fs.readFileSync = realRead;
+    fs.renameSync = realRename;
+  }
+});
+
+// 反向守住 #151 的策略：真写故障（盘满）不是「有人抢写」，仍静默 —— 进程内登记照旧生效，不挡派单。
+test('#158 真写故障（ENOSPC）保持静默 + 进程内登记生效（#151 策略不动）', () => {
+  const realWrite = fs.writeFileSync;
+  try {
+    fs.writeFileSync = (p, ...rest) => {
+      if (String(p).endsWith('.tmp')) {
+        const error = new Error('ENOSPC: no space left on device, write');
+        error.code = 'ENOSPC';
+        throw error;
+      }
+      return realWrite(p, ...rest);
+    };
+    assert.doesNotThrow(() => markChild('disk-full', { role: 'worker', label: 'issue:158' }));
+    assert.ok(markOf('disk-full'), '落盘失败不影响进程内登记');
+  } finally {
+    fs.writeFileSync = realWrite;
+  }
 });
