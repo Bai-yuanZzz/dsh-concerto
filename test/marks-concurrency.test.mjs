@@ -9,7 +9,7 @@ import './helpers/coordinate-home.mjs'; // 必须第一行：#147 落盘目录�
 import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { closeSync, existsSync, mkdirSync, readFileSync, writeFileSync, openSync, rmSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, readFileSync, writeFileSync, openSync, rmSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -124,11 +124,14 @@ test('空锁文件（对方刚 open 还没写内容）不算 stale：重试到�
   }
 });
 
-test('stale 锁（超过 60s）可接管：写入照常成功，接管留日志', () => {
+test('旧版锁文件（#157 前的 `wx` 残留）+ mtime 超龄 → 按超龄清掉，写入照常成功并留日志', () => {
   mkdirSync(COORDINATE_DIR, { recursive: true });
   const fd = openSync(LOCK_FILE, 'wx');
   writeFileSync(fd, JSON.stringify({ pid: 1, at: new Date(Date.now() - 61_000).toISOString() }));
   closeSync(fd);
+  // #157 起 stale 只按锁自身 mtime 判（内容里的 at 不再参与），所以要把 mtime 也拨回去。
+  const old = new Date(Date.now() - 61_000);
+  utimesSync(LOCK_FILE, old, old);
 
   const warn = console.warn;
   const lines = [];
@@ -137,6 +140,7 @@ test('stale 锁（超过 60s）可接管：写入照常成功，接管留日志'
     markChild('after-stale', { role: 'worker', label: 'issue:1' });
   } finally {
     console.warn = warn;
+    rmSync(LOCK_FILE, { recursive: true, force: true });
   }
   assert.ok(markOf('after-stale'), '接管后写入生效');
   assert.equal(existsSync(LOCK_FILE), false, '接管后锁由写入方 finally 删掉');

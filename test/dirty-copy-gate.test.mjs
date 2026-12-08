@@ -178,7 +178,8 @@ test('⑤ 台账锁被占 → 拒绝照旧发生，回执明说闸码未写入�
   try {
     const prepared = await preparedIssue(dir, id);
     writeFileSync(join(prepared.worktree, 'src', 'a.txt'), 'HALF-WRITTEN\n');
-    // 新鲜锁（at=现在，不是 60s 超龄锁）：acquireLedgerLock 按 50×20ms 重试后抛 LEDGER_LOCK_TIMEOUT。
+    // 新鲜锁（#157 起是目录锁，这里故意用旧版普通文件形态：mtime 是现在，不是 60s 超龄）：
+    // 原语按等锁预算 2000ms 重试后抛 LEDGER_LOCK_TIMEOUT，顺带钉住「旧 .lock 文件不会把路死锁」。
     writeFileSync(lockFile, JSON.stringify({ pid: process.pid, at: Date.now(), token: 'held-by-test' }));
 
     // 不开 skipAudit：skipAudit 自己要先 upsert 一条 auditSkip，锁被占会先在那里抛，测不到 recordGate。

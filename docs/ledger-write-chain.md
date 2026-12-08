@@ -11,35 +11,39 @@
 - 键序固定（`version → queue → seq → revision → tombstones → issues`，issue 内部按写入顺序），便于人读 diff。
 - `revision`（#152 新增）：每次真正落盘 +1。**拒绝的写不 bump** —— 回执和 revision 至少有一个说真话。
   它不是锁，只是「盘上的版本号」，用来回答「这次改动之后有没有人再写过」。
-- `.coordinate/issues.json.lock`（#152 新增）：写锁文件，内容 `{pid, at, token}`；不进版本库。
+- `.coordinate/issues.json.lock/`（#152 新增，**#157 起是目录**）：目录本身在盘上 = 有人持锁；目录里 `owner.json`
+  记 `{pid, at, token}`（只用于超时回执与「这把锁还是不是我的」）。进版本库前请当它不存在。
 - `issues.json.recovery-<ts>`：原子写复核失败时的待写内容（#149），补写后删。
 
 ## 唯一写出口：`mutateLedger(repoRoot, fn, { ids })`
 
 ```
-拿锁（openSync 'wx'）→ loadIssues 得到锁内最新快照 → fn(data) 就地改 → 
+拿锁（mkdirSync 建锁目录）→ loadIssues 得到锁内最新快照 → fn(data) 就地改 →
 重新 loadIssues → 比对「fn 未声明的条目」有没有被别路改过 → revision+1 → 原子写 → 释放锁
 ```
 
 - `ids` = 本次声明要改的条目；声明之外的条目被别路改过 → 抛 `LEDGER_WRITE_CONFLICT`（`error.ids` 列出被动的条目、
   `error.declaredIds` 列出其中与声明相交的部分），**本次不落盘，也不重放 `fn`**（fn 有副作用，重放会重复追加）。
-- 拿不到锁：**50 × 20ms（≈1s）** 重试后抛 `LEDGER_LOCK_TIMEOUT`（带 `lockPath`）。施工单写的是 10 × 20ms（≈200ms），
-  实测不够：`writeAtomic` 在成对写（`issues.json` + `issues.json.bak`）复核失败时会退避 **100ms** 再重试，持锁方一次
-  写入就可能占住 200ms 量级，200ms 窗口的等锁方会被自己的写者踹成超时。1s = 最长一次退避的 10 倍，代价只是真卡住时晚报 0.8s。
-- 「锁被占」按**锁文件是否在盘上**认，不按 errno（#155/#156 审校）：`openSync(...,'wx')` 失败后：
-  - `statSync` 到锁文件 → 被别人拿着（Win32 上撞已存在的文件常报 `EPERM`/`EACCES` 而非 `EEXIST`，
-    按错误码分类会把这两类误当致命错）→ 继续重试，超 60s 接管；
-  - `statSync` 报 `ENOENT`（盘上没有这把锁，`'wx'` 却建不出来）→ **不能立即定性**：对方可能刚在
-    `openSync` 与 `statSync` 之间释放了锁（撞到已存在文件报 `EEXIST` 时尤其常见）。做一次**不等待**的
-    确认（不占普通重试次数）：真写故障（EROFS / ENOSPC / ACL 只读盘）是持久的，第二把必同样失败 →
-    `LEDGER_WRITE_FAILED`（`reason` 带原始 errno 与锁路径，毫秒级定性）；「别人刚释放」是一次性窗口，
-    第二把必成功 → 回到正常抢锁。旧实现不确认、直接判写故障，真并发下会把释放窗口误报成盘坏
-    （#156 首版实测偶发）。
-  - `statSync` 报其它错（目录本身不可读/不可写）→ 同样 `LEDGER_WRITE_FAILED`，原始错误外抛。
-  - 该判据的覆盖依据是上面这条代码路径 + `test/ledger-mutate.test.mjs` 用例 ⑦（注入 `openSync` 抛
-    `ENOSPC`、锁文件不存在）、⑧（`EEXIST` 后 stat 空窗，第二次 `wx` 成功 → 正常写入）、⑨（锁文件在盘上
-    → 照旧重试到超时）；**未在真实只读挂载上实测**。
-- 锁超龄 60s（持锁进程崩了）自动接管并留 `console.error` 一行。
+- 锁与原子写都走 `lib/fs-lock.js`（`withFileLock` / `writeFileAtomic`）——**全仓只有这一份实现**，
+  下面的判据就是它的判据，不再有第二套 errno 分类或二次确认层（#157 删掉的就是那层）。
+- 竞争判据只有一条：`mkdirSync` 报 **`EEXIST`** = 被占。建目录是原子的，且「已存在」在 win32/linux 上都确定报
+  `EEXIST`；过去用 `openSync(file,'wx')` 时 Win32 的报码不唯一，只能先失败、再 stat 猜、再给猜错补文案 ——
+  「有没有人持锁」根本判不出来，那才是 #149/#151/#152/#155/#156 五轮补丁的根因，不是文案没写对。
+- 除 `EEXIST` 之外的一切建锁失败（`EROFS`/`ENOSPC`/`EACCES`/父目录不可读）都是真写故障：**不进重试循环**，
+  毫秒级抛 `LEDGER_WRITE_FAILED`（`reason` 带原始 errno 与锁路径）。
+- 拿到锁后写不进 `owner.json` → 立刻自己删掉这把空锁再报错（否则后续写入要空等 60s 超龄，见 #151）。
+- 等锁预算 **2000ms** 单值（原 50×20ms 与 200ms 两套已合并），`DSH_LOCK_BUDGET_MS` 可覆盖；用尽抛
+  `LEDGER_LOCK_TIMEOUT`（带 `lockPath` 与持有者 pid）。2000ms 而不是更短，是因为 `writeAtomic` 复核失败会退避
+  100ms 再重试一次，持锁方一次写入就能占住 200ms 量级。
+- 超龄接管**只看锁自身的 mtime**（60s）：持锁进程崩了、锁留在盘上，别人按 mtime 接管并留一行 `console.warn`。
+  空锁（目录刚建、`owner.json` 还没写进）的 mtime 就是创建时刻 → 年龄≈0 → 不会被当成 stale；按「缺 `at` 即 stale」
+  判会让两个同时起跑的进程互抢锁、各写一版整表（`.coordinate/memory/rules.json` 有这条）。
+- 升级兼容：升级前留下的普通文件 `issues.json.lock` 仍能认 —— 文件 mtime 超龄就清掉再抢，没超龄就照旧等；
+  不会因为路径上是文件而永久卡死，也不会立刻抢掉别人还没写完的旧锁。
+- 覆盖依据（都在 `test/` 里跑）：`ledger-mutate` ⑥（mkdir 报 EACCES → 毫秒级 `LEDGER_WRITE_FAILED`）、⑦（ENOSPC
+  同）、⑦b（`EEXIST` 后对方立刻释放 → 立刻重抢、不误报）、⑧（锁目录在盘上 → 重试到 `LEDGER_LOCK_TIMEOUT`，
+  别的人锁不删）、⑨（旧版锁文件未超龄 → 同样只等不抢）；原语自己的用例在 `test/fs-lock.test.mjs`（真双进程
+  30+30 次读-改-写最终值 60、崩溃恢复接管、空锁不接管、升级兼容、读回校验、同进程串行不死锁）。
 - `fn` 什么都没改 → 不落盘、不 bump revision。
 - 闸码（`recordGate`）写不进台账时**不再一刀吞**：`LEDGER_LOCK_TIMEOUT` / `LEDGER_WRITE_CONFLICT` 记 `console.error`
   并把 `gateWriteFailed` + 「⚠ 闸码未写入台账（…）」写进本次合并回执的 `reason`/`note`（归因采集会缺这一条，得知道）；
