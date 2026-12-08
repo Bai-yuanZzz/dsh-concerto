@@ -8,7 +8,7 @@
 | 版本 | 原语抛出 | marks 侧结果 |
 | --- | --- | --- |
 | #157 前 | 同一条件抛 `MARKS_WRITE_CONFLICT`，一路传到调用方 | 响 |
-| #157 后 | `writeFileAtomic` 抛 `FS_WRITE_FAILED` → `updateMarksFile` 的 catch 只放行 `PRODUCTION_WRITE_REFUSED`，其余交给 `warnDropped`；`warnDropped` 只在 `CS_MARKS_DEBUG=1` 时可见 | 静 |
+| #157 后 | `writeFileAtomic` 抛 `FS_WRITE_FAILED` → `updateMarksFile` 的 catch 只放行 `PRODUCTION_WRITE_REFUSED`，其余交给 `warnDropped`；`warnDropped` 默认告警（`CS_MARKS_QUIET=1` 才静音，#162 前是 `CS_MARKS_DEBUG=1` 才可见） | 静 |
 
 `marks.json` 是本插件在跑的活数据 —— 静默吞掉「盘上不是本次写的字节」等于并发写丢了没人知道。
 这正是本仓规则「改共享函数前逐字段对照旧实现（丢字段 = 静默降级）」踩的那条。
