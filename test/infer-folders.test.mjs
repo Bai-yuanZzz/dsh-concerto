@@ -4,11 +4,17 @@
  * 标记解析的回归用例：显式值里出现 `>` / 行内注释 / 闭合括号都不能让整条标记静默失效
  * —— 声明过的写域丢失比抽出垃圾更危险（判据会因空 scope 直接跳过 outside-write-scope）。
  */
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { foldersFromMarker } from '../lib/studio-github-config.js';
 import { deriveWriteScope } from '../lib/studio-dispatch-decide.js';
+import { scopeCovers } from '../lib/studio-tool-gate.js';
 import { resolveIssueFields } from '../lib/studio-dispatch-prepare.js';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
 
 test('foldersFromMarker：散文路径不再被当文件夹', () => {
   assert.deepEqual(foldersFromMarker('把 import/export 簿记和 /schema/i 匹配改掉'), []);
@@ -48,9 +54,36 @@ test('foldersFromMarker：注释声明的每种包裹符都逐一剥离（#127�
 });
 
 test('deriveWriteScope：只吃显式 folders，语义初判的 hint 不进写域', () => {
-  assert.deepEqual(deriveWriteScope({ folders: ['lib'] }, ['lib']), ['lib/**']);
+  assert.deepEqual(deriveWriteScope({ folders: ['docs'] }, ['docs']), ['docs/**']);
   assert.deepEqual(deriveWriteScope({}, []), []);
   assert.deepEqual(deriveWriteScope({ write_scope: ['a/**'] }, ['lib']), ['a/**']);
+});
+
+test('#168 deriveWriteScope：folders 含 lib 时并入根级同步文件，不含 lib 不放大', () => {
+  const got = deriveWriteScope({}, ['lib', 'test']);
+  for (const p of ['README.md', 'ARCHITECTURE.md', 'CHANGELOG.md', 'skills/**']) {
+    assert.ok(got.includes(p), `缺 ${p}：got=${got.join(',')}`);
+  }
+  // 不含 lib 的单不加（写域不整体放大）
+  assert.deepEqual(deriveWriteScope({}, ['docs']), ['docs/**']);
+  // 显式 write_scope 原样返回，不被并入（显式优先是既有契约）
+  assert.deepEqual(deriveWriteScope({ write_scope: ['lib/**'] }, ['lib']), ['lib/**']);
+});
+
+test('#168 互锁：条数漂移扫描的每个路径都落在派生写域内（folders=lib+docs 口径）', () => {
+  // 从 test/constraints-count-drift.test.mjs 抽它实际扫描的路径（引号里的相对路径），
+  // 别手工抄清单 —— 那清单漂了这里察觉不到。历史豁免文档（HISTORICAL_COUNT_DOCS）
+  // 虽不强制同步，但也是根级/文档路径，一并纳入。
+  const scan = readFileSync(join(HERE, 'constraints-count-drift.test.mjs'), 'utf8');
+  const paths = [...new Set([...scan.matchAll(/['"]([A-Za-z0-9_./-]+\.(?:md|js))['"]/g)].map((m) => m[1]))]
+    .filter((p) => !p.startsWith('../')); // 排除 import 路径（../lib/...），只留被扫描的仓内路径
+  assert.ok(paths.length >= 5, `前提：扫描路径抽到了（got=${paths.join(',')}）`);
+  const scope = deriveWriteScope({}, ['lib', 'docs']);
+  for (const p of paths) {
+    // constraints-count-drift 里 docs/ 文件写成裸文件名（join(ROOT,'docs',...)），按 docs/** 口径补一个候选
+    const covered = scopeCovers(p, scope, '') || scopeCovers(`docs/${p}`, scope, '');
+    assert.ok(covered, `${p} 被条数闸扫描却不在派生写域里 —— 要么并进 ROOT_SYNCED_WITH_LIB，要么它天然在 folders 下`);
+  }
 });
 
 test('resolveIssueFields：semanticRoute 猜的目录只进 foldersHint，不进 folders', async () => {
