@@ -448,7 +448,7 @@ export function resume?(childId)       // 可选：dsh 有（常驻会话按 id 
 - **敏感性 WARN**：`INPUT_SENSITIVE = ['data-migration', 'secret-in-code', 'auth-weakened']`。这三类即使判据只给 `WARN` 也必须人点头——「记账不阻断」对密钥与权限不成立。
 - **`approve` 的出口**：拒绝回执带 `APPROVAL_REQUIRED` 与风险表；确认后 `code_merge id=N approve=true` 重试。**`approve` 的身份由插件判**（`approvalIdentityOf`：与 review/audit 同一套会话标记 + 宿主会话头），只认根会话/主 Agent；实现者或子会话传 `approve=true` 被拒 `APPROVAL_IDENTITY_UNKNOWN`——放行是否决权的反面，能自己盖章就等于没有闸。工具不再收 `by`，入参里的 `by` 一律忽略。放行成功账本记 `approved:{by,role,at}`，`by` 是判出来的会话 id。
 - **心跳接判据**：`heartbeat` 的 `risk` 行新增 `APPROVING #id`（等人点头）与 `判据FAIL #id`（`issue.gate.verdict === 'FAIL'` 且未终态）两类，仍是一行、整块 ≤10 行。
-- **写域从哪来**：`submit` 时从 `folders` 派生 `write_scope`（`<folder>/**`），显式声明优先；存量单没有 `write_scope` 时越界判据跳过并记 warning，不因缺字段误判 FAIL。
+- **写域从哪来**：`submit` 时从 `folders` 派生 `write_scope`（`<folder>/**`；folders 含 `lib` 时并入根级同步文件 `README.md`/`ARCHITECTURE.md`/`skills/**`，见 `ROOT_SYNCED_WITH_LIB`），显式声明优先；存量单没有 `write_scope` 时越界判据跳过并记 warning，不因缺字段误判 FAIL。
 
 
 ### 6.8 信使角色卡（L0，唯一不碰代码的角色）
