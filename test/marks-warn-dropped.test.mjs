@@ -38,14 +38,16 @@ test('#162 默认环境：读失败打一条含 marks.json 的告警（可恢复
   console.log('[#162 实际告警行]', lines.join(' | '));
 });
 
-// #170：持久写失败的旧行为是「打一条告警、返回成功」—— 键只活在内存，下次整表写把它覆盖掉。
-// 现在必须抛到工具层，让 `code_op set childId` 这类回执明说「登记没落盘」。
-test('#170 持久写失败不再只告警：markChild 抛 MARKS_PERSIST_FAILED', () => {
+// #170：写失败不得吞成「告警后当成功」。本文件的夹具（marks.json 是目录）在 #167 的写路径
+// `readMarksFileStrict()` 处就先抛 `MARKS_READ_FAILED` —— 到不了写阶段；`MARKS_PERSIST_FAILED`
+// 契约由 test/marks-persist-failure.test.mjs（打桩 writeFileSync）覆盖。这里断言的是：
+// `markChild` 必须**抛**（无论哪个码），绝不静默吞掉。
+test('#170 写路径读失败不吞错：markChild 抛 MARKS_READ_FAILED（MARKS_PERSIST_FAILED 见 persist-failure 用例）', () => {
   delete process.env.CS_MARKS_QUIET;
   assert.throws(
     () => markChild('w162-write', { role: 'worker', label: 'issue:162' }),
     (error) => {
-      assert.equal(error?.code, 'MARKS_PERSIST_FAILED', `必须抛持久失败，拿到「${error?.code ?? error?.message}」`);
+      assert.equal(error?.code, 'MARKS_READ_FAILED', `必须抛读失败，拿到「${error?.code ?? error?.message}」`);
       return true;
     },
   );
