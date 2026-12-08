@@ -218,6 +218,67 @@ test('⑤ writeFileAtomic：成功不留 tmp；rename 回来但盘上是空的 �
   }
 });
 
+test('⑧ 提交点分类：rename 成功后读回抛 EPERM → FS_WRITE_FAILED 带 verifyFailed（未知态，不许静默）', () => {
+  const dir = makeDir();
+  const file = join(dir, 'a.json');
+  const realRename = fs.renameSync;
+  const realRead = fs.readFileSync;
+  try {
+    let renamed = false;
+    fs.renameSync = (from, to, ...rest) => {
+      realRename(from, to, ...rest);
+      if (String(to) === file) renamed = true;
+    };
+    fs.readFileSync = (p, ...rest) => {
+      if (renamed && String(p) === file) {
+        const error = new Error('EPERM: operation not permitted, open');
+        error.code = 'EPERM';
+        throw error;
+      }
+      return realRead(p, ...rest);
+    };
+    assert.throws(
+      () => writeFileAtomic(file, '{"a":1}'),
+      (error) => {
+        assert.equal(error.code, 'FS_WRITE_FAILED');
+        assert.equal(error.verifyFailed, true, 'rename 已成功 = 盘上就是本次字节，读不回来只是没确认，必须带标记');
+        return true;
+      },
+    );
+    assert.equal(realRead(file, 'utf8'), '{"a":1}', '声称已提交，盘上就得真是本次写的字节');
+  } finally {
+    fs.renameSync = realRename;
+    fs.readFileSync = realRead;
+    cleanup(dir);
+  }
+});
+
+test('⑨ 提交点分类：rename 自身抛 EPERM → 没提交，不带 verifyFailed（静默降级策略不变）', () => {
+  const dir = makeDir();
+  const file = join(dir, 'a.json');
+  const realRename = fs.renameSync;
+  try {
+    writeFileAtomic(file, '{"a":1}');
+    fs.renameSync = () => {
+      const error = new Error('EPERM: operation not permitted, rename');
+      error.code = 'EPERM';
+      throw error;
+    };
+    assert.throws(
+      () => writeFileAtomic(file, '{"b":2}'),
+      (error) => {
+        assert.equal(error.code, 'FS_WRITE_FAILED');
+        assert.equal(error.verifyFailed, undefined, '没到提交点 = 肯定没写成，不许冒充「未知态」让调用方报关不上');
+        return true;
+      },
+    );
+    assert.equal(readFileSync(file, 'utf8'), '{"a":1}', 'rename 失败，目标文件必须还是旧内容');
+  } finally {
+    fs.renameSync = realRename;
+    cleanup(dir);
+  }
+});
+
 test('⑥ 同进程两个 async 持锁者：串行执行，不死锁不超时', async () => {
   const dir = makeDir();
   const lock = join(dir, 'seq.lock');

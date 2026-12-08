@@ -207,9 +207,11 @@ test('#158 读回不符（盘上不是本次写的字节）→ 抛 MARKS_WRITE_C
 // 反向守住 #151 的策略：真写故障（盘满）不是「有人抢写」，仍静默 —— 进程内登记照旧生效，不挡派单。
 test('#158 真写故障（ENOSPC）保持静默 + 进程内登记生效（#151 策略不动）', () => {
   const realWrite = fs.writeFileSync;
+  let writes = 0;
   try {
     fs.writeFileSync = (p, ...rest) => {
       if (String(p).endsWith('.tmp')) {
+        writes += 1;
         const error = new Error('ENOSPC: no space left on device, write');
         error.code = 'ENOSPC';
         throw error;
@@ -217,6 +219,8 @@ test('#158 真写故障（ENOSPC）保持静默 + 进程内登记生效（#151 �
       return realWrite(p, ...rest);
     };
     assert.doesNotThrow(() => markChild('disk-full', { role: 'worker', label: 'issue:158' }));
+    // 没这条断言，替身若没被调用，这条用例「绿」只证明什么都没发生（#159）。
+    assert.ok(writes >= 1, `替身必须真的被调用过，否则用例无区分力（实际 ${writes} 次）`);
     assert.ok(markOf('disk-full'), '落盘失败不影响进程内登记');
   } finally {
     fs.writeFileSync = realWrite;
