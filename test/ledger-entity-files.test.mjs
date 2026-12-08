@@ -197,3 +197,22 @@ test('⑦ 坏实体文件 → 改名 .bad-<ts> + warn + 其它条目照常', asy
   const flagged = readdirSync(issuesDir(repo)).filter((n) => n.startsWith('bad.json.bad-'));
   assert.equal(flagged.length, 1, `坏文件要改名留档：${flagged}`);
 });
+
+test('⑧ 运行时撞名：先有 `a_b`，再写 `a/b` → 各占一个文件、都能按 body.id 读回、不报冲突', async (t) => {
+  const repo = makeRepo();
+  t.after(() => cleanup(repo));
+  await upsertIssue(repo, { id: 'a_b', status: 'READY', title: '下划线' });
+  // 净化后同为 `a_b`；撞名兜底若只在迁移里，这里会写到 `a_b.json` 覆盖前者 → drift 报 CONFLICT。
+  await upsertIssue(repo, { id: 'a/b', status: 'READY', title: '斜杠' });
+  const names = entityNames(repo).sort();
+  assert.equal(names.length, 2, `两个 id 必须各占一个文件：${names}`);
+  assert.ok(names.includes('a_b.json') && names.some((n) => n.startsWith('a_b~')), `撞名的一方带 ~hash8 后缀：${names}`);
+  // 文件名不手算：按 body.id 认身份，逐一读回。
+  const rows = (await loadIssues(repo)).issues.map((r) => `${r.id}:${r.title}`).sort();
+  assert.deepEqual(rows, ['a/b:斜杠', 'a_b:下划线'], `两条都能按 body.id 读回：${rows}`);
+  for (const id of ['a_b', 'a/b']) assert.ok(await getIssue(repo, id), `${id} 能单独读回`);
+  // 再改一次（走 drift 复核）也不许报「被另一条路径改过」。
+  await upsertIssue(repo, { id: 'a/b', status: 'DONE' });
+  assert.equal((await getIssue(repo, 'a/b')).status, 'DONE');
+  assert.equal((await getIssue(repo, 'a_b')).title, '下划线', 'a_b 的内容不许被 a/b 覆盖');
+});

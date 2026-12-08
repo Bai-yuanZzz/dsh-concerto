@@ -159,20 +159,25 @@ test('⑤ settleIssue 第二次写失败：回执说清「已结案、标记没�
     assert.equal(git.status, 0, `git init 失败：${git.stderr}`);
     await upsertIssue(repo, { id: '7', status: 'RUNNING' });
     await appendProgress(repo, '7', 'before');
-    // #163 一实体一文件后每轮 mutate 落两次盘（实体 + _meta）：前两次 rename 放行 = 第一次写完整成功，
-    // 之后的每次 rename 都失败 → 只有第二次写（reportUnverified）挂。
-    let calls = 0;
-    fs.renameSync = (...args) => {
-      calls += 1;
-      if (calls > 2) {
+    // 按**内容**判定是哪一段写，不数 rename 次数（#163 一审：计数会随落盘次数变化静默漂移）；
+    // 第二次写（写 reportUnverified 那一笔）的实体内容里必然带这个字段名。
+    const blocked = [];
+    fs.renameSync = (from, to, ...rest) => {
+      let text = '';
+      try { text = fs.readFileSync(from, 'utf8'); } catch { /* rename 源读不了就照常放行 */ }
+      if (String(text).includes('reportUnverified')) {
+        blocked.push(String(to));
         const error = new Error('EPERM: injected');
         error.code = 'EPERM';
         throw error;
       }
-      return realRename(...args);
+      return realRename(from, to, ...rest);
     };
     const res = await settleIssue(repo, '7', { ok: true, merged: true, report: '改了一个不存在的提交 abcdef0' });
     fs.renameSync = realRename;
+    // 拦住的只可能是那一个实体文件（writeAtomic 会重试一次，所以是 1~2 次），且都指向 7.json。
+    assert.ok(blocked.length >= 1, '必须真的拦住第二次写');
+    assert.ok(blocked.every((p) => p.endsWith(join('issues', '7.json'))), `只许拦 reportUnverified 那笔写：${JSON.stringify(blocked)}`);
     assert.equal(res.ok, true, `结算本身应成功：${JSON.stringify(res)}`);
     assert.equal(res.status, 'DONE');
     assert.match(String(res.note ?? ''), /已结算为 DONE/, `回执必须说清已结案：${res.note}`);
