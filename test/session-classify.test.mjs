@@ -11,6 +11,7 @@ import {
   BOOT_ID, DEFAULT_FRESH_MS, LIVE_DIR, MARK_READ_ALLOWED, classify, liveFile,
   logClassify, readLiveEvidence, scanClassifyBypass,
 } from '../lib/session-classify.js';
+import { makeCliExecutor } from '../lib/executor.js';
 
 const blind = { kind: 'cli', async liveness() { return 'unknown'; } };
 const now = 1_700_000_000_000;
@@ -82,6 +83,33 @@ test('bootId 运行时断言：别的进程（含伪造）的 live 文件不作�
     .split('\n').find((l) => l.includes('\tclassify:unknown\t'));
   assert.ok(line, '判活快照落在 tool-gate.log');
   assert.equal(line.split('\t').length, 8, '与闸观测日志同格式（8 列）');
+});
+
+test('E1 写者：CLI 执行器起会话写 live（§1 形状、每项自带 at）、退出写 gone；classify 全程闭环', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'classify-writer-'));
+  await mkdir(join(root, '.coordinate'), { recursive: true });
+  const cli = makeCliExecutor({
+    command: process.execPath,
+    // 跑 5 秒再退出：留出「活着」的读窗口
+    args: ['-e', 'setTimeout(() => {}, 5000)'],
+  });
+  const exited = new Promise((resolve) => { cli.onEnd(resolve); });
+  await cli.start({ childId: 'cli-w1', prompt: '', cwd: root });
+  const livePath = join(root, LIVE_DIR, liveFile('cli'));
+  const whileRunning = JSON.parse(await readFile(livePath, 'utf8'));
+  assert.ok(Array.isArray(whileRunning.live) && whileRunning.live.some((e) => e.sid === 'cli-w1'),
+    '写者写出的 live 区含该会话');
+  assert.equal(typeof whileRunning.live[0].at, 'number', '每项自带毫秒 at');
+  assert.ok(Array.isArray(whileRunning.gone), 'gone 区存在（哪怕为空）');
+  // 写者的形状就是读者认的形状：活着 → LIVE
+  assert.equal((await classify(blind, 'cli-w1', { root })).verdict, 'alive');
+  // kill 之：结算/中止显式写 gone（禁止由「live 里消失」推断 —— 这里走真实退出事件）
+  await cli.stop('cli-w1');
+  await exited;
+  const afterExit = JSON.parse(await readFile(livePath, 'utf8'));
+  assert.ok(afterExit.gone.some((e) => e.sid === 'cli-w1'), '退出后 gone 区显式声明');
+  assert.ok(!afterExit.live.some((e) => e.sid === 'cli-w1'), 'live 区已清掉');
+  assert.equal((await classify(blind, 'cli-w1', { root })).verdict, 'dead', 'gone 显式声明 → DEAD');
 });
 
 test('入口收敛：lib/**（含 adapters 子目录）里判活只有一个读口，读 marks 只许白名单模块', async () => {
