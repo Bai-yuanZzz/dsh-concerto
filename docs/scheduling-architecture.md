@@ -94,7 +94,7 @@ flowchart TD
 | `MERGEABLE` | 主管/合并闸 | → `DONE`（冲突 → `RUNNING`） |
 | `DONE` | 归档 | 写记忆/知识 |
 
-插件台账（`.coordinate/issues.json`）的状态白名单是 `READY` / `RUNNING` / `PLANNING` / `AUDITING` / `APPROVING` / `REVIEW` / `DONE` / `FAILED`（`lib/studio-store.js` 的 `STATUSES`）。其中插件**自己只写** `READY` / `RUNNING` / `REVIEW` / `DONE` / `FAILED`，以及 `APPROVING`（合并闸判人工级高危时写入，等人 `approve=true`）；`PLANNING` / `AUDITING` 是给规划者段（§4 上图）和外部执行器留的位置，当前无代码写入 —— 写进去也能被 `code_state` 照实列出来，不会从视图里消失。账本状态宽松（未知值不抛），谁合法由工具层校验；存量单不动。
+插件台账（`.coordinate/issues/`，一实体一文件 + `_meta.json`；#163 之前是单文件 `issues.json`）的状态白名单是 `READY` / `RUNNING` / `PLANNING` / `AUDITING` / `APPROVING` / `REVIEW` / `DONE` / `FAILED`（`lib/studio-store.js` 的 `STATUSES`）。其中插件**自己只写** `READY` / `RUNNING` / `REVIEW` / `DONE` / `FAILED`，以及 `APPROVING`（合并闸判人工级高危时写入，等人 `approve=true`）；`PLANNING` / `AUDITING` 是给规划者段（§4 上图）和外部执行器留的位置，当前无代码写入 —— 写进去也能被 `code_state` 照实列出来，不会从视图里消失。账本状态宽松（未知值不抛），谁合法由工具层校验；存量单不动。
 
 ## 5. 角色卡要点
 
@@ -529,6 +529,6 @@ export function resume?(childId)       // 可选：dsh 有（常驻会话按 id 
 
 ## 11. 约束反推
 
-输入是 `<repo>/.coordinate/issues.json` 里所有 `review.report` / `audit.report` 正文（只认行首带 `高|中|低` 的列表项与表格行，抽不到的行跳过）。
+输入是 `<repo>/.coordinate/issues/` 下所有实体的 `review.report` / `audit.report` 正文（只认行首带 `高|中|低` 的列表项与表格行，抽不到的行跳过）。
 归一化抹掉会随时间变化的部分——路径行号、commit sha、单号、长反引号代码——再压成 ≤60 字符的一句话，按文本去重计数，输出 `.coordinate/constraints-candidates.json`（`npm run derive:constraints`）。
 产物只是候选：人过一遍合并同义、判轻重，再 `code_op rule add` 落成规则；脚本不写 `rules.json`、不生成判据。

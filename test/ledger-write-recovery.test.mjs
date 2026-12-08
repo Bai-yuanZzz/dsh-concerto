@@ -60,7 +60,8 @@ test('② 抛两次 EPERM → 抛 LEDGER_WRITE_FAILED，recovery 文件可解析
   assert.ok(error.recoveryPath, '错误里要带 recoveryPath');
   const text = readFileSync(error.recoveryPath, 'utf8');
   const parsed = JSON.parse(text);
-  assert.ok(parsed.issues.some((item) => String(item.id) === '8'), 'recovery 里存的是待写内容');
+  // #163：recovery 现在存的是**没落地的那一个实体文件**（一实体一文件），不再是整表 wrapper。
+  assert.equal(String(parsed.id), '8', 'recovery 里存的是待写的实体内容');
 });
 
 test('③ 正常路径 → ok，且不留 recovery 文件', async (t) => {
@@ -83,5 +84,5 @@ test('④ rename 返回了但文件是空的（复核失败）→ 同样抛错�
   assert.equal(error.code, 'LEDGER_WRITE_FAILED');
   assert.match(String(error.reason), /读回校验失败|为空/, `失败原因要说清是复核没过：${error.reason}`);
   const parsed = JSON.parse(readFileSync(error.recoveryPath, 'utf8'));
-  assert.ok(parsed.issues.some((item) => String(item.id) === '10'));
+  assert.equal(String(parsed.id), '10');
 });
