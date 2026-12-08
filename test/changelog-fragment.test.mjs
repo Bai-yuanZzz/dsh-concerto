@@ -112,6 +112,26 @@ test('⑧ 主干 tip 是 chore(release) 但改动未提交 → FAIL，不放行'
   assert.equal(result.verdict, 'FAIL');
 });
 
+// #162：碎片写成纯叙述段时发版脚本按空碎片跳过（退出码 0）→ 条目静默丢失。判据只查本次**新增**碎片。
+test('⑩ 新增碎片没有 `- ` bullet → FAIL；补上 bullet → PASS', (t) => {
+  const dir = makeRepo(t);
+  const BULLET = 'changelog-fragment-bullet';
+  const bulletHits = (result) => result.hits.filter((h) => h.id === BULLET);
+
+  put(dir, 'changelog.d/999.md', '这次改了点东西，但忘了写 bullet。\n');
+  commit(dir, 'chore(#999): 碎片没写 bullet');
+  const bad = bulletHits(check(dir));
+  assert.equal(bad.length, 1, `应命中一条：${JSON.stringify(check(dir).hits)}`);
+  assert.equal(bad[0].path, 'changelog.d/999.md');
+  assert.equal(bad[0].level, 'FAIL');
+  assert.match(bad[0].evidence, /bullet/);
+  assert.equal(check(dir).verdict, 'FAIL');
+
+  put(dir, 'changelog.d/999.md', '- #999：写对了\n');
+  commit(dir, 'fix(#999): 补 bullet');
+  assert.deepEqual(bulletHits(check(dir)), [], '有 bullet 的碎片不该命中');
+});
+
 test('④ 拿不到提交 subject → 降级 WARN 且写进 warnings（不静默放行）', () => {
   const warnings = [];
   const hits = CHANGELOG_DEFS[0].run({

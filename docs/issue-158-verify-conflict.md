@@ -21,7 +21,8 @@
    ENOSPC/EPERM/mkdir 失败这类**真写故障不带**这个标记。
 2. `lib/session-roles.js`（`updateMarksFile` 的写盘 catch）：`error?.verifyFailed` 为真 → 抛
    `MARKS_WRITE_CONFLICT`（`reason` 透传原语给的差异文案），保持旧语义「盘上不是我的字节 = 并发冲突，必须响」。
-   其它 `FS_WRITE_FAILED` **保持静默** —— 那是 #151 有意定的策略（落盘失败不挡派单，进程内登记仍有效）。
+   其它 `FS_WRITE_FAILED` 不挡派单（进程内登记仍有效），但**默认告警**（`CS_MARKS_QUIET=1` 才静音，#162 把
+   #151 的「静默」策略翻了过来；#162 前是 `CS_MARKS_DEBUG=1` 才可见）。
 3. `lib/session-roles.js` 的 `persistMark` 放行名单：**已含** `MARKS_WRITE_CONFLICT`（无需改动，只验证）。
 4. `lib/studio-store.js` **不动**：台账侧 `writeAtomic` 吞掉任何异常统一折成 `LEDGER_WRITE_FAILED`
    （`lib/studio-store.js:71-77` 的 `ledgerWriteError`），读回不符与改前同码 —— 台账侧的「响」没有丢。
@@ -30,8 +31,8 @@
 
 - `#158 读回不符（盘上不是本次写的字节）→ 抛 MARKS_WRITE_CONFLICT，不许静默`：替身让 `renameSync` 落地后
   把读回内容换掉，断言调用方拿到 `MARKS_WRITE_CONFLICT` 且 `reason` 保留「读回校验失败」。
-- `#158 真写故障（ENOSPC）保持静默 + 进程内登记生效`：让 tmp 写入报 ENOSPC，断言 `markChild` 不抛、
-  `markOf` 仍拿得到 —— 静默策略只对「非读回不符」保留。
+- `#158 真写故障（ENOSPC）不抛错 + 进程内登记生效`：让 tmp 写入报 ENOSPC，断言 `markChild` 不抛、
+  `markOf` 仍拿得到 —— 不挡派单的策略只对「非读回不符」保留；自 #162 起这条路径默认向 stderr 告警。
 - 顺带：`持锁进程卡住` 的用例名「约 1s」改成「约 2000ms」（预算已统一到 2000ms）。
 
 ## 反证

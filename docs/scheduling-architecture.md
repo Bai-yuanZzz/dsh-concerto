@@ -391,7 +391,7 @@ export function resume?(childId)       // 可选：dsh 有（常驻会话按 id 
 
 **人怎么参与**：不懂技术的用户只维护 `constraints.md` 里的话术条目，甚至不写也行（内置集先兜底）；想加约束就说一句话，主管把它转成条目。审计者不判断「这个功能是否合理」——那是主管的活，审计只判「是否踩了已知红线」。
 
-**附录 A：内置默认判据集（v1，16 条）**
+**附录 A：内置默认判据集（v1，17 条）**
 
 | id | 层级 | 判据 | 动作 |
 |---|---|---|---|
@@ -410,6 +410,7 @@ export function resume?(childId)       // 可选：dsh 有（常驻会话按 id 
 | `constraint-rules-modified` | WARN（`fixed`） | diff 里出现 `docs/constraints.md` 或 `.coordinate/memory/rules.json` | 人工确认规则变更；**这条不能被项目层降级** |
 | `shell-template-injection` | FAIL（`fixed`） | 新增行把模板插值 `${…}` 拼进 shell / 正则 / eval 类 sink（认 sink 实参列表里任意位置的模板字面量，含数组元素与非首参、嵌套模板的内层插值；跨行实参列表与跨行模板、字符串拼接判不了，花括号未配平报人工）。三个出口：表达式自带消毒器 / 同函数内调用行之前该标识符由消毒器赋值 / 当前 sink 段内或上一行 `// gate: safe <理由>`。**搬家豁免**：新增行按空白归一化（连续空白压成单空格再去首尾）后与**本 diff 的 `-` 行**某行相同 → 旧位置已删、这是搬家，不是本单新引入的用法，不判（否则拆分/重命名文件会被逼着逐行补 `// gate: safe`，那是给误报打补丁）。归一化使函数搬去别的缩进层级（#110）也算搬家；行文本内容改一个字符（变量名/参数）仍不算。按 `-` 行而不是「基线任一文件的全部行」：后者会让源文件任意一次无关改动都成为「所有裸插值行可被复制到新上下文」的通行证（#90 审校实测）。 | 打回：插值先过白名单或加 `// gate: safe 理由` 留痕；**这条不能被项目层降级** |
 | `changelog-fragment-only` | FAIL | diff 里 `CHANGELOG.md` 出现新增行时按提交归属判：`git log base..head -- CHANGELOG.md` 取区间内真正改过该文件的提交 subject，全部命中 `/^chore\(release\)/` 才放行；工作区里还有未提交的 `+` 行 → FAIL（未提交的改动不可能是发版提交——合并闸的判据跑在 `commitWorktreePending` **之前**，副本 HEAD 还是分支起点，拿它的 subject 当证据会漏判）；一条归属提交都取不到 → FAIL（判不了按不通过）；只有 git 整体跑不动才降级 WARN 并写进 warnings。发版提交（`chore(release): …`）是唯一允许动 `CHANGELOG.md` 的路径 | 打回：这一单的条目写 `changelog.d/<单号>.md`（每条 `- ` 开头），发版时 `node scripts/changelog-release.mjs` 按单号升序拼装（#139） |
+| `changelog-fragment-bullet` | FAIL | 本次 diff 里**新增**（`status=A`）的 `changelog.d/<名>.md`，磁盘内容没有任何一行匹配 `/^\s*- \S/`。发版脚本 `scripts/changelog-release.mjs` 只收 `- ` 行，纯叙述段会被当空碎片跳过（退出码 0），条目永远进不了 CHANGELOG。存量碎片不回溯；碎片读不到降级 WARN 并写进 warnings（判不了不当有罪） | 打回：碎片正文至少要一条 `- ` bullet（#162） |
 | `blame-code-mapped` | FAIL | 源码里 `recordGate('<码>')` 的字面量码没有同时登记进 `lib/studio-knowledge-blame.js` 的 `CODE_KIND` 与 `BLAME_TABLE`，或两张表的键集合彼此不一致。闸码是写进台账 `issue.gate.code` 的归因入口，两张表是闭集：查不到就回 `unknown/unknown`，新闸码会被静默算成指标退化（抬高 `unknownShare`）。只认 `/^[A-Z][A-Z0-9_]*$/` 的裸字符串字面量（单/双引号皆可，模板字符串拼接仍漏报），扫两个面：`recordGate('<码>')`（`lib/**` 全部源码，共 10 处）与 `refuse('<码>', …)`（仅 `lib/studio-gate-policy.js:93-116` 的 4 个发布决策码）。后者正是 `recordGate(code)` 变量通路的唯一来源（`code = decideRelease().code`，`lib/studio-gates-merge.js`），所以变量形态**已被覆盖**，不算漏扫。函数返回值的 `code: '<码>'`（如 `COMMIT_OUT_OF_SCOPE`）与普通参数校验码不进台账，不在覆盖面内（#142） | 打回：补 `CODE_KIND` 的 kind（test/constraint/state/git/env）与 `BLAME_TABLE` 的 `{role,stage}` |
 
 实现见 `lib/studio-constraints.js` 的 `BUILTIN`，上表与常量逐条一致；判据集随插件版本演进，项目可在 `constraints.md` 追加同 `id` 覆盖默认 level/action（如把某条 FAIL 降为 WARN，需写明理由）。
@@ -523,7 +524,7 @@ export function resume?(childId)       // 可选：dsh 有（常驻会话按 id 
 
 **仍待定**
 - **实施阶段计划**：本节偏设计稿，落地需要一份可执行的阶段计划（依赖排序、每阶段的验收物、可回滚点）。待设计稿定稿后单独出 `docs/implementation-plan.md`。
-- ~~安全审计判据从哪来~~ → **已定**：三层判据（内置 16 条 + `docs/constraints.md` + `rules.json` 派生），格式与判定顺序见 §6.7，用户不需要懂技术，内置集先兜底。
+- ~~安全审计判据从哪来~~ → **已定**：三层判据（内置 17 条 + `docs/constraints.md` + `rules.json` 派生），格式与判定顺序见 §6.7，用户不需要懂技术，内置集先兜底。
 - ~~信使角色卡是否单独成节~~ → **已定**：§6.8 独立成卡，含禁则与最小工具集。
 
 ## 11. 约束反推
