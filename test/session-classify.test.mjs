@@ -1,30 +1,39 @@
-// test/session-classify.test.mjs — #172 状态机 A 的运行时断言（§14.1 三行顺序 + E4 污染 + 入口收敛）
+// test/session-classify.test.mjs — #172 状态机 A 的运行时断言
+// （§14.1 三行顺序 + E4 污染 + 入口收敛 + §1 契约形状 + runtime 坏盘不抛）
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
   BOOT_ID, DEFAULT_FRESH_MS, LIVE_DIR, MARK_READ_ALLOWED, classify, liveFile,
+  logClassify, readLiveEvidence, scanClassifyBypass,
 } from '../lib/session-classify.js';
 
 const blind = { kind: 'cli', async liveness() { return 'unknown'; } };
 const now = 1_700_000_000_000;
 
-async function scene(live = {}, { boot } = {}) {
+/** 造一个带 runtime/ 与 .coordinate/ 的临时仓库，可选预写一份 §1 形状的心跳文件。 */
+async function scene(live = {}, { boot, brokenRuntime } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'classify-'));
-  await mkdir(join(root, LIVE_DIR), { recursive: true });
   await mkdir(join(root, '.coordinate'), { recursive: true });
-  const file = liveFile('cli', boot ?? BOOT_ID);
-  await writeFile(join(root, LIVE_DIR, file), JSON.stringify({ at: now, ...live }));
+  if (brokenRuntime) {
+    // 反证 ③ 的现场：runtime 是普通文件（readdir 会 ENOTDIR）
+    await writeFile(join(root, LIVE_DIR), 'not a directory');
+  } else {
+    await mkdir(join(root, LIVE_DIR), { recursive: true });
+    if (Object.keys(live).length) {
+      await writeFile(join(root, LIVE_DIR, liveFile('cli', boot ?? BOOT_ID)), JSON.stringify(live));
+    }
+  }
   return root;
 }
 
-test('§14.1 三行顺序：live 新鲜 → LIVE；gone 新鲜 → DEAD；两者都没有（崩溃）→ UNKNOWN', async () => {
+test('§14.1 三行顺序：live 每项自带 at 且新鲜 → LIVE；gone 新鲜 → DEAD；两者都没有（崩溃）→ UNKNOWN', async () => {
   const root = await scene({
-    live: [{ sid: 'cli-alive', parentId: '', at: now }],
+    live: [{ sid: 'cli-alive', parentId: 'p-1', at: now }],
     gone: [{ sid: 'cli-settled', parentId: 'p-1', at: now }],
   });
   assert.equal((await classify(blind, 'cli-alive', { root, now })).verdict, 'alive');
@@ -33,28 +42,61 @@ test('§14.1 三行顺序：live 新鲜 → LIVE；gone 新鲜 → DEAD；两者
   assert.equal((await classify(blind, 'cli-crashed', { root, now })).verdict, 'unknown');
 });
 
-test('gone 与 E1 同口径：过期的 gone 记录降 UNKNOWN，不判死', async () => {
-  const root = await scene({ gone: [{ sid: 'cli-settled', parentId: 'p-1', at: now }] });
-  assert.equal((await classify(blind, 'cli-settled', { root, now: now + DEFAULT_FRESH_MS + 1 })).verdict, 'unknown');
+test('§1 契约：只有顶层 at、live 项没有 at 的文件 ⇒ 恒 stale ⇒ UNKNOWN（读侧只认每项自己的 at）', async () => {
+  const root = await scene({ at: now, live: [{ sid: 'cli-1', parentId: '' }] });
+  assert.equal((await classify(blind, 'cli-1', { root, now })).verdict, 'unknown');
+  const mine = readLiveEvidence(root, 'cli');
+  assert.equal(mine.mine.sessions[0].at, null, 'live 项缺 at 归一化成 null，不猜');
+  assert.equal(mine.mine.sessions[0].parentId, '', 'parentId 原样保留（不再压平丢弃）');
+});
+
+test('live 与 gone 同一按条口径：过期的 live 条与过期的 gone 条都降 UNKNOWN，不判死', async () => {
+  const root = await scene({
+    live: [{ sid: 'cli-old', parentId: '', at: now }],
+    gone: [{ sid: 'cli-settled', parentId: 'p-1', at: now }],
+  });
+  const later = now + DEFAULT_FRESH_MS + 1;
+  assert.equal((await classify(blind, 'cli-old', { root, now: later })).verdict, 'unknown');
+  assert.equal((await classify(blind, 'cli-settled', { root, now: later })).verdict, 'unknown');
+});
+
+test('反证 ③：runtime 是普通文件（ENOTDIR）→ 不抛，结构化 UNKNOWN', async () => {
+  const root = await scene({}, { brokenRuntime: true });
+  const hit = await classify(blind, 'cli-1', { root, now });
+  assert.equal(hit.verdict, 'unknown', '判不出 ≠ 抛异常');
+  assert.equal(hit.evidence.code, 'E1-unreadable', '读不了心跳目录要留痕，不混同「没有文件」');
+  assert.ok(hit.evidence.inputs.length > 0, '证据快照仍然生成');
 });
 
 test('bootId 运行时断言：别的进程（含伪造）的 live 文件不作证据，记 E4 且仍是 UNKNOWN', async () => {
-  const root = await scene({ live: [{ sid: 'cli-forged', parentId: '', at: now }] }, { boot: 'boot-from-another-process' });
+  const root = await scene(
+    { live: [{ sid: 'cli-forged', parentId: '', at: now }] },
+    { boot: 'boot-from-another-process' },
+  );
   const hit = await classify(blind, 'cli-forged', { root, now });
   assert.equal(hit.verdict, 'unknown', '伪造文件里的 sid 不许把 UNKNOWN 抬成 alive');
   assert.equal(hit.evidence.code, 'E4');
+  // E4 落既有观测通道 tool-gate.log（§12.4：不新开通道）
+  logClassify(root, hit.evidence);
+  const line = (await readFile(join(root, '.coordinate', 'tool-gate.log'), 'utf8'))
+    .split('\n').find((l) => l.includes('\tclassify:unknown\t'));
+  assert.ok(line, '判活快照落在 tool-gate.log');
+  assert.equal(line.split('\t').length, 8, '与闸观测日志同格式（8 列）');
 });
 
-test('入口收敛：判活只有一个读口（classify），读 marks 只许白名单模块', async () => {
+test('入口收敛：lib/**（含 adapters 子目录）里判活只有一个读口，读 marks 只许白名单模块', async () => {
   const libDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'lib');
-  const offenders = [];
-  for (const name of await readdir(libDir)) {
-    if (!name.endsWith('.js')) continue;
-    const text = await readFile(join(libDir, name), 'utf8');
-    if (name !== 'session-classify.js' && name !== 'executor.js' && /childLiveness\s*\(/.test(text)) {
-      offenders.push(`${name}:childLiveness`);
-    }
-    if (/readMarksFile\s*\(/.test(text) && !MARK_READ_ALLOWED[name]) offenders.push(`${name}:readMarksFile`);
-  }
-  assert.deepEqual(offenders, [], `绕过 classify() 直接判活：${offenders.join('、')}`);
+  assert.deepEqual(await scanClassifyBypass(libDir), [], '真实 lib 干净');
+  // 反证：塞一个读 marks 的文件进临时 lib，闸必须红（证明它真能红，不是空闸）
+  const fakeLib = await mkdtemp(join(tmpdir(), 'classify-gate-'));
+  const adapters = join(fakeLib, 'adapters');
+  await mkdir(adapters, { recursive: true });
+  await writeFile(join(adapters, 'cli.js'), 'export function boot() { return readMarksFile(); }\n');
+  const offenders = await scanClassifyBypass(fakeLib);
+  assert.ok(offenders.some((o) => o === 'adapters/cli.js:readMarksFile'),
+    `白名单外读 marks 必须红：${JSON.stringify(offenders)}`);
+});
+
+test('MARK_READ_ALLOWED 白名单只含判活入口与记账写入/归属模块', () => {
+  assert.deepEqual(Object.keys(MARK_READ_ALLOWED).sort(), ['session-classify.js', 'session-roles.js']);
 });
