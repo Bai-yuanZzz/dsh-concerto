@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import { setAction } from '../lib/tools-studio-set.js';
 import { prepareIssue } from '../lib/studio-dispatch.js';
 import { getIssue } from '../lib/studio-store.js';
-import { markOf, unmarkChild } from '../lib/session-roles.js';
+import { markChild, markOf, unmarkChild } from '../lib/session-roles.js';
 import { runCommand } from '../lib/runner.js';
 
 const EXEC = { agent: { id: 'lead' } };
@@ -91,7 +91,7 @@ test('老会话已死 → 放行，台账记 rebind.from', async () => {
     // #169：换人成功后撤销老会话的登记 —— 标记就是副本白名单，不撤 = 老会话仍能写同一副本。
     assert.equal(markOf('cs-164-dead-1'), undefined, '老会话的登记必须撤掉');
     assert.notEqual(markOf('cs-164-dead-2'), undefined, '新会话必须登记');
-    assert.match(rebind.report, /已撤销其登记/);
+    assert.match(rebind.report, /已撤销老会话 cs-164-dead-1 的登记/);
   } finally {
     unmarkChild('cs-164-dead-1', { issue: '961' });
     unmarkChild('cs-164-dead-2', { issue: '961' });
@@ -176,5 +176,61 @@ test('childId 被拒，同批 report/tags 照常落盘并点名', async () => {
     assert.equal(markOf('cs-169-batch-2'), undefined);
   } finally {
     unmarkChild('cs-169-batch-1', { issue: '965' });
+  }
+});
+
+// 审校 发现 1：更早的预检出口（markNameTaken）在上一版里照样整批 `return`，
+// 同批字段静默蒸发、被拒的 childId 也没被点名。落盘提到判定之前才治得住这条。
+test('markNameTaken 预检拒：同批字段照常落盘，被拒的 childId 不写', async () => {
+  const dir = await makeRepo('966');
+  const deps = makeDeps('alive');
+  const foreign = 'cs-169-taken-1';
+  markChild(foreign, { role: 'worker', parentId: 'other-lead', label: 'issue:1', issue: '1', repo: dir });
+  try {
+    const taken = await set(dir, deps, '966', {
+      childId: foreign,
+      report: '#966 预检拒时的报告',
+      tags: ['precheck'],
+    });
+    assert.equal(taken.ok, false, JSON.stringify(taken));
+    assert.equal(taken.code, 'MARK_NAME_TAKEN', JSON.stringify(taken));
+    assert.match(taken.report, /同批其它字段（.*report.*tags.*）已照常写入台账/);
+
+    const after = await getIssue(dir, '966');
+    assert.equal(after.childId, undefined, '被拒的 childId 不许写进台账');
+    assert.equal(after.report, '#966 预检拒时的报告');
+    assert.deepEqual(after.tags, ['precheck']);
+    assert.equal(markOf(foreign)?.issue, '1', '别人的登记不许被改');
+  } finally {
+    unmarkChild(foreign, { issue: '1' });
+  }
+});
+
+test('role 被拒时同批字段照常落盘并点名', async () => {
+  const dir = await makeRepo('967');
+  const deps = makeDeps('alive');
+  const refused = await set(dir, deps, '967', { role: 'reviewer', report: '#967 报告', tags: ['role-refuse'] });
+  assert.equal(refused.ok, false, JSON.stringify(refused));
+  assert.match(refused.report, /role=reviewer/);
+  assert.match(refused.report, /同批其它字段（.*report.*tags.*）已照常写入台账/);
+  const after = await getIssue(dir, '967');
+  assert.equal(after.report, '#967 报告');
+  assert.deepEqual(after.tags, ['role-refuse']);
+});
+
+// 审校 发现 3：老登记早已被结算抹掉时，回执一边说「已撤销」一边说「没有可撤销的登记」。
+test('老登记已不在时，回执只说「没有可撤销的登记」，不宣称已撤销', async () => {
+  const dir = await makeRepo('968');
+  const deps = makeDeps('alive');
+  try {
+    await set(dir, deps, '968', { childId: 'cs-169-gone-1' });
+    unmarkChild('cs-169-gone-1', { issue: '968' });
+    const forced = await set(dir, deps, '968', { childId: 'cs-169-gone-2', rebind: true });
+    assert.equal(forced.ok, undefined, JSON.stringify(forced));
+    assert.match(forced.report, /老会话 cs-169-gone-1 没有可撤销的登记/);
+    assert.doesNotMatch(forced.report, /已撤销/);
+  } finally {
+    unmarkChild('cs-169-gone-1', { issue: '968' });
+    unmarkChild('cs-169-gone-2', { issue: '968' });
   }
 });
