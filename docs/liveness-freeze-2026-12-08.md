@@ -25,7 +25,27 @@
 7. **`lib/tools-studio-dispatch.js:162-173`**：`markChild` 只在 `MARK_NAME_TAKEN` 时转结构化回执；其它错误（`MARKS_READ_FAILED` / `MARKS_WRITE_CONFLICT` / `MARKS_LOCK_TIMEOUT`，见 `lib/session-roles.js:306-317` 只放行普通 IO 失败）在 `:170` 原样 throw，而 `trackStudioChild` 在 `:173` —— 抛出时子会话已建出，且既无身份登记也无在飞登记。
 8. **`lib/tools-op.js:24-38`**：无论是否传显式 `sessionId`，都会把 `issue.childId / reviewerChildId / auditorChildId` 一并 push 进 `keys` 再交 `unmarkChildren` 整批删 —— 显式点名抹一个会话时，连带抹掉该单其它登记，与「谁还活着」无关。
 
-## 三、这两条事实对状态机的直接影响（只陈述约束，不做设计）
+## 三、对齐结论（2026-12-08 17:00，来自状态机设计方回信）
+
+### 四个决定
+1. **#169 保留，不回滚**。冻结解除范围加一条：它留下的「判活无唯一入口」是现状，**不许在它基础上再叠局部修补**；等 #172 那批把 `classify()` 收编时一起换。
+2. **UNKNOWN → 自动拒绝 + 报告，定案**。拒绝理由必须写明缺哪条证据（E1 查了什么、E2 归属在哪断的），不许只回一个码。
+3. **`classify()` 不缓存，定案**。不缓存 ≠ 不记录：每次判活把证据快照写观测日志（时间、依据 E1/E2、输入集合、结论），事后能区分「判错」与「当时证据不足」。
+4. **#173 不属三层，继续；#165/#168 照常。**
+
+### 八条读数的落点
+- **读数 1**：启动时的 continuable 快照降级为 **E4**——最多证明「曾经可续」，永不足以判 LIVE；`classify()` 的 E1 只认实时运行集。要写成判据：任何「快照 ∋ sid ⇒ LIVE」的路径都是 #172-1 同根。
+- **读数 2+3**：reuse 按投递阶段建模，两个显式出口 `REUSE_BEFORE_DELIVERY`（可安全重试）/ `REUSE_AFTER_DELIVERY`（消息可能已到，禁止自动重试，只能报告 + 人工决定）；失败路径必须回头对旧会话再跑一次 `classify`，`LIVE` ⇒ 回执改报「假失败但会话活着、单据仍有效」。终局失败从状态机里消失。
+- **读数 4**：`classify` 执行器中立——E1 定义为「该会话此刻能否接消息」，接口一次回答，两个执行器各报自己的原始集合，聚合在 `classify` 里。
+- **读数 5**：确认现状（marks 缺失 ⇒ unknown），E3 只做佐证。
+- **读数 6**：在飞计数改派生 `runningCount = count(childId classify==LIVE)`；「RUNNING 但会话非 LIVE」是新形态**台账孤儿**，查询时派生标 `stale`、**不落库**、不许挡重派，但必须出现在待合并区/心跳的风险行。
+- **读数 7**：ORPHAN 补登——`markChild` 任何 `MARKS_*` 失败时照样 `trackStudioChild`，并落最小登记 `{issue, childId, registration:"incomplete"}`，回执明说「会话已建、登记未落」；全部 `MARKS_*` 转结构化回执，不许原样 throw。
+- **读数 8**：拆两个 API——`unmarkOne(id, sessionId)`（显式点名，只动这一个）与 `unmarkForIssue(id)`（按单批量，含三个 childId 键）；`tools-op` 按有无 sessionId 路由，兼职函数取消。
+
+### 解除冻结的条件
+设计方把以上定稿写成 `docs/state-machine-design.md`（证据分层表 + 三层状态图 + 每条不变量的判据化写法）之后：#172 按新语义重写任务书再派；#170 解冲突成果留现场等记账层定稿；#171/#166 同理。**doc 落地前维持冻结。**
+
+## 四、这两条事实对状态机的直接影响（只陈述约束，不做设计）
 
 - 事实 1+4 说明：「可追回」与「此刻在跑」是两个不同问题，而代码里只有一条 `isLive` 同时回答两者。三态分类若要有唯一入口，需要先决定**调用方问的是哪个问题**。
 - 事实 2 说明：`REUSE_FAILED` 的语义本身是「不知道成没成」——按用户的 UNKNOWN 一等公民原则，它天然属于 unknown，不该是终态。
