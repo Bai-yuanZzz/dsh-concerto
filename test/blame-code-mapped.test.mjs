@@ -47,9 +47,9 @@ function dropFromTables(code) {
   return () => saved.forEach((restore) => restore());
 }
 
-test('blame-code-mapped：内置判据表登记了它（共 16 条）', () => {
+test('blame-code-mapped：内置判据表登记了它', () => {
   assert.ok(DEF(), '判据必须在 DEFS 里');
-  assert.equal(BUILTIN.length, 16, '内置判据条数');
+  // 条数不写死（#142）：条数漂移由 test/constraints-count-drift.test.mjs 对着文档守。
   assert.equal(DEF().level, 'FAIL');
 });
 
