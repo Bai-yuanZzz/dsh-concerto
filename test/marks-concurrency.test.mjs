@@ -204,9 +204,12 @@ test('#158 读回不符（盘上不是本次写的字节）→ 抛 MARKS_WRITE_C
   }
 });
 
-// 反向守住 #151 的策略：真写故障（盘满）不是「有人抢写」，不抛错、不挡派单 —— 进程内登记照旧生效，
-// 但自 #162 起默认向 stderr 告警（`CS_MARKS_QUIET=1` 才静音），此处不断言告警文案，只断言不抛。
-test('#158 真写故障（ENOSPC）不抛错 + 进程内登记生效（#151 策略不动；#162 起默认告警）', () => {
+// #170：真写故障（ENOSPC）不再「告警后当成写成功」—— 未提交类失败退避重试一次，仍失败必须抛
+// `MARKS_PERSIST_FAILED`。旧行为（本条用例在 #158/#162 时断言的不抛）正是丢键的形状：键只活在
+// 进程内存里，下次写的 base 从盘上读，它就永远消失了。重试一次覆盖满载下的瞬时伪失败。
+test('#170 真写故障（ENOSPC）重试一次后抛 MARKS_PERSIST_FAILED，盘上不动', () => {
+  markChild('kept', { role: 'worker', label: 'issue:170' });
+  const before = readFileSync(MARKS_FILE, 'utf8');
   const realWrite = fs.writeFileSync;
   let writes = 0;
   try {
@@ -219,10 +222,18 @@ test('#158 真写故障（ENOSPC）不抛错 + 进程内登记生效（#151 策�
       }
       return realWrite(p, ...rest);
     };
-    assert.doesNotThrow(() => markChild('disk-full', { role: 'worker', label: 'issue:158' }));
-    // 没这条断言，替身若没被调用，这条用例「绿」只证明什么都没发生（#159）。
-    assert.ok(writes >= 1, `替身必须真的被调用过，否则用例无区分力（实际 ${writes} 次）`);
-    assert.ok(markOf('disk-full'), '落盘失败不影响进程内登记');
+    assert.throws(
+      () => markChild('disk-full', { role: 'worker', label: 'issue:170' }),
+      (error) => {
+        assert.equal(error?.code, 'MARKS_PERSIST_FAILED', `必须抛持久失败，拿到「${error?.code ?? error?.message}」`);
+        assert.match(String(error.message), /ENOSPC/, '原始 errno 要留在文案里，便于归因');
+        return true;
+      },
+    );
+    // 重试有界：一次机会（共 2 次尝试），不是无上限循环。
+    assert.equal(writes, 2, `未提交类失败要重试一次（共 2 次尝试），实际 ${writes} 次`);
+    assert.ok(markOf('disk-full'), '进程内登记仍生效（调用方拿抛错自己决定怎么报）');
+    assert.equal(readFileSync(MARKS_FILE, 'utf8'), before, '两次都失败 → 盘上内容不许变（不许出现半截）');
   } finally {
     fs.writeFileSync = realWrite;
   }
