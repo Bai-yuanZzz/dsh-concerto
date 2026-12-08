@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { createTools } from '../lib/tools.js';
-import { upsertIssue, getIssue, loadIssues, saveIssues } from '../lib/studio-store.js';
+import { upsertIssue, getIssue, loadIssues, mutateLedger } from '../lib/studio-store.js';
 
 // 假 git：regress 取 merge commit 的那条 log。
 // 命令串必须锚定 —— --grep 是正则子串匹配，不锚 `#6` 会撞 `#60-#69`，所以这里断言入参。
@@ -47,7 +47,7 @@ test('regress：从老单继承写域/标签，body 四段，落 READY 新单', 
     });
     const { opRegistry, exec } = makeContext(dir);
     // 分配器走 seq：老台账 seq 已推进到 64。
-    await saveIssues(dir, { ...(await loadIssues(dir)), seq: 64 });
+    await mutateLedger(dir, (d) => { d.seq = 64; });
     const res = await opRegistry.run(
       'regress',
       { work: dir, from: '64', title: '绑定后标题前缀又丢了', note: '合并后再派同类单，标题不再带项目前缀' },
@@ -82,10 +82,10 @@ test('regress：从老单继承写域/标签，body 四段，落 READY 新单', 
 test('regress：新单号跳过 tombstone 并推进 seq（不复活已删号）', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'regress-op-tombstone-'));
   try {
-    await saveIssues(dir, {
-      seq: 64,
-      tombstones: ['65'],
-      issues: [{ id: '64', title: '老单', status: 'DONE' }],
+    await mutateLedger(dir, (d) => {
+      d.seq = 64;
+      d.tombstones = ['65'];
+      d.issues = [{ id: '64', title: '老单', status: 'DONE' }];
     });
     const { opRegistry, exec } = makeContext(dir);
     const res = await opRegistry.run('regress', { work: dir, from: '64' }, { dir, exec });
@@ -107,7 +107,11 @@ test('regress：seq 落后于现存最大 id 时（老台账）从最高号起�
     const issues = Array.from({ length: 10 }, (_, i) => i + 1)
       .filter((id) => id !== 5)
       .map((id) => ({ id: String(id), title: `单 ${id}`, status: 'DONE' }));
-    await saveIssues(dir, { seq: 1, tombstones: ['11'], issues });
+    await mutateLedger(dir, (d) => {
+      d.seq = 1;
+      d.tombstones = ['11'];
+      d.issues = issues;
+    });
     const { opRegistry, exec } = makeContext(dir);
     const res = await opRegistry.run('regress', { work: dir, from: '10' }, { dir, exec });
     assert.equal(res.ok, true, `regress 应成功：${res.text ?? ''}`);

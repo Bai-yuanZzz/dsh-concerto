@@ -21,7 +21,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
   LEDGER_LOCK_FILE, STUDIO_DIR, appendProgress, getIssue, isLanded, loadIssues,
-  mutateLedger, saveIssues, upsertIssue,
+  mutateLedger, upsertIssue,
 } from '../lib/studio-store.js';
 import { settleIssue } from '../lib/studio-dispatch-land.js';
 import { mergeWorkspace } from '../lib/studio-gates-merge.js';
@@ -86,9 +86,11 @@ test('② 声明之外被别路改过 → LEDGER_WRITE_CONFLICT，本次不落�
     await assert.rejects(
       () => mutateLedger(repo, async (data) => {
         data.issues.find((i) => String(i.id) === 'c1').report = 'mine';
-        // 旁路写：绕过本锁直接整表落盘，正是要防的那种插队。
-        const { issues } = await loadIssues(repo);
-        await saveIssues(repo, { ...data, issues: [...issues, { id: 'c2', status: 'DONE', sneaked: true }] });
+        // 旁路写（#160 后 saveIssues 已私有）：绕过本锁直接整表落盘 issues.json，正是要防的那种插队。
+        const file = join(repo, STUDIO_DIR, 'issues.json');
+        const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+        raw.issues.push({ id: 'c2', status: 'DONE', sneaked: true });
+        fs.writeFileSync(file, JSON.stringify(raw, null, 2));
       }, { ids: ['c1'] }),
       (error) => {
         assert.equal(error.code, 'LEDGER_WRITE_CONFLICT');
