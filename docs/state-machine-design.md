@@ -50,6 +50,7 @@ UNKNOWN 是一等公民，下游固定三拒且调用方无权覆盖：拒复用
 - ORPHAN 两级，均不进自动追回：
   ① 登记孤儿：有 childId、classify 不可判/非 LIVE、单未 DONE —— 运维回收出口；
   ② 无登记孤儿：E1 里活着但台账/标记找不到归属 —— 心跳对账扫描（E1 全集 ∖ 台账 childId 并集）发现，只报告不处置。
+- **强制接管（10.1 = (c) 留痕版）**：`rebind:true` 的人工出口保留，但必须留痕三要素——台账 rebind 记录加 `operator`、待合并区显示「已换绑」、对旧 childId 落墓碑 `{settled:true, forced:true}`（依赖 §5 墓碑通道）。**CLI gone 映射判死（原方案 a）是后续能力单，不在 A 范围**，故 §1 E1 行不加 gone 映射字段。
 
 ## 5. 记账层
 
@@ -61,6 +62,9 @@ UNKNOWN 是一等公民，下游固定三拒且调用方无权覆盖：拒复用
 - 落盘先于拒绝：同批字段先原子写完，拒绝只发生在回执层；childId 校验失败不许吞同批其它字段。
 - ORPHAN 补登：`markChild` 任何 `MARKS_*` 失败时照样 `trackStudioChild`，并落最小登记 `{issue, childId, registration:"incomplete"}`；全部 `MARKS_*` 转结构化回执，不许原样 throw。
 - **墓碑（清账失败必留）**：结算侧 unmark 失败 → 单行 append 追加 `{childId, settled:true}` 到 E3′ 通道；不进整表读改写、不共用目录锁；重复追加幂等。论域：append 通道自身可写的场合；连 append 都失败 = 存储层全局失效，按 `MARKS_PERSIST_FAILED` 上抛（出现于回执与观测日志），不算违反不变量。不存在「尽力留墓碑」。
+- **墓碑压缩（只增不减的口径）**：压缩判据三条同时成立——该 childId 在 marks 表已确认不存在 ∧ 该 issue 已 DONE ∧ 超过 7 天（常数，不是旋钮）。产物 `settled-<executor>.ckpt` 记录折叠到某 offset 为止，原始行整段删除——**删的是已折叠行，不是墓碑语义**，只增不减在语义上仍成立。压缩者与写者同一身份（执行器心跳），无第二个写者。压缩次序：先写含折叠条目的新 ckpt，再删 offset 前的原始行；两步间崩溃 ⇒ 行被再次折叠，幂等。读取侧合并 ckpt + tail 行。
+- **bootId 身份隔离**：live 文件名编入进程身份：`runtime/live-<executor>-<bootId>.json`，bootId 仅本进程启动时生成并只活在内存。classify 只认与本进程 bootId 匹配的文件 ⇒ 跨进程一律 UNKNOWN（「跨进程永不复用」由构造落实，不靠自觉）。伪造需先知 bootId。判据：**任何读取 `runtime/live-*.json` 却不校验文件名 bootId 的路径 = E4 污染**。DSH 执行器走进程内运行集，无需该文件。
+- **rebind 恒用新 childId**：换人即新会话，不存在「复用旧 childId 的 rebind」。墓碑因只增不减而永久拒绝旧 childId 的复用，语义干净，不引入「已消费」可变状态。
 
 ## 6. stale 与对账
 
