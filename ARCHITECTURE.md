@@ -89,7 +89,7 @@
 
 | | 位置 | 作用域 |
 |---|---|---|
-| **台账** issues.json / regions.json | `<仓库>/.coordinate/` | **按仓库共享**（两个会话绑同一仓库看到同一批 issue，不各记一份） |
+| **台账** issues/（一实体一文件 + `_meta.json`）/ regions.json | `<仓库>/.coordinate/` | **按仓库共享**（两个会话绑同一仓库看到同一批 issue，不各记一份） |
 | **记忆** memory.md / agents/ / regions/ | `.coordinate/sessions/<sid>/` | **按会话隔离**（A 的经验不自动灌进 B） |
 | **工作区记忆** workspace.md | `.coordinate/memory/` | 跨会话共享（唯一共享的一层） |
 

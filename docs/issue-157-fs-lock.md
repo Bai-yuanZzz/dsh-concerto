@@ -109,7 +109,7 @@
 - `test/dirty-copy-gate.test.mjs` ⑤ 仍用旧版**普通文件**形态造「锁被占」：行为正确（未超龄 → 等到超时会话
   `LEDGER_LOCK_TIMEOUT`），顺带成了升级兼容的活证据，所以没改写法，只把注释改准。真要更贴新形态，可以改成建锁目录。
 - `docs/open-items.md`、`lib/studio-workspace.js`（`saveIndex` 读-改-写无锁）、`lib/remote-outbox.js` 的事务锁仍是各自
-  手写的锁/无锁写入，不在本单写域内 —— 下一单「一实体一文件」若要再动写链，顺路收口。
+  手写的锁/无锁写入，不在本单写域内 —— #163（一实体一文件）只换了台账的落盘粒度，没碰这两处；再动写链时顺路收口。
 - 审校子会话的只读沙箱在本机跑不了 `npm test`（spawn EPERM），本单证据靠直跑单文件 + 全量直跑，审校只能静态判读。
 - 施工中踩到一次：用 PowerShell `Get-Content -Raw` + `Set-Content` 回写 `lib/fs-lock.js`，该 shell 是 PS 5.1、
   按 ANSI 读 UTF-8，中文注释全变成 GBK 乱码（`git diff` 一眼就能看出来）。已按字节级备份恢复，后续改文件一律走

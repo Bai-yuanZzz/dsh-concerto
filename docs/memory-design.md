@@ -114,5 +114,5 @@
 已知边界：
 - `messenger` 的 `work` 是项目查询而不是目录，和其他 op 的 `work` 语义不同（实现里已不使用顶部算出的 `dir`）。
 - 没登记 `directorSessionId` 的项目投不了，只提示改用 `code_letter`（信件不依赖会话在不在）。
-- `live.json` 是派生缓存，读不到就当空现场，台账 `issues.json` 始终是权威。
+- `live.json` 是派生缓存，读不到就当空现场，台账（`issues/<id>.json`）始终是权威。
 
