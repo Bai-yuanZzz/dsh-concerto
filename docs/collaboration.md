@@ -114,7 +114,7 @@
 | 判据引擎不判 FAIL | `CONSTRAINT_FAILED` | 修掉越界/删未声明/密钥等命中项。判据规则只从**合并目标**读，副本里改 `docs/constraints.md` 不会给自己降级（只会多一条 `constraint-rules-modified` 告警） |
 | 判据引擎判得动 | `CONSTRAINT_UNVERIFIED` | 副本里 `git diff` 跑不动、或基分支（main/master）解析不出（判不了≠通过）：人工确认后 `skipAudit=true` 留痕 |
 | 人工级高危 / 敏感 WARN 已由人确认 | `APPROVAL_REQUIRED` | 审校/审计报告（台账 `review.report` / `audit.report`）表格里有 `高`/`严重`/`high` 行，或判据 `WARN` 命中 `data-migration`/`secret-in-code`/`auth-weakened`：issue 转 `APPROVING`，看过风险表后由**主 Agent** 调 `code_merge id=N approve=true` 重试（放行身份由插件判，实现者/子会话调用被拒 `APPROVAL_IDENTITY_UNKNOWN`）；一旦停在 `APPROVING`，没有 `approve=true` 就不会自动放行 |
-| 副本 npm test 绿 | `TEST_FAILED` | 合并闸在**副本**里跑 `npm test`（副本改写 `scripts.test` 时由闸接管：目标三段原文 + npm 系拒）：非 0 退出拒合并，回执带输出尾部。副本没有 `test` 脚本 → 跳过不拒（回执记 `TEST_SKIPPED`）；超时（上限 10 分钟）或跑不动（spawn 失败）→ `TEST_UNVERIFIED` 拒（判不了≠通过）。真要跳过：`code_merge id=N skipTest=true` 留痕（账本记 `testSkip`） |
+| 副本 npm test 绿 | `TEST_FAILED` | 合并闸在**副本**里跑 `npm test`（副本改写 `scripts.test` 时由闸接管：目标三段原文 + npm 系拒）：非 0 退出拒合并，闸码 + `exitCode` + 输出尾部（截 1500 字符）落台账 `issue.gate`，回执带输出尾部。副本没有 `test` 脚本 → 跳过不拒（回执记 `TEST_SKIPPED`）；超时（上限 10 分钟）或跑不动（spawn 失败）→ `TEST_UNVERIFIED` 拒（判不了≠通过）。真要跳过：`code_merge id=N skipTest=true` 留痕（账本记 `testSkip`） |
 | 主工作树干净 | `USER_DRIFT` | 先提交或确认主目录改动 |
 | 无冲突 | `MERGE_CONFLICT` | 去副本解冲突，`rebased=true` 重试 |
 
