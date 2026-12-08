@@ -83,13 +83,16 @@ test('② 声明之外被别路改过 → LEDGER_WRITE_CONFLICT，本次不落�
   try {
     await upsertIssue(repo, { id: 'c1', status: 'RUNNING', report: 'orig' });
     await upsertIssue(repo, { id: 'c2', status: 'RUNNING' });
+    const revBefore = (await loadIssues(repo)).revision;
     await assert.rejects(
       () => mutateLedger(repo, async (data) => {
         data.issues.find((i) => String(i.id) === 'c1').report = 'mine';
-        // 旁路写（#160 后 saveIssues 已私有）：绕过本锁直接整表落盘 issues.json，正是要防的那种插队。
-        const file = join(repo, STUDIO_DIR, 'issues.json');
+        // 旁路写（#163 一实体一文件后没有整表可覆盖了）：绕过本锁直接改 c2 的实体文件，
+        // 正是要防的那种插队 —— drift 靠 stat + 定向重读抓住它。
+        const file = join(repo, STUDIO_DIR, 'issues', 'c2.json');
         const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
-        raw.issues.push({ id: 'c2', status: 'DONE', sneaked: true });
+        raw.status = 'DONE';
+        raw.sneaked = true;
         fs.writeFileSync(file, JSON.stringify(raw, null, 2));
       }, { ids: ['c1'] }),
       (error) => {
@@ -100,7 +103,11 @@ test('② 声明之外被别路改过 → LEDGER_WRITE_CONFLICT，本次不落�
     );
     const after = await getIssue(repo, 'c1');
     assert.equal(after.report, 'orig', '冲突时本次改动不许落盘');
-    assert.equal((await getIssue(repo, 'c2')).sneaked, undefined, '冲突时也不许把 fn 里的旁路内容写进去');
+    // #163：mutate 自己一个字节都没落盘 —— c2 的 sneaked 是旁路写自己留在盘上的（外部写的物理事实），
+    // mutate 要证明的是它没把任何 fn 改动写出去：revision 不动即可。
+    const meta = JSON.parse(fs.readFileSync(join(repo, STUDIO_DIR, 'issues', '_meta.json'), 'utf8'));
+    assert.equal(meta.revision, revBefore, '冲突时 revision 不许 bump');
+    assert.equal(JSON.parse(fs.readFileSync(join(repo, STUDIO_DIR, 'issues', 'c1.json'), 'utf8')).report, 'orig');
   } finally { cleanup(repo); }
 });
 
@@ -152,11 +159,12 @@ test('⑤ settleIssue 第二次写失败：回执说清「已结案、标记没�
     assert.equal(git.status, 0, `git init 失败：${git.stderr}`);
     await upsertIssue(repo, { id: '7', status: 'RUNNING' });
     await appendProgress(repo, '7', 'before');
-    // 第一次落盘成功（rename #1），之后的每次 rename 都失败 → 只有第二次写（reportUnverified）挂。
+    // #163 一实体一文件后每轮 mutate 落两次盘（实体 + _meta）：前两次 rename 放行 = 第一次写完整成功，
+    // 之后的每次 rename 都失败 → 只有第二次写（reportUnverified）挂。
     let calls = 0;
     fs.renameSync = (...args) => {
       calls += 1;
-      if (calls > 1) {
+      if (calls > 2) {
         const error = new Error('EPERM: injected');
         error.code = 'EPERM';
         throw error;
@@ -200,7 +208,7 @@ test('⑥ 锁建不出来（只读盘/满盘/ACL）→ mkdir 非 EEXIST = 真故
       (error) => {
         assert.equal(error.code, 'LEDGER_WRITE_FAILED', `盘写不了不许伪装成锁超时：${error.code}`);
         assert.match(String(error.reason ?? ''), /EACCES/, `原因里要保留原始 errno：${error.reason}`);
-        assert.match(String(error.reason ?? ''), /issues\.json\.lock/, `原因里要带锁路径：${error.reason}`);
+        assert.match(String(error.reason ?? ''), new RegExp(LEDGER_LOCK_FILE.replaceAll('.', '\\.')), `原因里要带锁路径：${error.reason}`);
         return true;
       },
     );
@@ -234,7 +242,7 @@ test('⑦ 盘写不了（mkdir 报 ENOSPC，非 EEXIST）= 真写故障 → 毫�
       (error) => {
         assert.equal(error.code, 'LEDGER_WRITE_FAILED', `盘写不了不许伪装成锁超时：${error.code}`);
         assert.match(String(error.reason ?? ''), /ENOSPC/, `原因里要保留原始 errno：${error.reason}`);
-        assert.match(String(error.reason ?? ''), /issues\.json\.lock/, `原因里要带路径：${error.reason}`);
+        assert.match(String(error.reason ?? ''), new RegExp(LEDGER_LOCK_FILE.replaceAll('.', '\\.')), `原因里要带路径：${error.reason}`);
         return true;
       },
     );
