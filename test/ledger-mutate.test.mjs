@@ -5,10 +5,11 @@ import './helpers/coordinate-home.mjs';
 // ③ fn 没改动 → 不落盘、revision 不动（拒绝的写不假装成功）；
 // ④ 「已落地」谓词只有 studio-store 一份，三种形态（DONE / 有 mergeCommit / 副本已拆）都认；
 // ⑤ 结算第二次写失败要在回执里说清；
-// ⑥ 建锁失败按「锁文件是否存在」分类：stat 报非 ENOENT（目录不可读/不可写）→ 原错误外抛；
-// ⑦ 「盘上没锁 + 'wx' 建不出来」= 真写故障（只读盘/满盘）→ 一次立即确认后 LEDGER_WRITE_FAILED；
-// ⑧ 别人刚好释放（EEXIST 后 stat 空窗）→ 立即确认拿到锁，不误报；
-// ⑨ 锁文件在盘上 → 照旧重试到 LEDGER_LOCK_TIMEOUT（竞争分支不许被改坏）。
+// ⑥ 锁建不出来（只读盘 / 满盘 / ACL）→ mkdir 报非 EEXIST → 毫秒级 LEDGER_WRITE_FAILED（不重试成超时）；
+// ⑦ mkdir 报非 EEXIST（ENOSPC/EROFS/EACCES）= 真写故障 → 毫秒级 LEDGER_WRITE_FAILED，不进重试循环；
+// ⑦b 撞 EEXIST 后对方立刻释放（stat 空窗）→ 立刻重抢成功，不睡一轮、不误报写故障；
+// ⑧ 锁目录在盘上（别的进程持锁）→ 照旧重试到 LEDGER_LOCK_TIMEOUT，别人的锁不删；
+// ⑨ 旧版锁文件（未超龄）→ 同样按占用等待到超时（升级兼容：老 `.lock` 文件不许把路死锁）。
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -175,55 +176,55 @@ test('⑤ settleIssue 第二次写失败：回执说清「已结案、标记没�
   }
 });
 
-test('⑥ 建锁失败按「锁文件是否存在」分类：不在盘上 → 原错误外抛，不谎报锁被占', async () => {
-  const repo = makeRepo('cs-lockclass155-');
-  const realOpen = fs.openSync;
-  const realStat = fs.statSync;
+test('⑥ 锁建不出来（只读盘/满盘/ACL）→ mkdir 非 EEXIST = 真故障，毫秒级 LEDGER_WRITE_FAILED', async () => {
+  const repo = makeRepo('cs-lockclass157-');
+  const realMkdir = fs.mkdirSync;
+  let mkdirCalls = 0;
   try {
-    // 模拟 .coordinate 不可写（ACL/只读盘）：openSync 报 EACCES，且锁文件根本不存在。
-    // 旧实现按错误码集合把 EACCES 当「锁被占」，重试 50 次后谎报 LEDGER_LOCK_TIMEOUT。
-    const denied = () => { const e = new Error('EACCES: injected'); e.code = 'EACCES'; throw e; };
-    fs.openSync = denied;
-    fs.statSync = (p, ...rest) => (String(p).endsWith(LEDGER_LOCK_FILE) ? denied() : realStat(p, ...rest));
+    // 真写故障的形态：`mkdirSync` 在锁路径上报 EACCES/EROFS/ENOSPC。它**不是** EEXIST，
+    // 所以既不是「被占」（不许重试到超时），也不是「别人刚释放」（不许立刻重抢）。
+    fs.mkdirSync = (p, ...rest) => {
+      if (String(p).endsWith(LEDGER_LOCK_FILE)) {
+        mkdirCalls += 1;
+        const error = new Error(`EACCES: permission denied, mkdir '${p}'`);
+        error.code = 'EACCES';
+        throw error;
+      }
+      return realMkdir(p, ...rest);
+    };
     const started = Date.now();
     await assert.rejects(
       () => mutateLedger(repo, () => {}, { ids: [] }),
       (error) => {
-        assert.equal(error.code, 'LEDGER_WRITE_FAILED', `建锁失败不许伪装成锁被占：${error.code}`);
+        assert.equal(error.code, 'LEDGER_WRITE_FAILED', `盘写不了不许伪装成锁超时：${error.code}`);
         assert.match(String(error.reason ?? ''), /EACCES/, `原因里要保留原始 errno：${error.reason}`);
+        assert.match(String(error.reason ?? ''), /issues\.json\.lock/, `原因里要带锁路径：${error.reason}`);
         return true;
       },
     );
-    assert.ok(Date.now() - started < 1000, '不该为一把不存在的锁重试 1s');
+    assert.equal(mkdirCalls, 1, `非 EEXIST 不许进重试循环：mkdirSync 该只调 1 次，实际 ${mkdirCalls} 次`);
+    assert.ok(Date.now() - started < 1000, '不该为一把建不出来的锁等满预算');
   } finally {
-    fs.openSync = realOpen;
-    fs.statSync = realStat;
+    fs.mkdirSync = realMkdir;
     cleanup(repo);
   }
 });
 
-test('⑦ 只读盘/满盘：锁文件不存在却建不出来 → 一次立即确认后 LEDGER_WRITE_FAILED', async () => {
-  const repo = makeRepo('cs-lockwrite156-');
-  const realOpen = fs.openSync;
-  const realStat = fs.statSync;
-  let statCalls = 0;
-  let openCalls = 0;
+test('⑦ 盘写不了（mkdir 报 ENOSPC，非 EEXIST）= 真写故障 → 毫秒级 LEDGER_WRITE_FAILED，不进重试循环', async () => {
+  const repo = makeRepo('cs-lockwrite157-');
+  const realMkdir = fs.mkdirSync;
+  let mkdirCalls = 0;
   try {
-    // EROFS / ENOSPC 的真实形态：openSync(file,'wx') 因盘写不了而失败，压根没建出文件；
-    // 紧接着 statSync（纯读）对该路径只能报 ENOENT。旧实现把它当「锁刚被释放」，白等 1s 后谎报超时。
-    // 真写故障是持久的：一次立即确认（第二把 'wx'）必然同样失败 → 仍毫秒级定性。
-    fs.openSync = (p, ...rest) => {
+    // EROFS / ENOSPC 的真实形态：mkdirSync 因盘写不了而失败。它不是 EEXIST —— 竞争判据只认 EEXIST，
+    // 所以既不该当「锁被占」重试到超时，也不该当「别人刚释放」立刻重抢，只能立即定性为写故障。
+    fs.mkdirSync = (p, ...rest) => {
       if (String(p).endsWith(LEDGER_LOCK_FILE)) {
-        openCalls += 1;
-        const error = new Error(`ENOSPC: no space left on device, open '${p}'`);
+        mkdirCalls += 1;
+        const error = new Error(`ENOSPC: no space left on device, mkdir '${p}'`);
         error.code = 'ENOSPC';
         throw error;
       }
-      return realOpen(p, ...rest);
-    };
-    fs.statSync = (p, ...rest) => {
-      if (String(p).endsWith(LEDGER_LOCK_FILE)) statCalls += 1;
-      return realStat(p, ...rest);
+      return realMkdir(p, ...rest);
     };
     const started = Date.now();
     await assert.rejects(
@@ -235,34 +236,32 @@ test('⑦ 只读盘/满盘：锁文件不存在却建不出来 → 一次立即�
         return true;
       },
     );
-    assert.ok(Date.now() - started < 1000, '不该为一把不存在的锁重试 1s');
-    assert.equal(openCalls, 2, `一次立即确认：openSync 该调 2 次，实际 ${openCalls} 次`);
-    assert.ok(statCalls <= 2, `statSync 最多 2 次（不进普通重试循环），实际 ${statCalls} 次`);
+    assert.ok(Date.now() - started < 1000, '真写故障毫秒级定性，不许重试满预算');
+    assert.equal(mkdirCalls, 1, `非 EEXIST 不进重试循环：mkdirSync 该只调 1 次，实际 ${mkdirCalls} 次`);
   } finally {
-    fs.openSync = realOpen;
-    fs.statSync = realStat;
+    fs.mkdirSync = realMkdir;
     cleanup(repo);
   }
 });
 
-test('⑧ 别人刚好释放（EEXIST + stat 空窗）→ 立即确认拿到锁，写入成功', async () => {
-  const repo = makeRepo('cs-lockrace156-');
-  const realOpen = fs.openSync;
+test('⑦b 撞 EEXIST 后对方立刻释放（stat 空窗）→ 立刻重抢成功，不睡一轮也不误报写故障', async () => {
+  const repo = makeRepo('cs-lockrace157-');
+  const realMkdir = fs.mkdirSync;
   const realStat = fs.statSync;
-  let openCalls = 0;
+  let mkdirCalls = 0;
   try {
-    // 真并发现场：'wx' 撞到对方持锁报 EEXIST，对方在几微秒内 unlink，于是 statSync 报 ENOENT。
-    // 这不是写故障 —— 立即再试一把必须成功，而不是抛 LEDGER_WRITE_FAILED。
-    fs.openSync = (p, ...rest) => {
+    // 真并发现场：mkdir 撞到对方持锁报 EEXIST，对方几微秒内删锁，紧接着 stat 空窗报 ENOENT。
+    // 这不是写故障 —— 立即再抢一把必须成功，而不是抛 LEDGER_WRITE_FAILED。
+    fs.mkdirSync = (p, ...rest) => {
       if (String(p).endsWith(LEDGER_LOCK_FILE)) {
-        openCalls += 1;
-        if (openCalls === 1) {
-          const error = new Error(`EEXIST: file already exists, open '${p}'`);
+        mkdirCalls += 1;
+        if (mkdirCalls === 1) {
+          const error = new Error(`EEXIST: file already exists, mkdir '${p}'`);
           error.code = 'EEXIST';
           throw error;
         }
       }
-      return realOpen(p, ...rest);
+      return realMkdir(p, ...rest);
     };
     fs.statSync = (p, ...rest) => {
       if (String(p).endsWith(LEDGER_LOCK_FILE)) {
@@ -272,25 +271,27 @@ test('⑧ 别人刚好释放（EEXIST + stat 空窗）→ 立即确认拿到锁�
       }
       return realStat(p, ...rest);
     };
+    const started = Date.now();
     const row = await upsertIssue(repo, { id: 'c1', status: 'RUNNING' });
     assert.equal(row.status, 'RUNNING', '释放窗口里拿不到锁就误报写故障会把正常写入打回');
-    assert.equal(openCalls, 2, `该在第一次失败后立即再试一把，实际 ${openCalls} 次`);
+    assert.equal(mkdirCalls, 2, `该在第一次 EEXIST 后立刻再抢一把，实际 ${mkdirCalls} 次`);
+    assert.ok(Date.now() - started < 500, '刚被释放时立刻重抢，不该先睡一轮');
     const data = await loadIssues(repo);
     assert.equal(data.revision, 1, `写入应正常落盘并 bump revision，实际 revision=${data.revision}`);
     assert.ok(!readdirSync(join(repo, STUDIO_DIR)).includes(LEDGER_LOCK_FILE), '锁用完要删掉');
   } finally {
-    fs.openSync = realOpen;
+    fs.mkdirSync = realMkdir;
     fs.statSync = realStat;
     cleanup(repo);
   }
 });
 
-test('⑨ 锁文件在盘上（对方持锁）→ 照旧重试到 LEDGER_LOCK_TIMEOUT，不误判写故障', async () => {
-  const repo = makeRepo('cs-lockheld156-');
+test('⑧ 锁目录在盘上（别的进程持锁）→ 重试到 LEDGER_LOCK_TIMEOUT，别人的锁不删', async () => {
+  const repo = makeRepo('cs-lockheld157-');
   const lock = join(repo, STUDIO_DIR, LEDGER_LOCK_FILE);
   try {
-    fs.mkdirSync(dirname(lock), { recursive: true });
-    fs.writeFileSync(lock, JSON.stringify({ pid: 1, at: new Date().toISOString(), token: 'other' }));
+    fs.mkdirSync(lock, { recursive: true });
+    fs.writeFileSync(join(lock, 'owner.json'), JSON.stringify({ pid: 1, at: new Date().toISOString(), token: 'other' }));
     await assert.rejects(
       () => upsertIssue(repo, { id: 'c1', status: 'RUNNING' }),
       (error) => {
@@ -300,5 +301,19 @@ test('⑨ 锁文件在盘上（对方持锁）→ 照旧重试到 LEDGER_LOCK_TI
       },
     );
     assert.ok(fs.existsSync(lock), '别人的锁不许被删');
+  } finally { cleanup(repo); }
+});
+
+test('⑨ 旧版锁文件（未超龄）→ 同样按占用等待到 LEDGER_LOCK_TIMEOUT（升级兼容：老 `.lock` 不许把路死锁、也不许立刻抢）', async () => {
+  const repo = makeRepo('cs-locklegacy157-');
+  const lock = join(repo, STUDIO_DIR, LEDGER_LOCK_FILE);
+  try {
+    fs.mkdirSync(dirname(lock), { recursive: true });
+    fs.writeFileSync(lock, JSON.stringify({ pid: 1, at: new Date().toISOString(), token: 'other' }));
+    await assert.rejects(
+      () => upsertIssue(repo, { id: 'c1', status: 'RUNNING' }),
+      (error) => error.code === 'LEDGER_LOCK_TIMEOUT',
+    );
+    assert.ok(fs.existsSync(lock), '未超龄的旧版锁文件不许被删');
   } finally { cleanup(repo); }
 });

@@ -81,7 +81,7 @@ test('④ rename 返回了但文件是空的（复核失败）→ 同样抛错�
     (e) => e,
   );
   assert.equal(error.code, 'LEDGER_WRITE_FAILED');
-  assert.match(String(error.reason), /为空|不完整/, `失败原因要说清是复核没过：${error.reason}`);
+  assert.match(String(error.reason), /读回校验失败|为空/, `失败原因要说清是复核没过：${error.reason}`);
   const parsed = JSON.parse(readFileSync(error.recoveryPath, 'utf8'));
   assert.ok(parsed.issues.some((item) => String(item.id) === '10'));
 });
