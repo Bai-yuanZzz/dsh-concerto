@@ -45,7 +45,21 @@
 ### 解除冻结的条件
 设计方把以上定稿写成 `docs/state-machine-design.md`（证据分层表 + 三层状态图 + 每条不变量的判据化写法）之后：#172 按新语义重写任务书再派；#170 解冲突成果留现场等记账层定稿；#171/#166 同理。**doc 落地前维持冻结。**
 
-## 四、这两条事实对状态机的直接影响（只陈述约束，不做设计）
+## 四、#170 二审的四条发现（2026-12-08 17:00，冻结输入，不据此改代码）
+
+二审在草稿副本里审的是**合并后现场** `752ee96`（8 文件 +289/−58），结论 PASS，但两条「中」直接命中读数 7 的 ORPHAN 缺口：
+
+| 严重度 | 文件:行 | 发现 | 证据状态 |
+| --- | --- | --- | --- |
+| 中 | `lib/tools-studio-dispatch.js:162-173` | 派单 create 路径 `markChild` 的 `MARKS_PERSIST_FAILED` 在 `:170` 逃出，`:173 trackStudioChild` 不执行：子会话**已建出**，账本无 childId、在飞表无记录、结算没处回写（单卡 RUNNING）。回执只有异常，没说「子会话 X 已起」 | 已观察 |
+| 中 | `lib/index-child-end.js:107-113` | 结算侧 `unmarkSettled` 把 `MARKS_PERSIST_FAILED` 吞进 info 日志：登记撤回失败后内存没了、盘上还在，下个进程会把它当活会话继续追发约束 | 已观察 |
+| 低 | `lib/session-roles.js:127` | 文案硬断言「本次登记没在盘上」；Windows 上 `renameSync` 抛 EPERM 时目标可能已被替换，而代码按 `committed` 一律判未提交。方向（必须抛）正确，文案宜写「大概率没在盘上，重跑写口」 | 已观察；EPERM-但已提交现场未构造 |
+| 低 | `lib/session-roles.js:586` | `persistMark` 的 `{persisted,verified}` 在 `markChild` 被丢弃（`return mark`），`verified:false` 到不了 `code_op set childId`；上层「能选」只在 `updateMarksFile`/`persistMark` 层成立 | 已观察（全仓 grep 过调用点） |
+
+二审反证是真实执行过的：把重试门槛 `attempt <= 1` 改 `< 1` → 用例①红；把 `throw marksPersistFailed` 改 `return {persisted:false}` → 用例②与 `marks-concurrency` 的 #170 用例同时红。
+二审**未执行**全量与 `node --test`（runner 自身 spawn → `spawn EPERM`）——与 #173 是同一个沙箱限制，两处独立观察，可作为 #173 判据的第二个现场样本。
+
+## 五、这两条事实对状态机的直接影响（只陈述约束，不做设计）
 
 - 事实 1+4 说明：「可追回」与「此刻在跑」是两个不同问题，而代码里只有一条 `isLive` 同时回答两者。三态分类若要有唯一入口，需要先决定**调用方问的是哪个问题**。
 - 事实 2 说明：`REUSE_FAILED` 的语义本身是「不知道成没成」——按用户的 UNKNOWN 一等公民原则，它天然属于 unknown，不该是终态。
