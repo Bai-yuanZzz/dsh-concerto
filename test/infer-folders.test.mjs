@@ -11,6 +11,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { foldersFromMarker } from '../lib/studio-github-config.js';
 import { deriveWriteScope } from '../lib/studio-dispatch-decide.js';
+import { normalizeIssue } from '../lib/studio-intake.js';
 import { scopeCovers } from '../lib/studio-tool-gate.js';
 import { resolveIssueFields } from '../lib/studio-dispatch-prepare.js';
 
@@ -59,30 +60,46 @@ test('deriveWriteScope：只吃显式 folders，语义初判的 hint 不进写�
   assert.deepEqual(deriveWriteScope({ write_scope: ['a/**'] }, ['lib']), ['a/**']);
 });
 
-test('#168 deriveWriteScope：folders 含 lib 时并入根级同步文件，不含 lib 不放大', () => {
-  const got = deriveWriteScope({}, ['lib', 'test']);
-  for (const p of ['README.md', 'ARCHITECTURE.md', 'CHANGELOG.md', 'skills/**']) {
-    assert.ok(got.includes(p), `缺 ${p}：got=${got.join(',')}`);
+test('#168 normalizeIssue（生产入口）：folders 含 lib 时台账写域并入根级同步文件', () => {
+  // 必须经生产入口验，不能只喂无 write_scope 的 issue 给 deriveWriteScope ——
+  // normalizeIssue 已先把 write_scope 填满，直测派生函数的红绿与线上无关（reviewer 第 1/4 条）。
+  const scope = normalizeIssue({ id: '998', folders: ['lib', 'test'] }).issue.write_scope;
+  for (const p of ['lib/**', 'test/**', 'README.md', 'ARCHITECTURE.md', 'skills/**']) {
+    assert.ok(scope.includes(p), `缺 ${p}：got=${scope.join(',')}`);
   }
-  // 不含 lib 的单不加（写域不整体放大）
-  assert.deepEqual(deriveWriteScope({}, ['docs']), ['docs/**']);
-  // 显式 write_scope 原样返回，不被并入（显式优先是既有契约）
-  assert.deepEqual(deriveWriteScope({ write_scope: ['lib/**'] }, ['lib']), ['lib/**']);
+  // changelog-fragment-only 禁止直改 CHANGELOG.md，派生写域不能给它授权
+  assert.equal(scope.includes('CHANGELOG.md'), false, 'CHANGELOG.md 不得进派生写域');
+  // 不含 lib 的单不放大写域
+  assert.deepEqual(normalizeIssue({ id: '997', folders: ['docs'] }).issue.write_scope, ['docs/**']);
+  // 显式 write_scope 原样优先（既有契约）
+  assert.deepEqual(
+    normalizeIssue({ id: '996', folders: ['lib'], write_scope: ['lib/**'] }).issue.write_scope,
+    ['lib/**'],
+  );
 });
 
-test('#168 互锁：条数漂移扫描的每个路径都落在派生写域内（folders=lib+docs 口径）', () => {
+test('#168 大小写不一致不得让并入失效（Lib/ 与 lib 同口径）', () => {
+  const scope = normalizeIssue({ id: '995', folders: ['Lib'] }).issue.write_scope;
+  assert.ok(scope.includes('README.md'), `Lib/ 也应并入根级同步文件，got=${scope.join(',')}`);
+});
+
+test('#168 互锁：条数闸扫描的每个路径都落在生产派生写域内；根级新文件名必须判越界', () => {
   // 从 test/constraints-count-drift.test.mjs 抽它实际扫描的路径（引号里的相对路径），
-  // 别手工抄清单 —— 那清单漂了这里察觉不到。历史豁免文档（HISTORICAL_COUNT_DOCS）
-  // 虽不强制同步，但也是根级/文档路径，一并纳入。
+  // 别手工抄清单 —— 那清单漂了这里察觉不到。
   const scan = readFileSync(join(HERE, 'constraints-count-drift.test.mjs'), 'utf8');
   const paths = [...new Set([...scan.matchAll(/['"]([A-Za-z0-9_./-]+\.(?:md|js))['"]/g)].map((m) => m[1]))]
     .filter((p) => !p.startsWith('../')); // 排除 import 路径（../lib/...），只留被扫描的仓内路径
   assert.ok(paths.length >= 5, `前提：扫描路径抽到了（got=${paths.join(',')}）`);
-  const scope = deriveWriteScope({}, ['lib', 'docs']);
+  const scope = normalizeIssue({ id: '994', folders: ['lib', 'docs'] }).issue.write_scope;
   for (const p of paths) {
     // constraints-count-drift 里 docs/ 文件写成裸文件名（join(ROOT,'docs',...)），按 docs/** 口径补一个候选
     const covered = scopeCovers(p, scope, '') || scopeCovers(`docs/${p}`, scope, '');
     assert.ok(covered, `${p} 被条数闸扫描却不在派生写域里 —— 要么并进 ROOT_SYNCED_WITH_LIB，要么它天然在 folders 下`);
+  }
+  // 反事实：未被任何闸强制同步的根级裸文件名必须判越界。没有这条，上面的 docs/ 兜底会把
+  // 「新增根级文件漂移」静默放行 —— 本单要防的正是这个（reviewer 第 3 条）。
+  for (const p of ['NOTES.md', 'TODO.md']) {
+    assert.equal(scopeCovers(p, scope, ''), false, `${p} 不应被派生写域覆盖`);
   }
 });
 
