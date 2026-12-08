@@ -50,7 +50,10 @@
   其它错误（如 `LEDGER_WRITE_FAILED`：盘坏了）照旧外抛。
 
 写点：`appendProgress`、`upsertIssue`、`saveQueue`（studio-store）、`settleIssue`（studio-dispatch-land）、
-`recordGate`（studio-gates-merge）都走它。**别在别处再写 load → 改 → saveIssues**，那就是同一类丢更新的入口。
+`recordGate`（studio-gates-merge）、`bindRemoteIssue` / `importRemoteIssues` / `tombstoneIssue`（remote-store，#160）
+都走它。**别在别处再写 load → 改 → 整表落盘**，那就是同一类丢更新的入口；
+整表写口 `saveIssues` 自 #160 起是 studio-store 的模块私有函数（不再导出），
+`test/save-issues-guard.test.mjs` 会把 lib/ 里任何别的出现（导入/调用/再导出，含三种 import 形态）判红。
 
 ## 就地编辑的两个工具（只给 `fn` 用）
 
