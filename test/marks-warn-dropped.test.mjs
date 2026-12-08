@@ -15,7 +15,7 @@ import { COORDINATE_DIR } from './helpers/coordinate-home.mjs';
 import { markChild, markOf } from '../lib/session-roles.js';
 
 const MARKS_PATH = join(COORDINATE_DIR, 'marks.json');
-mkdirSync(MARKS_PATH, { recursive: true }); // 目录占位：一切读写 marks.json 必然失败
+mkdirSync(MARKS_PATH, { recursive: true }); // 目录占位：一切读 marks.json 必然失败
 
 const repoRoot = join(fileURLToPath(new URL('.', import.meta.url)), '..');
 const MODULE_URL = pathToFileURL(join(repoRoot, 'lib', 'session-roles.js')).href;
