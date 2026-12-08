@@ -53,3 +53,25 @@ test('自动合并失败时 reviewNote 保留整段 reason（不许 split 首行
   const stored = await getIssue(dir, '161b');
   assert.ok(String(stored?.reviewNote ?? '').includes(BOOM), 'reviewNote 必须含输出尾部');
 });
+
+const FAIL_LINE = '✖ REAL FAILURE LINE AT END';
+// 3000+ 字符的「全过」行在前，失败行在最后 —— tail 语义（保尾）才能留下它。
+const LONG_STDOUT = `${Array.from({ length: 100 }, (_, i) => `✔ case ${i} passed`).join('\n')}\n${FAIL_LINE}`;
+
+test('长输出：outputTail 结束于失败行、reviewNote 含失败行与首行摘要（截断方向必须保尾）', async (t) => {
+  const { dir, wt } = setupRepo(t);
+  await upsertIssue(dir, { id: '161c', worktree: wt, write_scope: ['**'], review: PASS_REVIEW, status: 'REVIEW' });
+  const longRun = async (cmd) => (Array.isArray(cmd)
+    ? { code: 0, stdout: JSON.stringify({ verdict: 'PASS', hits: [], warnings: [] }), stderr: '' }
+    : String(cmd).startsWith('git ') ? { code: 0, stdout: '', stderr: '' } : { code: 1, stdout: LONG_STDOUT, stderr: '' });
+  const res = await autoMergeAfterPass({ dir, issueId: '161c', runCommand: longRun });
+  assert.equal(res.code, 'TEST_FAILED');
+  const stored = await getIssue(dir, '161c');
+  const tailOut = String(stored?.gate?.outputTail ?? '');
+  assert.ok(tailOut.endsWith(FAIL_LINE), `outputTail 必须结束于失败行，实际结尾：${JSON.stringify(tailOut.slice(-80))}`);
+  assert.ok(!tailOut.startsWith('✔ case 0 passed'), 'outputTail 不许从头截（那是头不是尾）');
+  const note = String(stored?.reviewNote ?? '');
+  assert.ok(note.includes(FAIL_LINE), 'reviewNote 必须含失败行');
+  assert.ok(note.includes('自动合并未执行（TEST_FAILED）'), 'reviewNote 必须含首行摘要');
+  assert.ok(note.includes('…（中间省略）'), '中间必须有省略标记（首行+尾部保尾）');
+});
