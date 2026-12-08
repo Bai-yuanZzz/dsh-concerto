@@ -99,6 +99,69 @@ test('②b 残留目录锁没超龄 → 等到预算用尽报 LOCK_TIMEOUT，不
   } finally { cleanup(dir); }
 });
 
+test('②c 锁超龄但删不掉（句柄占用 / ACL 只读）→ 预算内抛 LOCK_TIMEOUT，不许空转、不许刷日志', async () => {
+  const dir = makeDir();
+  const lock = join(dir, 'stuck.lock');
+  const realRm = fs.rmSync;
+  const warn = console.warn;
+  const lines = [];
+  try {
+    mkdirSync(lock);
+    writeFileSync(join(lock, 'owner.json'), JSON.stringify({ pid: 7777, at: new Date().toISOString() }));
+    backdate(lock, 61_000);
+    // Windows 上别人还持着锁目录里的句柄时 rmSync 报 EPERM/EBUSY；ACL 只读同理。
+    fs.rmSync = (p, ...rest) => {
+      if (String(p) === lock) { const e = new Error('EPERM: operation not permitted, rmdir'); e.code = 'EPERM'; throw e; }
+      return realRm(p, ...rest);
+    };
+    console.warn = (...args) => { lines.push(args.join(' ')); };
+    const started = Date.now();
+    await assert.rejects(
+      () => withFileLock(lock, () => 'never', { budgetMs: 300 }),
+      (error) => {
+        assert.equal(error.code, 'LOCK_TIMEOUT', `删不掉必须被截止兜住，不许无限 RETRY：${error.code}`);
+        assert.equal(error.lockPath, lock);
+        return true;
+      },
+    );
+    const elapsed = Date.now() - started;
+    assert.ok(elapsed >= 280, `预算是下限（实际 ${elapsed}ms）`);
+    assert.ok(elapsed < 2000, `必须在预算内放弃（实际 ${elapsed}ms）`);
+    assert.equal(lines.filter((line) => line.includes('stale')).length, 0, '没清掉就不许打「已接管」');
+    assert.equal(fs.existsSync(lock), true, '删不掉的锁仍在盘上');
+  } finally {
+    fs.rmSync = realRm;
+    console.warn = warn;
+    cleanup(dir);
+  }
+});
+
+test('⑦ 释放只删能证明是自己的锁：token 不符 / owner.json 没了 → 都不删；正常 → 删', async () => {
+  const dir = makeDir();
+
+  // (a) 持锁期间 token 被换掉（等于已被接管）→ 释放不许删别人的锁。
+  const locked = join(dir, 'taken.lock');
+  try {
+    await withFileLock(locked, async () => {
+      writeFileSync(join(locked, 'owner.json'), JSON.stringify({ pid: 1, at: new Date().toISOString(), token: 'other' }));
+    }, { budgetMs: 2000 });
+    assert.equal(fs.existsSync(locked), true, 'token 不符时删锁 = 替接管者拆锁，互斥当场破');
+  } finally { rmSync(locked, { recursive: true, force: true }); }
+
+  // (b) owner.json 读不到（别人刚 mkdir、还没写持有人）→ 同样按「不是我的」处理。
+  const empty = join(dir, 'empty.lock');
+  try {
+    await withFileLock(empty, async () => { rmSync(join(empty, 'owner.json'), { force: true }); }, { budgetMs: 2000 });
+    assert.equal(fs.existsSync(empty), true, 'owner.json 缺失时删锁会把新持有者的锁删掉');
+  } finally { rmSync(empty, { recursive: true, force: true }); }
+
+  // (c) 正常路径：自己的锁自己收。
+  const own = join(dir, 'own.lock');
+  await withFileLock(own, () => 'ok', { budgetMs: 2000 });
+  assert.equal(fs.existsSync(own), false, '正常释放必须删掉');
+  cleanup(dir);
+});
+
 test('③ 升级兼容：旧版普通文件锁超龄 → 清掉再抢；未超龄 → 只等不抢', async () => {
   const dir = makeDir();
   const lock = join(dir, 'legacy.lock');

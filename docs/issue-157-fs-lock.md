@@ -60,18 +60,34 @@
 
 ### 反证（施工单要求）
 
-把 `tryTake` 的互斥点换回 `openSync(lockPath, 'wx')`，其余不动，跑 `test/fs-lock.test.mjs`：**7 条里 4 条红**
+第一轮：把 `tryTake` 的互斥点换回 `openSync(lockPath, 'wx')`，其余不动，跑 `test/fs-lock.test.mjs`：**7 条里 4 条红**
 （① 双进程计数、② 崩溃恢复接管、③ 旧版锁文件自愈、⑥ 同进程串行）—— 因为文件锁容不下 `owner.json`，
 `ENOTDIR` 直接炸。恢复 `mkdirSync` 后 7/7 绿。`test/ledger-mutate.test.mjs` ⑧ 在 `wx` 下仍绿（本机
 `openSync(dir,'wx')` 报的是 `EEXIST`），所以反证以原语用例为准，台账用例不承担这条证据。
 
+第二轮（针对审校指出的两处缺陷）：把「清不掉不接管」与「认不出就不删」各自改回旧判据，跑
+`node --test --test-timeout=4000 test/fs-lock.test.mjs` → **②c 与 ⑦ 两条红（7/9）**；恢复后 9/9 绿。
+即这两条用例确实咬住缺陷，不是给已完成的行为补文档。
+
+### 审校整改（两处真缺陷，均已堵在机制上）
+
+1. **接管清不掉 → 死循环忙等刷屏**：`takeOverIfStale` 原先把 `rmSync` 的异常吞掉仍 `return true`，
+   于是主循环拿到 `RETRY`；而截止检查当时只写 `while (taken === WAIT)`，`RETRY` 既不 sleep 也不看表
+   → 锁一直被别的进程删不掉时**永久空转**且每轮打一行「已接管」。修法：删失败 `return false`（没有
+   「已接管」这回事），warn 只在真删掉之后打；截止检查移到 `WAIT`/`RETRY` 判定之后，两种结果都受限。
+2. **释放会删掉别人的新锁**：`releaseLock` 原判据是 `owner.token !== token`，`owner` 为 `undefined`
+   （别人刚 `mkdir` 成功、还没写 `owner.json` 的窗口）时 `undefined !== token` 为真 → 走删除分支，
+   把新持有者的锁删掉，互斥当场破，两个台账写者各写一版。修法：`if (!owner || owner.token !== token)`，
+   认不出就是「不是我的」。两处都在文件头注释里标了「两条不许回退的边」。
+
 ### 新增/重写的用例（都在 `npm test` 里）
 
-- `test/fs-lock.test.mjs`（新，7 条）：① 两个**真子进程**各 30 次读-改-写 → 最终值正好 60，锁不残留；
+- `test/fs-lock.test.mjs`（新，9 条）：① 两个**真子进程**各 30 次读-改-写 → 最终值正好 60，锁不残留；
   ② 残留目录锁 mtime 超龄 → 接管 + warn；②b 未超龄 → 等到预算用尽报 `LOCK_TIMEOUT`，别人的锁不删；
+  ②c 超龄但 `rmSync` 抛 EPERM（句柄占用 / ACL 只读）→ 预算内 `LOCK_TIMEOUT`、0 条「已接管」日志、目录仍在；
   ③ 旧版普通文件锁超龄 → 自愈；④ 空锁（无 `owner.json`）按 mtime 判 ≠ stale，等到超时也不接管；
   ⑤ `writeFileAtomic` 成功不留 tmp，`rename` 回来但盘上是空的 → `FS_WRITE_FAILED`（reason 点明「为空」）；
-  ⑥ 同进程两个 async 持锁者串行、不死锁。
+  ⑥ 同进程两个 async 持锁者串行、不死锁；⑦ 持锁期 token 被换 / `owner.json` 被删 → 释放都不删，正常 → 删。
 - `test/ledger-mutate.test.mjs`：⑥ mkdir 报 `EACCES` → 毫秒级 `LEDGER_WRITE_FAILED` 且 `mkdirSync` 只调 1 次；
   ⑦ `ENOSPC` 同（不进重试循环）；⑦b `EEXIST` 后对方立刻释放（stat 空窗）→ 立刻重抢、不误报写故障；
   ⑧ 锁目录在盘上 → 重试到 `LEDGER_LOCK_TIMEOUT` 且不删别人的锁；⑨ 旧版锁文件未超龄 → 同样只等不抢。
@@ -81,10 +97,12 @@
 
 ### 跑过的东西
 
-- `npm test`：**432 pass / 0 fail**（基线 424 + 新增 8）。
+- `npm test`：**434 pass / 0 fail**（基线 424 + 新增 10）。
 - 生产标记表未被本单改动：`~/.dsh/coordinate/marks.json` 与开工前备份 `%TEMP%\marks-backup-157.json` SHA256 相同
   （`767E1540…F20516A2`）。
-- `lib/` 行数：`studio-store.js` 531 → 343，`session-roles.js` 812 → 579，新增 `fs-lock.js` 195 → 净 **−226 行**。
+- `lib/` 行数（对基线 `f35de96`，`git show` 实测）：`studio-store.js` 565 → 459，`session-roles.js` 873 → 757，
+  新增 `fs-lock.js` 251 —— **净 +28 行**。行数没降是因为新原语带了成段注释（`ponytail:` 天花板、「不许回退的边」、
+  预算与升级兼容说明）；本单收益是删掉 208 行 errno 猜测层、把两处各自手写的锁换成一份，不是缩行数。
 
 ## 遗留
 
@@ -93,5 +111,8 @@
 - `docs/open-items.md`、`lib/studio-workspace.js`（`saveIndex` 读-改-写无锁）、`lib/remote-outbox.js` 的事务锁仍是各自
   手写的锁/无锁写入，不在本单写域内 —— 下一单「一实体一文件」若要再动写链，顺路收口。
 - 审校子会话的只读沙箱在本机跑不了 `npm test`（spawn EPERM），本单证据靠直跑单文件 + 全量直跑，审校只能静态判读。
+- 施工中踩到一次：用 PowerShell `Get-Content -Raw` + `Set-Content` 回写 `lib/fs-lock.js`，该 shell 是 PS 5.1、
+  按 ANSI 读 UTF-8，中文注释全变成 GBK 乱码（`git diff` 一眼就能看出来）。已按字节级备份恢复，后续改文件一律走
+  edit/write 工具 —— 含中文的文件不许经 PowerShell 读-改-写往返（工作区规则里那条「含中文脚本用 write 工具写」就是这个坑）。
 
 - [经验] 把「有没有人持锁」写成「先失败再看错误码猜」时，判据再细也只是给不可判的东西补文案 —— 先换能让答案唯一的原语（`mkdirSync` 的 `EEXIST`），再谈重试与文案；症状已补五轮的，去改机制而不是加第六个特判。 @nongate:这条是「先找让洞存在的机制」的范式判断，机器判据只能查到「是否还存在 errno 分类」，判不了「是否该换原语」，故落 @nongate 并在 docs 里留痕
