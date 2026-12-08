@@ -29,13 +29,18 @@ async function makeRepo(id) {
   return dir;
 }
 
-/** deps 的 executorFor：liveness 用测试给的三态（null = 拿不到执行器）。 */
+/** deps 的 executorFor：liveness 用测试给的三态（null = 拿不到执行器）。
+ *  opts 透传（#169）：判活必须拿**被判会话自己的**父会话，测试要能看见调用方传了什么。 */
 function makeDeps(liveness) {
   return {
     runCommand,
     resolveIssueDir: (d) => d,
     trackStudioChild: () => {},
-    executorFor: liveness === null ? () => null : () => ({ liveness: async () => liveness }),
+    executorFor: liveness === null
+      ? () => null
+      : liveness === 'no-liveness'
+        ? () => ({})
+        : () => ({ liveness: async () => liveness }),
   };
 }
 
@@ -83,13 +88,17 @@ test('老会话已死 → 放行，台账记 rebind.from', async () => {
     assert.equal(after.rebind?.from, 'cs-164-dead-1');
     assert.equal(after.rebind?.to, 'cs-164-dead-2');
     assert.equal(after.rebind?.forced, undefined);
+    // #169：换人成功后撤销老会话的登记 —— 标记就是副本白名单，不撤 = 老会话仍能写同一副本。
+    assert.equal(markOf('cs-164-dead-1'), undefined, '老会话的登记必须撤掉');
+    assert.notEqual(markOf('cs-164-dead-2'), undefined, '新会话必须登记');
+    assert.match(rebind.report, /已撤销其登记/);
   } finally {
     unmarkChild('cs-164-dead-1', { issue: '961' });
     unmarkChild('cs-164-dead-2', { issue: '961' });
   }
 });
 
-test('rebind=true → 强制放行，留痕 rebind.forced，回执点名老会话可能仍在写', async () => {
+test('rebind=true → 强制放行，留痕 rebind.forced，回执点名老会话死活未知', async () => {
   const dir = await makeRepo('962');
   const deps = makeDeps('alive');
   try {
@@ -97,7 +106,10 @@ test('rebind=true → 强制放行，留痕 rebind.forced，回执点名老会�
     const forced = await set(dir, deps, '962', { childId: 'cs-164-force-2', rebind: true });
     assert.equal(forced.ok, undefined, JSON.stringify(forced));
     assert.match(forced.report, /已强制换绑/);
-    assert.match(forced.report, /cs-164-force-1 可能仍在写同一副本/);
+    assert.match(forced.report, /cs-164-force-1 死活未知/);
+    // 强换同样要撤老登记：白名单只剩一个写者。
+    assert.equal(markOf('cs-164-force-1'), undefined);
+    assert.notEqual(markOf('cs-164-force-2'), undefined);
 
     const after = await getIssue(dir, '962');
     assert.equal(after.childId, 'cs-164-force-2');
@@ -120,5 +132,49 @@ test('判不出老会话死活（拿不到执行器）→ 保守拒 CHILD_LIVENE
     assert.equal((await getIssue(dir, '963')).childId, 'cs-164-unk-1');
   } finally {
     unmarkChild('cs-164-unk-1', { issue: '963' });
+  }
+});
+
+test('判不出死活的两条路都拒：执行器没实现 liveness / 目录里找不到', async () => {
+  const dir = await makeRepo('964');
+  try {
+    await set(dir, makeDeps('alive'), '964', { childId: 'cs-169-unk-1' });
+    for (const mode of ['no-liveness', 'unknown']) {
+      const unknown = await set(dir, makeDeps(mode), '964', { childId: `cs-169-unk-${mode}` });
+      assert.equal(unknown.ok, false, `${mode}: ${JSON.stringify(unknown)}`);
+      assert.equal(unknown.code, 'CHILD_LIVENESS_UNKNOWN', mode);
+      assert.match(unknown.report, /判不了就不放行/, mode);
+      assert.equal(markOf(`cs-169-unk-${mode}`), undefined, `${mode}: 判不了不许登记`);
+    }
+    assert.equal((await getIssue(dir, '964')).childId, 'cs-169-unk-1');
+  } finally {
+    unmarkChild('cs-169-unk-1', { issue: '964' });
+  }
+});
+
+// #169：childId 被拒时同批其它字段不许连坐丢弃 —— 以前整个 set 在拒绝处 return，
+// status/report/tags/write_scope 一并静默蒸发，回执却只提 childId。
+test('childId 被拒，同批 report/tags 照常落盘并点名', async () => {
+  const dir = await makeRepo('965');
+  const deps = makeDeps('alive');
+  try {
+    await set(dir, deps, '965', { childId: 'cs-169-batch-1' });
+    const refused = await set(dir, deps, '965', {
+      childId: 'cs-169-batch-2',
+      report: '#965 同批报告',
+      tags: ['batch', 'child-conflict'],
+    });
+    assert.equal(refused.ok, false, JSON.stringify(refused));
+    assert.equal(refused.code, 'CHILD_CONFLICT');
+    assert.match(refused.report, /同批其它字段（.*report.*tags.*）已照常写入台账/);
+
+    const after = await getIssue(dir, '965');
+    assert.equal(after.report, '#965 同批报告');
+    assert.deepEqual(after.tags, ['batch', 'child-conflict']);
+    assert.equal(after.childId, 'cs-169-batch-1', '被拒的是 childId，不是同批字段');
+    assert.equal(after.rebind, undefined, '没换绑就没有 rebind 留痕');
+    assert.equal(markOf('cs-169-batch-2'), undefined);
+  } finally {
+    unmarkChild('cs-169-batch-1', { issue: '965' });
   }
 });
