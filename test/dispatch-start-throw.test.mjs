@@ -85,7 +85,7 @@ test('#154 直派：ex.start 抛异常 → 结构化 START_FAILED 且 childId �
     assert.match(String(r.adopted ?? ''), /已登记/, `回执要说明已认领：${JSON.stringify(r)}`);
 
     const row = await getIssue(dir, '15401');
-    assert.equal(row.childId, r.childId, 'childId 已落台账（重派才能追回同一条会话）');
+    assert.equal(row.childId, r.childId, 'childId 已落台账（重派才能复用同一条会话）');
     assert.equal(row.status, 'RUNNING', '会话可能已在跑，状态不能停在 READY');
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -179,7 +179,7 @@ test('#154 打回：审校 FAIL 触发 bounce，起会话抛异常时 reviewNote
     assert.match(row.reviewNote, /START_FAILED/, '分类成 START_FAILED，而不是裸异常文案');
     assert.match(row.reviewNote, /未确认/, '会话可能已建出时不许写成「打回失败」');
     assert.doesNotMatch(row.reviewNote, /打回失败/, '不许再压成一句「打回失败」');
-    assert.match(row.reviewNote, /已记入台账/, '明确告诉人：id 没丢，重派可追回');
+    assert.match(row.reviewNote, /已记入台账/, '明确告诉人：id 没丢，重派可复用');
     assert.deepEqual(
       tracked.filter((t) => t.childId === asked.id).map((t) => t.issueId),
       ['15402'],
