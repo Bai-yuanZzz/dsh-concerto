@@ -143,7 +143,7 @@ test('#182-3 审校报告进 prompt：三行固定头（不是执行许可 / 写
 
 test('#182-4 rules.json 单一写入口：手改的旁路按戳认出来，库写入带戳并记 disabledFactoryRules', async () => {
   const ws = await mkdtemp(join(tmpdir(), 'writer-slot-rules-'));
-  const mig = ensureFactoryRules(ws);
+  const mig = (await ensureFactoryRules(ws));
   assert.ok(mig.added > 0, '出厂规则应先落盘');
   assert.equal(rulesAudit(ws).ok, true, '库写的文件必须带戳');
   assert.equal(JSON.parse(await readFile(rulesPath(ws), 'utf8'))._writer, 'studio-rules');
@@ -161,7 +161,7 @@ test('#182-4 rules.json 单一写入口：手改的旁路按戳认出来，库�
   // 走库：删一条出厂规则 → 记账 + 重新落戳
   const factoryRule = loadRules(ws).rules.find((r) => String(r.factoryId ?? '').trim());
   assert.ok(factoryRule, '要有能记进 disabledFactoryRules 的出厂规则');
-  const removed = removeRule(ws, factoryRule.id);
+  const removed = (await removeRule(ws, factoryRule.id));
   assert.equal(removed.ok, true, JSON.stringify(removed));
   assert.equal(rulesAudit(ws).ok, true, '库写入重新落戳');
   assert.ok(loadRules(ws).disabledFactoryRules.includes(String(factoryRule.factoryId)),
