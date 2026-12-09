@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { autoMergeAfterPass } from '../lib/index.js';
-import { recordReview } from './helpers-review.mjs';
+import { recordReview, stampReviewStart } from '../lib/studio-review-record.js';
 import { getIssue, upsertIssue } from '../lib/studio-store.js';
 import { markChild, unmarkChild } from '../lib/session-roles.js';
 import { runCommand as rc } from '../lib/runner.js';
@@ -38,6 +38,7 @@ async function makeRepo(label, { buildWeb = false } = {}) {
   await g('add -A', wt);
   await g('-c user.name=t -c user.email=t@t commit -q -m change', wt);
   await upsertIssue(repo, { id: '86', title: '自动合并', status: 'REVIEW', worktree: wt, write_scope: ['**'] });
+  await stampReviewStart(repo, '86'); // 夹具没有真派单，起点按副本现 HEAD 手记
   return { repo, wt, g };
 }
 

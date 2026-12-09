@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { mergeWorkspace } from '../lib/studio-dispatch.js';
 import { parseTestCoverage } from '../lib/studio-review-parse.js';
 import { buildReviewPrompt } from '../lib/studio-review.js';
+import { runCommand } from '../lib/runner.js';
 
 test('parseTestCoverage：标准行 / 加粗 / 引号 / 取最后一次出现 / 缺行返 null', () => {
   assert.deepEqual(parseTestCoverage('TEST-COVERAGE: executed=9/9'), { executed: 9, total: 9 });
@@ -227,24 +228,40 @@ test('#176 sandboxBlocksSpawn：两档受限沙箱都拦子进程，未钉/未�
   assert.equal(sandboxBlocksSpawn('danger-full-access'), false);
 });
 
-// #194：下面几条夹具没有真副本，审校起点 sha 只能手工给（测的是沙箱/证词，不是区间）。
-const START_SHA = 'a1b2c3d4'.repeat(5);
+// #194：结论必须盖在副本的某棵树上 —— 下面几条测的是沙箱事实/证词，给个真 git 副本，
+// 起点 sha 由 stampReviewStart 从副本现 HEAD 记（手写 sha 没有真树可对，正是这条闸要堵的）。
+async function gitCopy(dir, name = 'wt') {
+  const wt = join(dir, name);
+  mkdirSync(wt, { recursive: true });
+  writeFileSync(join(wt, 'README.md'), 'x');
+  // gate: safe dir 是 mkdtempSync 现建的临时目录、双引号包裹；参数字面量都写在本文件里
+  const cmds = [
+    `git init -q "${wt}"`,
+    `git -C "${wt}" add -A`,
+    `git -C "${wt}" -c user.name=t -c user.email=t@t commit -qm base`,
+  ];
+  for (const c of cmds) {
+    const r = await runCommand(c, { cwd: wt, timeoutMs: 60000 });
+    assert.equal(r.code, 0, `git 不可用：${r.stderr}`);
+  }
+  return wt;
+}
 
 test('#176 recordReview 只从台账搬沙箱事实：调用方传的 sandbox 一律不认', async (t) => {
   const { upsertIssue, loadIssues } = await import('../lib/studio-store.js');
-  const { recordReview } = await import('../lib/studio-review-record.js');
+  const { recordReview, stampReviewStart } = await import('../lib/studio-review-record.js');
   const dir = mkdtempSync(join(tmpdir(), 'cs-review-sandbox-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const wt = await gitCopy(dir);
   // 派单那一步落的账（插件写的，唯一合法来源）：sessionLog 的 reviewer 记录 = 本轮派单时间，
   // reviewSandbox.at 不比它早才算本轮的证词。
   const at = new Date().toISOString();
   await upsertIssue(dir, {
-    id: '176g', title: 'x',
+    id: '176g', title: 'x', worktree: wt,
     sessionLog: [{ id: 'r0', role: 'reviewer', mode: 'create', at }],
     reviewSandbox: { mode: 'workspace-write', spawnBlocked: true, at },
-    // #194：夹具没有真副本，起点 sha 手工给（这一条测的是沙箱事实，不是区间）。
-    review: { startedAtSha: START_SHA, startedAt: at },
   });
+  await stampReviewStart(dir, '176g'); // 夹具没有真派审校，起点按副本现 HEAD 手记
   // 调用方（这里冒充审校会话）另外传一份「不拦子进程」的沙箱，想给自己放宽 —— 必须无效。
   const res = await recordReview(dir, '176g', {
     verdict: 'PASS', by: 'r1', byRole: 'reviewer', report: 'ok',
@@ -259,15 +276,14 @@ test('#176 recordReview 只从台账搬沙箱事实：调用方传的 sandbox �
 test('#176 recordLedger：没钉住的那一轮必须清掉上一轮的沙箱事实（不许继承）', async (t) => {
   const { loadIssues, upsertIssue } = await import('../lib/studio-store.js');
   const { recordLedger } = await import('../lib/studio-dispatch-send.js');
-  const { recordReview } = await import('../lib/studio-review-record.js');
+  const { recordReview, stampReviewStart } = await import('../lib/studio-review-record.js');
   const dir = mkdtempSync(join(tmpdir(), 'cs-record-ledger-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  mkdirSync(join(dir, 'wt'), { recursive: true });
-  // 空目录会被判成「副本空壳」（isShellWorkspace）→ ALREADY_MERGED，这里给个文件让它算真副本。
-  writeFileSync(join(dir, 'wt', 'README.md'), 'x');
+  // 空目录会被判成「副本空壳」（isShellWorkspace）→ ALREADY_MERGED，gitCopy 给了个已提交的 README。
+  const wt = await gitCopy(dir);
   const flow = (childId, reviewSandbox, known) => recordLedger({
     dir, issueId: '176h', known, childId, mode: 'create', role: 'reviewer',
-    issue: {}, folders: [], tags: [], worktree: join(dir, 'wt'), reviewSandbox,
+    issue: {}, folders: [], tags: [], worktree: wt, reviewSandbox,
   });
   const row = async () => ((await loadIssues(dir)).issues ?? []).find((it) => it.id === '176h');
 
@@ -282,8 +298,7 @@ test('#176 recordLedger：没钉住的那一轮必须清掉上一轮的沙箱事
   assert.equal(await row().then((r) => r.reviewSandbox ?? null), null, '未钉住的一轮不得继承上一轮的事实');
 
   // 结算：这一轮的 PASS 拿不到沙箱证词 → 合并闸按「未证明」拒部分覆盖（不是放行）。
-  // #194：起点 sha 手工给（这个夹具的 wt 不是 git 仓库，派单路径在这里跑不起来）。
-  await upsertIssue(dir, { id: '176h', review: { startedAtSha: START_SHA, startedAt: new Date().toISOString() } });
+  await stampReviewStart(dir, '176h'); // 夹具没有真派审校，起点按副本现 HEAD 手记
   const res = await recordReview(dir, '176h', {
     verdict: 'PASS', by: 'r2', byRole: 'reviewer', report: '只跑了 2 条\nTEST-COVERAGE: executed=2/9',
   });
@@ -299,23 +314,23 @@ test('#176 recordLedger：没钉住的那一轮必须清掉上一轮的沙箱事
 
 test('#176 旧证词（at 早于本轮派单）→ recordReview 不采信（写侧漏清时的第二道）', async (t) => {
   const { upsertIssue } = await import('../lib/studio-store.js');
-  const { recordReview } = await import('../lib/studio-review-record.js');
+  const { recordReview, stampReviewStart } = await import('../lib/studio-review-record.js');
   const dir = mkdtempSync(join(tmpdir(), 'cs-review-stale-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const wt = await gitCopy(dir);
   const old = '2026-01-01T00:00:00.000Z';
   const now = new Date().toISOString();
   // 第一轮钉住了（旧证词），第二轮派单了但写侧没清（模拟漏清 / 台账被手改）：
   // sessionLog 有更新的 reviewer 派单记录，reviewSandbox.at 还停在旧的那一轮。
   await upsertIssue(dir, {
-    id: '176j',
+    id: '176j', worktree: wt,
     sessionLog: [
       { id: 'r1', role: 'reviewer', mode: 'create', at: old },
       { id: 'r2', role: 'reviewer', mode: 'create', at: now },
     ],
     reviewSandbox: { mode: 'workspace-write', spawnBlocked: true, at: old },
-    // #194：起点 sha 手工给（无真副本）；这一条测的是旧证词不被继承。
-    review: { startedAtSha: START_SHA, startedAt: now },
   });
+  await stampReviewStart(dir, '176j'); // 夹具没有真派审校，起点按副本现 HEAD 手记
   const res = await recordReview(dir, '176j', {
     verdict: 'PASS', by: 'r2', byRole: 'reviewer', report: '只跑了 2 条\nTEST-COVERAGE: executed=2/9',
   });

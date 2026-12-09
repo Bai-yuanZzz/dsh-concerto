@@ -37,7 +37,7 @@ async function makeRepo(label, targetScripts = null) {
   const issue = {
     id: '69',
     worktree: wt,
-    // 判据闸放行全写域；review 无 sha 按 legacy 放行。
+    // 判据闸放行全写域。
     write_scope: ['**'],
     review: { verdict: 'PASS', by: 'reviewer-1', at: new Date().toISOString() },
   };

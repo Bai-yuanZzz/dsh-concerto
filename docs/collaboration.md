@@ -137,8 +137,8 @@
 
 | 闸 | 拒绝码 | 怎么过 |
 |---|---|---|
-| 审校结论 PASS | `REVIEW_REQUIRED` | `code_op dispatch id=N role=reviewer`（或 `skipReview=true` 留痕）。结论只能在**干净副本**上得出：副本有未提交改动时 `recordReview` 直接拒（`REVIEW_DIRTY_COPY`，回执点名待提交文件）；派单那一刻就必须干净（`review.startDirty`）——否则审校者读的不是提交，同样拒 |
-| 审的是现在这一版 | `REVIEW_STALE` | 审校是一个区间：派单记起点（`review.startedAtSha` / `startedAt` / `startDirty`），结论只在**起点与现在 HEAD 是同一个 commit** 时写出，并记 `review.headSha` + `review.dirty`。区间内又有人提交 → `REVIEW_STALE_SHA`（回执给两端 sha）；台账里没有起点（老账/手写）→ `REVIEW_UNBOUND`，既不判脏也不放行。老台账 `dirty:true` 的 PASS 也按 `REVIEW_STALE` 拒。合并那一刻副本仍脏是另一条：`DIRTY_COPY`（合并不再替写者提交） |
+| 审校结论 PASS | `REVIEW_REQUIRED` | `code_op dispatch id=N role=reviewer`（或 `skipReview=true` 留痕）。结论只能由审校会话在副本上写出：没有起点（没派过审校 / 老账手写）→ `REVIEW_UNBOUND`；副本读不出 HEAD → `REVIEW_UNVERIFIED`；副本有未提交改动 → `REVIEW_DIRTY_COPY`，回执点名待提交文件 |
+| 审的是现在这一版 | `REVIEW_STALE` | 审校是一个区间：派单会先把副本未提交改动提交掉，再把**提交后的 HEAD** 记成起点（`review.startedAtSha` / `startedAt`），结论只在**起点与现在 HEAD 是同一个 commit** 时写出，并记 `review.headSha` + `review.dirty`。区间内又有人提交 → `REVIEW_STALE_SHA`（回执给两端 sha）。老台账 `dirty:true` 的 PASS 也按 `REVIEW_STALE` 拒；既无 `headSha` 也无 `sha` 的老台账 PASS 仍按 legacy 放行，但回执明写它没绑任何 commit（写入口已被 `recordReview` 堵死，这类记录只可能是本单之前的历史）。合并那一刻副本仍脏是另一条：`DIRTY_COPY`（合并不再替写者提交） |
 
 | 审计没写 FAIL | `AUDIT_FAILED` | 审计票可选；但 auditor 写了 FAIL 就是人工否决，按意见改或让 auditor 重审（`skipAudit` 绕不过） |
 | 判据引擎不判 FAIL | `CONSTRAINT_FAILED` | 修掉越界/删未声明/密钥等命中项。判据规则只从**合并目标**读，副本里改 `docs/constraints.md` 不会给自己降级（只会多一条 `constraint-rules-modified` 告警） |

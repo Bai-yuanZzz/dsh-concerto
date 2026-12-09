@@ -9,7 +9,7 @@ import { join } from 'node:path';
 
 import { mergeWorkspace } from '../lib/studio-dispatch.js';
 import { buildMergeTool } from '../lib/tools-merge.js';
-import { recordReview } from './helpers-review.mjs';
+import { recordReview, stampReviewStart } from '../lib/studio-review-record.js';
 import { upsertIssue, getIssue } from '../lib/studio-store.js';
 import { runCommand as rc } from '../lib/runner.js';
 
@@ -29,6 +29,7 @@ async function makeRepo(id) {
   const c = await rc(`git -C "${wt}" add -A && git -C "${wt}" -c user.name=t -c user.email=t@t commit -q -m work`, { timeoutMs: 60000 });
   if (c.code !== 0) throw new Error(`worktree commit => ${c.code} ${c.stderr}`);
   await upsertIssue(repo, { id, status: 'REVIEW', worktree: wt, write_scope: ['**'], title: `mergedTree #${id}` });
+  await stampReviewStart(repo, id); // 夹具没有真派单，起点按副本现 HEAD 手记
   await recordReview(repo, id, { verdict: 'PASS', by: 'reviewer-1', byRole: 'reviewer', report: 'VERDICT: PASS' });
   return { repo, wt };
 }

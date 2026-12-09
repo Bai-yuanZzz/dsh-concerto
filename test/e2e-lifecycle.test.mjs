@@ -6,6 +6,8 @@
  * 这是原 scripts/demo-dispatch.mjs 里唯一不可放弃的覆盖（真建仓 / 真提交 / 真合并），
  * 其余 304 条 demo 断言不逐条迁移。git 不可用就红，绝不 skip —— 静默跳过等于没有覆盖。
  */
+// #147：会写 marks 的测试先把落盘目录挪到临时目录（必须在 session-roles 之前 import）。
+import './helpers/coordinate-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync, mkdirSync } from 'node:fs';
@@ -16,7 +18,7 @@ import {
   prepareIssue, dispatchIssue, commitWorktreePending,
   mergeWorkspace, cleanupWorkspace,
 } from '../lib/studio-dispatch.js';
-import { recordReview } from './helpers-review.mjs';
+import { recordReview, stampReviewStart } from '../lib/studio-review-record.js';
 import { getIssue } from '../lib/studio-store.js';
 
 const ID = '9001';
@@ -82,6 +84,7 @@ test('issue 全生命周期：真 git 副本 → 提交 → 审校绑定 → 合
     assert.match(String(pending.sha), /^[0-9a-f]{40}$/);
 
     // 4. 审校 PASS 绑定在被审的那个 commit 上
+    await stampReviewStart(dir, ID); // 夹具没有真派审校，起点按副本现 HEAD 手记
     const reviewed = await recordReview(dir, ID, { verdict: 'PASS', by: 'rv-e2e', byRole: 'reviewer' });
     assert.equal(reviewed.ok, true, JSON.stringify(reviewed));
     const row = await getIssue(dir, ID);

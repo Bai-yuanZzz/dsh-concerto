@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runCommand } from '../lib/runner.js';
 import { prepareIssue, commitWorktreePending, mergeWorkspace } from '../lib/studio-dispatch.js';
-import { recordReview } from './helpers-review.mjs';
+import { recordReview, stampReviewStart } from '../lib/studio-review-record.js';
 import { patchIdOf } from '../lib/studio-worktree.js';
 import { getIssue, upsertIssue } from '../lib/studio-store.js';
 
@@ -46,6 +46,7 @@ async function prepareWithChange(dir, git) {
   writeFileSync(join(prepared.worktree, 'src', 'a.txt'), 'CHANGED\n');
   const committed = await commitWorktreePending(prepared.worktree, ID, runCommand);
   assert.equal(committed.ok, true, JSON.stringify(committed));
+  await stampReviewStart(dir, ID); // 夹具没有真派审校，起点按副本现 HEAD 手记
   return prepared;
 }
 
@@ -129,16 +130,20 @@ test('patchId 算不出（基线没了）→ REVIEW_STALE，不是放行', async
   }
 });
 
-test('老台账（没有 sha）仍按 legacy 放行，staleNote 保留', async () => {
+test('老台账（既无 headSha 也无 sha）按 legacy 放行，但回执点明它证明不了树', async () => {
   const { dir, git } = await makeRepo('legacy');
   try {
     await prepareWithChange(dir, git);
-    assert.equal((await getIssue(dir, ID)).review, undefined, '这单还没审过，下面手写老台账 PASS');
+    // #194：起点不是结论 —— 派审只记 startedAtSha，verdict 仍空。
+    assert.equal((await getIssue(dir, ID)).review?.verdict, undefined, '这单还没审过，下面手写老台账 PASS');
     await upsertIssue(dir, { id: ID, review: { verdict: 'PASS', by: 'rv-141', at: new Date().toISOString() } });
 
     const res = await merge(dir);
+    // #194 的机制在写入口（recordReview：无起点/读不出 HEAD/脏副本一律不收结论），
+    // 所以「没有 sha 的 PASS」只可能来自本单之前的老台账或手改 upsertIssue —— 仍然放行，
+    // 但回执必须写明它没有绑任何 commit，不许像正常结论那样静默通过。
     assert.equal(res.ok, true, JSON.stringify(res));
-    assert.match(String(res.note ?? ''), /旧台账/);
+    assert.match(String(res.note ?? ''), /没有绑定 commit.*legacy 放行/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

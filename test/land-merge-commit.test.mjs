@@ -9,8 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { mergeWorkspace, landMerge } from '../lib/studio-dispatch.js';
-import {  } from '../lib/studio-review.js';
-import { recordReview } from './helpers-review.mjs';
+import { recordReview, stampReviewStart } from '../lib/studio-review-record.js';
 import { upsertIssue, getIssue } from '../lib/studio-store.js';
 import { runCommand as rc } from '../lib/runner.js';
 
@@ -30,6 +29,7 @@ async function makeRepo() {
   const c = await rc(`git -C "${wt}" add -A && git -C "${wt}" -c user.name=t -c user.email=t@t commit -q -m work`, { timeoutMs: 60000 });
   if (c.code !== 0) throw new Error(`worktree commit => ${c.code} ${c.stderr}`);
   await upsertIssue(repo, { id: '128', status: 'REVIEW', worktree: wt, write_scope: ['**'], title: 'landMerge 写 mergeCommit' });
+  await stampReviewStart(repo, '128'); // 夹具没有真派单，起点按副本现 HEAD 手记（真派单路径见 review-dirty-tree ②/⑧）
   await recordReview(repo, '128', { verdict: 'PASS', by: 'reviewer-1', byRole: 'reviewer', report: 'VERDICT: PASS' });
   return { repo, wt };
 }

@@ -11,7 +11,7 @@ import { existsSync } from 'node:fs';
 
 import {
   dispatchIssue, mergeWorkspace, commitWorktreePending } from '../lib/studio-dispatch.js';
-import { recordReview } from './helpers-review.mjs';
+import { recordReview } from '../lib/studio-review-record.js';
 import { getIssue } from '../lib/studio-store.js';
 import { runCommand as rc } from '../lib/runner.js';
 
@@ -149,9 +149,9 @@ test('③ commit 失败 → 派审校被拒（WORKTREE_COMMIT_FAILED），不带
   }
 });
 
-// #76：recordReview 的绑定对象优先取派审校时记下的 reviewBindSha（pendingCommit.sha），
-// 而不是结算那一刻的 HEAD；副本 HEAD 已前移时不静默 —— 照旧绑现 HEAD，但回执里说清楚漂了。
-test('④a recordReview：审校期间实现者又提交 → 回执明确写出「绑的是新 HEAD」', async () => {
+// #76/#194：审校结论只能盖在派单那一刻的那棵树上。审校期间实现者又提交 → 起点与现 HEAD 不同，
+// 结论直接不写（REVIEW_STALE_SHA），回执给两端 sha —— 不再「照旧绑新 HEAD 并附一句说明」。
+test('④a recordReview：审校期间实现者又提交 → REVIEW_STALE_SHA，不写 PASS', async () => {
   const { repo, g, dispatch, cleanup } = await makeRepo('bind-stale');
   try {
     const w = await dispatch({ dir: repo, issue: { id: '804', title: 't' }, prompt: '实现' });
@@ -168,15 +168,19 @@ test('④a recordReview：审校期间实现者又提交 → 回执明确写出�
     assert.notEqual(headNow, reviewedSha, '前提：审校期间 HEAD 已前移');
 
     const rec = await recordReview(repo, '804', { verdict: 'PASS', by: 'rv-804', byRole: 'reviewer' });
+    assert.equal(rec.ok, false, '区间内漂了就不出结论');
+    assert.equal(rec.code, 'REVIEW_STALE_SHA', `拒因：${JSON.stringify(rec)}`);
+    assert.equal(rec.startedAtSha, reviewedSha, '回执带回起点（派审时那个 commit）');
+    assert.equal(rec.headSha, headNow, '回执带回结论时的 HEAD');
     const row = await getIssue(repo, '804');
-    assert.equal(row.review.sha, headNow, '漂了就绑现 HEAD（不悄悄绑旧 sha 掩盖漂移）');
-    assert.match(rec.note ?? '', /审校期间又提交了.*绑的是新 HEAD/, `回执写明漂移：${JSON.stringify(rec.note)}`);
+    assert.equal(row.review.verdict, undefined, '台账里没有 PASS（不是「绑定新 HEAD 再说明」）');
+    assert.equal(row.review.startedAtSha, reviewedSha, '台账留着起点，重派才能对齐');
   } finally {
     cleanup();
   }
 });
 
-test('④b recordReview：审校期间没有新提交 → 直接绑 reviewBindSha（等价旧逻辑，路径走闸）', async () => {
+test('④b recordReview：派审出场记了起点，结算绑的就是它（区间没漂）', async () => {
   const { repo, dispatch, cleanup } = await makeRepo('bind-clean');
   try {
     const w = await dispatch({ dir: repo, issue: { id: '805', title: 't' }, prompt: '实现' });
@@ -188,21 +192,19 @@ test('④b recordReview：审校期间没有新提交 → 直接绑 reviewBindSh
 
     const rec = await recordReview(repo, '805', { verdict: 'PASS', by: 'rv-805', byRole: 'reviewer' });
     const row = await getIssue(repo, '805');
+    assert.equal(rec.ok, true, JSON.stringify(rec));
+    assert.equal(row.review.startedAtSha, reviewedSha, '起点 = 派审时落的那个 commit');
     assert.equal(row.review.sha, reviewedSha, '绑的就是被审 commit');
-    assert.equal(rec.note, undefined, '没漂移就不带说明');
   } finally {
     cleanup();
   }
 });
 
-// #76 审校遗留：④a/④b 都先造脏副本再派审校，走的是「有 pendingCommit.sha」的分支；
-// 真实主路径是「实现者提交完、副本干净」——此时 commitWorktreePending 不提交，快照必须是
-// 当前 HEAD，否则 reviewBindSha 落不进台账，PASS 照旧绑到结算时的 HEAD，缝还在原地。
-// #79：`reviewBindSha` 的语义是「审校者实际看到的那一版」，只能由 reviewer 写。
-// auditor 也是元角色，但派审计会先 commitWorktreePending —— 若共用同一字段，审计那一刻的 HEAD
-// 会覆盖审校快照，之后补记的 PASS 就绑到没人审过的 commit 上（且 bindNote 错归因成「实现者又提交」）。
-test('⑤ auditor 派单不覆盖 reviewBindSha：审校快照只由 reviewer 写', async () => {
-  const { repo, g, dispatch, cleanup } = await makeRepo('bind-audit');
+// #76 审校遗留：审校起点必须是「审校者实际看到的那一版」，且只能由 reviewer 写。
+// #79：auditor 也是元角色，但派审计会先 commitWorktreePending —— 若共用同一处写入，审计那一刻的
+// HEAD 会覆盖审校起点，之后补记的 PASS 就绑到没人审过的 commit 上。
+test('⑤ auditor 派单不覆盖审校起点：起点只由 reviewer 写', async () => {
+  const { repo, dispatch, cleanup } = await makeRepo('bind-audit');
   try {
     const w = await dispatch({ dir: repo, issue: { id: '807', title: 't' }, prompt: '实现' });
     assert.equal(w.ok, true, `worker 派单成功：${JSON.stringify(w)}`);
@@ -210,23 +212,23 @@ test('⑤ auditor 派单不覆盖 reviewBindSha：审校快照只由 reviewer �
     const rv = await dispatch({ dir: repo, issue: { id: '807', title: 't' }, prompt: '审校', role: 'reviewer' });
     assert.equal(rv.ok, true, `reviewer 派单成功：${JSON.stringify(rv)}`);
     const reviewedSha = rv.pendingCommit.sha;
-    assert.equal((await getIssue(repo, '807')).reviewBindSha, reviewedSha, '审校快照落台账');
+    assert.equal((await getIssue(repo, '807')).review.startedAtSha, reviewedSha, '审校起点落台账');
 
     // 审计前副本又前进了一版（实现者提交 / 审计派单自己收工作区都会这样）
     writeFileSync(join(w.worktree, 'f.txt'), 'AFTER-REVIEW\n');
     const aud = await dispatch({ dir: repo, issue: { id: '807', title: 't' }, prompt: '审计', role: 'auditor' });
     assert.equal(aud.ok, true, `auditor 派单成功：${JSON.stringify(aud)}`);
-    assert.notEqual(aud.pendingCommit?.sha, reviewedSha, '前提：审计派单落的 commit 与审校快照不同');
+    assert.notEqual(aud.pendingCommit?.sha, reviewedSha, '前提：审计派单落的 commit 与审校起点不同');
 
     const row = await getIssue(repo, '807');
-    assert.equal(row.reviewBindSha, reviewedSha, '审校快照没被审计覆盖');
+    assert.equal(row.review.startedAtSha, reviewedSha, '审校起点没被审计覆盖');
     assert.equal(row.auditorChildId, aud.childId, '审计另有自己的登记位');
   } finally {
     cleanup();
   }
 });
 
-test('⑤b 只派 auditor 的单不写 reviewBindSha（该字段不承载审计语义）', async () => {
+test('⑤b 只派 auditor 的单不写审校起点（该字段不承载审计语义）', async () => {
   const { repo, dispatch, cleanup } = await makeRepo('audit-only');
   try {
     const w = await dispatch({ dir: repo, issue: { id: '808', title: 't' }, prompt: '实现' });
@@ -235,13 +237,13 @@ test('⑤b 只派 auditor 的单不写 reviewBindSha（该字段不承载审计�
     const aud = await dispatch({ dir: repo, issue: { id: '808', title: 't' }, prompt: '审计', role: 'auditor' });
     assert.equal(aud.ok, true, `auditor 派单成功：${JSON.stringify(aud)}`);
     assert.ok(aud.pendingCommit?.sha, '前提：审计前确实落了一个 commit');
-    assert.equal((await getIssue(repo, '808')).reviewBindSha, undefined, '没有审校就谈不上审校快照');
+    assert.equal((await getIssue(repo, '808')).review, undefined, '没有审校就谈不上审校起点');
   } finally {
     cleanup();
   }
 });
 
-test('④c 干净副本派审校 → reviewBindSha 记当前 HEAD，结算绑的就是它（真实主路径）', async () => {
+test('④c 干净副本派审校 → 起点记当前 HEAD，结算绑的就是它（真实主路径）', async () => {
   const { repo, g, dispatch, cleanup } = await makeRepo('bind-pristine');
   try {
     const w = await dispatch({ dir: repo, issue: { id: '806', title: 't' }, prompt: '实现' });
@@ -259,12 +261,12 @@ test('④c 干净副本派审校 → reviewBindSha 记当前 HEAD，结算绑的
     assert.equal(rv.pendingCommit?.sha, head, '快照就是当前 HEAD');
 
     const rowBefore = await getIssue(repo, '806');
-    assert.equal(rowBefore.reviewBindSha, head, '台账已写 reviewBindSha（干净副本不再漏记）');
+    assert.equal(rowBefore.review.startedAtSha, head, '台账已记起点（干净副本不再漏记）');
 
     const rec = await recordReview(repo, '806', { verdict: 'PASS', by: 'rv-806', byRole: 'reviewer' });
     const row = await getIssue(repo, '806');
+    assert.equal(rec.ok, true, JSON.stringify(rec));
     assert.equal(row.review.sha, head, '结算绑的就是派审时那个 HEAD');
-    assert.equal(rec.note, undefined, '没漂移就不带说明');
   } finally {
     cleanup();
   }
