@@ -24,6 +24,21 @@
 - **重启会杀掉在飞子会话**：台账停在 RUNNING、副本改动留在原地、结算报告丢失。所以必须等 `#182` 结算后再重启（用户已确认此顺序）。
 - 重启后按 `#182` 的 rebind 流程收拾任何停在 RUNNING 的单。
 
+## 重启前置条件：工作树必须是干净的
+
+插件不是安装副本，profile 的 `C:\Users\White\.dsh\profiles\desktop\package.json` 里是：
+
+```json
+"dsh-agent-team-autonomy": "link:C:/Users/White/source/repos/dsh-agent-team-autonomy"
+```
+
+`link:` 指向仓库工作树本体（`~/.dsh/profiles/desktop/.code-studio` 是个空目录，不是加载路径）。所以：
+
+- **重启加载的是工作树现状，不是 HEAD** —— 有未提交改动，进内存的就是「HEAD + 半成品」；
+- 没有「重新安装 / 快照」这层，重启即生效，但也意味着没有中间缓冲。
+
+**重启前必须** `git -C <repo> status --porcelain` 为空（今天实测 `837988c` 干净）。不空就先停下问人，别带着半成品重启。
+
 ## 重启后复测清单（按顺序，全部只读优先）
 
 1. **`reviewSandbox` 是否落账**（决定性）：派一单审校 → 结算后读 `issue.reviewSandbox`。
