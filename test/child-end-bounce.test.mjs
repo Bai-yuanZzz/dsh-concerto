@@ -42,11 +42,21 @@ async function makeRepo() {
  * 起一套最小环境，跑一次 reviewer FAIL 触发的 bounce。
  * @param {{taken:boolean, trackFails:boolean}} opts
  */
-async function runBounce(issueId, { taken, trackFails }) {
+async function runBounce(issueId, { taken, trackFails, seedReview, dirtyCopy, startThrows }) {
   const dir = await makeRepo();
   const prepared = await prepareIssue({ dir, issue: { id: issueId, title: 't', folders: ['src'] }, runCommand });
   assert.equal(prepared.ok, true, JSON.stringify(prepared));
   await upsertIssue(dir, { id: issueId, title: 't', status: 'REVIEW', worktree: prepared.worktree });
+  // #201：上一轮派单记下的起点（review.startedAtSha）—— bounce 之后它必须还在。
+  let seededSha = '';
+  if (seedReview === 'current') {
+    seededSha = String((await git(prepared.worktree, 'rev-parse HEAD')).stdout).trim();
+    await upsertIssue(dir, { id: issueId, review: { startedAtSha: seededSha, startedAt: new Date().toISOString() } });
+  } else if (seedReview) {
+    await upsertIssue(dir, { id: issueId, review: seedReview });
+  }
+  // #201：脏副本 → recordReview 必然失败（REVIEW_DIRTY_COPY），用来走「结论没落账」那条分支。
+  if (dirtyCopy) writeFileSync(join(prepared.worktree, 'src-dirty.txt'), 'DIRTY\n');
 
   clearMarks();
   const newChildId = `cs-taken-${issueId}`;
@@ -61,7 +71,13 @@ async function runBounce(issueId, { taken, trackFails }) {
   const executor = {
     adapter: 'fake',
     caps: {},
-    start: async () => ({ childId: newChildId }),
+    // #201：会话可能「建出后才抛」（执行器异常上带 childId）—— 回执照样带 id，计数要推进。
+    start: async () => {
+      if (!startThrows) return { childId: newChildId };
+      const err = new Error('start boom');
+      err.childId = newChildId;
+      throw err;
+    },
     send: async () => {},
     list: async () => [],
     isLive: () => false,
@@ -85,7 +101,7 @@ async function runBounce(issueId, { taken, trackFails }) {
   // 不再按墙钟轮询台账：全量并发下链路没失败，只是被 git 子进程与调度拖过了固定预算。
   await handleChildEnd({ childId: REVIEWER, lastAssistantMessage: 'VERDICT: FAIL', stopReason: 'end_turn' });
   const row = await getIssue(dir, issueId);
-  return { dir, worktree: prepared.worktree, row, tracked, newChildId };
+  return { dir, worktree: prepared.worktree, row, tracked, newChildId, seededSha };
 }
 
 function cleanup(dir) {
@@ -104,10 +120,11 @@ test('#153 markChild 撞 MARK_NAME_TAKEN：回执带 childId + 登记失败，�
     assert.doesNotMatch(row.reviewNote, /打回失败/, '不许吞成「打回失败」');
     assert.equal(tracked.length, 1, 'trackStudioChild 不许被跳过');
     assert.equal(tracked[0][0], newChildId, 'track 的正是已建出的会话');
-    // 这条键归属别的单 → 台账补记被拒（CHILD_ID_FOREIGN），dispatchIssue 整体回「未确认」，
-    // 打回没走完，计数不前进。旧实现会把别的单的会话 id 写进本单台账、计数照加 1（#197 堵的就是那条写入）。
+    // 这条键归属别的单 → 台账补记被拒（CHILD_ID_FOREIGN），dispatchIssue 整体回「未确认」。
+    // #201 裁定：会计数 —— 会话确实建出来了，这一轮返工预算就是花掉了；旧口径（回执 ok=false 就不计数）
+    // 会让打回上限永不触发。台账没落账这件事由上面的 CHILD_ID_FOREIGN 断言钉住，不能靠计数 0 表达。
     assert.match(row.reviewNote, /CHILD_ID_FOREIGN/, '台账补记必须点明是跨单（CHILD_ID_FOREIGN）被拒');
-    assert.equal(row.review?.bounces, 0, '打回没走完，不许记成已完成');
+    assert.equal(row.review?.bounces, 1, '会话已建出就算一轮（#201），台账没落账由回执码表达');
   } finally {
     cleanup(dir);
   }
@@ -120,6 +137,36 @@ test('#153 trackStudioChild 也失败：回执明说「会话 <id> 未登记，�
     assert.match(row.reviewNote, new RegExp(newChildId), '回执必须回传 childId');
     assert.match(row.reviewNote, /未登记/, '必须说未登记');
     assert.match(row.reviewNote, /人工认领/, '必须提示需人工认领');
+  } finally {
+    cleanup(dir);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// #201：结算那侧的两处 fail-open
+// ---------------------------------------------------------------------------
+
+test('#201 结论没落账（脏副本）：bounce 只补 bounces，上一轮的 startedAtSha 不被 `{verdict:FAIL}` 盖掉', async () => {
+  const { dir, seededSha, row } = await runBounce('20101', { taken: false, trackFails: false, seedReview: 'current', dirtyCopy: true });
+  try {
+    assert.ok(seededSha, '夹具前提：起点 sha 记下来了');
+    assert.ok(row?.reviewNote, `应落下 reviewNote：${JSON.stringify(row)}`);
+    // 结论没落账的原因记在 progress（FAIL 分支只留痕、不改 reviewNote —— 那一栏给 bounce 用）
+    const progress = Array.isArray(row.progress) ? row.progress.map((p) => String(p?.text ?? '')).join('\n') : '';
+    assert.match(progress, /REVIEW_DIRTY_COPY/, `回执要写清结论没落账的原因：${progress}`);
+    assert.equal(row.review?.startedAtSha, seededSha, '起点 sha 必须还在（旧实现被 verdict:FAIL 整块盖掉）');
+    assert.equal(row.review?.bounces, 1, '打回仍然计数');
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test('#201 起会话失败但回执带 childId：这就是打回了一轮，bounces 要 +1（旧实现恒 0，上限永不触发）', async () => {
+  const { dir, row } = await runBounce('20102', { taken: false, trackFails: false, startThrows: true });
+  try {
+    assert.ok(row?.reviewNote, `应落下 reviewNote：${JSON.stringify(row)}`);
+    assert.match(row.reviewNote, /START_FAILED/, '回执要如实说明这次失败');
+    assert.equal(row.review?.bounces, 1, '会话建出来就算一次打回（不看 ok 布尔）');
   } finally {
     cleanup(dir);
   }
