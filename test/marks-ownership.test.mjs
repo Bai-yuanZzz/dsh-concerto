@@ -93,7 +93,7 @@ test('归属对得上：内存与落盘副本一起删掉', () => {
   assert.equal(JSON.parse(readFileSync(join(COORDINATE_DIR, 'marks.json'), 'utf8')).w, undefined);
 });
 
-test('code_op op=unmark：按账本 childId + 显式会话名抹除登记（机器入口）', async (t) => {
+test('code_op op=unmark：显式会话名只抹点名键，同单 childId 不动（#175 I6）', async (t) => {
   const dir = tempRepo(t, 'unmark-op-repo');
   const worktree = join(dir, '.coordinate', 'worktrees', 'issue-151');
   markChild('cs-151-a', { role: 'worker', label: 'issue:151', worktree });
@@ -102,9 +102,14 @@ test('code_op op=unmark：按账本 childId + 显式会话名抹除登记（机�
 
   const res = await opRegistry().run('unmark', { id: '151', name: 'named-later' }, { dir });
   assert.equal(res.ok, true, res.text);
-  assert.equal(markOf('cs-151-a'), undefined, '账本 childId 被抹掉');
+  assert.ok(markOf('cs-151-a'), '点名之外的键（哪怕账本里记着）一个都不许动');
   assert.equal(markOf('named-later'), undefined, '显式会话键被抹掉');
-  assert.match(res.text, /cs-151-a/);
+  assert.match(res.text, /named-later/);
+
+  // 不给 sessionId/name ⇒ 按单批量：账本上的三个键一起清（unmarkForIssue）
+  const batch = await opRegistry().run('unmark', { id: '151' }, { dir });
+  assert.equal(batch.ok, true, batch.text);
+  assert.equal(markOf('cs-151-a'), undefined, '批量路由才清账本 childId');
 });
 
 test('code_op op=unmark：账本记的 childId 实际属于别的单 → 拒（不误删）', async (t) => {
