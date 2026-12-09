@@ -171,6 +171,13 @@
 
 审计是**可选的人工复核票**，判据闸是**合并闸自己跑的硬闸**（在可写会话里跑，git 一定跑得动）。两者不同源、不能互相顶替：审计票免了，判据照样跑。
 
+**`review.verdict` 的语义（#200）**：这个字段**只**表示「审校者真的给了结论」，取值只来自审校报告最后一行 `VERDICT: PASS|FAIL`。
+
+- 会话异常结束（起不来 / `stopReason` 不是 completed）、报告里没有 `VERDICT:` 行、那行解析不出 PASS/FAIL —— 三种都是**没审**，一律**不写** `review.verdict`（`audit.verdict` 同理）。#198 的反面教材：审校会话起不来也写了 `verdict:"FAIL"`，于是合并闸和回执都在说「审校未通过」，而其实没人审过。
+- 没拿到结论时落的是另一套字段：`reviewGaps[]`（审计是 `auditGaps[]`）追加一条 `{kind, reason, at, stopReason?, sessionId?}`，`reason` 取 `session-failed` / `verdict-missing` / `verdict-unparsed`；同时写 `reviewNote`（人话，进面板）与一条 `progress`。台账状态不动 —— 它没被审过，就别装成审完了。
+- 合并闸看到「没有 verdict 但有 gap」时说**「审校未完成，重派审校」**，不能说「审校未通过 / FAIL」；`code_merge action=status` 的回执同口径。有 gap 不等于被判负，不需要先改代码。
+- 为什么不复用 `reviewUnverified`：那个字段已经是「报告里引用了仓库中不存在的 commit」的 sha 字符串数组（面板与台账视图直接 `join` 渲染），混进对象会让它们显示 `[object Object]`。两件事两个字段。
+
 **审校 PASS 后的自动合并（#86）与审计的时序**：审校一 PASS 就会自动走合并闸并落地（转 DONE + 拆副本），所以**审计必须与审校并行派**（审校还没结算就 `code_op dispatch role=auditor`），审校 PASS 之后不再接受审计票 —— 合并完的单是 DONE，`bindExisting`/dispatch 一律 `ISSUE_CLOSED`，事后补的审计票没有落点，`AUDIT_FAILED` 否决权也就无从触发。例外：单子标了 `auditRequired`（或审计票已在飞）时自动合并会让位，停在 REVIEW 等审计票落地后人工 `code_merge`。
 
 ## 9. Agent 代劳合并：两层
