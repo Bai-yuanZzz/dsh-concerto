@@ -16,7 +16,7 @@ import { join } from 'node:path';
 import { runCommand } from '../lib/runner.js';
 import { prepareIssue } from '../lib/studio-dispatch.js';
 import { getIssue, upsertIssue } from '../lib/studio-store.js';
-import { clearMarks, markChild, markOf, unmarkChild } from '../lib/session-roles.js';
+import { clearMarks, markChild, markOf, unmarkChild, isTombstoned } from '../lib/session-roles.js';
 import { createChildEnd } from '../lib/index-child-end.js';
 
 async function git(cwd, args) {
@@ -121,6 +121,147 @@ test('#153 trackStudioChild 也失败：回执明说「会话 <id> 未登记，�
     assert.match(row.reviewNote, new RegExp(newChildId), '回执必须回传 childId');
     assert.match(row.reviewNote, /未登记/, '必须说未登记');
     assert.match(row.reviewNote, /人工认领/, '必须提示需人工认领');
+  } finally {
+    cleanup(dir);
+  }
+});
+
+async function waitFor(pred, ms = 8000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    if (await pred()) return true;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  return false;
+}
+
+test('#174 整改：实现者结算抹掉标记后，审校 FAIL 仍判活复用同一实现者', async () => {
+  const dir = await makeRepo();
+  const issueId = '17401';
+  try {
+    const prepared = await prepareIssue({ dir, issue: { id: issueId, title: 't', folders: ['src'] }, runCommand });
+    assert.equal(prepared.ok, true, JSON.stringify(prepared));
+    await upsertIssue(dir, {
+      id: issueId, title: 't', folders: ['src'], status: 'RUNNING', worktree: prepared.worktree,
+      childId: `w-${issueId}`, role: 'worker',
+    });
+    clearMarks();
+    const parent = { id: `p-${issueId}`, session: { header: { cwd: dir } } };
+    const WORKER = `w-${issueId}`;
+    const REVIEWER = `rev-${issueId}`;
+    // 实现者的登记带上归属（issue/repo），这样结算时 unmarkSettled 能真的把它抹掉。
+    markChild(WORKER, { role: 'worker', parentId: parent.id, label: `issue:${issueId}`, issue: issueId, worktree: prepared.worktree, repo: dir });
+
+    const calls = { send: [], start: 0, parentIds: [] };
+    const executor = {
+      adapter: 'fake',
+      caps: {},
+      // 照抄 lib/executor.js:161-176 的形状：归属探不到 ⇒ 没有死证 ⇒ 只能判不出。
+      liveness: async (key, opts = {}) => {
+        const pid = String(opts?.parentId ?? '').trim();
+        calls.parentIds.push(pid);
+        return pid && key === WORKER ? 'alive' : 'unknown';
+      },
+      start: async (spec) => { calls.start += 1; return { childId: spec.childId }; },
+      send: async ({ childId, text }) => { calls.send.push({ childId, text }); },
+      list: async () => [],
+      isLive: () => false,
+    };
+    const STUDIO_CHILDREN = new Map([[WORKER, { dir, issueIds: [issueId] }]]);
+    const { handleChildEnd } = createChildEnd({
+      ctx: {
+        get: (svc) => (svc === 'agents' ? { get: (id) => (id === parent.id ? parent : null) } : undefined),
+        logger: { info() {}, debug() {}, warn() {} },
+      },
+      config: { autoMerge: false },
+      STUDIO_CHILDREN,
+      trackStudioChild: () => {},
+      executorFor: () => executor,
+      makeMemoryFor: () => (async () => ''),
+      autoMergeAfterPass: async () => {},
+    });
+
+    // ① 实现者结算 → 进待合并区，并把身份标记抹掉（lib/index-child-end.js 的 unmarkSettled）。
+    // 状态与标记是两次写盘，全量并行跑时中间有窗口 —— 等到两件都发生再断言。
+    handleChildEnd({ childId: WORKER, lastAssistantMessage: '写完了，改动都在副本里', stopReason: 'completed' });
+    assert.equal(
+      await waitFor(async () => (await getIssue(dir, issueId))?.status === 'REVIEW' && markOf(WORKER) === undefined),
+      true,
+      '实现者应先结算进 REVIEW，并抹掉身份标记 —— 这正是回归的现场',
+    );
+
+    // ② 审校 FAIL → 打回同一实现者（bounceToImplementer）。
+    markChild(REVIEWER, { role: 'reviewer', parentId: parent.id, label: `issue:${issueId}`, issue: issueId, repo: dir });
+    STUDIO_CHILDREN.set(REVIEWER, { dir, issueIds: [issueId] });
+    handleChildEnd({ childId: REVIEWER, lastAssistantMessage: 'VERDICT: FAIL', stopReason: 'end_turn' });
+    let row;
+    assert.equal(await waitFor(async () => { row = await getIssue(dir, issueId); return Boolean(row?.reviewNote); }), true, '应落下 reviewNote');
+
+    assert.equal(calls.start, 0, `应复用同一实现者，不许另开新会话：${row.reviewNote}`);
+    assert.equal(calls.send.length, 1, `打回消息必须投出去：${row.reviewNote}`);
+    assert.equal(calls.send[0].childId, WORKER, '消息投给同一条实现者会话');
+    assert.equal(row.childId, WORKER, '台账 childId 不变');
+    assert.equal(row.rebind, undefined, '没有换绑就没有 rebind 留痕');
+    assert.doesNotMatch(String(row.reviewNote), /CHILD_LIVENESS_UNKNOWN/, '不许再因为「标记没了」判不出');
+    assert.equal(calls.parentIds.at(-1), parent.id, '归属必须来自派单方 id，而不是已被抹掉的标记');
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test('#174 整改：实现者已死 → 审校 FAIL 换绑出的新会话必须登记身份（不然又是个幽灵）', async () => {
+  const dir = await makeRepo();
+  const issueId = '17402';
+  try {
+    const prepared = await prepareIssue({ dir, issue: { id: issueId, title: 't', folders: ['src'] }, runCommand });
+    assert.equal(prepared.ok, true, JSON.stringify(prepared));
+    const WORKER = `w-${issueId}`;
+    const REVIEWER = `rev-${issueId}`;
+    await upsertIssue(dir, {
+      id: issueId, title: 't', folders: ['src'], status: 'REVIEW', worktree: prepared.worktree,
+      childId: WORKER, role: 'worker',
+    });
+    await upsertIssue(dir, { id: issueId, body: '## 怎么做\n1. 改 src/a.js。' });
+    clearMarks();
+    const parent = { id: `p-${issueId}`, session: { header: { cwd: dir } } };
+    // 实现者的标记已经不在了（结算抹掉），且判活给的是死证 ⇒ 必须换绑。
+    const calls = { start: 0, sent: 0 };
+    const executor = {
+      adapter: 'fake',
+      caps: {},
+      liveness: async (key, opts = {}) => (String(opts?.parentId ?? '').trim() && key === WORKER ? 'dead' : 'unknown'),
+      start: async (spec) => { calls.start += 1; return { childId: spec.childId }; },
+      send: async () => { calls.sent += 1; },
+      list: async () => [],
+      isLive: () => false,
+    };
+    const STUDIO_CHILDREN = new Map();
+    const { handleChildEnd } = createChildEnd({
+      ctx: {
+        get: (svc) => (svc === 'agents' ? { get: (id) => (id === parent.id ? parent : null) } : undefined),
+        logger: { info() {}, debug() {}, warn() {} },
+      },
+      config: { autoMerge: false },
+      STUDIO_CHILDREN,
+      trackStudioChild: () => {},
+      executorFor: () => executor,
+      makeMemoryFor: () => (async () => ''),
+      autoMergeAfterPass: async () => {},
+    });
+
+    markChild(REVIEWER, { role: 'reviewer', parentId: parent.id, label: `issue:${issueId}`, issue: issueId, repo: dir });
+    STUDIO_CHILDREN.set(REVIEWER, { dir, issueIds: [issueId] });
+    handleChildEnd({ childId: REVIEWER, lastAssistantMessage: 'VERDICT: FAIL', stopReason: 'end_turn' });
+
+    let row;
+    assert.equal(await waitFor(async () => { row = await getIssue(dir, issueId); return Boolean(row?.reviewNote); }), true, '应落下 reviewNote');
+    assert.equal(calls.start, 1, `判死必须新开会话：${row.reviewNote}`);
+    assert.notEqual(row.childId, WORKER, '台账换成新会话');
+    const mark = markOf(row.childId);
+    assert.ok(mark, `换绑建出的会话必须有身份登记（没登记 = 结算时无人认领，单子永久 RUNNING）：${row.childId}`);
+    assert.equal(mark.role, 'worker');
+    assert.equal(mark.parentId, parent.id);
+    assert.equal(isTombstoned(WORKER), true, '老实现者要落墓碑，否则下轮又变成判不出的幽灵');
   } finally {
     cleanup(dir);
   }
