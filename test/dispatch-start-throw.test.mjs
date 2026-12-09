@@ -92,15 +92,17 @@ test('#154 直派：ex.start 抛异常 → 结构化 START_FAILED 且 childId �
   }
 });
 
-test('#154 落账失败（会话确定已建出）：回执带 childId + worktree，不抛裸异常', async () => {
+test('#154/#182 落账失败：结构化回执，且会话压根不起（写者位领不到就不许先起会话）', async () => {
   const dir = await makeRepo('ledger');
   const lock = join(dir, '.coordinate', 'issues.json.lock');
   try {
     await upsertIssue(dir, { id: '15403', title: 't', folders: ['lib'], status: 'READY' });
     clearMarks();
     const tracked = [];
-    // 用「台账写锁被占」让 recordLedger 的 upsertIssue 必失败：别的失败方式都可能在 start 之前，
-    // 只有这里能稳定复现「会话已经建出来、落账才失败」——正是审校点出的那条路径。
+    let started = false;
+    // 用「台账写锁被占」让领取写者位那一步失败。#182 之后领取发生在起会话之前，
+    // 所以这条路径的结论从「起完会话才发现落不了账」变成「根本没起会话」——
+    // 更严也更安全：不会留下一个台账里没有的孤儿会话。
     writeFileSync(lock, JSON.stringify({ pid: process.pid, at: new Date().toISOString(), token: 'test-held' }));
     const r = await dispatchIssue({
       dir,
@@ -109,19 +111,16 @@ test('#154 落账失败（会话确定已建出）：回执带 childId + worktre
       parent: { id: 'p-15403' },
       executor: {
         kind: 'fake', list: async () => [], isLive: () => false, send: async () => {},
-        start: async ({ childId }) => ({ childId }),
+        start: async ({ childId }) => { started = true; return { childId }; },
       },
       runCommand,
       trackStudioChild: (childId, d, issueId) => tracked.push({ childId, dir: d, issueId }),
     });
     assert.equal(r.ok, false, `落账失败必须返回结构化回执而不是抛：${JSON.stringify(r)}`);
     assert.equal(r.code, 'LEDGER_FAILED');
-    assert.ok(r.childId, `回执必须带回已建出的 childId：${JSON.stringify(r)}`);
-    assert.ok(r.worktree, `回执要带副本路径：${JSON.stringify(r)}`);
-    assert.equal(r.reason.includes(r.childId), true, 'reason 里同样点名那条会话');
-    // 审校点名的路径：落账失败也不许把会话丢成孤儿 —— 身份 + 在飞表各一次。
-    assert.deepEqual(tracked.map((t) => [t.childId, t.issueId]), [[r.childId, '15403']], `在飞表必须恰好登记一次：${JSON.stringify(tracked)}`);
-    assert.equal(markOf(r.childId)?.role, 'worker', '身份标记必须落在同一个 childId 上');
+    assert.equal(started, false);
+    assert.deepEqual(tracked, [], '没起会话就不许登记进在飞表');
+    assert.match(String(r.reason ?? ''), /没有起会话/, JSON.stringify(r));
   } finally {
     rmSync(lock, { force: true });
     try { rmSync(dir, { recursive: true, force: true }); } catch { /* Windows 占用清不掉不影响断言 */ }
