@@ -172,7 +172,8 @@ test('#201 起会话失败但回执带 childId：这就是打回了一轮，boun
   }
 });
 
-async function waitFor(pred, ms = 8000) {  const t0 = Date.now();
+async function waitFor(pred, ms = 8000) {
+  const t0 = Date.now();
   while (Date.now() - t0 < ms) {
     if (await pred()) return true;
     await new Promise((r) => setTimeout(r, 50));
