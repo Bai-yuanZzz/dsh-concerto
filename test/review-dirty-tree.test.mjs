@@ -16,6 +16,7 @@ import { runCommand } from '../lib/runner.js';
 import { prepareIssue, commitWorktreePending, recordReview, mergeWorkspace } from '../lib/studio-dispatch.js';
 import { getIssue, upsertIssue } from '../lib/studio-store.js';
 import { buildMergeTool } from '../lib/tools-merge.js';
+import { buildStateTool } from '../lib/tools-basic.js';
 import { normalizeReview } from '../lib/studio-review-parse.js';
 
 async function makeRepo(tag) {
@@ -125,6 +126,23 @@ test('③ 旧账/手改留下 dirty:true 的 PASS → 合并闸 REVIEW_STALE，�
     assert.equal(await head(), headBefore, '主干 HEAD 未变');
     const landed = await git('show main:src/a.txt');
     assert.notEqual(landed.code, 0, '被审内容没有落进主干');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('④ code_state 的审校行也带 headSha 前 7 位与干净/脏', async () => {
+  const { dir, copyHead: copyHeadOf } = await makeRepo('state');
+  const id = '9404';
+  try {
+    const prepared = await prepare(dir, id);
+    await commitWorktreePending(prepared.worktree, id, runCommand, await getIssue(dir, id));
+    const copyHead = await copyHeadOf(prepared.worktree);
+    await recordReview(dir, id, { verdict: 'PASS', by: 'rv-194', byRole: 'reviewer' });
+
+    const tool = buildStateTool({ workDir: () => dir });
+    const res = await tool.execute({}, { agent: null });
+    assert.match(res.report, new RegExp(`审校 PASS@${copyHead.slice(0, 7)} 干净`), `台账视图：${res.report}`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
