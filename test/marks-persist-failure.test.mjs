@@ -76,7 +76,7 @@ test('#170 ③ 已提交但读回没确认 → 返回 persisted:true,verified:fa
   assert.ok(warns.some((line) => /写盘未校验失败/.test(line)), `未校验要留一条告警：${warns.join(' | ')}`);
 });
 
-test('#170 未提交类失败两次 → 抛 MARKS_PERSIST_FAILED，盘上留的是上一次的内容', () => {
+test('#170 未提交类失败两次 → 写层抛 MARKS_PERSIST_FAILED，markChild 回 incomplete 回执，盘上留的是上一次的内容', () => {
   clearMarks();
   markChild('keep', { role: 'worker', label: 'issue:170' });
   const before = readFileSync(MARKS_FILE, 'utf8');
@@ -86,10 +86,16 @@ test('#170 未提交类失败两次 → 抛 MARKS_PERSIST_FAILED，盘上留的�
       if (String(p).endsWith('.tmp')) throw enospc();
       return realWrite(p, ...rest);
     };
+    // 写层（唯一落盘出口）必须抛 —— 落盘失败不许被当成写成功（#170）。
     let error;
-    try { markChild('lost', { role: 'worker', label: 'issue:170' }); } catch (e) { error = e; }
+    try { updateMarksFile((all) => all); } catch (e) { error = e; }
     assert.equal(error?.code, 'MARKS_PERSIST_FAILED');
     assert.match(String(error?.message), /ENOSPC/, '原始 errno 要留在文案里（writeFileAtomic 收在 reason）');
+    // 同一失败经 markChild 转结构化回执（#175）：不抛，但必须显式标明「登记未落」。
+    let receipt;
+    assert.doesNotThrow(() => { receipt = markChild('lost', { role: 'worker', label: 'issue:170' }); });
+    assert.equal(receipt?.registration, 'incomplete');
+    assert.equal(receipt?.registrationError, 'MARKS_PERSIST_FAILED');
   } finally {
     fs.writeFileSync = realWrite;
   }

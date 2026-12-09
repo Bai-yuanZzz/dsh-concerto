@@ -12,7 +12,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { COORDINATE_DIR } from './helpers/coordinate-home.mjs';
-import { markChild, markOf } from '../lib/session-roles.js';
+import { markChild, markOf, updateMarksFile } from '../lib/session-roles.js';
 
 const MARKS_PATH = join(COORDINATE_DIR, 'marks.json');
 mkdirSync(MARKS_PATH, { recursive: true }); // 目录占位：一切读 marks.json 必然失败
@@ -41,16 +41,21 @@ test('#162 默认环境：读失败打一条含 marks.json 的告警（可恢复
 // #170：写失败不得吞成「告警后当成功」。本文件的夹具（marks.json 是目录）在 #167 的写路径
 // `readMarksFileStrict()` 处就先抛 `MARKS_READ_FAILED` —— 到不了写阶段；`MARKS_PERSIST_FAILED`
 // 契约由 test/marks-persist-failure.test.mjs（打桩 writeFileSync）覆盖。这里断言的是：
-// `markChild` 必须**抛**（无论哪个码），绝不静默吞掉。
-test('#170 写路径读失败不吞错：markChild 抛 MARKS_READ_FAILED（MARKS_PERSIST_FAILED 见 persist-failure 用例）', () => {
+// ① 写层 `updateMarksFile` 必须**抛**（无论哪个码），绝不静默吞掉；
+// ② #175 起 `markChild` 把同一失败收成结构化回执 —— 不抛，但码要原样交底，不许报成「已登记」。
+test('#170 写路径读失败不吞错：写层抛 MARKS_READ_FAILED，markChild 回 incomplete 回执（MARKS_PERSIST_FAILED 见 persist-failure 用例）', () => {
   delete process.env.CS_MARKS_QUIET;
   assert.throws(
-    () => markChild('w162-write', { role: 'worker', label: 'issue:162' }),
+    () => updateMarksFile((all) => all),
     (error) => {
       assert.equal(error?.code, 'MARKS_READ_FAILED', `必须抛读失败，拿到「${error?.code ?? error?.message}」`);
       return true;
     },
   );
+  let receipt;
+  assert.doesNotThrow(() => { receipt = markChild('w162-write', { role: 'worker', label: 'issue:162' }); });
+  assert.equal(receipt?.registration, 'incomplete');
+  assert.equal(receipt?.registrationError, 'MARKS_READ_FAILED');
 });
 
 // 计数表是进程级、只增不删：汇总计数会被本文件前面的用例推着走，所以这条放到**自己的子进程**里跑，

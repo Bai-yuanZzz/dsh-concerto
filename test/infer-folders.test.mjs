@@ -4,11 +4,20 @@
  * 标记解析的回归用例：显式值里出现 `>` / 行内注释 / 闭合括号都不能让整条标记静默失效
  * —— 声明过的写域丢失比抽出垃圾更危险（判据会因空 scope 直接跳过 outside-write-scope）。
  */
+import { existsSync, readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { foldersFromMarker } from '../lib/studio-github-config.js';
 import { deriveWriteScope } from '../lib/studio-dispatch-decide.js';
+import { normalizeIssue } from '../lib/studio-intake.js';
+import { scopeCovers } from '../lib/studio-tool-gate.js';
 import { resolveIssueFields } from '../lib/studio-dispatch-prepare.js';
+import { HISTORICAL_COUNT_DOCS } from '../scripts/self-check-constraints.mjs';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const ROOT = join(HERE, '..');
 
 test('foldersFromMarker：散文路径不再被当文件夹', () => {
   assert.deepEqual(foldersFromMarker('把 import/export 簿记和 /schema/i 匹配改掉'), []);
@@ -48,9 +57,60 @@ test('foldersFromMarker：注释声明的每种包裹符都逐一剥离（#127�
 });
 
 test('deriveWriteScope：只吃显式 folders，语义初判的 hint 不进写域', () => {
-  assert.deepEqual(deriveWriteScope({ folders: ['lib'] }, ['lib']), ['lib/**']);
+  assert.deepEqual(deriveWriteScope({ folders: ['docs'] }, ['docs']), ['docs/**']);
   assert.deepEqual(deriveWriteScope({}, []), []);
   assert.deepEqual(deriveWriteScope({ write_scope: ['a/**'] }, ['lib']), ['a/**']);
+});
+
+test('#168 normalizeIssue（生产入口）：folders 含 lib 时台账写域并入根级同步文件', () => {
+  // 必须经生产入口验，不能只喂无 write_scope 的 issue 给 deriveWriteScope ——
+  // normalizeIssue 已先把 write_scope 填满，直测派生函数的红绿与线上无关（reviewer 第 1/4 条）。
+  const scope = normalizeIssue({ id: '998', folders: ['lib', 'test'] }).issue.write_scope;
+  for (const p of ['lib/**', 'test/**', 'README.md', 'ARCHITECTURE.md', 'skills/**']) {
+    assert.ok(scope.includes(p), `缺 ${p}：got=${scope.join(',')}`);
+  }
+  // changelog-fragment-only 禁止直改 CHANGELOG.md，派生写域不能给它授权
+  assert.equal(scope.includes('CHANGELOG.md'), false, 'CHANGELOG.md 不得进派生写域');
+  // 不含 lib 的单不放大写域
+  assert.deepEqual(normalizeIssue({ id: '997', folders: ['docs'] }).issue.write_scope, ['docs/**']);
+  // 显式 write_scope 原样优先（既有契约）
+  assert.deepEqual(
+    normalizeIssue({ id: '996', folders: ['lib'], write_scope: ['lib/**'] }).issue.write_scope,
+    ['lib/**'],
+  );
+});
+
+test('#168 大小写不一致不得让并入失效（Lib/ 与 lib 同口径）', () => {
+  const scope = normalizeIssue({ id: '995', folders: ['Lib'] }).issue.write_scope;
+  assert.ok(scope.includes('README.md'), `Lib/ 也应并入根级同步文件，got=${scope.join(',')}`);
+});
+
+test('#168 互锁：条数闸扫描的每个路径都落在生产派生写域内；根级新文件名必须判越界', () => {
+  // 从 test/constraints-count-drift.test.mjs 抽它实际扫描的路径（引号里的相对路径），
+  // 别手工抄清单 —— 那清单漂了这里察觉不到。
+  const scan = readFileSync(join(HERE, 'constraints-count-drift.test.mjs'), 'utf8');
+  const paths = [...new Set([...scan.matchAll(/['"]([A-Za-z0-9_./-]+\.(?:md|js))['"]/g)].map((m) => m[1]))]
+    .filter((p) => !p.startsWith('../')); // 排除 import 路径（../lib/...），只留被扫描的仓内路径
+  assert.ok(paths.length >= 5, `前提：扫描路径抽到了（got=${paths.join(',')}）`);
+  const scope = normalizeIssue({ id: '994', folders: ['lib', 'docs'] }).issue.write_scope;
+  for (const p of paths) {
+    // 历史快照豁免文件（CHANGELOG.md 等）天然不在派生写域里 —— 显式排除，不用任何兜底洗白
+    if (HISTORICAL_COUNT_DOCS.has(p) || HISTORICAL_COUNT_DOCS.has(`docs/${p}`)) continue;
+    // 按真实存在性解析路径：根级存在按根级判；只有 docs/x 真实存在时才按 docs/x 判。
+    // 禁止无条件 `docs/${p}` 兜底 —— 它把任何根级裸文件名洗成 docs/ 命中（reviewer 第 1 条）。
+    const resolved = existsSync(join(ROOT, p))
+      ? p
+      : existsSync(join(ROOT, 'docs', p))
+        ? `docs/${p}`
+        : null;
+    assert.ok(resolved, `${p} 在仓库根和 docs/ 下都不存在 —— 扫描清单漂了，先修清单再谈互锁`);
+    assert.ok(scopeCovers(resolved, scope, ''), `${resolved} 被条数闸扫描却不在派生写域里 —— 要么并进 ROOT_SYNCED_WITH_LIB，要么它天然在 folders 下`);
+  }
+  // 反事实：未被任何闸强制同步的根级裸文件名必须判越界。按真实存在性解析后，
+  // 它解析不出真实路径就红 —— 不存在能把它洗成 docs/ 命中的兜底（reviewer 第 3 条）。
+  for (const p of ['NOTES.md', 'TODO.md']) {
+    assert.equal(scopeCovers(p, scope, ''), false, `${p} 不应被派生写域覆盖`);
+  }
 });
 
 test('resolveIssueFields：semanticRoute 猜的目录只进 foldersHint，不进 folders', async () => {

@@ -148,6 +148,9 @@ test('#123 dispatch 只传 id：台账正文/字段兜底，显式 body 优先�
     caps: {},
     list: async () => ({}),
     isLive: () => false,
+    // #174：老会话「判不出死活」现在一律拒（缺 E1/E2 不当死亡证据）。本用例要验的是
+    // 正文兜底，所以让假执行器明说结束 → DEAD → 走 rebind 开新会话。
+    liveness: async () => 'dead',
     start: async (spec) => { captured.push(String(spec?.prompt ?? '')); return { childId: `fake-w-${captured.length}` }; },
     send: async () => {},
   };
