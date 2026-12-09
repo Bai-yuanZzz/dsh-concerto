@@ -162,6 +162,19 @@ test('#176 executed=0 + 沙箱事实 → 仍拒（与沙箱无关）', async (t)
   assert.equal(res.code, 'REVIEW_PARTIAL');
 });
 
+test('#176 沙箱事实 spawnBlocked=false（钉住了但拦不住子进程）→ 部分覆盖照旧拒', async (t) => {
+  // 这条才是真正钉住闸里 `spawnBlocked === true` 那一行的用例：把 :322 改成 `!!review?.sandbox`
+  // （只看有没有证明）它就变绿。176a/176b 用的都是 spawnBlocked:true，改成 `!!sandbox` 也照样绿。
+  const { dir, wt } = setupRepo(t);
+  const issue = {
+    id: '176k', worktree: wt, write_scope: ['**'], status: 'REVIEW',
+    review: sandboxedReview('只跑了 2 条\nTEST-COVERAGE: executed=2/9', false),
+  };
+  const res = await mergeWorkspace({ issue, dir, runCommand: fakeRun, skipAudit: true });
+  assert.equal(res.ok, false, `false 不是证明：${JSON.stringify(res)}`);
+  assert.equal(res.code, 'REVIEW_PARTIAL');
+});
+
 test('#176 部分覆盖 + 没有沙箱事实（旧台账/CLI 执行器）→ 照旧拒，回执指向重派审校', async (t) => {
   const { dir, wt } = setupRepo(t);
   const issue = {
@@ -185,8 +198,16 @@ test('#176 部分覆盖 + 沙箱事实但测试闸没跑（skipTest）→ 仍拒
   assert.equal(res.code, 'REVIEW_PARTIAL');
 });
 
-test('#176 反证：只有 mode、没有 spawnBlocked 布尔 → 仍拒（闸键在事实字段上）', async (t) => {
-  // 删掉闸里的 spawnBlocked 判定（改成看 sandbox 存在与否），这条会变成放行 —— 它就是那个反证。
+test('#176 只有 mode、没有 spawnBlocked 布尔 → 仍拒（规范化白名单先剥掉整块）', async (t) => {
+  // 这条钉的是 normalizeReview 的白名单：缺 boolean spawnBlocked 的 sandbox 整块丢弃，
+  // 拒绝发生在规范化而非闸的关键字判定上。钉住闸「只认 === true」的是 176k
+  // （spawnBlocked:false 的部分覆盖；把闸改成看 sandbox 存在就放行，176k 会变绿而 176a/176b 不会）。
+  const { normalizeReview } = await import('../lib/studio-review-parse.js');
+  assert.deepEqual(
+    normalizeReview({ verdict: 'PASS', sandbox: { mode: 'workspace-write' } })?.sandbox,
+    undefined,
+    '沙箱事实缺 spawnBlocked 布尔 → 规范化就该整块剥掉',
+  );
   const { dir, wt } = setupRepo(t);
   const issue = {
     id: '176f', worktree: wt, write_scope: ['**'], status: 'REVIEW',
@@ -211,10 +232,13 @@ test('#176 recordReview 只从台账搬沙箱事实：调用方传的 sandbox �
   const { recordReview } = await import('../lib/studio-review-record.js');
   const dir = mkdtempSync(join(tmpdir(), 'cs-review-sandbox-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  // 派单那一步落的账（插件写的，唯一合法来源）
+  // 派单那一步落的账（插件写的，唯一合法来源）：sessionLog 的 reviewer 记录 = 本轮派单时间，
+  // reviewSandbox.at 不比它早才算本轮的证词。
+  const at = new Date().toISOString();
   await upsertIssue(dir, {
     id: '176g', title: 'x',
-    reviewSandbox: { mode: 'workspace-write', spawnBlocked: true, at: new Date().toISOString() },
+    sessionLog: [{ id: 'r0', role: 'reviewer', mode: 'create', at }],
+    reviewSandbox: { mode: 'workspace-write', spawnBlocked: true, at },
   });
   // 调用方（这里冒充审校会话）另外传一份「不拦子进程」的沙箱，想给自己放宽 —— 必须无效。
   const res = await recordReview(dir, '176g', {
@@ -225,4 +249,67 @@ test('#176 recordReview 只从台账搬沙箱事实：调用方传的 sandbox �
   assert.deepEqual(res.review.sandbox, { mode: 'workspace-write', spawnBlocked: true });
   const entry = ((await loadIssues(dir)).issues ?? []).find((it) => it.id === '176g');
   assert.deepEqual(entry.review.sandbox, { mode: 'workspace-write', spawnBlocked: true }, '落账的仍是插件那份');
+});
+
+test('#176 recordLedger：没钉住的那一轮必须清掉上一轮的沙箱事实（不许继承）', async (t) => {
+  const { loadIssues } = await import('../lib/studio-store.js');
+  const { recordLedger } = await import('../lib/studio-dispatch-send.js');
+  const { recordReview } = await import('../lib/studio-review-record.js');
+  const dir = mkdtempSync(join(tmpdir(), 'cs-record-ledger-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, 'wt'), { recursive: true });
+  // 空目录会被判成「副本空壳」（isShellWorkspace）→ ALREADY_MERGED，这里给个文件让它算真副本。
+  writeFileSync(join(dir, 'wt', 'README.md'), 'x');
+  const flow = (childId, reviewSandbox, known) => recordLedger({
+    dir, issueId: '176h', known, childId, mode: 'create', role: 'reviewer',
+    issue: {}, folders: [], tags: [], worktree: join(dir, 'wt'), reviewSandbox,
+  });
+  const row = async () => ((await loadIssues(dir)).issues ?? []).find((it) => it.id === '176h');
+
+  // 第一轮：钉住了 workspace-write 草稿副本 → 事实落账。
+  await flow('r1', { mode: 'workspace-write', spawnBlocked: true }, {});
+  const first = await row();
+  assert.deepEqual(first.reviewSandbox.mode, 'workspace-write');
+  assert.equal(first.reviewSandbox.spawnBlocked, true);
+
+  // 第二轮：CLI 执行器钉不住（sandboxPinned=false → reviewSandbox=null）→ 旧值必须被清。
+  await flow('r2', null, first);
+  assert.equal(await row().then((r) => r.reviewSandbox ?? null), null, '未钉住的一轮不得继承上一轮的事实');
+
+  // 结算：这一轮的 PASS 拿不到沙箱证词 → 合并闸按「未证明」拒部分覆盖（不是放行）。
+  const res = await recordReview(dir, '176h', {
+    verdict: 'PASS', by: 'r2', byRole: 'reviewer', report: '只跑了 2 条\nTEST-COVERAGE: executed=2/9',
+  });
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.equal(res.review.sandbox, undefined, '没有本轮事实就不许有沙箱证词');
+  const merged = await mergeWorkspace({
+    issue: { ...(await row()), review: res.review, write_scope: ['**'], status: 'REVIEW' },
+    dir, runCommand: fakeRun, skipAudit: true,
+  });
+  assert.equal(merged.ok, false, `继承旧证词的 PASS 不得放行：${JSON.stringify(merged)}`);
+  assert.equal(merged.code, 'REVIEW_PARTIAL');
+});
+
+test('#176 旧证词（at 早于本轮派单）→ recordReview 不采信（写侧漏清时的第二道）', async (t) => {
+  const { upsertIssue } = await import('../lib/studio-store.js');
+  const { recordReview } = await import('../lib/studio-review-record.js');
+  const dir = mkdtempSync(join(tmpdir(), 'cs-review-stale-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const old = '2026-01-01T00:00:00.000Z';
+  const now = new Date().toISOString();
+  // 第一轮钉住了（旧证词），第二轮派单了但写侧没清（模拟漏清 / 台账被手改）：
+  // sessionLog 有更新的 reviewer 派单记录，reviewSandbox.at 还停在旧的那一轮。
+  await upsertIssue(dir, {
+    id: '176j',
+    sessionLog: [
+      { id: 'r1', role: 'reviewer', mode: 'create', at: old },
+      { id: 'r2', role: 'reviewer', mode: 'create', at: now },
+    ],
+    reviewSandbox: { mode: 'workspace-write', spawnBlocked: true, at: old },
+  });
+  const res = await recordReview(dir, '176j', {
+    verdict: 'PASS', by: 'r2', byRole: 'reviewer', report: '只跑了 2 条\nTEST-COVERAGE: executed=2/9',
+  });
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.equal(res.review.sandbox, undefined, '上一轮的证词不得被这一轮的 PASS 继承');
 });
