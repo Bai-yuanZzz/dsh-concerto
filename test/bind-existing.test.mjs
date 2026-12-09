@@ -24,7 +24,7 @@ async function makeRepo() {
   return dir;
 }
 
-test('绑定建副本 + 记 childId + parentId 落进标记，状态不动', async () => {
+test('绑定建副本 + 记 childId + parentId 落进标记，状态置 RUNNING', async () => {
   const dir = await makeRepo();
   try {
     const b1 = await bindExisting({ repoDir: dir, issueId: '950', sessionId: 'bot-1', parentId: 'lead', runCommand });
@@ -32,10 +32,13 @@ test('绑定建副本 + 记 childId + parentId 落进标记，状态不动', asy
     assert.equal(markOf('bot-1')?.worktree, b1.worktree);
     assert.equal(markOf('bot-1')?.parentId, 'lead');
     assert.equal((await getIssue(dir, '950'))?.childId, 'bot-1');
-    assert.equal((await getIssue(dir, '950'))?.status, 'READY');
+    // #178：登记 = 有人真在写，状态必须置 RUNNING（并发闸只数 RUNNING）。
+    assert.equal((await getIssue(dir, '950'))?.status, 'RUNNING');
+    assert.equal(b1.status, 'RUNNING');
     const b2 = await bindExisting({ repoDir: dir, issueId: '950', sessionId: 'bot-1', runCommand });
     assert.equal(b2.ok, true);
     assert.equal(b2.reused, true);
+    assert.equal((await getIssue(dir, '950'))?.status, 'RUNNING', '幂等重绑也补状态');
   } finally {
     unmarkChild('bot-1', { issue: '950' });
   }
