@@ -13,6 +13,7 @@ import { prepareIssue } from '../lib/studio-dispatch.js';
 import { loadIssues, getIssue, upsertIssue } from '../lib/studio-store.js';
 import { runningCount, MAX_GROUPS } from '../lib/studio-dispatch-decide.js';
 import { startNew, recordLedger } from '../lib/studio-dispatch-send.js';
+import { markRunning } from '../lib/studio-dispatch-bind.js';
 import { unmarkChild } from '../lib/session-roles.js';
 import { runCommand } from '../lib/runner.js';
 
@@ -128,6 +129,22 @@ test('#190 recordLedger（worker 落账）→ 排队中的 REVIEW 不降级，�
     assert.ok(Array.isArray(row.sessionLog) && row.sessionLog.length === 1, '会话流水照常落盘');
   } finally {
     unmarkChild('cs-190-ledger', { issue: '988' });
+  }
+});
+
+test('#190 markRunning 的队列分支：调用方塞进 extra 的 status:RUNNING 也要被剥掉', async () => {
+  const dir = await makeRepo(['989']);
+  try {
+    await upsertIssue(dir, { id: '989', status: 'REVIEW' });
+    const queued = await getIssue(dir, '989');
+    // 守卫若只信 extra 的顺序，`{ childId, status:'RUNNING' }` 会当场绕过它 —— 队列里的状态不由调用方决定。
+    const out = await markRunning(dir, '989', { childId: 'cs-190-strip', status: 'RUNNING' }, queued);
+    assert.equal(out.status, 'review');
+    const row = await getIssue(dir, '989');
+    assert.equal(row.status, 'REVIEW', '队列分支必须剥掉调用方传的 status');
+    assert.equal(row.childId, 'cs-190-strip', '其余字段照常落盘');
+  } finally {
+    unmarkChild('cs-190-strip', { issue: '989' });
   }
 });
 
