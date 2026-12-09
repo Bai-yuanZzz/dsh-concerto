@@ -332,7 +332,7 @@ export function resume?(childId)       // 可选：dsh 有（常驻会话按 id 
 
 **为什么 `sandbox` 从硬降到软**：CLI 执行器永远钉不住只读（`caps.sandbox:false` 是它手写的），硬拦等于宣告「那条路上永远没有审校」——用户要么 `skipReview` 要么根本不审，比没有闸更糟。定向攻击面不在审批门，而在执行器在最需要盲区时还开着审批。
 
-**保证改由 sha 绑定承担**：沙箱说「不许改」，sha 绑定说「改了也没用」——后者覆盖所有执行器，且便宜得多。落地形态：`recordReview` 在写结论时**自己**从副本现读 `HEAD`（`worktreeState()`，不信任调用方传的 sha）落 `review.sha`，顺带记 `review.clean:false`（当时有未提交改动）；`code_merge` 在审校闸之后比对，`now.sha !== review.sha` 或「审校时干净、现在变脏」（合并前会 `git add -A && commit`，脏内容会绕过审校被合进去）一律 `REVIEW_STALE`，文案给重审与 `skipReview` 两条路。旧台账没有 `review.sha` 的只回 legacy 提示、不拒（历史单不该被新规则卡死）。
+**保证改由 sha 绑定承担**：沙箱说「不许改」，sha 绑定说「改了也没用」——后者覆盖所有执行器，且便宜得多。落地形态：`recordReview` 在写结论时**自己**从副本现读 `HEAD`（`worktreeState()`，不信任调用方传的 sha）落 `review.sha`，并记它**实际检出的那棵树**：`review.headSha`（当时 HEAD）与 `review.dirty`（当时工作区脏不脏）。副本脏就地拒出结论（`REVIEW_DIRTY_COPY`，回执点名待提交文件与重派命令）——没提交的内容审了也合不进去（#194）。`code_merge` 在审校闸之后比对，`now.sha !== review.sha`（审后又提交了）或结论本身 `dirty:true`（老台账/手改遗留）一律 `REVIEW_STALE`，文案给重审与 `skipReview` 两条路；合并那一刻副本还脏另由 `DIRTY_COPY` 拒（#138，不再 `git add -A`）。旧台账没有 `review.sha` 的只回 legacy 提示、不拒（历史单不该被新规则卡死）。
 
 **已知缺口**：只读沙箱钉得住时也拦不掉「审校者把改动 commit 进副本再改回 HEAD」这类刻意攻击——那需要签名校验，超出当前威胁模型；sha 绑定挡的是无意的 stale，不是有意的伪造。
 
@@ -430,7 +430,7 @@ export function resume?(childId)       // 可选：dsh 有（常驻会话按 id 
 - **结论回写**：报告最后一行 `VERDICT: PASS|FAIL`，结算时插件自动写 `issue.audit = { verdict, by, at }`；`FAIL` 与 reviewer 的 `FAIL` 同规格自动打回实现者（带上审计报告全文，上限 2 次，`audit.bounces` 记账）。`set` 也收 `audit`，但写入方身份由插件判（只认 auditor 子会话或主 Agent），不接受调用方自称的 `by`/`byRole`；实现者或未登记身份写不了（`AUDIT_BY_IMPLEMENTER` / `AUDIT_IDENTITY_UNKNOWN`）。
 - **合并闸顺序**（`mergeWorkspace`，判定收敛在纯函数 `decideRelease`）：`REVIEW_REQUIRED` / `REVIEW_STALE` → `AUDIT_FAILED` → `CONSTRAINT_FAILED` / `CONSTRAINT_UNVERIFIED` → 人工级高危 / 敏感 WARN → `APPROVAL_REQUIRED`（转 `APPROVING`）→ `USER_DRIFT` → 冲突检查 → 合并。**审校/审计不过时直接返回，不再跑判据**：判据要起 git、要读规则，跑在已经注定被拒的单上只会把 `REVIEW_REQUIRED` 遮成 `CONSTRAINT_FAILED`，让人以为是代码越界而不是没审校。纯函数内部顺序与这里一致。
   - `REVIEW_REQUIRED` / `AUDIT_FAILED` / `CONSTRAINT_FAILED` / `CONSTRAINT_UNVERIFIED`：见 S4b 各条，语义未变。
-  - `REVIEW_STALE`：审校结论绑在 `review.sha` 上，合并时副本 `HEAD` 对不上（审后又提交了），或「审校时干净、现在有未提交改动」（合并前会 `git add -A && commit`，那些内容会绕过审校被合进主干）→ 拒，给重审与 `skipReview` 两条路。没有 `review.sha` 的旧台账只回 legacy 提示、不拒。
+  - `REVIEW_STALE`：审校结论绑在 `review.sha` 上，合并时副本 `HEAD` 对不上（审后又提交了），或结论本身记着 `dirty:true`（在脏副本上得出的，绑不到确定的 commit）→ 拒，给重审与 `skipReview` 两条路。新写入的脏树结论在 `recordReview` 就拒了（`REVIEW_DIRTY_COPY`），到这里来的是老台账与手改遗留。合并那一刻副本仍脏是另一条：`DIRTY_COPY`（#138）。没有 `review.sha` 的旧台账只回 legacy 提示、不拒。
   - `APPROVAL_REQUIRED`（S4c）：审校/审计报告里出现人工级高危表格行，或判据 `WARN` 命中 `data-migration` / `secret-in-code` / `auth-weakened` 时，issue 转 `APPROVING`、不落地；人看过 `code_merge` 回执里的风险表后带 `approve=true` 重试才合，账本记 `approved:{by,role,at}`。**判的是台账里的报告**：审校/审计结算时插件把报告全文写进 `issue.review.report` / `issue.audit.report`（去首尾空行，超 8000 字截断标注），闸读它，不信调用方临时传入的文本。`APPROVING` 是粘滞的——状态停在那里的单，报告里不再有高危也要 `approve=true`。`approve` 的「谁」由插件判（只认根会话/主 Agent），不接受入参自称（见 §6.7.2）。单停在 `APPROVING` 时也被 `pendingMerges` 列出，回执标「APPROVING（待人工放行）」——否则等人点头的单等于从待办里消失。
   - 判据 `FAIL` 被拒时账本记 `gate:{code,verdict,at}`，心跳 `risk` 行据此报「判据FAIL #id」，判据跑了不再等于没跑。
   - `AUDIT_FAILED`：`issue.audit?.verdict === 'FAIL'`。这是人工否决权，`skipAudit` 也绕不过——它只开判据闸的门。
