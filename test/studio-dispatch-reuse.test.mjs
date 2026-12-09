@@ -48,8 +48,11 @@ async function makeRepo(label) {
 async function seed(dir, id, childId, { status = 'RUNNING', mark = true } = {}) {
   const prepared = await prepareIssue({ dir, issue: { id, title: 't', folders: ['lib'] }, runCommand });
   assert.equal(prepared.ok, true, JSON.stringify(prepared));
+  // #191：台账 childId 只收解析得出登记的值 —— 真实派单也是「先登记、再落账」。
+  // mark:false 的现场（结算已抹标记、台账留着 id）靠落账之后再撤登记来造，不是靠先写空台账。
+  markChild(childId, { role: 'worker', parentId: 'p-1', label: `issue:${id}`, issue: id, repo: dir });
   await upsertIssue(dir, { id, title: 't', folders: ['lib'], status, childId, role: 'worker', worktree: prepared.worktree });
-  if (mark) markChild(childId, { role: 'worker', parentId: 'p-1', label: `issue:${id}`, issue: id, repo: dir });
+  if (!mark) unmarkChild(childId, { issue: id });
   return prepared.worktree;
 }
 

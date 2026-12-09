@@ -94,6 +94,8 @@ test('A2 bindExisting：同一处失败 → 返回值带 registration=incomplete
   const wt = join(dir, 'wt-bind');
   mkdirSync(wt, { recursive: true });
   try {
+    // #191：台账 childId 只收解析得出登记的值 —— 夹具先登记（幂等绑定的前提也真是「早就登记过」）。
+    markChild('w175-bind', { role: 'worker', issue: '17502', repo: dir, worktree: wt });
     await upsertIssue(dir, { id: '17502', title: 't', childId: 'w175-bind', worktree: wt, folders: ['lib'] });
     const inject = failMarksWrites();
     let r;

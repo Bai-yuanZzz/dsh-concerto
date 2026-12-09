@@ -198,9 +198,10 @@ test('#182 高危：判死换绑后 ex.start 抛出且没带回 id → 按领取
     const prepared = await prepareIssue({ dir, issue: { id: '15404', title: 't', folders: ['lib'] }, runCommand });
     assert.equal(prepared.ok, true, JSON.stringify(prepared));
     const OLD = 'cs-15404-old';
-    await upsertIssue(dir, { id: '15404', title: 't', folders: ['lib'], status: 'REVIEW', childId: OLD, role: 'worker', worktree: prepared.worktree });
+    // #191：台账 childId 只收解析得出登记的值 —— 先登记老写者，再写台账（顺序变了，现场不变）。
     clearMarks();
     markChild(OLD, { role: 'worker', parentId: 'p-15404', label: 'issue:15404', issue: '15404', repo: dir, worktree: prepared.worktree });
+    await upsertIssue(dir, { id: '15404', title: 't', folders: ['lib'], status: 'REVIEW', childId: OLD, role: 'worker', worktree: prepared.worktree });
 
     // 第一派：老写者判死 → 领到写者位；起会话抛出、异常上**没有** childId（会话真没建出来）。
     let startCalls = 0;

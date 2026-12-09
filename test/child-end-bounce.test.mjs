@@ -141,6 +141,9 @@ test('#174 整改：实现者结算抹掉标记后，审校 FAIL 仍判活复用
   try {
     const prepared = await prepareIssue({ dir, issue: { id: issueId, title: 't', folders: ['src'] }, runCommand });
     assert.equal(prepared.ok, true, JSON.stringify(prepared));
+    // #191：台账 childId 只收解析得出登记的值 —— 先登记，再写台账；「结算后标记没了」的现场
+    // 由下面的 clearMarks 制造（那是真实状态，闸只管**写** childId 那一刻）。
+    markChild(`w-${issueId}`, { role: 'worker', issue: issueId, repo: dir, worktree: prepared.worktree });
     await upsertIssue(dir, {
       id: issueId, title: 't', folders: ['src'], status: 'RUNNING', worktree: prepared.worktree,
       childId: `w-${issueId}`, role: 'worker',
@@ -217,6 +220,8 @@ test('#174 整改：实现者已死 → 审校 FAIL 换绑出的新会话必须�
     assert.equal(prepared.ok, true, JSON.stringify(prepared));
     const WORKER = `w-${issueId}`;
     const REVIEWER = `rev-${issueId}`;
+    // #191：同上 —— 先登记再写台账，随后 clearMarks 制造「标记已抹掉」的现场。
+    markChild(WORKER, { role: 'worker', issue: issueId, repo: dir, worktree: prepared.worktree });
     await upsertIssue(dir, {
       id: issueId, title: 't', folders: ['src'], status: 'REVIEW', worktree: prepared.worktree,
       childId: WORKER, role: 'worker',

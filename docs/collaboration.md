@@ -25,6 +25,13 @@
   补。给这张单换一个新写者（`code_op {op:"set", id:N, childId:"<新会话>", rebind:true}`），这张单就继续往下走；
   旧会话本来就该退休。会话 id 一旦被当成墓碑，它此后永远写不进这张单。撤销老登记失败（回执点名 `code_op unmark`）
   时同理：老写者已被墓碑挡住，残留登记只是台账上的脏，按回执清掉即可，不影响新写者。
+- **`childId` 是身份键，会话名字只是别名（#191）**：台账与墓碑里只允许出现**能在 `marks.json` 里解析到登记**的键。
+  唯一写入口 `applyIssuePatch`（`set` / `dispatch` / `rebind` / 回滚都从它落盘）当场拒收解析不到的键
+  （`CHILD_ID_UNRESOLVED`；回执只给一条出口：先建登记 —— 派单会建，`set childId` 的会话本来就在跑，
+  `bindExisting` 先 `markRunning`）。**没有公开开关**（`childIdUnverified:true` 已撤回）：例外钉在来源上，只有
+  `lib/remote-store.js` 的两条远端重放路径（`bindRemoteIssue` / `importRemoteIssues`）传 `{ replayOrigin:'remote' }`
+  跳过解析，并在台账记 `childIdUnverified: {at, reason:'remote-replay', childId}` 事后对账。另有一层形态预检：
+  `set` 在**登记之前**就挡掉不可能是会话 id 的值（中文、空白、控制字符），免得入口先把它登记成身份。
 - **工具闸是已知不完整的**：主 Agent / 未登记会话的 shell、CLI 执行器的会话（不过工具钩子）都拦不到，
   命令内部落了什么盘它更看不见。那两层归沙箱与合并闸；别把工具闸当唯一防线。
 

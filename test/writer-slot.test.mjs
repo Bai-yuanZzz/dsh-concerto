@@ -379,8 +379,9 @@ test('#182-10 撤销老写者登记失败也不放行老写者：回执点名人
   const NEW = 'cs-182-new-10';
   // 造出「撤不掉」的现场：老登记挂在别的单名下，换绑时 unmarkChild 的归属校验必抛。
   const prepared = await getIssue(dir, '990');
-  await upsertIssue(dir, { id: '990', status: 'REVIEW', childId: OLD, worktree: prepared.worktree });
+  // #191：先登记再写台账。这里刻意把老登记挂在别的单名下（归属校验必抛），台账只关心「解析得出登记」。
   markChild(OLD, { role: 'worker', label: 'issue:990', issue: '99999', repo: dir, worktree: prepared.worktree });
+  await upsertIssue(dir, { id: '990', status: 'REVIEW', childId: OLD, worktree: prepared.worktree });
   const issue = await getIssue(dir, '990');
   const deps = {
     runCommand,
