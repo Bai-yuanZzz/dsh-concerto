@@ -70,6 +70,36 @@
 5. **测试基线**：`npm test` 应 ≥ 493（主目录），并核对 `C:\Users\White\.dsh\coordinate\marks.json` 未被测试改写（#147 未修）。
 6. 复测通过后再决定 `#187`：只留两小块（`:102` 静默丢键、legacy 代际按 `review.at` 不按 `createdAt`），其余「事实改从宿主读」在复测证伪前不立项。
 
+## 复测结果（2026-12-09 13:47，重启后）
+
+宿主重启（新主进程 PID 34992，创建 `12:58:45`；GUI 端口 62677 → 58498）。重启前磁盘 `ba17157`、`porcelain` CLEAN、`lib/studio-writer.js` 不存在。
+
+探针：`code_op dispatch id=182 role=reviewer` → `cs-182-mxfph4x7-1`。回执到手即读 `182.json`：
+
+```json
+"reviewBindSha": "dcab79e024f752fbe45628e5b29a90b0f6b4457a",
+"reviewSandbox": { "mode": "workspace-write", "spawnBlocked": true, "at": "2026-12-09T05:47:37.233Z" },
+"reviewerChildId": "cs-182-mxfph4x7-1"
+```
+
+`reviewSandbox.at` 与 `sessionLog` 最后一条 `reviewer @ 05:47:37.233Z` **同一毫秒**。
+
+**结论：「活代码旧」成立并被证实。** 今天 6 次 reviewer 派单缺键，是因为跑的是 `adff537` 之前的代码 —— 不是丢字段、不是 `lib/studio-review-parse.js:102` 吞键。`#187` 原第 1 段（「事实改从宿主读」）作废。
+
+### 附带查清的两件事
+
+1. **「可写且能起子进程」的档位不存在**（`lib/executor.js:256-258`）：
+
+   ```js
+   export function sandboxBlocksSpawn(mode) {
+     return SANDBOX_MODES.includes(String(mode ?? '').trim());
+   }
+   ```
+
+   `SANDBOX_MODES` = `read-only` | `workspace-write`，两档都返回 true —— 两档受限沙箱都拦 named pipes，Node `child_process` 默认 `stdio:'pipe'` 故 `node --test` 一律 EPERM。唯一能 spawn 的是 `danger-full-access`（等于取消沙箱）。所以 `mode=workspace-write` + `spawnBlocked=true` **不矛盾**，是查表的一致结果；错的是回执文案（`lib/tools-studio-dispatch.js:199`「可写、能跑 demo」）。
+
+2. **队列自愈**：`:348` 的 `if (!spawnBlocked) → REVIEW_PARTIAL` 不再命中；部分覆盖的 PASS 会走到 `:360-362` 设 `partialCoverage`，由测试闸（主 Agent 可写会话）补跑 `npm test`。「每单都得人工 `skipReview`」的常态随重启结束，无需改代码。
+
 ## 教训
 
 **「跑过测试」≠「跑过新代码」。** 合并闸/审校都在跑 `node`/`npm test` 读盘上的新代码，而运行时用的是内存里的旧模块 —— 两者可以同时为真。任何「修复已验证」的结论都必须回答一个问题：**这份代码现在在哪个进程里执行？**
