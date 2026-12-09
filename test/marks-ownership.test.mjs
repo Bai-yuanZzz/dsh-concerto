@@ -13,7 +13,7 @@ import { join } from 'node:path';
 
 import { COORDINATE_DIR } from './helpers/coordinate-home.mjs';
 
-const { clearMarks, markChild, markOf, unmarkChild } = await import('../lib/session-roles.js');
+const { clearMarks, markChild, markOf, unmarkChild, updateMarksFile } = await import('../lib/session-roles.js');
 const { upsertIssue } = await import('../lib/studio-store.js');
 const { buildOpRegistry } = await import('../lib/tools-op.js');
 const { createChildEnd } = await import('../lib/index-child-end.js');
@@ -113,10 +113,14 @@ test('code_op op=unmark：显式会话名只抹点名键，同单 childId 不动
 });
 
 test('code_op op=unmark：账本记的 childId 实际属于别的单 → 拒（不误删）', async (t) => {
-  const dirA = tempRepo(t, 'unmark-op-a');
   const dirB = tempRepo(t, 'unmark-op-b');
-  markChild('cs-152', { role: 'worker', label: 'issue:152', worktree: join(dirA, '.coordinate', 'worktrees', 'issue-152') });
+  // #197：这个现场写不进来了（入口闸 CHILD_ID_FOREIGN 拦住「别的单的会话 id 写进本单」），
+  // 只能照它真实的来源造：先按 #151 登记并落账本，再模拟另一进程把同名键登记给 #152 ——
+  // 账本里的值没变，盘上归属变了，正是这道闸要护的场景。
+  markChild('cs-152', { role: 'worker', label: 'issue:151', worktree: join(dirB, '.coordinate', 'worktrees', 'issue-151') });
   await upsertIssue(dirB, { id: '151', title: 't', childId: 'cs-152' });
+  updateMarksFile((all) => ({ ...all, 'cs-152': { ...all['cs-152'], issue: '152', label: 'issue:152' } }));
+  // unmarkChild 的归属校验读的是锁内**盘上现值**（lib/session-roles.js:934-945），盘上改了这现场就成立。
 
   const res = await opRegistry().run('unmark', { id: '151' }, { dir: dirB });
   assert.equal(res.ok, false);

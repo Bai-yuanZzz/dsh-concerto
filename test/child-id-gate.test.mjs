@@ -199,6 +199,63 @@ test('typed 不是判活证据：classify 只出 UNKNOWN；挂真父会话（E2�
   }
 });
 
+// ── #197：#191 遗留的两条低 ────────────────────────────────────────────────────────
+
+test('#197 登记不是归属：别的单已登记的会话 id 写不进本单（CHILD_ID_FOREIGN，两个写点都验）', async () => {
+  const dir = await makeRepo(['971', '972']);
+  try {
+    markChild('cs-197-foreign', { role: 'worker', issue: '972', repo: dir });
+    // 直写台账 = 绕开 set 的 markNameTaken 预检，正是这条闸要堵的那条路。
+    await assert.rejects(
+      () => upsertIssue(dir, { id: '971', childId: 'cs-197-foreign' }),
+      (error) => error?.code === 'CHILD_ID_FOREIGN' && /#972/.test(error.message),
+    );
+    assert.equal((await getIssue(dir, '971')).childId, undefined, '被拒的跨单写入不许落盘');
+    await assert.rejects(
+      () => upsertIssue(dir, { id: '971', rebind: { to: 'cs-197-foreign', operator: 'x' } }),
+      (error) => error?.code === 'CHILD_ID_FOREIGN',
+    );
+    assert.equal((await getIssue(dir, '971')).rebind, undefined);
+  } finally {
+    unmarkChild('cs-197-foreign', { issue: '972' });
+  }
+});
+
+test('#197 归属为空的历史登记照旧放行（不追溯老台账）', async () => {
+  const dir = await makeRepo(['973']);
+  // 无名登记没有 issue / label / worktree —— #191 之前的老登记就是这个样子，没有归属可声明，
+  // 也就抹不掉（unmarkChild 会拒 MARK_OWNERSHIP_UNKNOWN）。测试 home 是临时目录，进程退出即清。
+  markChild('cs-197-anon', { role: 'worker' });
+  assert.equal(markOf('cs-197-anon')?.issue, '', '前提：这条登记没有归属');
+  await upsertIssue(dir, { id: '973', status: 'RUNNING', childId: 'cs-197-anon' });
+  assert.equal((await getIssue(dir, '973')).childId, 'cs-197-anon');
+});
+
+test('#197 登记在查完之后被抹掉：set 回结构化拒绝，不裸抛', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'child-id-gate-nongit-'));
+  const KEY = 'cs-197-race';
+  // 非 git 台账（没有副本可建）才走那条裸异常路径；这里只落一行台账，不用 prepareIssue。
+  await upsertIssue(dir, { id: '974', title: 't', status: 'READY' });
+  markChild(KEY, { role: 'worker', issue: '974' });
+  let fired = false;
+  const raceDeps = {
+    ...deps,
+    // 窄窗模拟：入口闸（:191）已查过登记，落盘前登记被抹（结算 unmarkChild / TTL 清理）。
+    runCommand: async (cmd, opts) => {
+      if (!fired && /rev-parse --is-inside-work-tree/.test(String(cmd))) {
+        fired = true;
+        unmarkChild(KEY, { issue: '974' });
+      }
+      return runCommand(cmd, opts);
+    },
+  };
+  const out = await setAction({ deps: raceDeps, args: { id: '974', childId: KEY }, exec: EXEC, dir });
+  assert.equal(fired, true, '前提：走到了「非 git 台账」分支前那次 git 探测');
+  assert.equal(out?.ok, false, JSON.stringify(out));
+  assert.equal(out.code, 'CHILD_ID_UNRESOLVED', '回执要带结构化 code，不是裸异常');
+  assert.equal((await getIssue(dir, '974')).childId, undefined);
+});
+
 test('markChild 重写不丢 provenance：后一次不带 provenance 也得沿用旧值（否则 typed 被悄悄洗成 host）', async () => {
   try {
     markChild('res182-rewrite', { role: 'worker', issue: '970', provenance: 'typed' });

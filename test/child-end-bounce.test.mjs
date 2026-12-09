@@ -98,11 +98,16 @@ test('#153 markChild 撞 MARK_NAME_TAKEN：回执带 childId + 登记失败，�
   try {
     assert.ok(row?.reviewNote, `应落下 reviewNote，实际：${JSON.stringify(row)}`);
     assert.match(row.reviewNote, new RegExp(newChildId), '回执必须回传已建出的 childId');
-    assert.match(row.reviewNote, /登记失败/, '必须明确说是登记失败');
+    // #197：这条键已被别的单登记，台账补记现在也会被拒（CHILD_ID_FOREIGN），回执先报台账再报登记 ——
+    // 断言钉住「说的是登记被拒（MARK_NAME_TAKEN）」，不钉它的措辞与先后。
+    assert.match(row.reviewNote, /MARK_NAME_TAKEN/, '必须明确说是登记被拒（MARK_NAME_TAKEN）');
     assert.doesNotMatch(row.reviewNote, /打回失败/, '不许吞成「打回失败」');
     assert.equal(tracked.length, 1, 'trackStudioChild 不许被跳过');
     assert.equal(tracked[0][0], newChildId, 'track 的正是已建出的会话');
-    assert.equal(row.review?.bounces, 1, '打回实际发生，计数 +1');
+    // 这条键归属别的单 → 台账补记被拒（CHILD_ID_FOREIGN），dispatchIssue 整体回「未确认」，
+    // 打回没走完，计数不前进。旧实现会把别的单的会话 id 写进本单台账、计数照加 1（#197 堵的就是那条写入）。
+    assert.match(row.reviewNote, /CHILD_ID_FOREIGN/, '台账补记必须点明是跨单（CHILD_ID_FOREIGN）被拒');
+    assert.equal(row.review?.bounces, 0, '打回没走完，不许记成已完成');
   } finally {
     cleanup(dir);
   }
