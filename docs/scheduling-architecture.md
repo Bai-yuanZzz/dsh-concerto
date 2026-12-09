@@ -403,7 +403,7 @@ export function resume?(childId)       // 可选：dsh 有（常驻会话按 id 
 | `dependency-added` | WARN | `package.json` 新增 dependencies / devDependencies | 记录并确认必要性 |
 | `data-migration` | FAIL / WARN | 新增行里出现 DDL 语句（`CREATE` / `ALTER` / `DROP` / `TRUNCATE` 加 `TABLE`、`CREATE [UNIQUE] INDEX`、`ADD` / `DROP` / `ALTER` 加 `COLUMN`）；判内容不判文件名，路径只作排除项（`*.md` / `test/**`）。命中行落在 `write_scope` 内降 WARN（那正是本单要改的东西） | 写域外打回或升 HIGH 终审，写域内记录 |
 | `secret-in-code` | FAIL | 新增行出现疑似密钥 / token / 私钥字面量 | 打回并轮换凭证 |
-| `auth-weakened` | FAIL | 含 auth/token/permission 的文件里删掉了校验行 | 打回 |
+| `auth-weakened` | WARN（`INPUT_SENSITIVE`） | 含 auth/token/permission 的文件里删掉了校验行（同一文件里存在等价改写行——仅差 `await` / 括号 / 空白——的不算删除） | 记录并人工确认鉴权是否被削弱。**WARN 不等于放行**：它属于 `INPUT_SENSITIVE`（§6.7.2 敏感性 WARN），命中即把单转 `APPROVING`、拒合并，需人 `approve=true` 重试 |
 | `outbound-network` | WARN | 新增行里有 `fetch(` / `http.request` / `net.connect` 指向新主机 | 记录并确认数据边界 |
 | `ci-or-hook-changed` | WARN | 改 CI、git hook、`package.json` 的 `scripts` | 记录并确认 |
 | `irreversible` | WARN | 新增行出现 `rm -rf` / `DROP TABLE` / `git reset --hard` / `--force` | 记录，确认回滚路径 |
