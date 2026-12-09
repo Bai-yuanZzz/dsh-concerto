@@ -18,7 +18,7 @@ import { join } from 'node:path';
 import { startNew } from '../lib/studio-dispatch-send.js';
 import { prepareIssue } from '../lib/studio-dispatch.js';
 import { getIssue } from '../lib/studio-store.js';
-import { markOf, unmarkChild, markChild } from '../lib/session-roles.js';
+import { isTombstoned, markOf, unmarkChild, markChild, settledTombstonePath, appendSettledTombstone } from '../lib/session-roles.js';
 import { createToolGate } from '../lib/studio-tool-gate.js';
 import { buildBouncePrompt } from '../lib/studio-review-bounce.js';
 import { rulesAudit, loadRules, removeRule, rulesPath } from '../lib/studio-rules.js';
@@ -36,6 +36,13 @@ async function makeRepo(id) {
   await git('-c user.name=t -c user.email=t@t commit -q -m base');
   await prepareIssue({ dir, issue: { id, title: 't', body: '' }, runCommand });
   return dir;
+}
+
+/** 该会话键在结算墓碑文件里有几条记录（墓碑只增不减，重复写会永久留下两条）。 */
+async function settledRows(childId) {
+  let text = '';
+  try { text = await readFile(settledTombstonePath(), 'utf8'); } catch { return 0; }
+  return text.split('\n').filter((line) => line.includes(`"childId":"${childId}"`)).length;
 }
 
 /** 先占住写者位：走人工入口（set childId），拿到真 worktree。 */
@@ -156,4 +163,172 @@ test('#182-4 rules.json 单一写入口：手改的旁路按戳认出来，库�
   assert.equal(rulesAudit(ws).ok, true, '库写入重新落戳');
   assert.ok(loadRules(ws).disabledFactoryRules.includes(String(factoryRule.factoryId)),
     '删出厂规则必须记 disabledFactoryRules（旁路漏的正是这一笔）');
+});
+
+test('#182-5 判不出死活 → 自动强制换绑只留一个写者：老会话登记撤销 + 墓碑 + 工具闸拒它', async () => {
+  const dir = await makeRepo('985');
+  const issue = await occupy(dir, '985', 'cs-182-old-5');
+  const old = 'cs-182-old-5';
+  // 换绑后由一个「登记在册但不是台账写者」的会话去写同一份副本 —— 这条才是 writerSlot 分支，
+  // 换下来的老会话走的是更早的墓碑分支（MARK_SETTLED），两条都归工具闸拒。
+  markChild('cs-182-other-5', { role: 'worker', label: 'issue:985', worktree: issue.worktree, repo: dir });
+  const gateFor = (issues) => {
+    let handler;
+    createToolGate({
+      ctx: { on: (name, fn) => { handler = fn; return () => {}; } },
+      listRepos: () => [{ dir }],
+      loadIssues: async () => ({ issues }),
+      repoRoots: () => [tmpdir()],
+    });
+    return handler;
+  };
+  const write = (handler, sid) => handler(
+    { name: 'write', arguments: { file_path: join(issue.worktree, 'src/a.js') }, agent: { session: { header: { id: sid } } } },
+    () => ({ kind: 'allow' }),
+  ).then((out) => out ?? { kind: 'allow' });
+  const ex = {
+    kind: 'dsh',
+    liveness: async () => 'unknown',   // 判不出死活 → 自动入口降级成强制换绑
+    start: async ({ childId }) => ({ childId }),
+  };
+  try {
+    const settledBefore = await settledRows(old);
+    const out = await startNew({
+      issueId: '985', wantRole: 'worker', outgoing: '干活', promptPrefix: '', promptAnchor: '',
+      ex, signal: undefined, route: null, dir, issues: [], ledgerRow: {},
+      runCommand, maxGroups: 3, capsWarnings: [], makeWorkspace: async () => ({ ok: true, worktree: issue.worktree }),
+      knowledgeFor: () => '', getInjection: async () => ({ text: '', ids: [] }), noteUsed: () => {},
+    });
+    assert.equal(out.code, undefined, JSON.stringify(out));   // startNew 成功回执不带 ok 字段（失败才带 code）
+    assert.ok(out.childId, JSON.stringify(out));
+    assert.notEqual(out.childId, old, '判不出死活也换新会话（否则这张单永远派不出去）');
+
+    const row = await getIssue(dir, '985');
+    assert.equal(row.childId, out.childId, '台账写者位只有新会话一个');
+    assert.equal(row.rebind?.from, old);
+    assert.equal(row.rebind?.forced, true, '强制换绑必须留痕 forced');
+    assert.equal(row.rebind?.operator, 'auto:unknown', '自动强制换绑写固定 operator（问责三要素）');
+    assert.match(String(row.rebind?.reason ?? ''), /unknown|E1|E2/, '理由要带探活失败原话（问责三要素）');
+    assert.equal(markOf(old), undefined, '老会话的登记已撤销');
+    assert.equal(isTombstoned(old), true, '老会话已落墓碑（真换绑成功之后才落）');
+    assert.equal(markOf(out.childId)?.role, 'worker', '新会话是唯一在册写者');
+    assert.equal(await settledRows(old), settledBefore + 1,
+      '一次换绑在 settled-*.jsonl 只新增一条（喊了两次落墓碑会留下重复的不可逆记录）');
+
+    // 后续写入：老会话被墓碑挡（MARK_SETTLED），另一个登记在册的非写者被写者位挡（WRITER_SLOT_TAKEN）。
+    const handler = gateFor([{ id: '985', status: 'RUNNING', childId: out.childId, worktree: issue.worktree }]);
+    const deniedOld = await write(handler, old);
+    assert.equal(deniedOld.kind, 'deny', '换下来的老会话不许再写这份副本');
+    assert.equal(deniedOld.info?.code, 'MARK_SETTLED');
+    const deniedOther = await write(handler, 'cs-182-other-5');
+    assert.equal(deniedOther.kind, 'deny', '登记在册 ≠ 有写权');
+    assert.equal(deniedOther.info?.code, 'WRITER_SLOT_TAKEN');
+    assert.match(deniedOther.reason, new RegExp(out.childId), '点名真正的写者');
+    const mine = await write(handler, out.childId);
+    assert.notEqual(mine.kind, 'deny', '新写者本人照常能写');
+  } finally {
+    unmarkChild(old, { issue: '985' });
+    unmarkChild('cs-182-other-5', { issue: '985' });
+
+  }
+});
+
+test('#182-6 工具闸：副本写者跑 bash/pwsh 也核对写者位（git checkout -- . 绕不过去）', async () => {
+  const dir = await makeRepo('986');
+  const issue = await occupy(dir, '986', 'cs-182-owner-6');
+  const worktree = issue.worktree;
+  markChild('cs-182-intruder-6', { role: 'worker', label: 'issue:986', worktree, repo: dir });
+  const gateFor = (issues) => {
+    let handler;
+    createToolGate({
+      ctx: { on: (name, fn) => { handler = fn; return () => {}; } },
+      listRepos: () => [{ dir }],
+      loadIssues: async () => ({ issues }),
+      repoRoots: () => [tmpdir()],
+    });
+    return handler;
+  };
+  const shell = (handler, sid, name) => handler(
+    { name, arguments: { command: 'git checkout -- .' }, agent: { session: { header: { id: sid } } } },
+    () => ({ kind: 'allow' }),
+  ).then((out) => out ?? { kind: 'allow' });
+  try {
+    const handler = gateFor([{ id: '986', status: 'RUNNING', childId: 'cs-182-owner-6', worktree }]);
+    for (const name of ['bash', 'pwsh']) {
+      const denied = await shell(handler, 'cs-182-intruder-6', name);
+      assert.equal(denied.kind, 'deny', `${name} 不许绕过写者位`);
+      assert.equal(denied.info?.code, 'WRITER_SLOT_TAKEN', `${name} 走同一套写者位核对`);
+      const mine = await shell(handler, 'cs-182-owner-6', name);
+      assert.notEqual(mine.kind, 'deny', `写者本人跑 ${name} 照常放行`);
+    }
+  } finally {
+    unmarkChild('cs-182-owner-6', { issue: '986' });
+    unmarkChild('cs-182-intruder-6', { issue: '986' });
+  }
+});
+
+test('#182-7 不做身份归一：键不同就是不同会话，判不出就如实拒（不猜、不销户）', async () => {
+  const dir = await makeRepo('987');
+  const NAME = 'w182-name-7';
+  const ID = 'cs-182-real-7';
+  // 事故现场：人工入口按**名字**登记，另一条路径拿**会话 id** 来领。
+  const issue = await occupy(dir, '987', NAME);
+  const deps = {
+    runCommand,
+    resolveIssueDir: (d) => d,
+    trackStudioChild: () => {},
+    executorFor: () => ({ liveness: async () => 'alive' }),
+  };
+  try {
+    const settledBefore = await settledRows(NAME);
+    // 两边是不同字符串，没有权威映射能证明是同一个会话 —— 不猜，就按「另一个人」处理：
+    // 老会话判出还活着 ⇒ 拒（CHILD_CONFLICT），别人的登记一条不少。
+    const other = await setAction({ deps, args: { id: '987', childId: ID }, exec: { agent: { id: 'lead' } }, dir });
+    assert.equal(other.code, 'CHILD_CONFLICT', JSON.stringify(other));
+    assert.equal((await getIssue(dir, '987')).childId, NAME, '拒了就没人动台账');
+    assert.equal(markOf(NAME)?.role, 'worker', '老会话的登记还在（没被当成自己销户）');
+    assert.equal(isTombstoned(NAME), false, '不许给还活着的会话落墓碑');
+    assert.equal(await settledRows(NAME), settledBefore, '拒的路径不写墓碑');
+
+    // 同一个键再登记一次 = 同一会话，未变更：不判活、不换绑、不落墓碑。
+    const same = await setAction({ deps, args: { id: '987', childId: NAME }, exec: { agent: { id: 'lead' } }, dir });
+    assert.equal(same.ok, undefined, JSON.stringify(same));
+    const row = await getIssue(dir, '987');
+    assert.equal(row.childId, NAME);
+    assert.equal(row.rebind ?? null, null, '同一会话不记换绑');
+    assert.equal(await settledRows(NAME), settledBefore, '同一会话不写墓碑');
+    assert.ok(issue.worktree);
+  } finally {
+    unmarkChild(NAME, { issue: '987' });
+    unmarkChild(ID, { issue: '987' });
+  }
+});
+
+test('#182-8 换绑不是封锁：老会话的墓碑只挡它自己被复用，不挡这张单再派一个新写者', async () => {
+  const dir = await makeRepo('988');
+  const OLD = 'cs-182-tomb-8';
+  const issue = await occupy(dir, '988', OLD);
+  const deps = {
+    runCommand,
+    resolveIssueDir: (d) => d,
+    trackStudioChild: () => {},
+    executorFor: () => ({ liveness: async () => 'dead' }),
+  };
+  try {
+    // 老会话被接管过（有墓碑）：换成新会话照样放行 —— 否则一张单被换过一次就永久派不出去。
+    appendSettledTombstone(OLD, { issue: '988', forced: true });
+    const settledBefore = await settledRows(OLD);
+    const res = await setAction({ deps, args: { id: '988', childId: 'cs-182-new-8' }, exec: { agent: { id: 'lead' } }, dir });
+    assert.equal(res.ok, undefined, JSON.stringify(res));
+    const row = await getIssue(dir, '988');
+    assert.equal(row.childId, 'cs-182-new-8', '换绑成功：墓碑只挡老键复用');
+    assert.equal(row.rebind?.from, OLD, '台账记下从谁换过来');
+    assert.equal(await settledRows(OLD), settledBefore, '已经有墓碑的键不再写第二条（一次换绑只多一条）');
+    assert.equal(markOf(OLD), undefined, '老键自己仍然不能复活（墓碑优先于它的登记）');
+    assert.equal(isTombstoned(OLD), true, '老键仍是墓碑');
+    assert.ok(issue.worktree);
+  } finally {
+    unmarkChild(OLD, { issue: '988' });
+    unmarkChild('cs-182-new-8', { issue: '988' });
+  }
 });

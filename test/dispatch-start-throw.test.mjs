@@ -19,7 +19,7 @@ import { join } from 'node:path';
 import { runCommand } from '../lib/runner.js';
 import { dispatchIssue, prepareIssue } from '../lib/studio-dispatch.js';
 import { getIssue, upsertIssue } from '../lib/studio-store.js';
-import { clearMarks, markChild, markOf } from '../lib/session-roles.js';
+import { clearMarks, isTombstoned, markChild, markOf } from '../lib/session-roles.js';
 import { createChildEnd } from '../lib/index-child-end.js';
 
 async function git(cwd, args) {
@@ -186,6 +186,66 @@ test('#154 打回：审校 FAIL 触发 bounce，起会话抛异常时 reviewNote
     );
     const after = await getIssue(dir, '15402');
     assert.equal(after.childId, asked.id, '打回路径同样把 childId 落进了台账');
+  } finally {
+    clearMarks();
+    try { rmSync(dir, { recursive: true, force: true }); } catch { /* Windows 占用清不掉不影响断言 */ }
+  }
+});
+
+test('#182 高危：判死换绑后 ex.start 抛出且没带回 id → 按领取前快照整体还原，再派一次仍能领到', async () => {
+  const dir = await makeRepo('rollback');
+  try {
+    const prepared = await prepareIssue({ dir, issue: { id: '15404', title: 't', folders: ['lib'] }, runCommand });
+    assert.equal(prepared.ok, true, JSON.stringify(prepared));
+    const OLD = 'cs-15404-old';
+    await upsertIssue(dir, { id: '15404', title: 't', folders: ['lib'], status: 'REVIEW', childId: OLD, role: 'worker', worktree: prepared.worktree });
+    clearMarks();
+    markChild(OLD, { role: 'worker', parentId: 'p-15404', label: 'issue:15404', issue: '15404', repo: dir, worktree: prepared.worktree });
+
+    // 第一派：老写者判死 → 领到写者位；起会话抛出、异常上**没有** childId（会话真没建出来）。
+    let startCalls = 0;
+    const boom = {
+      kind: 'fake', adapter: 'fake', caps: {},
+      list: async () => [], isLive: () => false, liveness: async () => 'dead',
+      send: async () => {},
+      start: async () => { startCalls += 1; throw new Error('start boom no id'); },
+    };
+    const r1 = await dispatchIssue({
+      dir, issue: { id: '15404', title: 't', folders: ['lib'] }, prompt: '实现',
+      parent: { id: 'p-15404' }, executor: boom, runCommand, trackStudioChild: () => {},
+    });
+    assert.equal(r1.ok, false, JSON.stringify(r1));
+    assert.equal(r1.code, 'START_FAILED');
+    assert.match(r1.reason, /整体还原/, `回执要说明写者位已还原、可直接重派：${JSON.stringify(r1)}`);
+    assert.doesNotMatch(r1.reason, /settleIssue/, '出口不能再指向一个清不掉墓碑的死路');
+
+    const afterFail = await getIssue(dir, '15404');
+    assert.equal(afterFail.childId, OLD, '台账 childId 回到领取前的老写者');
+    assert.equal(afterFail.status, 'REVIEW', 'status 回到领取前');
+    assert.equal(afterFail.rebind ?? null, null, '换绑留痕一起撤掉');
+    assert.equal(markOf(OLD)?.role, 'worker', '老会话的登记这一轮从没被动过');
+    assert.equal(isTombstoned(OLD), false, '老会话不许留墓碑 —— 留了这张单就再也派不出去');
+    assert.equal(markOf(r1.childId), undefined, '新会话的登记已撤销');
+
+    // 第二派：老写者仍判死 → 正常换绑（回归点：以前这里撞 CHILD_TOMBSTONED，自动派单永远派不出去）。
+    const ok = {
+      kind: 'fake', adapter: 'fake', caps: {},
+      list: async () => [], isLive: () => false, liveness: async () => 'dead',
+      send: async () => {},
+      start: async ({ childId }) => ({ childId }),
+    };
+    const r2 = await dispatchIssue({
+      dir, issue: { id: '15404', title: 't', folders: ['lib'] }, prompt: '实现',
+      parent: { id: 'p-15404' }, executor: ok, runCommand, trackStudioChild: () => {},
+    });
+    assert.equal(r2.ok, true, `重派必须能领到写者位：${JSON.stringify(r2)}`);
+    assert.notEqual(r2.childId, OLD);
+    const afterOk = await getIssue(dir, '15404');
+    assert.equal(afterOk.childId, r2.childId);
+    assert.equal(afterOk.rebind?.from, OLD);
+    assert.equal(isTombstoned(OLD), true, '真换绑成功之后才给老会话落墓碑');
+    assert.equal(markOf(OLD), undefined, '老会话的登记在 finalize 时才撤');
+    assert.equal(startCalls, 1, '失败那轮只起过一回会话');
   } finally {
     clearMarks();
     try { rmSync(dir, { recursive: true, force: true }); } catch { /* Windows 占用清不掉不影响断言 */ }

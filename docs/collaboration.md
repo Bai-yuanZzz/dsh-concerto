@@ -13,7 +13,13 @@
   写者位不是你的，就只读核对、等待交接，不得改动副本。
 - **开工先自检副本脏改动**：写会话动手前跑 `git --no-optional-locks -C <副本> status --porcelain`；
   有改动且归属判不出是你的（按会话标记 / 台账 `childId` 判）就停下上报「副本已被 `<sid>` 占用」，
-  别覆盖别人的活 —— 工具闸同样按台账 `childId` 核对写者位（`WRITER_SLOT_TAKEN`）。
+  别覆盖别人的活 —— 工具闸同样按台账 `childId` 核对写者位（`WRITER_SLOT_TAKEN`），
+  `bash` / `pwsh` 也算（否则一条 `git checkout -- .` 就绕过去了）。
+- **换绑不是封锁**：`childId` 可能被人按会话名登记，而领位的会话报的是会话 id。两者是不同字符串时
+  一律按「另一个人」处理（不猜、不做名字/id 换算），老会话判出还活着就拒 `CHILD_CONFLICT` 并点名 owner，
+  台账一条不动。`settled` 墓碑只禁「复用那个已结算的会话」——不封锁这张单：判死照样换绑，且已有墓碑的键不再重复落。
+- **工具闸是已知不完整的**：主 Agent / 未登记会话的 shell、CLI 执行器的会话（不过工具钩子）都拦不到，
+  命令内部落了什么盘它更看不见。那两层归沙箱与合并闸；别把工具闸当唯一防线。
 
 ## 1. 真源与同步机（双向对账）
 
@@ -89,11 +95,15 @@
 
 ## 7. 合并：单人 vs 协作是两种模式，不是并存
 
-**一个副本只有一个写者（#164）**：`code_op set childId=<新会话>` 换绑时先判老会话死活 ——
-活着拒 `CHILD_CONFLICT`（要换人先 `code_op cancel id=N`，或等它结算）；死了才放行，台账记
-`rebind: { from, to, at }`；判不出死活（执行器拿不到会话状态）拒 `CHILD_LIVENESS_UNKNOWN`
-——判不了不放行。确实要强换传 `rebind=true`：台账记 `rebind.forced`，且 `code_merge` 合这单时
-回执会提醒「老会话的改动可能丢在原处」。
+**一个副本只有一个写者（#164 / #182）**：写者位只有一个领取点 `claimWriter`，`code_op set childId=<新会话>`
+与自动派单走同一份判定（fresh 读台账 → `classify()` 判老写者死活 → 写台账 + 登记 → 会话建出来后
+才撤老登记 + 落墓碑）。活着拒 `CHILD_CONFLICT`（要换人先 `code_op cancel id=N`，或等它结算）；
+死了才放行，台账记 `rebind: { from, to, at, operator, reason }`。
+判不出死活时分两条路：**人工换绑**拒 `CHILD_LIVENESS_UNKNOWN`（判不了不放行）；**自动派单**降级成强制换绑、
+留 `rebind.forced` + `operator:'auto:unknown'` + 探活失败原话（否则一个再也叫不醒的会话会把单永久锁死）。
+确实要强换传 `rebind=true`：台账记 `rebind.forced`，且 `code_merge` 合这单时回执会提醒「老会话的改动可能丢在原处」。
+起会话失败且执行器没带回 id → 这次领取按领取前快照整体退回（`childId` / `status` / `rebind` / 新会话登记），
+回执说「可直接重派」；墓碑只在会话真建出来之后才落，一次换绑只落一条（已有墓碑的键不再重复落）。
 
 **认知纠正**：PR 管的是「别踩别人」，不是「你没有权限」。
 - 判据 = 权限 + 历史关系：fast-forward 且有权限才能直推；分叉时强推 = 抹掉别人提交（事故）。
