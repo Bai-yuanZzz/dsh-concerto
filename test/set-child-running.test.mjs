@@ -12,7 +12,8 @@ import { setAction } from '../lib/tools-studio-set.js';
 import { prepareIssue } from '../lib/studio-dispatch.js';
 import { loadIssues, getIssue, upsertIssue } from '../lib/studio-store.js';
 import { runningCount, MAX_GROUPS } from '../lib/studio-dispatch-decide.js';
-import { startNew } from '../lib/studio-dispatch-send.js';
+import { startNew, recordLedger } from '../lib/studio-dispatch-send.js';
+import { markRunning } from '../lib/studio-dispatch-bind.js';
 import { unmarkChild } from '../lib/session-roles.js';
 import { runCommand } from '../lib/runner.js';
 
@@ -54,6 +55,96 @@ test('set childId → 该单 RUNNING，runningCount 数得到它', async () => {
     assert.equal(runningCount((await loadIssues(dir)).issues), 1);
   } finally {
     unmarkChild('cs-178-w1', { issue: '980' });
+  }
+});
+
+test('#190 REVIEW 单换绑 → 台账仍 REVIEW（不踢出待合并区），回执点名', async () => {
+  const dir = await makeRepo(['986']);
+  try {
+    // 排队状态：已写完、等合并。换绑写者（原会话结算后换人继续整改）不能把它踢出待合并区。
+    await upsertIssue(dir, { id: '986', status: 'REVIEW', childId: 'cs-190-old' });
+    const out = await set(dir, '986', { childId: 'cs-190-new', rebind: true, operator: 'ops-li' });
+    assert.equal(out.ok, undefined, JSON.stringify(out));
+    assert.match(out.report, /台账保持 REVIEW/);
+
+    const row = await getIssue(dir, '986');
+    assert.equal(row.status, 'REVIEW', '排队中的单不许被换绑降级成 RUNNING');
+    assert.equal(row.childId, 'cs-190-new', '换绑本身照常落盘');
+    assert.equal(row.rebind?.operator, 'ops-li');
+    assert.equal(runningCount((await loadIssues(dir)).issues), 0, '待合并区的单不该被数成写者');
+  } finally {
+    unmarkChild('cs-190-old', { issue: '986' });
+    unmarkChild('cs-190-new', { issue: '986' });
+  }
+});
+
+test('#190 dispatch 起会话失败但会话已建出（START_FAILED 收尾）→ 排队中的 REVIEW 不降级', async () => {
+  const dir = await makeRepo(['987']);
+  try {
+    await upsertIssue(dir, { id: '987', status: 'REVIEW' });
+    const issues = (await loadIssues(dir)).issues;
+    const out = await startNew({
+      issueId: '987', wantRole: 'worker', outgoing: '干活', promptPrefix: '', promptAnchor: '',
+      // 执行器「把会话建出来」再抛：异常上带回真实 childId ⇒ 走 START_FAILED 的落账收尾。
+      ex: {
+        kind: 'dsh',
+        start: async (spec) => {
+          const err = new Error('boom after create');
+          err.childId = spec.childId;
+          throw err;
+        },
+      },
+      dir, issues, ledgerRow: issues.find((it) => it.id === '987'),
+      runCommand, maxGroups: MAX_GROUPS, capsWarnings: [],
+      makeWorkspace: async () => ({ ok: true, worktree: dir }),
+      knowledgeFor: () => '', getInjection: async () => ({ text: '', ids: [] }), noteUsed: () => {},
+    });
+    assert.equal(out.ok, false, JSON.stringify(out));
+    assert.equal(out.code, 'START_FAILED');
+    assert.match(out.reason, /台账保持 REVIEW/, '失败收尾也必须点名状态没被降级');
+    const row = await getIssue(dir, '987');
+    assert.equal(row.status, 'REVIEW', '排队中的单不许被失败收尾降级成 RUNNING');
+    assert.equal(row.childId, out.childId, 'childId 照常落账（重派要能复用这条会话）');
+  } finally {
+    const row = await getIssue(dir, '987');
+    if (row?.childId) unmarkChild(row.childId, { issue: '987' });
+  }
+});
+
+test('#190 recordLedger（worker 落账）→ 排队中的 REVIEW 不降级，回执透出 reviewKept', async () => {
+  const dir = await makeRepo(['988']);
+  try {
+    await upsertIssue(dir, { id: '988', status: 'REVIEW' });
+    const known = await getIssue(dir, '988');
+    const out = await recordLedger({
+      dir, issueId: '988', issue: { id: '988', folders: ['lib'] }, known,
+      childId: 'cs-190-ledger', mode: 'create', role: 'worker',
+      folders: ['lib'], tags: [], worktree: known.worktree, pendingCommit: null, declaredCaps: [],
+    });
+    assert.equal(out.reviewKept, true, '落账守卫保住 REVIEW 时要透出，回执才不谎报 RUNNING');
+    const row = await getIssue(dir, '988');
+    assert.equal(row.status, 'REVIEW', '排队中的单不许被落账降级成 RUNNING');
+    assert.equal(row.childId, 'cs-190-ledger', '工位记录照常落盘');
+    assert.equal(row.role, 'worker');
+    assert.ok(Array.isArray(row.sessionLog) && row.sessionLog.length === 1, '会话流水照常落盘');
+  } finally {
+    unmarkChild('cs-190-ledger', { issue: '988' });
+  }
+});
+
+test('#190 markRunning 的队列分支：调用方塞进 extra 的 status:RUNNING 也要被剥掉', async () => {
+  const dir = await makeRepo(['989']);
+  try {
+    await upsertIssue(dir, { id: '989', status: 'REVIEW' });
+    const queued = await getIssue(dir, '989');
+    // 守卫若只信 extra 的顺序，`{ childId, status:'RUNNING' }` 会当场绕过它 —— 队列里的状态不由调用方决定。
+    const out = await markRunning(dir, '989', { childId: 'cs-190-strip', status: 'RUNNING' }, queued);
+    assert.equal(out.status, 'review');
+    const row = await getIssue(dir, '989');
+    assert.equal(row.status, 'REVIEW', '队列分支必须剥掉调用方传的 status');
+    assert.equal(row.childId, 'cs-190-strip', '其余字段照常落盘');
+  } finally {
+    unmarkChild('cs-190-strip', { issue: '989' });
   }
 });
 

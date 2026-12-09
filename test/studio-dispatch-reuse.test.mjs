@@ -240,10 +240,6 @@ test('#174 强制接管 → operator 入台账，待合并区标记「已换绑�
     const row = await getIssue(dir, '17416');
     assert.equal(row.rebind?.operator, 'ops-zhang');
 
-    // #178 起「登 childId = 有人在写 = RUNNING」，而待合并区只列 REVIEW —— 本节要验的是
-    // 「待合并区把换绑显示出来」，所以先放回 REVIEW 再列（不是断言绑定后仍是 REVIEW）。
-    await set({ status: 'REVIEW' });
-
     const tool = buildMergeTool({ workDir: () => dir, runCommand });
     const list = await tool.execute({ action: 'pending' }, EXEC);
     assert.ok(list.report.includes(`已换绑（原会话 ${old}，ops-zhang）`), list.report);
