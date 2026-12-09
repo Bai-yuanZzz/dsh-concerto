@@ -6,6 +6,11 @@
  *   ⑨ 无标记 + 判死 → 换绑，并给老 childId 落结算墓碑（不留幽灵）；
  *   ⑩ 未知 mode 也算新会话（白名单反写：只有 reuse 不登记）；
  *   ⑪ 执行器不支持 send ⇒ 归投递前（重试安全），不按「已投递」处置。
+ *
+ * #185 补的两条（判活归属在 dispatch 层的端到端覆盖）：
+ *   ⑫ `parent` 为空 → 阶段① `NO_PARENT` 拒，一次判活都不问（不拿别的会话凑归属）；
+ *      同形态只补上 parent → 复用，判活收到的是派单方自己的 id（对照）。
+ *   ⑬ 标记已被结算抹掉 + 判不出（无 E1/E2）→ `CHILD_LIVENESS_UNKNOWN` 三拒。
  */
 import './helpers/coordinate-home.mjs';
 import test from 'node:test';
@@ -235,6 +240,10 @@ test('#174 强制接管 → operator 入台账，待合并区标记「已换绑�
     const row = await getIssue(dir, '17416');
     assert.equal(row.rebind?.operator, 'ops-zhang');
 
+    // #178 起「登 childId = 有人在写 = RUNNING」，而待合并区只列 REVIEW —— 本节要验的是
+    // 「待合并区把换绑显示出来」，所以先放回 REVIEW 再列（不是断言绑定后仍是 REVIEW）。
+    await set({ status: 'REVIEW' });
+
     const tool = buildMergeTool({ workDir: () => dir, runCommand });
     const list = await tool.execute({ action: 'pending' }, EXEC);
     assert.ok(list.report.includes(`已换绑（原会话 ${old}，ops-zhang）`), list.report);
@@ -361,6 +370,78 @@ test('#174 整改：走工具派单，判死换绑建出的会话必须有身份
     assert.equal(mark.parentId, 'root-1');
     assert.ok(mark.worktree, '副本归属也要落（写闸要靠它认人）');
     assert.equal(isTombstoned(old), true, '老 childId 的墓碑要落（走工具路径同样成立）');
+  } finally {
+    clearMarks();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// #185：`dispatcherId` 为空时 probeParent 会回落到 markOf(own)?.parentId，而标记正是结算会抹掉的东西。
+// 钉住入口：`parent` 为空根本走不到回落 —— 阶段①就 NO_PARENT 拒，判活一次都不问（不许拿别的会话凑）。
+// 对照：同形态只补上 parent → 复用，判活收到的就是派单方自己的 id。
+test('#185 parent 为空 → NO_PARENT 拒，不判活、不建会话、不动台账与写权', async () => {
+  const dir = await makeRepo('noparent');
+  try {
+    const old = 'cs-185-noparent-1';
+    // 引用场景：实现者结算时 unmarkSettled 已经把标记抹掉。
+    await seed(dir, '18501', old, { mark: false });
+    assert.equal(markOf(old), undefined, '前提：这条会话已经没有身份标记');
+    // 判活桩一律说「活」：只要有人问，就会在 calls.parentIds 里留下痕迹。
+    const { ex, calls } = fakeExec('alive');
+    const run = (parent) => dispatchIssue({
+      dir, issue: { id: '18501', title: 't', folders: ['lib'] }, prompt: '接着干',
+      parent, executor: ex, runCommand, trackStudioChild: () => {},
+    });
+
+    for (const parent of [null, undefined, {}]) {
+      const r = await run(parent);
+      assert.equal(r.ok, false, `${JSON.stringify(parent)}: ${JSON.stringify(r)}`);
+      assert.equal(r.code, 'NO_PARENT', JSON.stringify(r));
+      assert.equal(calls.parentIds.length, 0, 'parent 为空时一次判活都不许问（更不许拿别的会话凑 parentId）');
+      assert.equal(calls.start, 0, '不许起新会话');
+      assert.equal(calls.send, 0, '一个字都不许投');
+    }
+    const row = await getIssue(dir, '18501');
+    assert.equal(row.childId, old, '副本写权仍归老会话');
+    assert.equal(row.rebind, undefined, '没换绑就没有 rebind 留痕');
+    assert.equal(markOf(old), undefined, '被结算抹掉的标记不会被这次拒绝重新写上');
+
+    // 对照：同形态只补上 parent → 复用（现有行为，防回归）。
+    const ok = await run({ id: 'p-dispatch-185' });
+    assert.equal(ok.ok, true, JSON.stringify(ok));
+    assert.equal(ok.mode, 'reuse');
+    assert.equal(ok.childId, old);
+    assert.equal(calls.start, 0, '复用时不许另开枝杈');
+    assert.equal(calls.send, 1);
+    assert.deepEqual(calls.parentIds, ['p-dispatch-185'], '判活只用派单方自己的 id，不读被抹掉的标记');
+  } finally {
+    clearMarks();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// #185：标记不存在时「回落为空 ⇒ 缺 E2」必须落到 UNKNOWN 三拒 —— 不是静静换条枝杈。
+test('#185 标记已抹 + 判不出（无 E1/E2）→ CHILD_LIVENESS_UNKNOWN 三拒', async () => {
+  const dir = await makeRepo('nomarkunk');
+  try {
+    const old = 'cs-185-nomarkunk-1';
+    await seed(dir, '18502', old, { mark: false });
+    const { ex, calls } = fakeExec('unknown');
+
+    const r = await dispatchIssue({
+      dir, issue: { id: '18502', title: 't', folders: ['lib'] }, prompt: '接着干',
+      parent: { id: 'p-185' }, executor: ex, runCommand, trackStudioChild: () => {},
+    });
+    assert.equal(r.ok, false, JSON.stringify(r));
+    assert.equal(r.code, 'CHILD_LIVENESS_UNKNOWN', JSON.stringify(r));
+    assert.match(r.reason, /缺 E1/);
+    assert.match(r.reason, /缺 E2/);
+    assert.equal(calls.start, 0, '判不出不许换绑');
+    assert.equal(calls.send, 0, '判不出不许投');
+    const row = await getIssue(dir, '18502');
+    assert.equal(row.childId, old, '副本写权仍归老会话');
+    assert.equal(row.rebind, undefined);
+    assert.equal(markOf(old), undefined);
   } finally {
     clearMarks();
     rmSync(dir, { recursive: true, force: true });
