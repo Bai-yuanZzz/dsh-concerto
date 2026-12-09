@@ -25,6 +25,27 @@
   补。给这张单换一个新写者（`code_op {op:"set", id:N, childId:"<新会话>", rebind:true}`），这张单就继续往下走；
   旧会话本来就该退休。会话 id 一旦被当成墓碑，它此后永远写不进这张单。撤销老登记失败（回执点名 `code_op unmark`）
   时同理：老写者已被墓碑挡住，残留登记只是台账上的脏，按回执清掉即可，不影响新写者。
+- **`childId` 是身份键，会话名字只是别名（#191）**：台账与墓碑里只允许出现**能在 `marks.json` 里解析到登记**的键。
+  唯一写入口 `applyIssuePatch`（`set` / `dispatch` / `rebind` / 回滚都从它落盘）当场拒收解析不到的键
+  （`CHILD_ID_UNRESOLVED`）。**`set` 还要更早一层：没登记就拒 `CHILD_ID_UNREGISTERED`**，不再「先登记再落盘」——
+  闸的问询对象（`marks.json`）与写端如果落在同一次调用里，这条闸就退化成「谁声明谁算」（#191 三审返工）。
+  合法写入方各自在写之前建登记：派单走 `bindExisting` → `markChild`（host 登记）与 `ensureWriterMark`；
+  外部（非插件起的）会话只能显式 `adopt:true` 记名 —— 登记带 `provenance:'typed'`、台账带
+  `childIdProvenance: {kind:'typed', at, childId}`、回执只说「已记名（未验证）」。
+  **typed 不是判活证据**：`classify` 面对 typed 只出 `UNKNOWN`（连 `DEAD` 都不给，死证同样是借父会话目录借来的），
+  所以 typed 写者要走换绑必须人工 `rebind:true` + `operator`，不许由名字自己走成自动换绑。
+  **没有公开开关**（`childIdUnverified:true` 已撤回）：例外钉在来源（`opts.origin`）上：
+  `lib/remote-store.js` 的两条远端重放路径（`bindRemoteIssue` / `importRemoteIssues`）传 `{ origin:'remote' }`
+  跳过解析，并在台账记 `childIdUnverified: {at, reason:'remote-replay', childId}` 事后对账。
+  另有一条**回滚例外**：`lib/studio-writer.js` 领取失败按快照整体退回（老写者的登记可能早被 `MARK_TTL_MS`
+  清掉、或 #191 之前就没登记过）时传 `{ origin:'rollback' }`；来源放行之外还要求**值**是那个前任 ——
+  必须等于 `prev.rebind.from`（与 `prev.childId` 同值本来就按幂等放行），两个条件同时成立才放行，并记
+  `childIdRestored: {at, reason:'rollback', childId}`。只钉来源 = 谁都能自称回滚；只钉值 = 读到台账就能退回任意前任。
+  不放行的话整笔回滚不落盘，台账就停在「没建出来的新 childId + RUNNING」，比留着旧值更糟。
+  另有一层形态预检：`set` 在**登记之前**就挡掉不可能是会话 id 的值（中文、空白、控制字符），免得入口先把它
+  登记成身份。**这是对「守卫放一处」（施工单第 3 步）的显式偏离**：预检故意不进 `applyIssuePatch`，
+  因为它必须发生在 `markChild` 之前 —— 一旦登记成身份，真假就判不出来了；且它与入口闸的判据不同
+  （值像不像会话 id vs 解析不解析得出登记 / 是不是插件自己起的），不是同一道闸写两遍。
 - **工具闸是已知不完整的**：主 Agent / 未登记会话的 shell、CLI 执行器的会话（不过工具钩子）都拦不到，
   命令内部落了什么盘它更看不见。那两层归沙箱与合并闸；别把工具闸当唯一防线。
 

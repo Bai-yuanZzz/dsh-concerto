@@ -44,7 +44,12 @@ function makeDeps(liveness) {
   };
 }
 
+// #191：set 只接受能解析出登记的 childId（外部会话走 adopt=true）。本文件测换绑/三态，
+// 不是登记本身 —— 夹具按「宿主（dispatch）已经见过的会话」补一条 host 登记。
+// host 才判得出 LIVE：adopt 的 typed 登记会被 classify 压成 UNKNOWN（换绑必须人工 rebind）。
 function set(dir, deps, id, extra = {}) {
+  const key = String(extra.childId ?? '').trim();
+  if (key && !markOf(key)) markChild(key, { role: 'worker', issue: String(id), repo: dir });
   return setAction({ deps, args: { id, ...extra }, exec: EXEC, dir });
 }
 
@@ -67,7 +72,8 @@ test('老会话还活着 → CHILD_CONFLICT，childId 与副本都不动', async
     assert.equal(after.childId, 'cs-164-alive-1');
     assert.equal(after.worktree, before.worktree);
     assert.equal(after.rebind, undefined);
-    assert.equal(markOf('cs-164-alive-2'), undefined);
+    // #191：set 不再自己造登记，被拒时也不许动夹具那条（身份不由 set 改写）。
+    assert.equal(markOf('cs-164-alive-2')?.issue, '960', '被拒的 set 不许改写会话登记');
   } finally {
     unmarkChild('cs-164-alive-1', { issue: '960' });
   }
@@ -153,7 +159,7 @@ test('判不出死活的两条路都拒：执行器没实现 liveness / 目录�
       assert.equal(unknown.ok, false, `${mode}: ${JSON.stringify(unknown)}`);
       assert.equal(unknown.code, 'CHILD_LIVENESS_UNKNOWN', mode);
       assert.match(unknown.report, /缺失不能当死亡证据/, mode);
-      assert.equal(markOf(`cs-169-unk-${mode}`), undefined, `${mode}: 判不了不许登记`);
+      assert.equal(markOf(`cs-169-unk-${mode}`)?.issue, '964', `${mode}: 判不了只拒台账，不碰登记`);
     }
     assert.equal((await getIssue(dir, '964')).childId, 'cs-169-unk-1');
   } finally {
@@ -182,7 +188,7 @@ test('childId 被拒，同批 report/tags 照常落盘并点名', async () => {
     assert.deepEqual(after.tags, ['batch', 'child-conflict']);
     assert.equal(after.childId, 'cs-169-batch-1', '被拒的是 childId，不是同批字段');
     assert.equal(after.rebind, undefined, '没换绑就没有 rebind 留痕');
-    assert.equal(markOf('cs-169-batch-2'), undefined);
+    assert.equal(markOf('cs-169-batch-2')?.issue, '965', '被拒只拒 childId，不碰登记');
   } finally {
     unmarkChild('cs-169-batch-1', { issue: '965' });
   }

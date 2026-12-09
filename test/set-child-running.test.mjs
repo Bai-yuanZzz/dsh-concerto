@@ -14,7 +14,7 @@ import { loadIssues, getIssue, upsertIssue } from '../lib/studio-store.js';
 import { runningCount, MAX_GROUPS } from '../lib/studio-dispatch-decide.js';
 import { startNew, recordLedger } from '../lib/studio-dispatch-send.js';
 import { markRunning } from '../lib/studio-dispatch-bind.js';
-import { unmarkChild } from '../lib/session-roles.js';
+import { unmarkChild, markChild, markOf } from '../lib/session-roles.js';
 import { runCommand } from '../lib/runner.js';
 
 const EXEC = { agent: { id: 'lead' } };
@@ -38,7 +38,13 @@ const deps = {
   executorFor: () => null,
 };
 
-const set = (dir, id, extra = {}) => setAction({ deps, args: { id, ...extra }, exec: EXEC, dir });
+// #191：set 只接受「已经能解析出登记」的 childId（外部会话走 adopt=true）。本文件测的是
+// 写者位/状态机，不是登记本身 —— 夹具按「宿主（dispatch）已经见过这个会话」补一条 host 登记。
+const set = async (dir, id, extra = {}) => {
+  const key = String(extra.childId ?? '').trim();
+  if (key && !markOf(key)) markChild(key, { role: 'worker', issue: String(id), repo: dir });
+  return setAction({ deps, args: { id, ...extra }, exec: EXEC, dir });
+};
 
 test('set childId → 该单 RUNNING，runningCount 数得到它', async () => {
   const dir = await makeRepo(['980']);
@@ -62,6 +68,8 @@ test('#190 REVIEW 单换绑 → 台账仍 REVIEW（不踢出待合并区），�
   const dir = await makeRepo(['986']);
   try {
     // 排队状态：已写完、等合并。换绑写者（原会话结算后换人继续整改）不能把它踢出待合并区。
+    // #191：写 childId 前先得能解析出登记 —— 老写者先登记（finally 里对称撤掉）。
+    markChild('cs-190-old', { role: 'worker', issue: '986', repo: dir });
     await upsertIssue(dir, { id: '986', status: 'REVIEW', childId: 'cs-190-old' });
     const out = await set(dir, '986', { childId: 'cs-190-new', rebind: true, operator: 'ops-li' });
     assert.equal(out.ok, undefined, JSON.stringify(out));
@@ -197,4 +205,28 @@ test('已落地的单绑定后状态被守卫保住，回执点名不静默', as
   } finally {
     unmarkChild('cs-178-landed', { issue: '985' });
   }
+});
+test('#191 同一次 set 里显式 status:REVIEW + childId → 别把刚写下的 REVIEW 盖回 RUNNING', async () => {
+  // 判据要读「本次写完之后」的行（saved），不是函数入口的 prev 快照：READY 单上
+  // `set {status:REVIEW, childId}` 以前会落成 {status:RUNNING, childId}，等待合并的单被踢回在飞。
+  const dir = await mkdtemp(join(tmpdir(), 'set-child-running-nogit-'));
+  try {
+    await upsertIssue(dir, { id: '990', status: 'READY' });
+    const out = await set(dir, '990', { status: 'REVIEW', childId: 'cs-191-rev' });
+    assert.equal(out.ok, undefined, JSON.stringify(out));
+    assert.match(out.report, /status=REVIEW/);
+    const row = await getIssue(dir, '990');
+    assert.equal(row.status, 'REVIEW', '同一次 set 写下的 REVIEW 不许被 childId 那笔增量写盖掉');
+    assert.equal(row.childId, 'cs-191-rev');
+  } finally {
+    unmarkChild('cs-191-rev', { issue: '990' });
+  }
+});
+
+test('#191 备单不许把排队中的 REVIEW 重开成 READY', async () => {
+  const dir = await makeRepo(['991']);
+  await upsertIssue(dir, { id: '991', status: 'REVIEW' });
+  const out = await prepareIssue({ dir, issue: { id: '991', title: 't', body: '' }, runCommand });
+  assert.equal(out.ok, true, JSON.stringify(out));
+  assert.equal((await getIssue(dir, '991')).status, 'REVIEW', '备单不是取消：重开会把单踢出待合并区');
 });
