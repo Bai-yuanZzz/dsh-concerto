@@ -9,9 +9,9 @@
 
 机制都是「同目录 tmp → `rename` → 读回比对」。异步版在预算内重试 rename，专治 Win32 上目标被别的句柄（含同进程没关掉的读句柄）打开时的 `EPERM`/`EACCES`/`EBUSY`（#199）；超预算才抛，tmp 由原语自己清。读回不一致带 `readbackMismatch`，调用方按并发冲突处理（#158）。
 
-## 走原语的写点（21 个调用点）
+## 走原语的写点（23 个调用点）
 
-`test/atomic-write-points.test.mjs` 的 ①–⑯、⑱、⑲ 逐条守「真句柄持有下仍写入」，⑰ 是 `budgetMs: 0` 的负向对照（Windows 才有牙）。
+`test/atomic-write-points.test.mjs` 的 ①–⑯、⑱、⑲、⑳ 逐条守「真句柄持有下仍写入」，⑰ 是 `budgetMs: 0` 的负向对照（Windows 才有牙）。
 
 | 落点 | 调用 |
 |---|---|
@@ -26,6 +26,7 @@
 | `projects.json` | `lib/studio-projects.js:53` |
 | `memory.md` | `lib/studio-memory.js:66` |
 | 事件热层 | `lib/studio-memory-events.js:77` |
+| 副本知识包 `memory.md`、`rules.md` | `lib/studio-knowledge-base.js:59`、`lib/studio-knowledge-base.js:63` |
 | `heartbeat.json` | `lib/studio-heartbeat.js:71` |
 | 角色 `state.md` | `lib/studio-roles.js:85` |
 | `open.json` | `lib/open-items-store.js:125` |
@@ -43,7 +44,7 @@
 - `lib/kb.js:34` —— 坏索引改名 `.bad-<ts>` 隔离，之后由原语重写。
 - `lib/studio-store.js:137`、`lib/studio-store.js:320` —— 坏实体/坏台账改名留档，读侧降级，不挡调用方。
 - `lib/studio-store.js:377`、`lib/studio-store.js:378` —— 一次性迁移：`issues.json` → `issues/` 目录，老文件改名 `.migrated-<ts>` 永不删。
-- `lib/session-roles.js:398` —— `marks.json` 轮流归档（超上限整份挪走，再新建）。
+- `lib/session-roles.js:398` —— **解析失败留档**：`marks.json` 读到半截 JSON（崩溃残留）时改名 `marks.json.bad-<ts>`（`:381` 注释、`:391` 只有 `SyntaxError` 走到这里、`:395-404` 改名后按空表继续写）；不是轮转，该文件没有任何条数/大小上限（grep `MAX|rotate|轮转|归档` 零命中）。
 - `lib/studio-roles.js:117` —— `decisions.md` 轮转到 `.1`。
 - `lib/web-server-targeting.js:143` —— 日志轮转 `.old`。
 - `lib/studio-watch.js:98` —— inbox 文件移进 `done/`；失败不删源文件，留在 inbox 等下轮。
@@ -53,6 +54,8 @@
 ## 已知残余（本单不动）
 
 `lib/studio-knowledge-store.js:157-168` 自带 tmp+rename（进程内串行队列 `withWriteLock`），没有共享冲突重试：Win32 上别人开着读句柄时 rename 失败、unlink tmp 后直接抛。收口就是换 `writeFileAtomicAsync`，但那会动知识库的队列语义，留给单独一单。
+
+已收口（#207）：`lib/studio-knowledge-base.js` 写副本知识包的两处覆盖写（原 `:49`/`:53`）已换成 `writeFileAtomicAsync`（现 `:59`/`:63`），写失败不再被吞成空包 —— 返回 `ok:false` + `error`（带落点），已写成的那半份照旧给指针。
 
 ## 验证
 
