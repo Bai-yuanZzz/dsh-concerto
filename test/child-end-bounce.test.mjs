@@ -81,16 +81,10 @@ async function runBounce(issueId, { taken, trackFails }) {
     autoMergeAfterPass: async () => {},
   });
 
-  handleChildEnd({ childId: REVIEWER, lastAssistantMessage: 'VERDICT: FAIL', stopReason: 'end_turn' });
-
-  // handleChildEnd 是旁路异步：轮询 reviewNote 直到落地
-  let row;
-  const t0 = Date.now();
-  while (Date.now() - t0 < 8000) {
-    row = await getIssue(dir, issueId);
-    if (row?.reviewNote) break;
-    await new Promise((r) => setTimeout(r, 50));
-  }
+  // handleChildEnd 是旁路异步：它把 promise 交回来，等它就等于等链路真实落定（#198）——
+  // 不再按墙钟轮询台账：全量并发下链路没失败，只是被 git 子进程与调度拖过了固定预算。
+  await handleChildEnd({ childId: REVIEWER, lastAssistantMessage: 'VERDICT: FAIL', stopReason: 'end_turn' });
+  const row = await getIssue(dir, issueId);
   return { dir, worktree: prepared.worktree, row, tracked, newChildId };
 }
 
@@ -125,15 +119,6 @@ test('#153 trackStudioChild 也失败：回执明说「会话 <id> 未登记，�
     cleanup(dir);
   }
 });
-
-async function waitFor(pred, ms = 8000) {
-  const t0 = Date.now();
-  while (Date.now() - t0 < ms) {
-    if (await pred()) return true;
-    await new Promise((r) => setTimeout(r, 50));
-  }
-  return false;
-}
 
 test('#174 整改：实现者结算抹掉标记后，审校 FAIL 仍判活复用同一实现者', async () => {
   const dir = await makeRepo();
@@ -185,20 +170,18 @@ test('#174 整改：实现者结算抹掉标记后，审校 FAIL 仍判活复用
     });
 
     // ① 实现者结算 → 进待合并区，并把身份标记抹掉（lib/index-child-end.js 的 unmarkSettled）。
-    // 状态与标记是两次写盘，全量并行跑时中间有窗口 —— 等到两件都发生再断言。
-    handleChildEnd({ childId: WORKER, lastAssistantMessage: '写完了，改动都在副本里', stopReason: 'completed' });
-    assert.equal(
-      await waitFor(async () => (await getIssue(dir, issueId))?.status === 'REVIEW' && markOf(WORKER) === undefined),
-      true,
-      '实现者应先结算进 REVIEW，并抹掉身份标记 —— 这正是回归的现场',
-    );
+    // 状态与标记是两次写盘（状态先落、标记在链路末尾抹）—— 等链路落定，两件都已发生。
+    await handleChildEnd({ childId: WORKER, lastAssistantMessage: '写完了，改动都在副本里', stopReason: 'completed' });
+    const settledRow = await getIssue(dir, issueId);
+    assert.equal(settledRow?.status, 'REVIEW', '实现者应先结算进 REVIEW —— 这正是回归的现场');
+    assert.equal(markOf(WORKER), undefined, '结算必须把身份标记抹掉 —— 这正是回归的现场');
 
     // ② 审校 FAIL → 打回同一实现者（bounceToImplementer）。
     markChild(REVIEWER, { role: 'reviewer', parentId: parent.id, label: `issue:${issueId}`, issue: issueId, repo: dir });
     STUDIO_CHILDREN.set(REVIEWER, { dir, issueIds: [issueId] });
-    handleChildEnd({ childId: REVIEWER, lastAssistantMessage: 'VERDICT: FAIL', stopReason: 'end_turn' });
-    let row;
-    assert.equal(await waitFor(async () => { row = await getIssue(dir, issueId); return Boolean(row?.reviewNote); }), true, '应落下 reviewNote');
+    await handleChildEnd({ childId: REVIEWER, lastAssistantMessage: 'VERDICT: FAIL', stopReason: 'end_turn' });
+    const row = await getIssue(dir, issueId);
+    assert.ok(row?.reviewNote, `应落下 reviewNote，实际：${JSON.stringify(row)}`);
 
     assert.equal(calls.start, 0, `应复用同一实现者，不许另开新会话：${row.reviewNote}`);
     assert.equal(calls.send.length, 1, `打回消息必须投出去：${row.reviewNote}`);
@@ -256,10 +239,10 @@ test('#174 整改：实现者已死 → 审校 FAIL 换绑出的新会话必须�
 
     markChild(REVIEWER, { role: 'reviewer', parentId: parent.id, label: `issue:${issueId}`, issue: issueId, repo: dir });
     STUDIO_CHILDREN.set(REVIEWER, { dir, issueIds: [issueId] });
-    handleChildEnd({ childId: REVIEWER, lastAssistantMessage: 'VERDICT: FAIL', stopReason: 'end_turn' });
+    await handleChildEnd({ childId: REVIEWER, lastAssistantMessage: 'VERDICT: FAIL', stopReason: 'end_turn' });
 
-    let row;
-    assert.equal(await waitFor(async () => { row = await getIssue(dir, issueId); return Boolean(row?.reviewNote); }), true, '应落下 reviewNote');
+    const row = await getIssue(dir, issueId);
+    assert.ok(row?.reviewNote, `应落下 reviewNote，实际：${JSON.stringify(row)}`);
     assert.equal(calls.start, 1, `判死必须新开会话：${row.reviewNote}`);
     assert.notEqual(row.childId, WORKER, '台账换成新会话');
     const mark = markOf(row.childId);
