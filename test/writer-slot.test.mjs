@@ -17,7 +17,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startNew } from '../lib/studio-dispatch-send.js';
 import { prepareIssue } from '../lib/studio-dispatch.js';
-import { getIssue } from '../lib/studio-store.js';
+import { getIssue, upsertIssue } from '../lib/studio-store.js';
 import { isTombstoned, markOf, unmarkChild, markChild, settledTombstonePath, appendSettledTombstone } from '../lib/session-roles.js';
 import { createToolGate } from '../lib/studio-tool-gate.js';
 import { buildBouncePrompt } from '../lib/studio-review-bounce.js';
@@ -330,5 +330,102 @@ test('#182-8 换绑不是封锁：老会话的墓碑只挡它自己被复用，�
   } finally {
     unmarkChild(OLD, { issue: '988' });
     unmarkChild('cs-182-new-8', { issue: '988' });
+  }
+});
+
+test('#182-9 墓碑压过登记：退休的会话 id 借名字键的登记偷偷写，闸必须听墓碑的', async () => {
+  const dir = await makeRepo('989');
+  const NAME = 'w182-name-9';
+  const RETIRED = 'cs-182-retired-9';
+  const prepared = await getIssue(dir, '989');
+  // 现场：台账还没认领写者（备单窗口 childId 为空），名字键上留着一份登记，
+  // 而这次写请求的会话 id 已经结算退休（墓碑）—— 登记和墓碑同时在场。
+  await upsertIssue(dir, { id: '989', status: 'READY', childId: '', worktree: prepared.worktree });
+  markChild(NAME, { role: 'worker', label: 'issue:989', issue: '989', repo: dir, worktree: prepared.worktree });
+  appendSettledTombstone(RETIRED, { issue: '989' });
+  const handler = (() => {
+    let fn;
+    createToolGate({
+      ctx: {
+        on: (name, f) => { fn = f; return () => {}; },
+        get: (svc) => (svc === 'subagents' ? { namesOf: () => ({ self: NAME }) } : undefined),
+      },
+      listRepos: () => [{ dir }],
+      loadIssues: async () => ({ issues: [{ id: '989', status: 'READY', childId: '', worktree: prepared.worktree }] }),
+      repoRoots: () => [tmpdir()],
+    });
+    return fn;
+  })();
+  const write = () => handler(
+    {
+      name: 'write',
+      arguments: { file_path: join(prepared.worktree, 'a.txt') },
+      agent: { session: { header: { id: RETIRED } } },
+    },
+    () => ({ kind: 'allow' }),
+  ).then((out) => out ?? { kind: 'allow' });
+  try {
+    const out = await write();
+    assert.equal(out.kind, 'deny', `退休的会话 id 不许靠名字键的登记混进来写：${JSON.stringify(out)}`);
+    assert.equal(out.info?.code, 'MARK_SETTLED', '走的是墓碑那条规则（墓碑优先于登记）');
+  } finally {
+    try { unmarkChild(NAME, { issue: '989' }); } catch { /* 已抹掉 */ }
+  }
+});
+
+test('#182-10 撤销老写者登记失败也不放行老写者：回执点名人工 unmark，新写者照常', async () => {
+  const dir = await makeRepo('990');
+  const OLD = 'cs-182-old-10';
+  const NEW = 'cs-182-new-10';
+  // 造出「撤不掉」的现场：老登记挂在别的单名下，换绑时 unmarkChild 的归属校验必抛。
+  const prepared = await getIssue(dir, '990');
+  await upsertIssue(dir, { id: '990', status: 'REVIEW', childId: OLD, worktree: prepared.worktree });
+  markChild(OLD, { role: 'worker', label: 'issue:990', issue: '99999', repo: dir, worktree: prepared.worktree });
+  const issue = await getIssue(dir, '990');
+  const deps = {
+    runCommand,
+    resolveIssueDir: (d) => d,
+    trackStudioChild: () => {},
+    executorFor: () => ({ liveness: async () => 'dead' }),
+  };
+  const handler = (() => {
+    let fn;
+    createToolGate({
+      ctx: { on: (name, f) => { fn = f; return () => {}; } },
+      listRepos: () => [{ dir }],
+      loadIssues: async () => ({ issues: [{ id: '990', status: 'RUNNING', childId: NEW, worktree: issue.worktree }] }),
+      repoRoots: () => [tmpdir()],
+    });
+    return fn;
+  })();
+  const write = (sid) => handler(
+    { name: 'write', arguments: { file_path: join(issue.worktree, 'a.txt') }, agent: { session: { header: { id: sid } } } },
+    () => ({ kind: 'allow' }),
+  ).then((out) => out ?? { kind: 'allow' });
+  try {
+    const res = await setAction({ deps, args: { id: '990', childId: NEW }, exec: { agent: { id: 'lead' } }, dir });
+    assert.equal(res.ok, undefined, JSON.stringify(res));
+    const row = await getIssue(dir, '990');
+    assert.equal(row.childId, NEW, '换绑照成（撤销失败不是换绑失败）');
+    assert.equal(row.rebind?.from, OLD);
+    assert.equal(await settledRows(OLD), 1, '老键落到一条墓碑');
+    // 登记确实没撤掉：按 990 抹它会因归属不符而抛（没登记时这里返回 false 而不是抛）。
+    assert.throws(
+      () => unmarkChild(OLD, { issue: '990' }),
+      /MARK_OWNERSHIP|归属/,
+      '老会话的登记残留还在（它挂在 99999 名下）',
+    );
+
+    const denied = await write(OLD);
+    assert.equal(denied.kind, 'deny', `老写者必须被挡住：${JSON.stringify(denied)}`);
+    assert.equal(denied.info?.code, 'MARK_SETTLED', '走的是墓碑那条规则');
+    assert.notEqual((await write(NEW)).kind, 'deny', '新写者照常能写');
+
+    // 回执不吞问题：点名要人工 unmark。
+    assert.match(String(res.report ?? ''), /code_op unmark/, `回执要点名人工清理：${JSON.stringify(res.report)}`);
+  } finally {
+    for (const [id, expect] of [[OLD, '99999'], [NEW, '990'], [OLD, '990']]) {
+      try { unmarkChild(id, { issue: expect }); } catch { /* 已抹掉 */ }
+    }
   }
 });
