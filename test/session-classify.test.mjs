@@ -1,5 +1,5 @@
 // test/session-classify.test.mjs — #172 状态机 A 的运行时断言
-// （§14.1 三行顺序 + E4 污染 + 入口收敛 + §1 契约形状 + runtime 坏盘不抛）
+// （§14.1 三行顺序 + E4 污染 + 入口收敛 + §1 契约形状 + runtime 坏盘不抛 + 心跳根同源）
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, writeFile } from 'node:fs/promises';
@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 import {
   BOOT_ID, DEFAULT_FRESH_MS, LIVE_DIR, MARK_READ_ALLOWED, classify, liveFile,
-  logClassify, readLiveEvidence, scanClassifyBypass,
+  livenessRoot, logClassify, readLiveEvidence, scanClassifyBypass,
 } from '../lib/session-classify.js';
 import { makeCliExecutor } from '../lib/executor.js';
 
@@ -34,8 +34,8 @@ async function scene(live = {}, { boot, brokenRuntime } = {}) {
 
 test('§14.1 三行顺序：live 每项自带 at 且新鲜 → LIVE；gone 新鲜 → DEAD；两者都没有（崩溃）→ UNKNOWN', async () => {
   const root = await scene({
-    live: [{ sid: 'cli-alive', parentId: 'p-1', at: now }],
-    gone: [{ sid: 'cli-settled', parentId: 'p-1', at: now }],
+    live: [{ sid: 'cli-alive', parentId: '', at: now }],
+    gone: [{ sid: 'cli-settled', parentId: '', at: now }],
   });
   assert.equal((await classify(blind, 'cli-alive', { root, now })).verdict, 'alive');
   assert.equal((await classify(blind, 'cli-settled', { root, now })).verdict, 'dead');
@@ -44,17 +44,18 @@ test('§14.1 三行顺序：live 每项自带 at 且新鲜 → LIVE；gone 新�
 });
 
 test('§1 契约：只有顶层 at、live 项没有 at 的文件 ⇒ 恒 stale ⇒ UNKNOWN（读侧只认每项自己的 at）', async () => {
-  const root = await scene({ at: now, live: [{ sid: 'cli-1', parentId: '' }] });
+  // 手写文件（不是本仓写者的产出）：写者恒填 parentId=''，但 §1 允许该键带值，读侧不许压平丢弃。
+  const root = await scene({ at: now, live: [{ sid: 'cli-1', parentId: 'p-1' }] });
   assert.equal((await classify(blind, 'cli-1', { root, now })).verdict, 'unknown');
   const mine = readLiveEvidence(root, 'cli');
   assert.equal(mine.mine.sessions[0].at, null, 'live 项缺 at 归一化成 null，不猜');
-  assert.equal(mine.mine.sessions[0].parentId, '', 'parentId 原样保留（不再压平丢弃）');
+  assert.equal(mine.mine.sessions[0].parentId, 'p-1', 'parentId 原样保留（不再压平丢弃）');
 });
 
 test('live 与 gone 同一按条口径：过期的 live 条与过期的 gone 条都降 UNKNOWN，不判死', async () => {
   const root = await scene({
     live: [{ sid: 'cli-old', parentId: '', at: now }],
-    gone: [{ sid: 'cli-settled', parentId: 'p-1', at: now }],
+    gone: [{ sid: 'cli-settled', parentId: '', at: now }],
   });
   const later = now + DEFAULT_FRESH_MS + 1;
   assert.equal((await classify(blind, 'cli-old', { root, now: later })).verdict, 'unknown');
@@ -110,6 +111,37 @@ test('E1 写者：CLI 执行器起会话写 live（§1 形状、每项自带 at�
   assert.ok(afterExit.gone.some((e) => e.sid === 'cli-w1'), '退出后 gone 区显式声明');
   assert.ok(!afterExit.live.some((e) => e.sid === 'cli-w1'), 'live 区已清掉');
   assert.equal((await classify(blind, 'cli-w1', { root })).verdict, 'dead', 'gone 显式声明 → DEAD');
+});
+
+test('心跳根同源：副本 cwd 写出的心跳落在主仓，读者按主仓读得到（写者 cwd ≠ 读者 root）', async () => {
+  // 真实派单布局：主仓 repo/，副本 repo/.coordinate/worktrees/issue-1/（副本自带 .coordinate/）。
+  // 旧实现从 cwd 往上找第一个带 .coordinate 的目录 ⇒ 落副本；读者按主仓读 ⇒ 恒 UNKNOWN。
+  const root = await mkdtemp(join(tmpdir(), 'classify-layout-'));
+  const worktree = join(root, '.coordinate', 'worktrees', 'issue-1');
+  await mkdir(join(worktree, '.coordinate'), { recursive: true });
+  const cli = makeCliExecutor({ command: process.execPath, args: ['-e', 'setTimeout(() => {}, 5000)'] });
+  const exited = new Promise((resolve) => { cli.onEnd(resolve); });
+  await cli.start({ childId: 'cli-wt', prompt: '', cwd: worktree });
+
+  const inRepo = join(root, LIVE_DIR, liveFile('cli'));
+  const inCopy = join(worktree, LIVE_DIR, liveFile('cli'));
+  assert.ok(await readFile(inRepo, 'utf8'), '心跳落在主仓（写者剥回主仓根）');
+  await assert.rejects(readFile(inCopy, 'utf8'), '副本里不再产生心跳文件（否则 DIRTY_COPY 拒合自己的单）');
+  assert.equal(join(livenessRoot(worktree), LIVE_DIR), join(livenessRoot(root), LIVE_DIR), '读写两侧落点同一个');
+  // 读者从两个方向都得出同一个 LIVE（root 传主仓、cwd 传副本都对）
+  assert.equal((await classify(blind, 'cli-wt', { root })).verdict, 'alive', '按主仓读 → LIVE');
+  assert.equal((await classify(blind, 'cli-wt', { root: worktree })).verdict, 'alive', '按副本读也归一 → LIVE');
+  await cli.stop('cli-wt');
+  await exited;
+});
+
+test('心跳目录在 .gitignore 覆盖范围内：LIVE_DIR 必须落在 .coordinate/ 下，否则副本被自己的心跳弄脏', async () => {
+  assert.ok(LIVE_DIR.startsWith('.coordinate/'), `LIVE_DIR=${LIVE_DIR} 必须在 .coordinate/ 下`);
+  const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
+  const ignore = await readFile(join(repoRoot, '.gitignore'), 'utf8');
+  const covers = ignore.split('\n').map((l) => l.trim())
+    .some((l) => l === '.coordinate/' || l === '**/.coordinate/');
+  assert.ok(covers, '.gitignore 必须忽略 .coordinate/（心跳在其中才不会被 git status 看见）');
 });
 
 test('入口收敛：lib/**（含 adapters 子目录）里判活只有一个读口，读 marks 只许白名单模块', async () => {
