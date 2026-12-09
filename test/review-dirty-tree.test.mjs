@@ -290,3 +290,62 @@ test('⑧ 真派单：干净副本 → 起点 sha === 副本 HEAD，结算能出
   }
 });
 
+// ---------------------------------------------------------------------------
+// #201：合并闸那侧的同一道判据 —— 副本读不出 HEAD 时不许跳过 sha 比对
+// ---------------------------------------------------------------------------
+
+test('#201 合并闸：PASS 绑了 sha、副本读不出 HEAD → REVIEW_UNVERIFIED，不落地（修前静默放行）', async () => {
+  const { dir, git, head } = await makeRepo('gate-unverified');
+  const id = '9411';
+  const notGit = mkdtempSync(join(tmpdir(), 'cs-review-tree-gate-nogit-'));
+  try {
+    writeFileSync(join(notGit, 'work.txt'), 'WORK\n'); // 不能是空壳：空壳在漂移/审校闸之前就被判成 ALREADY_MERGED
+    await prepare(dir, id);
+    const baseHead = await head();
+    // 现场：台账里有一条绑了 sha 的 PASS，但副本已经读不出 HEAD（被拆 / 是坏路径）。
+    // 旧实现是 `if (now && now.sha !== reviewedSha)`：now 为 null 直接跳过比对，放行合并。
+    await upsertIssue(dir, {
+      id,
+      worktree: notGit,
+      review: { verdict: 'PASS', by: 'rv-201', headSha: 'b'.repeat(40), sha: 'b'.repeat(40), dirty: false },
+    });
+    const row = await getIssue(dir, id);
+
+    const merged = await mergeWorkspace({ issue: row, dir, runCommand, skipAudit: true });
+    assert.equal(merged.ok, false, `读不出 HEAD 不许合并：${JSON.stringify(merged)}`);
+    assert.equal(merged.code, 'REVIEW_UNVERIFIED', `拒因：${JSON.stringify(merged)}`);
+    assert.match(merged.reason, /读不出/, '回执说清副本 HEAD 读不出');
+    assert.equal(await head(), baseHead, '主干没被动过');
+    const after = await getIssue(dir, id);
+    assert.notEqual(String(after.status ?? '').toUpperCase(), 'DONE', '单子没被写成已合并');
+    assert.equal(after.mergeCommit, undefined, '没落 commit');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(notGit, { recursive: true, force: true });
+  }
+});
+
+test('#201 只有 sha、没有 dirty 的老结论 → 视图说「干净未证」，不许显示成「干净」', async () => {
+  const { dir } = await makeRepo('legacy-dirty-unknown');
+  const id = '9412';
+  try {
+    await prepare(dir, id);
+    const sha = 'c'.repeat(40);
+    // 老台账形态（#194 之前写的 PASS）：有 sha，没有 dirty 字段。
+    await upsertIssue(dir, { id, review: { verdict: 'PASS', by: 'rv-old', sha } });
+
+    const mergeTool = buildMergeTool({ workDir: () => dir, runCommand });
+    const st = await mergeTool.execute({ id, action: 'status' }, { agent: null });
+    assert.match(st.report, /干净未证/, `合并前检查要标出「没证过」：${st.report}`);
+    assert.ok(!/干净(?!未证)/.test(st.report), `不许把没证过的说成干净：${st.report}`);
+
+    const stateTool = buildStateTool({ workDir: () => dir });
+    const views = await stateTool.execute({}, { agent: null });
+    assert.match(views.report, /干净未证/, `台账视图同样三态：${views.report}`);
+    assert.ok(!/干净(?!未证)/.test(views.report), `台账视图不许说干净：${views.report}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+
