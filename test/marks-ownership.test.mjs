@@ -154,23 +154,16 @@ function settlementFor(dir, logs) {
   return { STUDIO_CHILDREN, handleChildEnd };
 }
 
-async function waitFor(predicate, ms = 5000) {
-  const deadline = Date.now() + ms;
-  while (Date.now() < deadline) {
-    if (predicate()) return true;
-    await new Promise((resolve) => setTimeout(resolve, 25));
-  }
-  return predicate();
-}
-
+// 旁路结算：等 handleChildEnd 交回的 promise，等于等链路真实落定（#198），
+// 不再按墙钟轮询（全量并发下链路没失败，只是被调度拖过固定预算）。
 test('结算抹除带上账本归属：同名键属于别的单 → 结算不误删（生产调用点闭口）', async (t) => {
   const dir = tempRepo(t, 'settle-mismatch');
   markChild('agent-1', { role: 'worker', label: 'issue:999', worktree: join(dir, '.coordinate', 'worktrees', 'issue-999') });
   const logs = [];
   const { STUDIO_CHILDREN, handleChildEnd } = settlementFor(dir, logs);
   STUDIO_CHILDREN.set('agent-1', { issueIds: ['151'], dir });
-  handleChildEnd({ childId: 'agent-1', lastAssistantMessage: 'done' });
-  assert.equal(await waitFor(() => logs.some((line) => line.includes('抹除登记被拒'))), true, '结算必须走到抹除那一步并留下日志');
+  await handleChildEnd({ childId: 'agent-1', lastAssistantMessage: 'done' });
+  assert.ok(logs.some((line) => line.includes('抹除登记被拒')), '结算必须走到抹除那一步并留下日志');
   assert.match(logs.join('\n'), /MARK_OWNERSHIP_MISMATCH/);
   assert.ok(markOf('agent-1'), '属于 issue #999 的登记必须活着');
 });
@@ -181,8 +174,8 @@ test('结算抹除带上账本归属：归属对上 → 登记被删', async (t)
   const logs = [];
   const { STUDIO_CHILDREN, handleChildEnd } = settlementFor(dir, logs);
   STUDIO_CHILDREN.set('agent-2', { issueIds: ['151'], dir });
-  handleChildEnd({ childId: 'agent-2', lastAssistantMessage: 'done' });
-  assert.equal(await waitFor(() => markOf('agent-2') === undefined), true, '归属对上时结算必须把登记抹掉');
+  await handleChildEnd({ childId: 'agent-2', lastAssistantMessage: 'done' });
+  assert.equal(markOf('agent-2'), undefined, '归属对上时结算必须把登记抹掉');
 });
 
 test('code_op op=unmark：只给 sessionId、不给 id → 拒绝（无从来校验归属）', async (t) => {
