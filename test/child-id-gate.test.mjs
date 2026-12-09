@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import { runCommand } from '../lib/runner.js';
 import { prepareIssue } from '../lib/studio-dispatch.js';
 import { getIssue, upsertIssue } from '../lib/studio-store.js';
-import { markChild, unmarkChild } from '../lib/session-roles.js';
+import { markChild, markOf, unmarkChild } from '../lib/session-roles.js';
 import { setAction } from '../lib/tools-studio-set.js';
 
 const EXEC = { agent: { id: 'lead' } };
@@ -85,9 +85,9 @@ test('有登记 → set 与直接写都照常落盘；同值幂等重写不用�
   }
 });
 
-test('例外钉在来源上：远端重放（replayOrigin=remote）写得进，且台账留 childIdUnverified', async () => {
+test('例外钉在来源上：远端重放（origin=remote）写得进，且台账留 childIdUnverified', async () => {
   const dir = await makeRepo(['964']);
-  await upsertIssue(dir, { id: '964', status: 'RUNNING', childId: 'cs-other-machine' }, { replayOrigin: 'remote' });
+  await upsertIssue(dir, { id: '964', status: 'RUNNING', childId: 'cs-other-machine' }, { origin: 'remote' });
   const row = await getIssue(dir, '964');
   assert.equal(row.childId, 'cs-other-machine');
   assert.equal(row.childIdUnverified?.reason, 'remote-replay');
@@ -97,3 +97,44 @@ test('例外钉在来源上：远端重放（replayOrigin=remote）写得进，�
     (error) => error?.code === 'CHILD_ID_UNRESOLVED',
   );
 });
+
+test('回滚来源：退回前任（predecessorOnly）放行并留 childIdRestored；非前任的未登记值照样被拦', async () => {
+  const dir = await makeRepo(['965']);
+  const OLD = 'cs-191-rollback-old';
+  const NEW = 'cs-191-rollback-new';
+  try {
+    // 前任只活在台账里、登记已解析不到（TTL 清掉 / #191 之前落的）—— 这正是回滚被自己的闸堵死的现场。
+    await upsertIssue(dir, { id: '965', status: 'RUNNING', childId: OLD }, { origin: 'remote' });
+    markChild(NEW, { role: 'worker', issue: '965', repo: dir });
+    await upsertIssue(dir, { id: '965', childId: NEW, status: 'RUNNING', rebind: { from: OLD, to: NEW, operator: 'x' } });
+    assert.equal(markOf(OLD), undefined, '前提：前任解析不到登记');
+
+    const saved = await upsertIssue(dir, { id: '965', childId: OLD, status: 'REVIEW', rebind: null }, { origin: 'rollback' });
+    assert.equal(saved?.id, '965', JSON.stringify(saved));
+    const row = await getIssue(dir, '965');
+    assert.equal(row.childId, OLD, '退回的是方才台账里那个值');
+    assert.equal(row.status, 'REVIEW', 'status 一起退回（不许冻在 RUNNING）');
+    assert.equal(row.rebind ?? null, null, '换绑留痕一起撤掉');
+    assert.equal(row.childIdRestored?.reason, 'rollback', '绕闸要留痕，事后可对账');
+    assert.equal(row.childIdRestored?.childId, OLD);
+
+    // predecessorOnly：来源对了、值不是前任 —— 退不回去（只钉来源 = 谁都能自称回滚）。
+    await assert.rejects(
+      () => upsertIssue(dir, { id: '965', childId: 'cs-191-not-predecessor' }, { origin: 'rollback' }),
+      (error) => error?.code === 'CHILD_ID_UNRESOLVED',
+    );
+    assert.equal((await getIssue(dir, '965')).childId, OLD, '被拒的回滚不许动台账');
+  } finally {
+    unmarkChild(NEW, { issue: '965', repo: dir });
+  }
+});
+
+test('例外不是字段：patch 里塞 childIdUnverified:true 但不带来源 → 照样被拦', async () => {
+  const dir = await makeRepo(['966']);
+  await assert.rejects(
+    () => upsertIssue(dir, { id: '966', childId: 'cs-191-field-not-switch', childIdUnverified: true }),
+    (error) => error?.code === 'CHILD_ID_UNRESOLVED',
+  );
+  assert.equal((await getIssue(dir, '966')).childId, undefined);
+});
+

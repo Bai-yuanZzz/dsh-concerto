@@ -19,7 +19,7 @@ import { join } from 'node:path';
 import { runCommand } from '../lib/runner.js';
 import { dispatchIssue, prepareIssue } from '../lib/studio-dispatch.js';
 import { getIssue, upsertIssue } from '../lib/studio-store.js';
-import { clearMarks, isTombstoned, markChild, markOf } from '../lib/session-roles.js';
+import { clearMarks, isTombstoned, markChild, markOf, unmarkChild } from '../lib/session-roles.js';
 import { createChildEnd } from '../lib/index-child-end.js';
 
 async function git(cwd, args) {
@@ -247,6 +247,49 @@ test('#182 高危：判死换绑后 ex.start 抛出且没带回 id → 按领取
     assert.equal(isTombstoned(OLD), true, '真换绑成功之后才给老会话落墓碑');
     assert.equal(markOf(OLD), undefined, '老会话的登记在 finalize 时才撤');
     assert.equal(startCalls, 1, '失败那轮只起过一回会话');
+  } finally {
+    clearMarks();
+    try { rmSync(dir, { recursive: true, force: true }); } catch { /* Windows 占用清不掉不影响断言 */ }
+  }
+});
+
+test('#191 回滚：前任的登记已解析不到（TTL 清掉 / #191 之前没登记过）也要退得回去', async () => {
+  // 回滚退回的是「方才台账里那个值」，不是新身份 —— 入口闸如果只认登记，这条路径整笔不落盘：
+  // status / rebind 一起没退回，台账冻在「建不出的新 childId + RUNNING」，正是 #191 要防的形态。
+  const dir = await makeRepo('rollback-unmarked');
+  try {
+    const prepared = await prepareIssue({ dir, issue: { id: '15405', title: 't', folders: ['lib'] }, runCommand });
+    assert.equal(prepared.ok, true, JSON.stringify(prepared));
+    const OLD = 'cs-15405-old';
+    // 现场：台账认这个值，但 marks.json 里没有它的登记（登记过期被 TTL 清掉，或 #191 之前落的）。
+    // 先登记老写者再写台账（#191 之后台账只收入口闸认得出的值），随后 unmarkChild 造出「前任无登记」。
+    clearMarks();
+    markChild(OLD, { role: 'worker', parentId: 'p-15405', label: 'issue:15405', issue: '15405', repo: dir, worktree: prepared.worktree });
+    await upsertIssue(dir, { id: '15405', title: 't', folders: ['lib'], status: 'REVIEW', childId: OLD, role: 'worker', worktree: prepared.worktree });
+    unmarkChild(OLD, { issue: '15405', repo: dir });
+    assert.equal(markOf(OLD), undefined, '前提：老值此刻解析不到登记');
+
+    const boom = {
+      kind: 'fake', adapter: 'fake', caps: {},
+      list: async () => [], isLive: () => false, liveness: async () => 'dead',
+      send: async () => {},
+      start: async () => { throw new Error('start boom no id'); },
+    };
+    const r = await dispatchIssue({
+      dir, issue: { id: '15405', title: 't', folders: ['lib'] }, prompt: '实现',
+      parent: { id: 'p-15405' }, executor: boom, runCommand, trackStudioChild: () => {},
+    });
+    assert.equal(r.ok, false, JSON.stringify(r));
+    assert.equal(r.code, 'START_FAILED');
+    assert.equal(r.rolledBack, true, `回滚必须干净：${JSON.stringify(r)}`);
+    assert.match(r.reason, /整体还原/, `回执要说明写者位已还原、可直接重派：${JSON.stringify(r)}`);
+
+    const row = await getIssue(dir, '15405');
+    assert.equal(row.childId, OLD, '台账 childId 回到领取前的老写者（不许停在新 childId）');
+    assert.equal(row.status, 'REVIEW', 'status 一起退回（不许冻在 RUNNING）');
+    assert.equal(row.rebind ?? null, null, '换绑留痕一起撤掉');
+    assert.equal(row.childIdRestored?.reason, 'rollback', '绕闸要留痕，事后可对账');
+    assert.equal(row.childIdRestored?.childId, OLD, '留痕点名退回的是哪个值');
   } finally {
     clearMarks();
     try { rmSync(dir, { recursive: true, force: true }); } catch { /* Windows 占用清不掉不影响断言 */ }
