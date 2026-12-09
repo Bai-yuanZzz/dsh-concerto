@@ -164,15 +164,11 @@ test('#154 打回：审校 FAIL 触发 bounce，起会话抛异常时 reviewNote
       autoMergeAfterPass: async () => {},
     });
 
-    handleChildEnd({ childId: REVIEWER, lastAssistantMessage: 'VERDICT: FAIL', stopReason: 'end_turn' });
+    // 旁路结算：等 handleChildEnd 交回的 promise，等于等链路真实落定（#198）——
+    // 不再按墙钟轮询台账（全量并发下链路没失败，只是被 git 子进程与调度拖过固定预算）。
+    await handleChildEnd({ childId: REVIEWER, lastAssistantMessage: 'VERDICT: FAIL', stopReason: 'end_turn' });
 
-    let row;
-    const t0 = Date.now();
-    while (Date.now() - t0 < 8000) {
-      row = await getIssue(dir, '15402');
-      if (row?.reviewNote) break;
-      await new Promise((r) => setTimeout(r, 50));
-    }
+    const row = await getIssue(dir, '15402');
     assert.ok(row?.reviewNote, `应落下 reviewNote，实际：${JSON.stringify(row)}`);
     assert.match(row.reviewNote, new RegExp(asked.id), '回执必须回传已建出的 childId');
     assert.match(row.reviewNote, /START_FAILED/, '分类成 START_FAILED，而不是裸异常文案');

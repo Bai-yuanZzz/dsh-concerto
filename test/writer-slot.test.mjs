@@ -18,7 +18,7 @@ import { join } from 'node:path';
 import { startNew } from '../lib/studio-dispatch-send.js';
 import { prepareIssue } from '../lib/studio-dispatch.js';
 import { getIssue, upsertIssue } from '../lib/studio-store.js';
-import { isTombstoned, markOf, unmarkChild, markChild, settledTombstonePath, appendSettledTombstone } from '../lib/session-roles.js';
+import { isTombstoned, markOf, unmarkChild, markChild, updateMarksFile, settledTombstonePath, appendSettledTombstone } from '../lib/session-roles.js';
 import { createToolGate } from '../lib/studio-tool-gate.js';
 import { buildBouncePrompt } from '../lib/studio-review-bounce.js';
 import { rulesAudit, loadRules, removeRule, rulesPath } from '../lib/studio-rules.js';
@@ -386,9 +386,14 @@ test('#182-10 撤销老写者登记失败也不放行老写者：回执点名人
   const NEW = 'cs-182-new-10';
   // 造出「撤不掉」的现场：老登记挂在别的单名下，换绑时 unmarkChild 的归属校验必抛。
   const prepared = await getIssue(dir, '990');
-  // #191：先登记再写台账。这里刻意把老登记挂在别的单名下（归属校验必抛），台账只关心「解析得出登记」。
-  markChild(OLD, { role: 'worker', label: 'issue:990', issue: '99999', repo: dir, worktree: prepared.worktree });
+  // #191：先登记再写台账。这里要造的是「撤不掉的老登记」：先在 #990 名下登记并落账本，
+  // 再模拟另一进程把同名键登记给别单（#197：跨单现场已经写不进来了，入口闸 CHILD_ID_FOREIGN；
+  // 盘上归属变了、账本里的值没变 —— 正是换绑时 unmarkChild 归属校验必抛的那种遗留状态）。
+  markChild(OLD, { role: 'worker', label: 'issue:990', issue: '990', repo: dir, worktree: prepared.worktree });
   await upsertIssue(dir, { id: '990', status: 'REVIEW', childId: OLD, worktree: prepared.worktree });
+  updateMarksFile((all) => ({ ...all, [OLD]: { ...all[OLD], issue: '99999' } }));
+  // unmarkChild 的归属校验读的是锁内**盘上现值**（lib/session-roles.js:934-945）：盘上那句「它属于 #99999」
+  // 就是换绑时撤不掉老登记的那种遗留状态，下面 unmarkChild 必抛。
   const issue = await getIssue(dir, '990');
   const deps = {
     runCommand,

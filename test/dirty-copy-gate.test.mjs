@@ -15,7 +15,8 @@ import { mkdtempSync, writeFileSync, mkdirSync, rmSync, existsSync, readFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runCommand } from '../lib/runner.js';
-import { prepareIssue, commitWorktreePending, recordReview, mergeWorkspace } from '../lib/studio-dispatch.js';
+import { prepareIssue, commitWorktreePending, mergeWorkspace } from '../lib/studio-dispatch.js';
+import { recordReview, stampReviewStart } from '../lib/studio-review-record.js';
 import { LEDGER_LOCK_FILE, getIssue } from '../lib/studio-store.js';
 import { buildMergeTool } from '../lib/tools-merge.js';
 
@@ -44,6 +45,7 @@ async function preparedIssue(dir, id) {
   const committed = await commitWorktreePending(prepared.worktree, id, runCommand, row);
   assert.equal(committed.ok, true, JSON.stringify(committed));
   assert.equal(committed.committed, true, '写域内改动应提交成 commit');
+  await stampReviewStart(dir, id); // 夹具没有真派单，起点按副本现 HEAD 手记
   const review = await recordReview(dir, id, { verdict: 'PASS', by: 'rv-138', byRole: 'reviewer' });
   assert.equal(review.ok, true, JSON.stringify(review));
   return prepared;

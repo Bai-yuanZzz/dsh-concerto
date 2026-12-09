@@ -292,3 +292,18 @@ test('⑥ 同进程两个 async 持锁者：串行执行，不死锁不超时', 
     assert.equal(fs.existsSync(lock), false, '两个都释放后锁不该还在');
   } finally { cleanup(dir); }
 });
+
+test('⑩ 预算双下限：等锁方被调度饿住 300ms（墙钟预算只有 100ms）不算「锁被占」（#198）', async () => {
+  const dir = makeDir();
+  const lock = join(dir, 'starve.lock');
+  try {
+    mkdirSync(lock);
+    writeFileSync(join(lock, 'owner.json'), JSON.stringify({ pid: process.pid, at: new Date().toISOString(), token: 'held' }));
+    // 第一次尝试撞上别人的锁之后，等锁方 300ms 里一次都没被调度（全量跑时 CPU 被 git 子进程吃掉），
+    // 而墙钟预算只有 100ms。只看墙钟的实现会在恢复的第一刻抛 LOCK_TIMEOUT —— #198 全量跑就是这个形状。
+    const waiter = withFileLock(lock, () => 'ok', { budgetMs: 100 });
+    setTimeout(() => rmSync(lock, { recursive: true, force: true }), 330);
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300);
+    assert.equal(await waiter, 'ok', '被饿住的等锁方必须继续等，不许把「我没被调度」判成「锁被占」');
+  } finally { cleanup(dir); }
+});

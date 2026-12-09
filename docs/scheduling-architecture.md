@@ -332,7 +332,10 @@ export function resume?(childId)       // 可选：dsh 有（常驻会话按 id 
 
 **为什么 `sandbox` 从硬降到软**：CLI 执行器永远钉不住只读（`caps.sandbox:false` 是它手写的），硬拦等于宣告「那条路上永远没有审校」——用户要么 `skipReview` 要么根本不审，比没有闸更糟。定向攻击面不在审批门，而在执行器在最需要盲区时还开着审批。
 
-**保证改由 sha 绑定承担**：沙箱说「不许改」，sha 绑定说「改了也没用」——后者覆盖所有执行器，且便宜得多。落地形态：`recordReview` 在写结论时**自己**从副本现读 `HEAD`（`worktreeState()`，不信任调用方传的 sha）落 `review.sha`，顺带记 `review.clean:false`（当时有未提交改动）；`code_merge` 在审校闸之后比对，`now.sha !== review.sha` 或「审校时干净、现在变脏」（合并前会 `git add -A && commit`，脏内容会绕过审校被合进去）一律 `REVIEW_STALE`，文案给重审与 `skipReview` 两条路。旧台账没有 `review.sha` 的只回 legacy 提示、不拒（历史单不该被新规则卡死）。
+**保证改由 sha 绑定承担**：沙箱说「不许改」，sha 绑定说「改了也没用」——后者覆盖所有执行器，且便宜得多。落地形态：`recordReview` 在写结论时**自己**从副本现读 `HEAD`（`worktreeState()`，不信任调用方传的 sha）落 `review.sha`，并记它**实际检出的那棵树**：`review.headSha`（当时 HEAD）与 `review.dirty`（当时工作区脏不脏）。副本脏就地拒出结论（`REVIEW_DIRTY_COPY`，回执点名待提交文件与重派命令）——没提交的内容审了也合不进去（#194）。`code_merge` 在审校闸之后比对，`now.sha !== review.headSha`（旧账没有 `headSha` 时退到 `review.sha`；审后又提交了）或结论本身 `dirty:true`（老台账/手改遗留）一律 `REVIEW_STALE`，文案给重审与 `skipReview` 两条路；合并那一刻副本还脏另由 `DIRTY_COPY` 拒（#138，不再 `git add -A`）。既没有 `headSha` 也没有 `sha` 的 PASS（老台账遗留形态）仍按 legacy 放行，但回执明写它没绑任何 commit —— 写入口已被 `recordReview` 的 fail closed 堵死，这类记录只可能是本单之前的历史（#194 三审）。
+
+**区间也绑死**：审校是「派单 → 审 → 出结论」一段过程，只在终点记 HEAD 描述的是终点那棵树，而审校者读到的是起点那棵。所以派 reviewer 时就把起点写进台账（`review.startedAtSha` / `startedAt`，`studio-dispatch-send.js` 在 `commitWorktreePending` **提交之后**读 `worktreeState()`）——派单会先把副本里未提交的改动收进 commit，审校草稿再从那个 commit 起，所以「起点就脏」不是一条独立判据：审校者读到的正是提交后的那棵树（`review.startDirty` 已撤）。`recordReview` 按序判：没起点 → `REVIEW_UNBOUND`（不判脏也不放行）；副本读不出 HEAD → `REVIEW_UNVERIFIED`（判不出结论盖在哪棵树上，fail closed）；起点 sha ≠ 现在 HEAD → `REVIEW_STALE_SHA`（回执给两端 sha）；副本现在有未提交改动 → `REVIEW_DIRTY_COPY`。结论因此只在「起点与现 HEAD 是同一个 commit」时存在，合并闸不必再比一遍。
+
 
 **已知缺口**：只读沙箱钉得住时也拦不掉「审校者把改动 commit 进副本再改回 HEAD」这类刻意攻击——那需要签名校验，超出当前威胁模型；sha 绑定挡的是无意的 stale，不是有意的伪造。
 
@@ -391,7 +394,7 @@ export function resume?(childId)       // 可选：dsh 有（常驻会话按 id 
 
 **人怎么参与**：不懂技术的用户只维护 `constraints.md` 里的话术条目，甚至不写也行（内置集先兜底）；想加约束就说一句话，主管把它转成条目。审计者不判断「这个功能是否合理」——那是主管的活，审计只判「是否踩了已知红线」。
 
-**附录 A：内置默认判据集（v1，17 条）**
+**附录 A：内置默认判据集（v1，18 条）**
 
 | id | 层级 | 判据 | 动作 |
 |---|---|---|---|
@@ -407,6 +410,7 @@ export function resume?(childId)       // 可选：dsh 有（常驻会话按 id 
 | `test-removed-idle` | WARN | 删掉 `*.test.*` / `demo()` 且没新增测试 | 记录 |
 | `contract-key-added` | WARN | 改动的 `.json` / `.yml` / `.yaml` 里出现了基线没有的键名（新建/删除的文件不算，基线已有该键只是挪位置也不算） | 记录并确认：新增功能还是改了对外契约 |
 | `gate-engine-no-static-import` | FAIL（`fixed`） | 新增行里 `lib/studio-gates-merge.js` / `lib/studio-gate-policy.js` 静态 import（`import … from` / 副作用 `import '…'` / 动态 `import()` / `require(`）判据引擎 `studio-constraints`。判据必须由子进程现读盘上代码跑（`lib/constraint-cli.mjs`）；进程内静态引用拿到的是宿主启动那一刻的引擎，引擎改动合进 `main` 之后不重启就不生效 | 打回：改走 `constraint-cli.mjs` 子进程；确需静态引用则 `// gate: safe <理由>` 留痕。**这条不能被项目层降级** |
+| `state-probe-failopen` | FAIL（`fixed`） | 新增行把读现场状态的结果当布尔短路：`if (<x> && …)` / `if (<x>)` / `if (<x>.ok && …)`（成员形态按根标识符判），而 `x` 在同一文件里由 `worktreeState` / `patchIdOf` / `loadIssues` / `readLedger` / `gitHeadOf` 赋值（同名变量取用法之前最近的一次赋值）。这几个函数读不出时返回 `null`，含义是**判不了**，不是「没有变化」；没有 `if (!x)` / `x == null` / `!x.ok` 这类否定分支就等于把「判不了」静默当成「没问题」（#201 的现场：合并闸 `now && now.sha !== reviewedSha` 放行了一份绑在别的 commit 上的 PASS）。否定分支按**整文件**判（已知上限，见 §6.7）；搬家豁免与 `// gate: safe <理由>` 出口同 shell 规则 | 打回：读不出状态就显式拒（`REVIEW_UNVERIFIED` 这类结论），别用 `x &&` 跳过判据 |
 | `constraint-rules-modified` | WARN（`fixed`） | diff 里出现 `docs/constraints.md` 或 `.coordinate/memory/rules.json` | 人工确认规则变更；**这条不能被项目层降级** |
 | `shell-template-injection` | FAIL（`fixed`） | 新增行把模板插值 `${…}` 拼进 shell / 正则 / eval 类 sink（认 sink 实参列表里任意位置的模板字面量，含数组元素与非首参、嵌套模板的内层插值；跨行实参列表与跨行模板、字符串拼接判不了，花括号未配平报人工）。三个出口：表达式自带消毒器 / 同函数内调用行之前该标识符由消毒器赋值 / 当前 sink 段内或上一行 `// gate: safe <理由>`。**搬家豁免**：新增行按空白归一化（连续空白压成单空格再去首尾）后与**本 diff 的 `-` 行**某行相同 → 旧位置已删、这是搬家，不是本单新引入的用法，不判（否则拆分/重命名文件会被逼着逐行补 `// gate: safe`，那是给误报打补丁）。归一化使函数搬去别的缩进层级（#110）也算搬家；行文本内容改一个字符（变量名/参数）仍不算。按 `-` 行而不是「基线任一文件的全部行」：后者会让源文件任意一次无关改动都成为「所有裸插值行可被复制到新上下文」的通行证（#90 审校实测）。 | 打回：插值先过白名单或加 `// gate: safe 理由` 留痕；**这条不能被项目层降级** |
 | `changelog-fragment-only` | FAIL | diff 里 `CHANGELOG.md` 出现新增行时按提交归属判：`git log base..head -- CHANGELOG.md` 取区间内真正改过该文件的提交 subject，全部命中 `/^chore\(release\)/` 才放行；工作区里还有未提交的 `+` 行 → FAIL（未提交的改动不可能是发版提交——合并闸的判据跑在 `commitWorktreePending` **之前**，副本 HEAD 还是分支起点，拿它的 subject 当证据会漏判）；一条归属提交都取不到 → FAIL（判不了按不通过）；只有 git 整体跑不动才降级 WARN 并写进 warnings。发版提交（`chore(release): …`）是唯一允许动 `CHANGELOG.md` 的路径 | 打回：这一单的条目写 `changelog.d/<单号>.md`（每条 `- ` 开头），发版时 `node scripts/changelog-release.mjs` 按单号升序拼装（#139） |
@@ -430,7 +434,7 @@ export function resume?(childId)       // 可选：dsh 有（常驻会话按 id 
 - **结论回写**：报告最后一行 `VERDICT: PASS|FAIL`，结算时插件自动写 `issue.audit = { verdict, by, at }`；`FAIL` 与 reviewer 的 `FAIL` 同规格自动打回实现者（带上审计报告全文，上限 2 次，`audit.bounces` 记账）。`set` 也收 `audit`，但写入方身份由插件判（只认 auditor 子会话或主 Agent），不接受调用方自称的 `by`/`byRole`；实现者或未登记身份写不了（`AUDIT_BY_IMPLEMENTER` / `AUDIT_IDENTITY_UNKNOWN`）。
 - **合并闸顺序**（`mergeWorkspace`，判定收敛在纯函数 `decideRelease`）：`REVIEW_REQUIRED` / `REVIEW_STALE` → `AUDIT_FAILED` → `CONSTRAINT_FAILED` / `CONSTRAINT_UNVERIFIED` → 人工级高危 / 敏感 WARN → `APPROVAL_REQUIRED`（转 `APPROVING`）→ `USER_DRIFT` → 冲突检查 → 合并。**审校/审计不过时直接返回，不再跑判据**：判据要起 git、要读规则，跑在已经注定被拒的单上只会把 `REVIEW_REQUIRED` 遮成 `CONSTRAINT_FAILED`，让人以为是代码越界而不是没审校。纯函数内部顺序与这里一致。
   - `REVIEW_REQUIRED` / `AUDIT_FAILED` / `CONSTRAINT_FAILED` / `CONSTRAINT_UNVERIFIED`：见 S4b 各条，语义未变。
-  - `REVIEW_STALE`：审校结论绑在 `review.sha` 上，合并时副本 `HEAD` 对不上（审后又提交了），或「审校时干净、现在有未提交改动」（合并前会 `git add -A && commit`，那些内容会绕过审校被合进主干）→ 拒，给重审与 `skipReview` 两条路。没有 `review.sha` 的旧台账只回 legacy 提示、不拒。
+  - `REVIEW_STALE`：审校结论绑在 `review.headSha`（旧账退到 `review.sha`）上，合并时副本 `HEAD` 对不上（审后又提交了），或结论本身记着 `dirty:true`（在脏副本上得出的，绑不到确定的 commit）→ 拒，给重审与 `skipReview` 两条路。新写入的脏树结论在 `recordReview` 就拒了（`REVIEW_DIRTY_COPY`），到这里来的是老台账与手改遗留。合并那一刻副本仍脏是另一条：`DIRTY_COPY`（#138）。没有 `review.sha` 的旧台账只回 legacy 提示、不拒。区间变动是更早的一道：派单记了起点，区间内副本又被人提交 → 结论根本写不出来（`REVIEW_STALE_SHA`），到不了合并闸。
   - `APPROVAL_REQUIRED`（S4c）：审校/审计报告里出现人工级高危表格行，或判据 `WARN` 命中 `data-migration` / `secret-in-code` / `auth-weakened` 时，issue 转 `APPROVING`、不落地；人看过 `code_merge` 回执里的风险表后带 `approve=true` 重试才合，账本记 `approved:{by,role,at}`。**判的是台账里的报告**：审校/审计结算时插件把报告全文写进 `issue.review.report` / `issue.audit.report`（去首尾空行，超 8000 字截断标注），闸读它，不信调用方临时传入的文本。`APPROVING` 是粘滞的——状态停在那里的单，报告里不再有高危也要 `approve=true`。`approve` 的「谁」由插件判（只认根会话/主 Agent），不接受入参自称（见 §6.7.2）。单停在 `APPROVING` 时也被 `pendingMerges` 列出，回执标「APPROVING（待人工放行）」——否则等人点头的单等于从待办里消失。
   - 判据 `FAIL` 被拒时账本记 `gate:{code,verdict,at}`，心跳 `risk` 行据此报「判据FAIL #id」，判据跑了不再等于没跑。
   - `AUDIT_FAILED`：`issue.audit?.verdict === 'FAIL'`。这是人工否决权，`skipAudit` 也绕不过——它只开判据闸的门。
@@ -524,7 +528,7 @@ export function resume?(childId)       // 可选：dsh 有（常驻会话按 id 
 
 **仍待定**
 - **实施阶段计划**：本节偏设计稿，落地需要一份可执行的阶段计划（依赖排序、每阶段的验收物、可回滚点）。待设计稿定稿后单独出 `docs/implementation-plan.md`。
-- ~~安全审计判据从哪来~~ → **已定**：三层判据（内置 17 条 + `docs/constraints.md` + `rules.json` 派生），格式与判定顺序见 §6.7，用户不需要懂技术，内置集先兜底。
+- ~~安全审计判据从哪来~~ → **已定**：三层判据（内置 18 条 + `docs/constraints.md` + `rules.json` 派生），格式与判定顺序见 §6.7，用户不需要懂技术，内置集先兜底。
 - ~~信使角色卡是否单独成节~~ → **已定**：§6.8 独立成卡，含禁则与最小工具集。
 
 ## 11. 约束反推

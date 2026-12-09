@@ -46,6 +46,10 @@
   登记成身份。**这是对「守卫放一处」（施工单第 3 步）的显式偏离**：预检故意不进 `applyIssuePatch`，
   因为它必须发生在 `markChild` 之前 —— 一旦登记成身份，真假就判不出来了；且它与入口闸的判据不同
   （值像不像会话 id vs 解析不解析得出登记 / 是不是插件自己起的），不是同一道闸写两遍。
+- **能解析到登记还不够，那条登记得是你这张单的（#197）**：同一条入口闸里还要比对归属 —— 解析出的
+  `mark.issue` 非空且不等于本单号 → 抛 `CHILD_ID_FOREIGN`（回执点名它属于哪张单）。`mark.issue` 为空的历史
+  登记照旧放行（不追溯老台账），来源豁免（`remote` / `rollback`）同样不受影响。`set` 侧把这两条横向拒绝
+  （`CHILD_ID_UNRESOLVED` / `CHILD_ID_FOREIGN`）都收成结构化回执，不再以裸异常逃出。
 - **工具闸是已知不完整的**：主 Agent / 未登记会话的 shell、CLI 执行器的会话（不过工具钩子）都拦不到，
   命令内部落了什么盘它更看不见。那两层归沙箱与合并闸；别把工具闸当唯一防线。
 
@@ -158,8 +162,9 @@
 
 | 闸 | 拒绝码 | 怎么过 |
 |---|---|---|
-| 审校结论 PASS | `REVIEW_REQUIRED` | `code_op dispatch id=N role=reviewer`（或 `skipReview=true` 留痕） |
-| 审的是现在这一版 | `REVIEW_STALE` | 结论绑在 `review.sha` 上：审后又提交、或审校时干净而现在多了未提交改动（合并会先把它们 commit）→ 重审，或确认改动不要了在副本里丢弃 |
+| 审校结论 PASS | `REVIEW_REQUIRED` | `code_op dispatch id=N role=reviewer`（或 `skipReview=true` 留痕）。结论只能由审校会话在副本上写出：没有起点（没派过审校 / 老账手写）→ `REVIEW_UNBOUND`；副本读不出 HEAD → `REVIEW_UNVERIFIED`；副本有未提交改动 → `REVIEW_DIRTY_COPY`，回执点名待提交文件 |
+| 审的是现在这一版 | `REVIEW_STALE` | 审校是一个区间：派单会先把副本未提交改动提交掉，再把**提交后的 HEAD** 记成起点（`review.startedAtSha` / `startedAt`），结论只在**起点与现在 HEAD 是同一个 commit** 时写出，并记 `review.headSha` + `review.dirty`。区间内又有人提交 → `REVIEW_STALE_SHA`（回执给两端 sha）。老台账 `dirty:true` 的 PASS 也按 `REVIEW_STALE` 拒；既无 `headSha` 也无 `sha` 的老台账 PASS 仍按 legacy 放行，但回执明写它没绑任何 commit（写入口已被 `recordReview` 堵死，这类记录只可能是本单之前的历史）。合并那一刻副本仍脏是另一条：`DIRTY_COPY`（合并不再替写者提交） |
+
 | 审计没写 FAIL | `AUDIT_FAILED` | 审计票可选；但 auditor 写了 FAIL 就是人工否决，按意见改或让 auditor 重审（`skipAudit` 绕不过） |
 | 判据引擎不判 FAIL | `CONSTRAINT_FAILED` | 修掉越界/删未声明/密钥等命中项。判据规则只从**合并目标**读，副本里改 `docs/constraints.md` 不会给自己降级（只会多一条 `constraint-rules-modified` 告警） |
 | 判据引擎判得动 | `CONSTRAINT_UNVERIFIED` | 副本里 `git diff` 跑不动、或基分支（main/master）解析不出（判不了≠通过）：人工确认后 `skipAudit=true` 留痕 |
@@ -173,7 +178,8 @@
 
 **`review.verdict` 的语义（#200）**：这个字段**只**表示「审校者真的给了结论」，取值只来自审校报告最后一行 `VERDICT: PASS|FAIL`。
 
-- 会话异常结束（起不来 / `stopReason` 不是 completed）、报告里没有 `VERDICT:` 行、那行解析不出 PASS/FAIL —— 三种都是**没审**，一律**不写** `review.verdict`（`audit.verdict` 同理）。#198 的反面教材：审校会话起不来也写了 `verdict:"FAIL"`，于是合并闸和回执都在说「审校未通过」，而其实没人审过。
+- 报告里**写了** `VERDICT:` 就是审校者给出的真结论：会话最后是正常收尾还是异常结束都不改这件事（`resolveReviewerOutcome` 先 `parseVerdict(report)`，再看 `stopReason`）。只有「没有结论可读」时 `stopReason` 才参与定因：`session-failed`（会话没跑完，且报告里没有 VERDICT）/ `verdict-missing`（正常收尾但没写那行）/ `verdict-unparsed`（写了行但解析不出 PASS|FAIL）。这三种都是**没审**，一律**不写** `review.verdict`（`audit.verdict` 同理）。#198 的反面教材：审校会话起不来也写了 `verdict:"FAIL"`，于是合并闸和回执都在说「审校未通过」，而其实没人审过。
+- 正常收尾的判定：`stopReasonText` 把 `completed`、`end_turn` 与「宿主没给 stopReason」都当正常（#200 收口：以前 `end_turn` 掉进 default 被当成异常，于是「没写 VERDICT」被误标成「会话崩了」）。
 - 没拿到结论时落的是另一套字段：`reviewGaps[]`（审计是 `auditGaps[]`）追加一条 `{kind, reason, at, stopReason?, sessionId?}`，`reason` 取 `session-failed` / `verdict-missing` / `verdict-unparsed`；同时写 `reviewNote`（人话，进面板）与一条 `progress`。台账状态不动 —— 它没被审过，就别装成审完了。
 - 合并闸看到「没有 verdict 但有 gap」时说**「审校未完成，重派审校」**，不能说「审校未通过 / FAIL」；`code_merge action=status` 的回执同口径。有 gap 不等于被判负，不需要先改代码。
 - 为什么不复用 `reviewUnverified`：那个字段已经是「报告里引用了仓库中不存在的 commit」的 sha 字符串数组（面板与台账视图直接 `join` 渲染），混进对象会让它们显示 `[object Object]`。两件事两个字段。

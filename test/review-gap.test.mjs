@@ -20,6 +20,7 @@ import { prepareIssue, mergeWorkspace, resolveReviewerOutcome } from '../lib/stu
 import { getIssue, upsertIssue } from '../lib/studio-store.js';
 import { clearMarks, markChild } from '../lib/session-roles.js';
 import { createChildEnd } from '../lib/index-child-end.js';
+import { stopReasonText } from '../lib/dispatch.js';
 
 async function git(cwd, args) {
   // gate: safe cwd 是 mkdtempSync 现建的临时目录，args 全是本文件硬编码串，不接用户输入
@@ -87,6 +88,18 @@ test('#200 回归：报告写了 VERDICT 就是结论，会话最后怎么退出
   assert.equal(resolveReviewerOutcome({ failure: '子 Agent 的 run 失败了', stopReason: 'error', report: 'VERDICT: FAIL' }).verdict, 'FAIL');
   assert.equal(resolveReviewerOutcome({ stopReason: 'end_turn', report: '正文\nVERDICT: PASS' }).verdict, 'PASS');
   assert.equal(resolveReviewerOutcome({ stopReason: 'end_turn', report: 'VERDICT: PASS' }).gap, null);
+});
+
+test('#200 收口：正常收尾（end_turn / 无 stopReason）没写 VERDICT → verdict-missing，不是 session-failed', () => {
+  // 中#2：`end_turn` 曾被 stopReasonText 当成异常，把「没写结论」误标成「会话崩了」。
+  for (const stopReason of ['end_turn', 'completed', undefined]) {
+    const res = resolveReviewerOutcome({ failure: stopReasonText(stopReason), stopReason, report: '看过了，没意见。' });
+    assert.equal(res.verdict, null);
+    assert.equal(res.gap.reason, 'verdict-missing', `stopReason=${stopReason} 应算正常收尾`);
+  }
+  // 真崩照旧是 session-failed，两者的区分不能被这次收口抹平。
+  const crashed = resolveReviewerOutcome({ failure: stopReasonText('error'), stopReason: 'error', report: '看过了。' });
+  assert.equal(crashed.gap.reason, 'session-failed');
 });
 
 // ---------------------------------------------------------------------------

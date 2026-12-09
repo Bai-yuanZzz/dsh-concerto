@@ -13,7 +13,8 @@ import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runCommand } from '../lib/runner.js';
-import { prepareIssue, commitWorktreePending, recordReview } from '../lib/studio-dispatch.js';
+import { prepareIssue, commitWorktreePending } from '../lib/studio-dispatch.js';
+import { recordReview, stampReviewStart } from '../lib/studio-review-record.js';
 import { getIssue, upsertIssue } from '../lib/studio-store.js';
 import { buildMergeTool } from '../lib/tools-merge.js';
 import { withMergeLock } from '../lib/studio-merge-lock.js';
@@ -44,6 +45,7 @@ async function preparedIssue(dir, id) {
   mkdirSync(join(prepared.worktree, 'src'), { recursive: true });
   writeFileSync(join(prepared.worktree, 'src', 'a.txt'), `CHANGED-${id}\n`);
   assert.equal((await commitWorktreePending(prepared.worktree, id, runCommand)).ok, true);
+  await stampReviewStart(dir, id); // 夹具没有真派单，起点按副本现 HEAD 手记
   assert.equal((await recordReview(dir, id, { verdict: 'PASS', by: 'rv-137', byRole: 'reviewer' })).ok, true);
   return prepared;
 }
