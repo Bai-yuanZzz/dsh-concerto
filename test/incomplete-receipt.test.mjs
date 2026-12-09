@@ -118,6 +118,8 @@ test('A3 set childId：回执带 registration=incomplete，文案含「登记未
   const dir = makeGitRepo('set');
   try {
     await upsertIssue(dir, { id: '17503', title: 't', folders: ['lib'] });
+    // #191：set 不再替外部会话造登记 —— 先按宿主起过会话登记（本用例测的是「登记没落盘」的回执）。
+    markChild('w175-set', { role: 'worker', label: 'issue:17503', issue: '17503', repo: dir });
     const { studioTool } = makeHarness(dir);
     const inject = failMarksWrites();
     let res;

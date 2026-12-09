@@ -45,7 +45,9 @@ async function settledRows(childId) {
   return text.split('\n').filter((line) => line.includes(`"childId":"${childId}"`)).length;
 }
 
-/** 先占住写者位：走人工入口（set childId），拿到真 worktree。 */
+/** 先占住写者位：走人工入口（set childId），拿到真 worktree。
+ *  #191：set 不再替外部会话造登记，而 host 登记才判得出 LIVE（adopt 的 typed 只会 UNKNOWN）——
+ *  夹具按「插件已经起过这个会话」先登记，再照原样 set。 */
 async function occupy(dir, id, childId) {
   const deps = {
     runCommand,
@@ -53,6 +55,7 @@ async function occupy(dir, id, childId) {
     trackStudioChild: () => {},
     executorFor: () => ({ liveness: async () => 'alive' }),
   };
+  if (!markOf(childId)) markChild(childId, { role: 'worker', label: `issue:${id}`, issue: String(id), repo: dir });
   const res = await setAction({ deps, args: { id, childId }, exec: { agent: { id: 'lead' } }, dir });
   assert.equal(res.ok, undefined, JSON.stringify(res));
   return getIssue(dir, id);
@@ -281,6 +284,8 @@ test('#182-7 不做身份归一：键不同就是不同会话，判不出就如�
   };
   try {
     const settledBefore = await settledRows(NAME);
+    // #191：真正的会话 id 也得先有登记 —— 否则它连「另一个人」都算不上（先被入口闸拒）。
+    markChild(ID, { role: 'worker', label: 'issue:987', issue: '987', repo: dir });
     // 两边是不同字符串，没有权威映射能证明是同一个会话 —— 不猜，就按「另一个人」处理：
     // 老会话判出还活着 ⇒ 拒（CHILD_CONFLICT），别人的登记一条不少。
     const other = await setAction({ deps, args: { id: '987', childId: ID }, exec: { agent: { id: 'lead' } }, dir });
@@ -318,6 +323,8 @@ test('#182-8 换绑不是封锁：老会话的墓碑只挡它自己被复用，�
     // 老会话被接管过（有墓碑）：换成新会话照样放行 —— 否则一张单被换过一次就永久派不出去。
     appendSettledTombstone(OLD, { issue: '988', forced: true });
     const settledBefore = await settledRows(OLD);
+    // #191：换上去的新写者同样先有登记（插件起会话时登记；set 不再代造）。
+    markChild('cs-182-new-8', { role: 'worker', label: 'issue:988', issue: '988', repo: dir });
     const res = await setAction({ deps, args: { id: '988', childId: 'cs-182-new-8' }, exec: { agent: { id: 'lead' } }, dir });
     assert.equal(res.ok, undefined, JSON.stringify(res));
     const row = await getIssue(dir, '988');
@@ -404,6 +411,8 @@ test('#182-10 撤销老写者登记失败也不放行老写者：回执点名人
     () => ({ kind: 'allow' }),
   ).then((out) => out ?? { kind: 'allow' });
   try {
+    // #191：新写者也得先有登记（外部会话走 adopt=true；这里按宿主起过会话补登记）。
+    markChild(NEW, { role: 'worker', label: 'issue:990', issue: '990', repo: dir });
     const res = await setAction({ deps, args: { id: '990', childId: NEW }, exec: { agent: { id: 'lead' } }, dir });
     assert.equal(res.ok, undefined, JSON.stringify(res));
     const row = await getIssue(dir, '990');

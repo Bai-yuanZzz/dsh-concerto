@@ -13,6 +13,8 @@ import { runCommand } from '../lib/runner.js';
 import { prepareIssue } from '../lib/studio-dispatch.js';
 import { getIssue, upsertIssue } from '../lib/studio-store.js';
 import { markChild, markOf, unmarkChild } from '../lib/session-roles.js';
+import { classify } from '../lib/session-classify.js';
+import { claimWriter } from '../lib/studio-writer.js';
 import { setAction } from '../lib/tools-studio-set.js';
 
 const EXEC = { agent: { id: 'lead' } };
@@ -136,5 +138,77 @@ test('例外不是字段：patch 里塞 childIdUnverified:true 但不带来源 �
     (error) => error?.code === 'CHILD_ID_UNRESOLVED',
   );
   assert.equal((await getIssue(dir, '966')).childId, undefined);
+});
+
+// ── 三审返工（#191）：闸不能由写方自己满足 ───────────────────────────────────────────
+// 旧洞：`set childId=res182` 先 `markChild` 造登记、再由入口闸问「登记在吗」—— 闸的被满足端和
+// 写端在同一次调用里，任何 id 形态的名字都能过。现在未登记一律 `CHILD_ID_UNREGISTERED`，
+// 外部会话只能 `adopt=true` 记名，而 typed 不是判活证据。
+
+test('没登记的 id 形态键 → CHILD_ID_UNREGISTERED（不是 UNRESOLVED）：台账不动，也不许自己造登记', async () => {
+  const dir = await makeRepo(['967']);
+  const before = await getIssue(dir, '967');
+  const out = await set(dir, '967', { childId: 'res182' });
+  assert.equal(out?.ok, false, JSON.stringify(out));
+  assert.equal(out.code, 'CHILD_ID_UNREGISTERED');
+  assert.match(out.report, /adopt=true/, '回执要点名出口：dispatch 建登记，或 adopt 记名');
+  assert.equal(markOf('res182'), undefined, '被拒的 set 不许顺手 markChild —— 就是这把自证把闸架空了');
+  const after = await getIssue(dir, '967');
+  assert.equal(after.childId, undefined);
+  assert.equal(after.updatedAt, before.updatedAt, '被拒的 set 不许动台账');
+});
+
+test('adopt=true：marks 记 provenance:typed，台账留 childIdProvenance，回执只说「已记名（未验证）」', async () => {
+  const dir = await makeRepo(['968']);
+  try {
+    const out = await set(dir, '968', { childId: 'res182-adopted', adopt: true });
+    assert.equal(out?.ok, undefined, JSON.stringify(out));
+    assert.equal(markOf('res182-adopted')?.provenance, 'typed');
+    const row = await getIssue(dir, '968');
+    assert.equal(row.childId, 'res182-adopted');
+    assert.equal(row.childIdProvenance?.kind, 'typed');
+    assert.match(out.report, /已记名（未验证/);
+    assert.doesNotMatch(out.report, /已登记/, 'typed 不许说成已登记');
+  } finally {
+    unmarkChild('res182-adopted', { issue: '968' });
+  }
+});
+
+test('typed 不是判活证据：classify 只出 UNKNOWN；挂真父会话（E2）也换不出自动换绑', async () => {
+  const dir = await makeRepo(['969']);
+  const KEY = 'res182-typed';
+  try {
+    // ③ 执行器说 alive 也一样：typed 不给 LIVE。
+    const aliveEx = { kind: 'fake', async liveness() { return 'alive'; } };
+    const c = await classify(aliveEx, KEY, { typed: true });
+    assert.notEqual(c.verdict, 'alive', 'typed 不得判成 LIVE');
+    assert.equal(c.verdict, 'unknown');
+
+    // ④ 名字带一个真父会话 id、执行器照 E2 给出 dead —— 仍然不许走成自动换绑。
+    markChild(KEY, { role: 'worker', issue: '969', repo: dir, parentId: 'lead-real-session', provenance: 'typed' });
+    await upsertIssue(dir, { id: '969', status: 'RUNNING', childId: KEY });
+    const deadEx = { kind: 'fake', async liveness() { return 'dead'; } };
+    const claimed = await claimWriter({
+      repoDir: dir, issueId: '969', sessionId: 'res182-newcomer', executor: deadEx, root: dir,
+    });
+    assert.equal(claimed?.ok, false, JSON.stringify(claimed));
+    assert.equal(claimed.code, 'CHILD_LIVENESS_UNKNOWN', 'typed 只能走到「判不了」→ 必须人工 rebind=true');
+    assert.equal((await getIssue(dir, '969')).childId, KEY, '没换绑就不许动台账写者位');
+  } finally {
+    unmarkChild(KEY, { issue: '969' });
+  }
+});
+
+test('markChild 重写不丢 provenance：后一次不带 provenance 也得沿用旧值（否则 typed 被悄悄洗成 host）', async () => {
+  try {
+    markChild('res182-rewrite', { role: 'worker', issue: '970', provenance: 'typed' });
+    markChild('res182-rewrite', { role: 'worker', issue: '970' });
+    assert.equal(markOf('res182-rewrite')?.provenance, 'typed');
+    markChild('res182-plain', { role: 'worker', issue: '970' });
+    assert.equal(markOf('res182-plain')?.provenance, 'host', '插件自己起的会话照旧是 host');
+  } finally {
+    unmarkChild('res182-rewrite', { issue: '970' });
+    unmarkChild('res182-plain', { issue: '970' });
+  }
 });
 

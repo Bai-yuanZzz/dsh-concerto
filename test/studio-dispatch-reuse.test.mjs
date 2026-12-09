@@ -235,6 +235,8 @@ test('#174 强制接管 → operator 入台账，待合并区标记「已换绑�
     const set = (extra) => setAction({ deps, args: { id: '17416', ...extra }, exec: EXEC, dir });
 
     // 未传 operator 就被拒（问责三要素缺一不可）——细节由 child-rebind 钉住，这里只验一个口子。
+    // #191：新写者先有登记（插件起会话会登记；set 不再代造），否则先被入口闸拒成 UNREGISTERED。
+    if (!markOf(next)) markChild(next, { role: 'worker', label: 'issue:17416', issue: '17416', repo: dir });
     const refused = await set({ childId: next, rebind: true });
     assert.equal(refused.code, 'REBIND_OPERATOR_REQUIRED', JSON.stringify(refused));
 

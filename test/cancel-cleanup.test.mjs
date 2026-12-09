@@ -1,4 +1,4 @@
-﻿/**
+/**
  * cancel 的 removeCopy 选项 + messenger 的 issue:<id> 投递。
  *
  * cancel：中止 ≠ 拆副本（默认留现场给人工决定）；removeCopy=true 是人工显式丢弃，

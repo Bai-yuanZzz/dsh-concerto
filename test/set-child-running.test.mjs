@@ -14,7 +14,7 @@ import { loadIssues, getIssue, upsertIssue } from '../lib/studio-store.js';
 import { runningCount, MAX_GROUPS } from '../lib/studio-dispatch-decide.js';
 import { startNew, recordLedger } from '../lib/studio-dispatch-send.js';
 import { markRunning } from '../lib/studio-dispatch-bind.js';
-import { unmarkChild, markChild } from '../lib/session-roles.js';
+import { unmarkChild, markChild, markOf } from '../lib/session-roles.js';
 import { runCommand } from '../lib/runner.js';
 
 const EXEC = { agent: { id: 'lead' } };
@@ -38,7 +38,13 @@ const deps = {
   executorFor: () => null,
 };
 
-const set = (dir, id, extra = {}) => setAction({ deps, args: { id, ...extra }, exec: EXEC, dir });
+// #191：set 只接受「已经能解析出登记」的 childId（外部会话走 adopt=true）。本文件测的是
+// 写者位/状态机，不是登记本身 —— 夹具按「宿主（dispatch）已经见过这个会话」补一条 host 登记。
+const set = async (dir, id, extra = {}) => {
+  const key = String(extra.childId ?? '').trim();
+  if (key && !markOf(key)) markChild(key, { role: 'worker', issue: String(id), repo: dir });
+  return setAction({ deps, args: { id, ...extra }, exec: EXEC, dir });
+};
 
 test('set childId → 该单 RUNNING，runningCount 数得到它', async () => {
   const dir = await makeRepo(['980']);
