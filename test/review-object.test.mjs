@@ -10,8 +10,8 @@ import { join } from 'node:path';
 import { existsSync } from 'node:fs';
 
 import {
-  dispatchIssue, recordReview, mergeWorkspace, commitWorktreePending,
-} from '../lib/studio-dispatch.js';
+  dispatchIssue, mergeWorkspace, commitWorktreePending } from '../lib/studio-dispatch.js';
+import { recordReview } from './helpers-review.mjs';
 import { getIssue } from '../lib/studio-store.js';
 import { runCommand as rc } from '../lib/runner.js';
 

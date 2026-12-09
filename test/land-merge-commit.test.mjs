@@ -9,7 +9,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { mergeWorkspace, landMerge } from '../lib/studio-dispatch.js';
-import { recordReview } from '../lib/studio-review.js';
+import {  } from '../lib/studio-review.js';
+import { recordReview } from './helpers-review.mjs';
 import { upsertIssue, getIssue } from '../lib/studio-store.js';
 import { runCommand as rc } from '../lib/runner.js';
 

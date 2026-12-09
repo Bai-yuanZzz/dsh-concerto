@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { autoMergeAfterPass } from '../lib/index.js';
-import { recordReview } from '../lib/studio-dispatch.js';
+import { recordReview } from './helpers-review.mjs';
 import { getIssue, upsertIssue } from '../lib/studio-store.js';
 import { markChild, unmarkChild } from '../lib/session-roles.js';
 import { runCommand as rc } from '../lib/runner.js';

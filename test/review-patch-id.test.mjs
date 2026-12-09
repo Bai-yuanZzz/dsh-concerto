@@ -13,7 +13,8 @@ import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runCommand } from '../lib/runner.js';
-import { prepareIssue, commitWorktreePending, recordReview, mergeWorkspace } from '../lib/studio-dispatch.js';
+import { prepareIssue, commitWorktreePending, mergeWorkspace } from '../lib/studio-dispatch.js';
+import { recordReview } from './helpers-review.mjs';
 import { patchIdOf } from '../lib/studio-worktree.js';
 import { getIssue, upsertIssue } from '../lib/studio-store.js';
 

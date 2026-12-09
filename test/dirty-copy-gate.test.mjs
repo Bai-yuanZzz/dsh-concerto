@@ -15,7 +15,8 @@ import { mkdtempSync, writeFileSync, mkdirSync, rmSync, existsSync, readFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runCommand } from '../lib/runner.js';
-import { prepareIssue, commitWorktreePending, recordReview, mergeWorkspace } from '../lib/studio-dispatch.js';
+import { prepareIssue, commitWorktreePending, mergeWorkspace } from '../lib/studio-dispatch.js';
+import { recordReview } from './helpers-review.mjs';
 import { LEDGER_LOCK_FILE, getIssue } from '../lib/studio-store.js';
 import { buildMergeTool } from '../lib/tools-merge.js';
 

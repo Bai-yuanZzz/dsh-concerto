@@ -13,7 +13,9 @@ import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runCommand } from '../lib/runner.js';
-import { prepareIssue, commitWorktreePending, recordReview, mergeWorkspace } from '../lib/studio-dispatch.js';
+import { prepareIssue, commitWorktreePending, mergeWorkspace, dispatchIssue } from '../lib/studio-dispatch.js';
+import { recordReview } from './helpers-review.mjs';
+import { recordReview as rawRecordReview, stampReviewStart } from '../lib/studio-review-record.js';
 import { getIssue, upsertIssue } from '../lib/studio-store.js';
 import { buildMergeTool } from '../lib/tools-merge.js';
 import { buildStateTool } from '../lib/tools-basic.js';
@@ -21,8 +23,10 @@ import { normalizeReview } from '../lib/studio-review-parse.js';
 
 async function makeRepo(tag) {
   const dir = mkdtempSync(join(tmpdir(), `cs-review-tree-${tag}-`));
+  // gate: safe dir 是 mkdtempSync 造的临时目录，只用双引号裹进 git 实参
   const init = await runCommand(`git init -q -b main "${dir}"`, { cwd: tmpdir(), timeoutMs: 60000 });
   assert.equal(init.code, 0, `git 不可用：${init.stderr}`);
+  // gate: safe 同上（临时目录 + 本文件写死的 git 子命令）
   const git = (args) => runCommand(`git -C "${dir}" ${args}`, { cwd: dir, timeoutMs: 60000 });
   writeFileSync(join(dir, '.gitignore'), '.coordinate/\n');
   writeFileSync(join(dir, 'README.md'), 'BASE\n');
@@ -30,6 +34,7 @@ async function makeRepo(tag) {
   const commit = await git('-c user.name=t -c user.email=t@t commit -q -m base');
   assert.equal(commit.code, 0, `base commit 失败：${commit.stderr}`);
   return { dir, git, head: async () => String((await git('rev-parse HEAD')).stdout).trim(),
+    // gate: safe worktree 是本进程刚建出的副本路径（prepareIssue 返回），无外部输入
     copyHead: async (worktree) => String((await runCommand(`git -C "${worktree}" rev-parse HEAD`, { timeoutMs: 30000 })).stdout).trim() };
 }
 
@@ -62,43 +67,61 @@ test('① 干净副本：结论记 headSha=dirty:false，headSha===sha===副本 
     // 台账视图（code_merge status）显示 headSha 前 7 位 + 干净
     const tool = buildMergeTool({ workDir: () => dir, runCommand });
     const st = await tool.execute({ id, action: 'status' }, { agent: null });
-    assert.match(st.report, new RegExp(`@${copyHead.slice(0, 7)}`), `回执带 headSha 前 7 位：${st.report}`);
+    assert.ok(st.report.includes(`@${copyHead.slice(0, 7)}`), `回执带 headSha 前 7 位：${st.report}`);
     assert.match(st.report, /干净/, '回执标明干净');
 
     const merged = await mergeWorkspace({ issue: row, dir, runCommand, skipAudit: true });
     assert.equal(merged.ok, true, `干净副本可合并：${JSON.stringify(merged)}`);
     const landed = await git('show main:src/a.txt');
-    assert.match(String(landed.stdout), new RegExp(`WORK-${id}`), '被审内容落进主干');
+    assert.ok(String(landed.stdout).includes(`WORK-${id}`), '被审内容落进主干');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('② 脏副本：recordReview 拒出结论（REVIEW_DIRTY_COPY），台账不落 PASS；提交后同一次调用才成功', async () => {
+test('② 起点就脏（派审校那一刻有未提交改动）→ 台账落 startDirty:true，结论拒出（REVIEW_DIRTY_COPY）', async () => {
   const { dir, copyHead: copyHeadOf } = await makeRepo('dirty');
   const id = '9402';
   try {
     const prepared = await prepare(dir, id); // 只写不提交 = 脏
-    const before = await getIssue(dir, id);
 
     const rec = await recordReview(dir, id, { verdict: 'PASS', by: 'rv-194', byRole: 'reviewer' });
-    assert.equal(rec.ok, false, '脏副本不许出结论');
+    assert.equal(rec.ok, false, '起点脏不许出结论');
     assert.equal(rec.code, 'REVIEW_DIRTY_COPY', `拒因：${JSON.stringify(rec)}`);
-    assert.match(rec.reason, /未提交改动/, '回执说明有未提交改动');
-    assert.match(rec.reason, /先让写者提交再派审校/, '回执给出下一步');
-    assert.match(rec.reason, new RegExp(`code_op dispatch id=${id} role=reviewer`), '回执给出重派命令');
-    assert.ok(Array.isArray(rec.dirty) && rec.dirty.some((f) => /src[/\\]a\.txt/.test(f)),
-      `回执列出待提交文件：${JSON.stringify(rec.dirty)}`);
+    assert.match(rec.reason, /派审校时副本就是脏的/, '回执指向派单那一刻');
+    assert.ok(rec.reason.includes(`code_op dispatch id=${id} role=reviewer`), '回执给出重派命令');
 
     const after = await getIssue(dir, id);
-    assert.equal(after.review, undefined, '台账里没有 PASS（不是「写了再改」）');
-    assert.equal(JSON.stringify(after.review), JSON.stringify(before.review), '台账 review 字段一字未动');
+    assert.equal(after.review.verdict, undefined, '台账里没有 PASS（不是「写了再改」）');
+    assert.equal(after.review.startDirty, true, '「起点就脏」这件事本身落了账');
 
     await commitWorktreePending(prepared.worktree, id, runCommand, after);
     const copyHead = await copyHeadOf(prepared.worktree);
     const again = await recordReview(dir, id, { verdict: 'PASS', by: 'rv-194', byRole: 'reviewer' });
-    assert.equal(again.ok, true, `提交后能出结论：${JSON.stringify(again)}`);
+    assert.equal(again.ok, true, `提交（并重记干净的起点）后能出结论：${JSON.stringify(again)}`);
     assert.equal((await getIssue(dir, id)).review.headSha, copyHead, '结论绑的就是提交后的 HEAD');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('②b 起点干净、结论时副本脏了 → 仍拒（REVIEW_DIRTY_COPY，回执列出待提交文件）', async () => {
+  const { dir } = await makeRepo('end-dirty');
+  const id = '9410';
+  try {
+    const prepared = await prepare(dir, id);
+    await commitWorktreePending(prepared.worktree, id, runCommand, await getIssue(dir, id));
+    const start = await stampReviewStart(dir, id); // 起点 = 这棵干净的树
+    assert.equal(start.ok, true, JSON.stringify(start));
+    writeFileSync(join(prepared.worktree, 'src', 'late.txt'), 'LATE\n'); // 结论落下前又脏了
+
+    const rec = await rawRecordReview(dir, id, { verdict: 'PASS', by: 'rv-194', byRole: 'reviewer' });
+    assert.equal(rec.ok, false, '终点脏也不许出结论');
+    assert.equal(rec.code, 'REVIEW_DIRTY_COPY', `拒因：${JSON.stringify(rec)}`);
+    assert.match(rec.reason, /未提交改动/, '回执说明有未提交改动');
+    assert.ok(Array.isArray(rec.dirty) && rec.dirty.some((f) => /src[/\\]late\.txt/.test(f)),
+      `回执列出待提交文件：${JSON.stringify(rec.dirty)}`);
+    assert.equal((await getIssue(dir, id)).review.verdict, undefined, '台账里没有 PASS');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -142,7 +165,7 @@ test('④ code_state 的审校行也带 headSha 前 7 位与干净/脏', async (
 
     const tool = buildStateTool({ workDir: () => dir });
     const res = await tool.execute({}, { agent: null });
-    assert.match(res.report, new RegExp(`审校 PASS@${copyHead.slice(0, 7)} 干净`), `台账视图：${res.report}`);
+    assert.ok(res.report.includes(`审校 PASS@${copyHead.slice(0, 7)} 干净`), `台账视图：${res.report}`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -156,3 +179,108 @@ test('③b 旧台账的 clean:false 归一成 dirty:true（历史结论按同一
   assert.equal(modern.headSha, 'a'.repeat(40), 'headSha 进台账字段');
   assert.equal(normalizeReview({ verdict: 'PASS', by: 'rv' }).dirty, false, '没写 dirty 的老结论按干净处理（不凭空造拒绝）');
 });
+
+// ——— #194 补充判据：结论必须绑**派单那一刻**的树 ———
+
+test('⑤ 没有起点 sha → 不出结论（REVIEW_UNBOUND），既不判脏也不放行', async () => {
+  const { dir } = await makeRepo('unbound');
+  const id = '9405';
+  try {
+    await prepare(dir, id); // 故意保持脏：证明「没有起点」排在脏判定之前，不是被脏顺带挡掉
+    const rec = await rawRecordReview(dir, id, { verdict: 'PASS', by: 'rv-194', byRole: 'reviewer' });
+    assert.equal(rec.ok, false, '没有起点不许出结论');
+    assert.equal(rec.code, 'REVIEW_UNBOUND', `拒因：${JSON.stringify(rec)}`);
+    assert.match(rec.reason, /没有起点 sha/, '回执说明缺的是起点 sha');
+    assert.equal((await getIssue(dir, id)).review, undefined, '台账里没有 PASS');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('⑥ 审校区间内副本变了 → REVIEW_STALE_SHA，不照写 PASS', async () => {
+  const { dir, copyHead: copyHeadOf } = await makeRepo('stale');
+  const id = '9406';
+  try {
+    const prepared = await prepare(dir, id);
+    await commitWorktreePending(prepared.worktree, id, runCommand, await getIssue(dir, id));
+    const started = await stampReviewStart(dir, id); // 起点 = A
+    assert.equal(started.ok, true, JSON.stringify(started));
+
+    writeFileSync(join(prepared.worktree, 'src', 'later.txt'), 'LATER\n');
+    await commitWorktreePending(prepared.worktree, id, runCommand, await getIssue(dir, id)); // 区间内变成 B
+    const headB = await copyHeadOf(prepared.worktree);
+    assert.notEqual(headB, started.startedAtSha, '夹具前提：区间里真的换了提交');
+
+    const rec = await rawRecordReview(dir, id, { verdict: 'PASS', by: 'rv-194', byRole: 'reviewer' });
+    assert.equal(rec.ok, false, '区间变了不许出结论');
+    assert.equal(rec.code, 'REVIEW_STALE_SHA', `拒因：${JSON.stringify(rec)}`);
+    assert.equal(rec.startedAtSha, started.startedAtSha, '回执带回起点');
+    assert.equal(rec.headSha, headB, '回执带回结论时的 HEAD');
+    assert.match(rec.reason, /审校区间内副本变了/, '回执说明区间变了');
+    assert.ok(rec.reason.includes(`code_op dispatch id=${id} role=reviewer`), '回执给出重派命令');
+    assert.equal((await getIssue(dir, id)).review.verdict, undefined, '台账里没有 PASS');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/** 真派单一个 reviewer（会话用桩，副本与 git 都是真的）。 */
+function dispatchReviewer(dir, id) {
+  let seq = 0;
+  return dispatchIssue({
+    dir, parent: { id: 'p-194' }, agents: {}, runCommand,
+    subagents: {
+      listDescendants: async () => [],
+      startActivation: async () => { seq += 1; return { childId: `cs-194-rv-${seq}` }; },
+      sendMessage: async () => ({ ok: true }),
+    },
+    issue: { id, title: `t${id}` }, prompt: '审一下', role: 'reviewer',
+  });
+}
+
+test('⑦ 真派单：派审校那一刻副本就脏 → 台账 review.startDirty:true，结算拒出结论', async () => {
+  const { dir } = await makeRepo('dispatch-dirty');
+  const id = '9407';
+  try {
+    await prepare(dir, id); // 写域内改动留着不提交
+    const sent = await dispatchReviewer(dir, id);
+    assert.equal(sent.ok, true, `派单应成功：${JSON.stringify(sent)}`);
+
+    const row = await getIssue(dir, id);
+    assert.equal(row.review.startDirty, true, '起点脏落了账');
+    assert.match(String(row.review.startedAtSha ?? ''), /^[0-9a-f]{40}$/, '起点 sha 是派单那一刻提交后的 HEAD');
+
+    const rec = await rawRecordReview(dir, id, { verdict: 'PASS', by: 'rv-194', byRole: 'reviewer' });
+    assert.equal(rec.code, 'REVIEW_DIRTY_COPY', `起点脏的结论拒出：${JSON.stringify(rec)}`);
+    assert.equal((await getIssue(dir, id)).review.verdict, undefined, '台账里没有 PASS');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('⑧ 真派单：干净副本 → 起点 sha === 副本 HEAD，结算能出结论且带着同一个起点', async () => {
+  const { dir, copyHead: copyHeadOf } = await makeRepo('dispatch-clean');
+  const id = '9408';
+  try {
+    const prepared = await prepare(dir, id);
+    await commitWorktreePending(prepared.worktree, id, runCommand, await getIssue(dir, id));
+    const copyHead = await copyHeadOf(prepared.worktree);
+
+    const sent = await dispatchReviewer(dir, id);
+    assert.equal(sent.ok, true, `派单应成功：${JSON.stringify(sent)}`);
+    const row = await getIssue(dir, id);
+    assert.equal(row.review.startDirty, false, '干净副本起点记 false');
+    assert.equal(row.review.startedAtSha, copyHead, '起点就是副本 HEAD');
+    assert.match(String(row.review.startedAt ?? ''), /^\d{4}-\d{2}-\d{2}T/, '起点带时间戳');
+    assert.equal(row.review.verdict, undefined, '派单本身不是结论');
+
+    const rec = await rawRecordReview(dir, id, { verdict: 'PASS', by: 'rv-194', byRole: 'reviewer' });
+    assert.equal(rec.ok, true, `干净副本能出结论：${JSON.stringify(rec)}`);
+    const after = await getIssue(dir, id);
+    assert.equal(after.review.startedAtSha, copyHead, '结论带着起点（证明审的就是这个 commit）');
+    assert.equal(after.review.headSha, copyHead, 'headSha 与起点同值');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+

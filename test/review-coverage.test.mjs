@@ -227,6 +227,9 @@ test('#176 sandboxBlocksSpawn：两档受限沙箱都拦子进程，未钉/未�
   assert.equal(sandboxBlocksSpawn('danger-full-access'), false);
 });
 
+// #194：下面几条夹具没有真副本，审校起点 sha 只能手工给（测的是沙箱/证词，不是区间）。
+const START_SHA = 'a1b2c3d4'.repeat(5);
+
 test('#176 recordReview 只从台账搬沙箱事实：调用方传的 sandbox 一律不认', async (t) => {
   const { upsertIssue, loadIssues } = await import('../lib/studio-store.js');
   const { recordReview } = await import('../lib/studio-review-record.js');
@@ -239,6 +242,8 @@ test('#176 recordReview 只从台账搬沙箱事实：调用方传的 sandbox �
     id: '176g', title: 'x',
     sessionLog: [{ id: 'r0', role: 'reviewer', mode: 'create', at }],
     reviewSandbox: { mode: 'workspace-write', spawnBlocked: true, at },
+    // #194：夹具没有真副本，起点 sha 手工给（这一条测的是沙箱事实，不是区间）。
+    review: { startedAtSha: START_SHA, startedAt: at },
   });
   // 调用方（这里冒充审校会话）另外传一份「不拦子进程」的沙箱，想给自己放宽 —— 必须无效。
   const res = await recordReview(dir, '176g', {
@@ -252,7 +257,7 @@ test('#176 recordReview 只从台账搬沙箱事实：调用方传的 sandbox �
 });
 
 test('#176 recordLedger：没钉住的那一轮必须清掉上一轮的沙箱事实（不许继承）', async (t) => {
-  const { loadIssues } = await import('../lib/studio-store.js');
+  const { loadIssues, upsertIssue } = await import('../lib/studio-store.js');
   const { recordLedger } = await import('../lib/studio-dispatch-send.js');
   const { recordReview } = await import('../lib/studio-review-record.js');
   const dir = mkdtempSync(join(tmpdir(), 'cs-record-ledger-'));
@@ -277,6 +282,8 @@ test('#176 recordLedger：没钉住的那一轮必须清掉上一轮的沙箱事
   assert.equal(await row().then((r) => r.reviewSandbox ?? null), null, '未钉住的一轮不得继承上一轮的事实');
 
   // 结算：这一轮的 PASS 拿不到沙箱证词 → 合并闸按「未证明」拒部分覆盖（不是放行）。
+  // #194：起点 sha 手工给（这个夹具的 wt 不是 git 仓库，派单路径在这里跑不起来）。
+  await upsertIssue(dir, { id: '176h', review: { startedAtSha: START_SHA, startedAt: new Date().toISOString() } });
   const res = await recordReview(dir, '176h', {
     verdict: 'PASS', by: 'r2', byRole: 'reviewer', report: '只跑了 2 条\nTEST-COVERAGE: executed=2/9',
   });
@@ -306,6 +313,8 @@ test('#176 旧证词（at 早于本轮派单）→ recordReview 不采信（写�
       { id: 'r2', role: 'reviewer', mode: 'create', at: now },
     ],
     reviewSandbox: { mode: 'workspace-write', spawnBlocked: true, at: old },
+    // #194：起点 sha 手工给（无真副本）；这一条测的是旧证词不被继承。
+    review: { startedAtSha: START_SHA, startedAt: now },
   });
   const res = await recordReview(dir, '176j', {
     verdict: 'PASS', by: 'r2', byRole: 'reviewer', report: '只跑了 2 条\nTEST-COVERAGE: executed=2/9',

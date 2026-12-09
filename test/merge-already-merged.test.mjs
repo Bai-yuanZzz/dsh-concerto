@@ -8,7 +8,8 @@ import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runCommand } from '../lib/runner.js';
-import { prepareIssue, commitWorktreePending, recordReview, mergeWorkspace, landMerge } from '../lib/studio-dispatch.js';
+import { prepareIssue, commitWorktreePending, mergeWorkspace, landMerge } from '../lib/studio-dispatch.js';
+import { recordReview } from './helpers-review.mjs';
 import { getIssue, upsertIssue } from '../lib/studio-store.js';
 
 const ID = '9001';

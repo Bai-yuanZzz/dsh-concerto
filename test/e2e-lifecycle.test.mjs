@@ -13,9 +13,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runCommand } from '../lib/runner.js';
 import {
-  prepareIssue, dispatchIssue, commitWorktreePending, recordReview,
+  prepareIssue, dispatchIssue, commitWorktreePending,
   mergeWorkspace, cleanupWorkspace,
 } from '../lib/studio-dispatch.js';
+import { recordReview } from './helpers-review.mjs';
 import { getIssue } from '../lib/studio-store.js';
 
 const ID = '9001';
