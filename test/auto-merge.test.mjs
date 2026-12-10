@@ -230,3 +230,32 @@ test('⑧ PASS 迁移（#141）的理由进回执与台账：自动路径不再�
     cleanup(repo);
   }
 });
+
+// #210（审校 #2）：自动路径以前没接 ALREADY_MERGED —— 它落进失败分支只追加一句 reviewNote，
+// 单子仍停在 REVIEW（重试还是 ALREADY_MERGED，DONE 永远补不上）。这条钉住「PASS 时分支已是祖先
+// 也照样收尾为 DONE」，走的是与手动 code_merge 同一份 settleAlreadyMerged。
+test('⑨ 审校 PASS 时分支已是主干祖先 → 自动路径也收尾为 DONE（不停在 REVIEW）', async () => {
+  const { repo, wt, g } = await makeRepo('auto-ancestor');
+  try {
+    // 真形态：副本分支先合进主干（--no-ff 留合并提交），主干再往前走一步 → 分支是祖先。
+    await g('-c user.name=t -c user.email=t@t merge --no-ff -q -m "merge copy" issue-86');
+    writeFileSync(join(repo, 'after.txt'), 'AFTER\n');
+    await g('add -A');
+    await g('-c user.name=t -c user.email=t@t commit -q -m after');
+    const headSha = String((await g('rev-parse HEAD')).stdout ?? '').trim();
+    assert.equal((await g('merge-base --is-ancestor issue-86 HEAD')).code, 0, '前置：分支应已是祖先');
+    await recordReview(repo, '86', { verdict: 'PASS', by: 'reviewer-1', byRole: 'reviewer', report: 'VERDICT: PASS' });
+
+    const res = await autoMergeAfterPass({ dir: repo, issueId: '86', runCommand: rc });
+    assert.equal(res.ok, true, `已合过不是失败：${JSON.stringify(res)}`);
+    assert.equal(res.code, 'ALREADY_MERGED', JSON.stringify(res));
+    const row = await getIssue(repo, '86');
+    assert.equal(row.status, 'DONE', `自动路径必须收尾为 DONE（以前停在 REVIEW）：${JSON.stringify(row)}`);
+    assert.equal(row.mergeCommit, headSha, 'mergeCommit 记那个已在主干上的 sha');
+    assert.match(String(row.progress?.at(-1)?.text ?? ''), /已在主干里/, '进度说清已在主干');
+    assert.equal(existsSync(wt), false, '落地序列照常拆副本');
+    assert.equal(String((await g('rev-parse HEAD')).stdout ?? '').trim(), headSha, '不该多出提交');
+  } finally {
+    cleanup(repo);
+  }
+});

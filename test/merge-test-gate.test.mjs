@@ -6,7 +6,7 @@
 // 合并树红时 abort 且工作区复核干净。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, readFileSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -895,6 +895,41 @@ test('#210⑦：已 DONE 的单再 code_merge → 只回执：不调 landMerge�
     assert.deepEqual(seen.filter((c) => c.includes('build:web')), [], `不该在主干跑 build:web：${JSON.stringify(seen)}`);
     assert.deepEqual(seen.filter((c) => /worktree (remove|prune)/.test(c)), [], `不该拆副本：${JSON.stringify(seen)}`);
     assert.ok(existsSync(wt), '副本不该被动过');
+  } finally {
+    cleanup(repo);
+  }
+});
+
+// #210⑧（审校 #1）：`ALREADY_MERGED` ≠ 「有合并证据」。空壳副本那条生产者一个 sha 都没有 ——
+// 工具层以前对它也无条件走 landMerge，把一条 READY 的单收成 DONE，progress 里还多一条
+// 「合并已落地但拿不到 mergeCommit」的假证据，人再也看不见它。
+test('#210⑧：空壳副本（台账无 mergeCommit）经工具层 → ok:false、台账不转 DONE、不写假证据', async () => {
+  const { repo, wt, issue } = await makeRepo('shell-tool');
+  try {
+    const g = async (cmd) => {
+      const r = await rc(`git -C "${repo}" ${cmd}`, { timeoutMs: 60000 });
+      if (r.code !== 0) throw new Error(`git ${cmd} => ${r.code} ${r.stderr}`);
+      return r;
+    };
+    // 复现 #126 现场：worktree 真摘掉、目录留成空壳，台账里没有任何合并证据。
+    await g(`worktree remove --force "${wt}"`);
+    mkdirSync(wt, { recursive: true });
+    await upsertIssue(repo, {
+      id: '69', title: 'shell-tool', status: 'READY', worktree: wt, write_scope: ['**'], review: issue.review,
+    });
+
+    const tool = buildMergeTool({ workDir: () => repo, runCommand: (command, opts) => rc(command, opts) });
+    const res = await tool.execute({ id: '69', action: 'merge' }, { agent: null });
+
+    assert.equal(res.ok, false, `没有合并证据不许说已合：${JSON.stringify(res)}`);
+    assert.match(String(res.report), /没有合并证据/, `回执要点明没有证据：${res.report}`);
+    assert.match(String(res.report), /台账\*\*没有\*\*转 DONE/, `回执要说清台账没转 DONE：${res.report}`);
+    const row = await getIssue(repo, '69');
+    assert.equal(row.status, 'READY', `台账不许被写成 DONE：${JSON.stringify(row)}`);
+    assert.equal(String(row.mergeCommit ?? ''), '', '不许凭空写 mergeCommit');
+    const progress = (Array.isArray(row.progress) ? row.progress : []).map((p) => String(p?.text ?? '')).join('\n');
+    assert.ok(!progress.includes('合并已落地'), `不许往 progress 写「合并已落地」的假证据：${progress}`);
+    assert.ok(!progress.includes('拿不到 mergeCommit'), `不许往 progress 写假证据：${progress}`);
   } finally {
     cleanup(repo);
   }
