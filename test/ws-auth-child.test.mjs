@@ -31,7 +31,7 @@ assert.equal(isAuthorizedWorkspaceOrChild(join(home, 'anything')), true);
 assert.equal(loadWorkspaces().length, 0);
 
 const root = await mkdtemp(join(home, 'repo-'));
-assert.equal(authorizeWorkspace(root).ok, true);
+assert.equal((await authorizeWorkspace(root)).ok, true);
 assert.equal(loadWorkspaces().length, 1);
 
 test('授权根本身 true', () => {

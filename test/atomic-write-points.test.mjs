@@ -1,0 +1,379 @@
+/**
+ * #203：每个磁盘写点的「目标文件正被别的句柄开着」用例。
+ *
+ * Win32 上 `rename(tmp, file)` 在目标被任何别的句柄打开时报 EPERM/EACCES/EBUSY（同进程里
+ * 还没关掉的读句柄也算）。全仓原子替换原语 `lib/fs-lock.js: writeFileAtomicAsync` 在预算内
+ * 让出事件循环重试，本文件守的就是「预算内这点冲突必被吸收，写成成功」。
+ *
+ * 句柄用法：`openSync(file, 'r')` 拿真 fd 并保持到 150ms 后 —— **不打桩 rename**
+ * （打桩就测不到共享冲突这条路，只会测到桩）。非 Windows 上 rename 越过打开的句柄本来就成功，
+ * 这些用例退化成「写仍然成功」，断言不变。
+ */
+import './helpers/coordinate-home.mjs';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { upsertIssue, appendProgress, getIssue } from '../lib/studio-store.js';
+import { saveIndex, indexPath } from '../lib/studio-workspace.js';
+import { fill, kbDir } from '../lib/kb.js';
+import { saveBindings, loadBindings } from '../lib/remote-store.js';
+import { saveGithub, loadGithub } from '../lib/studio-github-config.js';
+import { saveWatch, loadWatch } from '../lib/studio-watch.js';
+import { writeLive, livePath } from '../lib/studio-live.js';
+import { saveTheme, THEME_FILE } from '../lib/studio-theme.js';
+import { upsertProject } from '../lib/studio-projects.js';
+import { appendMemory } from '../lib/studio-memory.js';
+import { rollEvents, workspaceEventsFile } from '../lib/studio-memory-events.js';
+import { writeHeartbeatState, heartbeatPath } from '../lib/studio-heartbeat.js';
+import { writeRoleState, roleDir } from '../lib/studio-roles.js';
+import { writeOpen, openPath } from '../lib/open-items-store.js';
+import { writeRulesDoc, rulesPath } from '../lib/studio-rules.js';
+import { resolveGithubAuthRoot } from '../lib/web-server-targeting.js';
+import { saveGithubTo, GITHUB_FILE } from '../lib/studio-github-config.js';
+import { authorizeWorkspace, workspaceKey, workspacesFile } from '../lib/studio-workspaces.js';
+import { materializeKnowledge } from '../lib/studio-knowledge-base.js';
+import { writeFileAtomicAsync } from '../lib/fs-lock.js';
+
+const HOLD_MS = 150;
+const makeRoot = () => mkdtempSync(join(tmpdir(), 'cs-atomic-'));
+const cleanup = (dir) => { try { rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }); } catch { /* Windows 偶发占用 */ } };
+
+/** 拿一个真读句柄并保持 HOLD_MS；返回的 promise 在句柄关掉后落定。 */
+function holdOpen(file) {
+  const fd = fs.openSync(file, 'r');
+  return new Promise((resolve) => {
+    setTimeout(() => { try { fs.closeSync(fd); } catch { /* 已被清掉也无所谓 */ } resolve(); }, HOLD_MS);
+  });
+}
+
+test('① 台账：实体文件被读句柄持有 → 进度仍写入（不落成 recovery）', async () => {
+  const root = makeRoot();
+  try {
+    await upsertIssue(root, { id: '7', title: 'held', status: 'READY' });
+    const dir = join(root, '.coordinate', 'issues');
+    const entity = fs.readdirSync(dir).filter((n) => n.endsWith('.json') && n !== '_meta.json')[0];
+    assert.ok(entity, '台账实体文件应已落盘');
+    const held = holdOpen(join(dir, entity));
+    await appendProgress(root, '7', '目标被持有也写得进去');
+    await held;
+    const issue = await getIssue(root, '7');
+    assert.match(JSON.stringify(issue.progress), /目标被持有也写得进去/);
+    assert.deepEqual(fs.readdirSync(dir).filter((n) => n.includes('.recovery-')), [], '预算内不该走 recovery 兜底');
+  } finally { cleanup(root); }
+});
+
+test('② workspace index.json 被读句柄持有 → 仍写入', async () => {
+  const root = makeRoot();
+  try {
+    await saveIndex(root, { repos: { 'acme/app': { dir: 'a', kind: 'local' } } });
+    const file = indexPath(root);
+    const held = holdOpen(file);
+    await saveIndex(root, { repos: { 'acme/other': { dir: 'b', kind: 'local' } } });
+    await held;
+    const written = JSON.parse(readFileSync(file, 'utf8'));
+    assert.ok(written.repos['acme/other'], '新键必须落盘');
+  } finally { cleanup(root); }
+});
+
+test('③ 知识库 index.json 被读句柄持有 → 仍写入', async () => {
+  const root = makeRoot();
+  try {
+    const dir = kbDir(root);
+    fs.mkdirSync(dir, { recursive: true });
+    const file = join(dir, 'index.json');
+    // 预置一条已向量化的范例：fill 不需要打 embed（不碰网络），但仍会走 saveIndex 落盘。
+    writeFileSync(file, JSON.stringify({ version: 1, entries: [{ id: 'a', text: 'x', vec: [0.1] }], junk: 1 }), 'utf8');
+    const held = holdOpen(file);
+    await fill(root);
+    await held;
+    const written = JSON.parse(readFileSync(file, 'utf8'));
+    assert.equal(written.junk, undefined, 'saveIndex 重写了整份索引（旧脏键不在了）');
+    assert.equal(written.entries[0].id, 'a');
+  } finally { cleanup(root); }
+});
+
+test('④ bindings.json 被读句柄持有 → 仍写入', async () => {
+  const root = makeRoot();
+  try {
+    await saveBindings(root, { bindings: [{ repoId: 1, fullName: 'acme/app' }] });
+    const file = join(root, '.coordinate', 'bindings.json');
+    const held = holdOpen(file);
+    await saveBindings(root, { bindings: [{ repoId: 1, fullName: 'acme/app' }, { repoId: 2, fullName: 'acme/lib' }] });
+    await held;
+    const loaded = await loadBindings(root);
+    assert.deepEqual(loaded.bindings.map((b) => b.fullName).sort(), ['acme/app', 'acme/lib']);
+  } finally { cleanup(root); }
+});
+
+test('⑤ github.json 被读句柄持有 → 仍写入', async () => {
+  const root = makeRoot();
+  try {
+    await saveGithub(root, { repo: 'acme/app' });
+    const file = join(root, '.coordinate', 'github.json');
+    const held = holdOpen(file);
+    await saveGithub(root, { labels: 'dsh' });
+    await held;
+    assert.equal((await loadGithub(root)).labels, 'dsh');
+  } finally { cleanup(root); }
+});
+
+test('⑥ watch.json 被读句柄持有 → 仍写入', async () => {
+  const root = makeRoot();
+  try {
+    await saveWatch(root, { enabled: true });
+    const file = join(root, '.coordinate', 'watch.json');
+    const held = holdOpen(file);
+    await saveWatch(root, { intervalMs: 45000 });
+    await held;
+    assert.equal((await loadWatch(root)).intervalMs, 45000);
+  } finally { cleanup(root); }
+});
+
+test('⑦ live.json 被读句柄持有 → 仍写入（不再降级成非原子写）', async () => {
+  const root = makeRoot();
+  try {
+    await writeLive(root, { issues: [{ id: '1', status: 'RUNNING' }] });
+    const file = livePath(root);
+    const held = holdOpen(file);
+    await writeLive(root, { issues: [{ id: '2', status: 'RUNNING' }] });
+    await held;
+    const view = JSON.parse(readFileSync(file, 'utf8'));
+    assert.equal(view.inFlight[0].id, '2', '现场视图必须换成新内容');
+  } finally { cleanup(root); }
+});
+
+// ---------------------------------------------------------------------------
+// #204：下面 10 个写点（⑧–⑯ + ⑱）从「tmp + 裸 rename + unlink」换成同一个原语。
+// 用例形状与 ①–⑦ 一致：拿真句柄，不打桩 rename。
+// #206：补上 ⑲ `authorizeWorkspace` —— 它写全局 `~/.dsh/coordinate/workspaces.json`，
+// 但 `workspacesFile()` 每次调用都走 `homedir()`，覆写 USERPROFILE/HOME 就能把落点挪进
+// 临时目录（`lib/studio-workspaces.js` 的 demo 本来就靠这条），不必碰用户真实文件。
+// ---------------------------------------------------------------------------
+
+/** 在 root 下按文件名递归找落点（theme 的路径常量没导出，别为测试加导出面）。 */
+function findFile(root, name) {
+  for (const rel of fs.readdirSync(root, { recursive: true })) {
+    if (rel.endsWith(name)) return join(root, rel);
+  }
+  return '';
+}
+
+test('⑧ theme.json 被读句柄持有 → 仍写入', async () => {
+  const root = makeRoot();
+  try {
+    await saveTheme(root, { accent: '#123456' });
+    const file = findFile(root, THEME_FILE);
+    assert.ok(file, 'theme.json 应已落盘');
+    const held = holdOpen(file);
+    await saveTheme(root, { radius: 12 });
+    await held;
+    const written = JSON.parse(readFileSync(file, 'utf8'));
+    assert.equal(written.radius, 12, '新值必须落盘');
+    assert.equal(written.accent, '#123456', '旧字段不许丢');
+  } finally { cleanup(root); }
+});
+
+test('⑨ projects.json 被读句柄持有 → 仍写入', async () => {
+  const root = makeRoot();
+  try {
+    const file = join(root, 'projects.json');
+    await upsertProject({ path: join(root, 'a'), name: 'A' }, file);
+    const held = holdOpen(file);
+    await upsertProject({ path: join(root, 'b'), name: 'B' }, file);
+    await held;
+    const written = JSON.parse(readFileSync(file, 'utf8'));
+    assert.deepEqual(written.projects.map((p) => p.name).sort(), ['A', 'B']);
+  } finally { cleanup(root); }
+});
+
+test('⑩ memory.md 被读句柄持有 → 仍追加', async () => {
+  const root = makeRoot();
+  try {
+    const file = join(root, 'memory.md');
+    await appendMemory(file, '第一段');
+    const held = holdOpen(file);
+    await appendMemory(file, '第二段');
+    await held;
+    const text = readFileSync(file, 'utf8');
+    assert.match(text, /第一段/);
+    assert.match(text, /第二段/, '追加内容必须落盘');
+  } finally { cleanup(root); }
+});
+
+test('⑪ 事件热层被读句柄持有 → rollEvents 仍能下沉归档', async () => {
+  const root = makeRoot();
+  try {
+    const hot = workspaceEventsFile(root);
+    fs.mkdirSync(join(hot, '..'), { recursive: true });
+    // 一条上个月的事件 → 触发「归档 + 重写热层」这条路。
+    writeFileSync(hot, `${JSON.stringify({ ts: '2020-01-01T00:00:00.000Z', kind: 'x' })}\n`, 'utf8');
+    const held = holdOpen(hot);
+    const out = await rollEvents(root, new Date('2026-12-10T00:00:00.000Z'));
+    await held;
+    assert.equal(out.archived, 1, '旧事件应进归档计数');
+    assert.equal(readFileSync(hot, 'utf8').trim(), '', '热层重写成空');
+  } finally { cleanup(root); }
+});
+
+test('⑫ heartbeat.json 被读句柄持有 → 仍写入', async () => {
+  const root = makeRoot();
+  try {
+    const file = heartbeatPath(root);
+    await writeHeartbeatState(root, { heartbeats: [{ at: 'T1' }] });
+    const held = holdOpen(file);
+    await writeHeartbeatState(root, { heartbeats: [{ at: 'T1' }, { at: 'T2' }] });
+    await held;
+    const written = JSON.parse(readFileSync(file, 'utf8'));
+    assert.equal(written.heartbeats.length, 2, '第二条心跳必须落盘');
+  } finally { cleanup(root); }
+});
+
+test('⑬ 角色 state.md 被读句柄持有 → 仍写入', async () => {
+  const root = makeRoot();
+  try {
+    await writeRoleState(root, 'director', '# 锚点 v1');
+    const file = join(roleDir(root, 'director'), 'state.md');
+    const held = holdOpen(file);
+    await writeRoleState(root, 'director', '# 锚点 v2');
+    await held;
+    assert.equal(readFileSync(file, 'utf8').trim(), '# 锚点 v2');
+  } finally { cleanup(root); }
+});
+
+test('⑭ open.json 被读句柄持有 → 仍写入', async () => {
+  const root = makeRoot();
+  try {
+    await writeOpen(root, { items: [{ key: 'a' }] });
+    const file = openPath(root);
+    const held = holdOpen(file);
+    await writeOpen(root, { items: [{ key: 'a' }, { key: 'b' }] });
+    await held;
+    const written = JSON.parse(readFileSync(file, 'utf8'));
+    assert.deepEqual(written.items.map((it) => it.key), ['a', 'b']);
+  } finally { cleanup(root); }
+});
+
+test('⑮ rules.json 被读句柄持有 → 仍写入（含首次建目录）', async () => {
+  const root = makeRoot();
+  try {
+    await writeRulesDoc(root, { version: 1, rules: [] });
+    const file = rulesPath(root);
+    const held = holdOpen(file);
+    await writeRulesDoc(root, { version: 1, rules: [{ id: 'r1', text: 'x' }] });
+    await held;
+    const written = JSON.parse(readFileSync(file, 'utf8'));
+    assert.equal(written.rules[0].id, 'r1');
+    assert.equal(written._writer, 'studio-rules', '戳不许丢');
+  } finally { cleanup(root); }
+});
+
+test('⑯ session-cwds.json 被读句柄持有 → 仍写入（web 会话 cwd 归属）', async () => {
+  const root = makeRoot();
+  try {
+    const storeFile = join(root, 'session-cwds.json');
+    const cwd = join(root, 'ws');
+    fs.mkdirSync(cwd, { recursive: true });
+    const first = await resolveGithubAuthRoot({ sid: 'sid-1', agent: {}, sessionCwd: () => cwd, storeFile });
+    assert.equal(first, cwd);
+    const held = holdOpen(storeFile);
+    const second = await resolveGithubAuthRoot({ sid: 'sid-2', agent: {}, sessionCwd: () => cwd, storeFile });
+    await held;
+    assert.equal(second, cwd);
+    const written = JSON.parse(readFileSync(storeFile, 'utf8'));
+    assert.deepEqual(Object.keys(written).sort(), ['sid-1', 'sid-2'], '两个 sid 都要落盘');
+  } finally { cleanup(root); }
+});
+
+/**
+ * saveGithubTo 是同一个写盘函数的另一条入口（绑定目录而不是 `.coordinate/`），
+ * 单独压一次：换了落点不等于换了机制，得证明它确实走了原语。
+ */
+test('⑱ github.json（saveGithubTo）被读句柄持有 → 仍写入', async () => {
+  const root = makeRoot();
+  try {
+    const dir = join(root, 'bound');
+    await saveGithubTo(dir, { repo: 'a/b' });
+    const file = join(dir, GITHUB_FILE);
+    const held = holdOpen(file);
+    await saveGithubTo(dir, { autoMerge: true });
+    await held;
+    const written = JSON.parse(readFileSync(file, 'utf8'));
+    assert.equal(written.repo, 'a/b', '旧字段不许丢');
+    assert.equal(written.autoMerge, true, '新字段必须落盘');
+  } finally { cleanup(root); }
+});
+
+/**
+ * ⑲ 授权清单落在 `homedir()` 下：覆写 HOME/USERPROFILE 把落点挪进临时目录后，
+ * 同样拿真句柄压一次。（不覆写就会写用户真实的 `~/.dsh/coordinate/workspaces.json`。）
+ */
+test('⑲ 授权清单 workspaces.json 被读句柄持有 → 仍写入（HOME 覆写隔离）', async (t) => {
+  const root = makeRoot();
+  const home = join(root, 'home');
+  fs.mkdirSync(home, { recursive: true });
+  const real = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+  t.after(() => {
+    for (const key of ['HOME', 'USERPROFILE']) {
+      if (real[key] === undefined) delete process.env[key];
+      else process.env[key] = real[key];
+    }
+    cleanup(root);
+  });
+  process.env.HOME = home;
+  process.env.USERPROFILE = home; // win32 上 homedir() 读 USERPROFILE，POSIX 读 HOME
+  // 隔离断言放在**第一次写盘之前**：homedir() 哪天不再读 env，这条先红，
+  // 而不是等 authorizeWorkspace 写完开发者真实的 ~/.dsh/coordinate/workspaces.json 才红（#207）。
+  const file = join(home, '.dsh', 'coordinate', 'workspaces.json');
+  assert.equal(workspacesFile(), file, '落点必须在覆写后的 home 下（没碰真实用户目录）');
+  const wsA = join(root, 'ws-a');
+  const wsB = join(root, 'ws-b');
+  fs.mkdirSync(wsA, { recursive: true });
+  fs.mkdirSync(wsB, { recursive: true });
+  assert.equal((await authorizeWorkspace(wsA)).ok, true);
+  assert.ok(fs.existsSync(file), '授权清单应落在覆写后的 home 下');
+  const held = holdOpen(file);
+  assert.equal((await authorizeWorkspace(wsB)).ok, true);
+  await held;
+  const written = JSON.parse(readFileSync(file, 'utf8'));
+  assert.deepEqual(written.map(workspaceKey), [workspaceKey(wsA), workspaceKey(wsB)]);
+});
+
+/**
+ * ⑳ 知识包（#207）：`materializeKnowledge` 把记忆 + 规则写进副本的两处覆盖写同样走原语。
+ * 这里压 memory.md —— 同一个函数的下一行就是 rules.md，同一路径。
+ */
+test('⑳ 知识包 memory.md 被读句柄持有 → 仍写入（走原语）', async () => {
+  const root = makeRoot();
+  try {
+    const wt = join(root, 'wt');
+    fs.mkdirSync(join(root, '.coordinate', 'memory'), { recursive: true });
+    writeFileSync(join(root, '.coordinate', 'memory', 'workspace.md'), '构建：pnpm build\n', 'utf8');
+    assert.equal((await materializeKnowledge({ worktree: wt, repoRoot: root })).ok, true);
+    const file = join(wt, '.coordinate', 'knowledge', 'memory.md');
+    const held = holdOpen(file);
+    const second = await materializeKnowledge({ worktree: wt, repoRoot: root });
+    await held;
+    assert.equal(second.ok, true);
+    assert.match(readFileSync(file, 'utf8'), /pnpm build/, '覆盖写后内容必须是新的');
+  } finally { cleanup(root); }
+});
+
+/**
+ * 负向对照：预算给 0 时同一冲突必须**照旧抛**。
+ * 非 Windows 上 rename 越过打开句柄本来就成功，这条没有牙 —— 跳过。
+ */
+test('⑰ 对照：预算 0 时共享冲突照旧上抛（只有 Windows 有牙）', { skip: process.platform !== 'win32' }, async () => {
+  const root = makeRoot();
+  try {
+    const file = join(root, 'held.json');
+    writeFileSync(file, '{}', 'utf8');
+    const fd = fs.openSync(file, 'r');
+    try {
+      await assert.rejects(writeFileAtomicAsync(file, '{"a":1}', { budgetMs: 0 }), /EPERM|EACCES|EBUSY|FS_WRITE_FAILED/);
+    } finally { fs.closeSync(fd); }
+  } finally { cleanup(root); }
+});

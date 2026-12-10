@@ -235,13 +235,17 @@ test('条数不漂移：BUILTIN 与文档附录 A 逐条一致', () => {
 });
 
 // #76 审校遗留：工具 description 里的「内置 N 条」在 lib/tools-introspect.js（#112 拆分），附录 A 的比对抓不到它。
-// 弱校验：扫出 description 里的「内置 N 条」必须等于 BUILTIN.length —— 再漂一次就能被抓到。
-test('条数不漂移：tools-introspect description 里的「内置 N 条」跟 BUILTIN.length 对齐', () => {
-  const src = readFileSync(join(HERE, '..', 'lib', 'tools-introspect.js'), 'utf8');
-  const counts = [...src.matchAll(/内置 (\d+) 条/g)].map((m) => Number(m[1]));
-  assert.ok(counts.length > 0, 'tools-introspect.js 里应至少有一处「内置 N 条」文案');
-  for (const n of counts) {
-    assert.equal(n, BUILTIN.length, `tools-introspect.js 写「内置 ${n} 条」，实际 BUILTIN.length=${BUILTIN.length} —— 条数漂了`);
+// #201 审校遗留：lib/studio-constraints.js 的头注释也写条数，同样抓不到（曾停在「内置 16 条」）。
+// 弱校验：扫出这两处源码里的「内置 N 条」必须等于 BUILTIN.length —— 再漂一次就能被抓到。
+test('条数不漂移：lib/tools-introspect.js 与 lib/studio-constraints.js 的「内置 N 条」跟 BUILTIN.length 对齐', () => {
+  const files = ['lib/tools-introspect.js', 'lib/studio-constraints.js'];
+  for (const p of files) {
+    const src = readFileSync(join(HERE, '..', p), 'utf8');
+    const counts = [...src.matchAll(/内置 (\d+) 条/g)].map((m) => Number(m[1]));
+    assert.ok(counts.length > 0, `${p} 里应至少有一处「内置 N 条」文案`);
+    for (const n of counts) {
+      assert.equal(n, BUILTIN.length, `${p} 写「内置 ${n} 条」，实际 BUILTIN.length=${BUILTIN.length} —— 条数漂了`);
+    }
   }
 });
 
@@ -640,6 +644,148 @@ test('#98 真仓现状：把 lib/studio-gates-merge.js 与 lib/studio-gate-polic
     const res = checkDiff(dir, { scope: ['lib'], constraints: BUILTIN });
     // 其余判据（如 shell 模板）不在本条管辖内，只盯自己的 id。
     assert.equal(res.hits.filter((h) => h.id === GATE_ID).length, 0, JSON.stringify(res.hits));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// #201：读状态失败一律 Unknown→拒，不许拿 `x &&` 当成「没变化」
+// ---------------------------------------------------------------------------
+
+const PROBE_ID = 'state-probe-failopen';
+
+function runProbe(lines) {
+  const dir = withRepo(lines);
+  try {
+    const res = checkDiff(dir, { scope: ['lib'], constraints: BUILTIN });
+    return { ...res, mine: res.hits.filter((h) => h.id === PROBE_ID) };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const PROBE_HEAD = "import { worktreeState } from './studio-worktree.js';";
+
+test('#201 读不出状态被 `x &&` 短路、文件里没有 fail-closed 出口 → FAIL', () => {
+  const res = runProbe([
+    PROBE_HEAD,
+    'export function gate(worktree, want) {',
+    '  const now = worktreeState(worktree);',
+    '  if (now && now.sha !== want) return { ok: false, code: "REVIEW_STALE" };',
+    '  return { ok: true };',
+    '}',
+  ]);
+  assert.equal(res.verdict, 'FAIL', JSON.stringify(res.hits));
+  assert.equal(res.mine.length, 1, JSON.stringify(res.mine));
+  assert.equal(res.mine[0].level, 'FAIL');
+  assert.match(res.mine[0].evidence, /now 是读状态的结果/);
+});
+
+test('#201 同一文件里有 `if (!now)` 否定分支 → 放行（fail closed）', () => {
+  const res = runProbe([
+    PROBE_HEAD,
+    'export function gate(worktree, want) {',
+    '  const now = worktreeState(worktree);',
+    '  if (!now) return { ok: false, code: "REVIEW_UNVERIFIED" };',
+    '  if (now && now.sha !== want) return { ok: false, code: "REVIEW_STALE" };',
+    '  return { ok: true };',
+    '}',
+  ]);
+  assert.equal(res.mine.length, 0, JSON.stringify(res.mine));
+});
+
+test('#201 `x == null` 同样算否定分支（写法不作要求）', () => {
+  const res = runProbe([
+    PROBE_HEAD,
+    'export function gate(worktree, want) {',
+    '  const now = worktreeState(worktree);',
+    '  if (now == null) return { ok: false, code: "REVIEW_UNVERIFIED" };',
+    '  if (now) return { ok: now.sha !== want };',
+    '  return { ok: true };',
+    '}',
+  ]);
+  assert.equal(res.mine.length, 0, JSON.stringify(res.mine));
+});
+
+test('#201 不是读状态的变量（普通布尔）→ 不误杀', () => {
+  const res = runProbe([
+    'export function gate(landed) {',
+    '  const needsApproval = Boolean(landed);',
+    '  if (needsApproval && landed) return { ok: false };',
+    '  return { ok: true };',
+    '  }',
+  ]);
+  assert.equal(res.mine.length, 0, JSON.stringify(res.mine));
+});
+
+test('#201 gate: safe 带理由 → 放行（出口没被堵死）', () => {
+  const res = runProbe([
+    PROBE_HEAD,
+    'export function gate(worktree, want) {',
+    '  const now = worktreeState(worktree);',
+    '  // gate: safe 这条分支后面对 null 另有处理，见下方 guard',
+    '  if (now && now.sha !== want) return { ok: false, code: "REVIEW_STALE" };',
+    '  return { ok: true };',
+    '}',
+  ]);
+  assert.equal(res.mine.length, 0, JSON.stringify(res.mine));
+});
+
+// #201 审校：同名变量在文件更后面再赋值一次，不能把前面的 fail-open 用法整段跳过
+// （真仓 lib/studio-store.js:651/731/774 三处 `const data = await loadIssues(...)` 就是这么漏的）。
+test('#201 审校：同名 `const data = await loadIssues()` 出现多次 → 每处短路用法都要判', () => {
+  const res = runProbe([
+    PROBE_HEAD,
+    'export async function a(dir) {',
+    '  const data = await loadIssues(dir);',
+    '  if (data && data.items.length) return data;', // gate: safe 测试夹具：被测样例文本
+    '  return null;',
+    '}',
+    'export async function b(dir) {',
+    '  const data = await loadIssues(dir);',
+    '  if (data) return data;', // gate: safe 测试夹具：被测样例文本
+    '  return null;',
+    '}',
+  ]);
+  assert.equal(res.mine.length, 2, JSON.stringify(res.mine));
+  assert.deepEqual(res.mine.map((h) => h.line).sort((x, y) => x - y), [4, 9]);
+});
+
+// #201 审校：`if (nowPatch.ok && …)` / `if (now.sha && …)` 是把探针结果的成员当布尔短路，
+// 只认裸标识符会把真仓 studio-gates-merge.js:306 那形状整段漏掉。
+test('#201 审校：`if (nowPatch.ok && …)` 成员形态 → 仍命中', () => {
+  const res = runProbe([
+    PROBE_HEAD,
+    'export function gate(dir, reviewed) {',
+    '  const nowPatch = patchIdOf(dir);',
+    '  if (nowPatch.ok && reviewed && nowPatch.patchId === reviewed) return { ok: true };', // gate: safe 测试夹具：被测样例文本
+    '  return { ok: false };',
+    '}',
+  ]);
+  assert.equal(res.mine.length, 1, JSON.stringify(res.mine));
+  assert.equal(res.mine[0].line, 4);
+});
+
+test('#201 审校：成员形态 + 同文件 `!nowPatch.ok` 出口 → 放行', () => {
+  const res = runProbe([
+    PROBE_HEAD,
+    'export function gate(dir, reviewed) {',
+    '  const nowPatch = patchIdOf(dir);',
+    '  const why = !nowPatch.ok ? "unverified" : "";',
+    '  if (nowPatch.ok && reviewed) return { ok: true };',
+    '  return { ok: false, why };',
+    '}',
+  ]);
+  assert.equal(res.mine.length, 0, JSON.stringify(res.mine));
+});
+
+test('#201 真仓现状：lib/studio-gates-merge.js 当全新增行 → 0 命中（修复后的形态自己过判据）', () => {
+  const dir = withRepo(['']);
+  try {
+    writeFileSync(join(dir, 'lib', 'studio-gates-merge.js'), readFileSync(join(HERE, '..', 'lib', 'studio-gates-merge.js'), 'utf8'), 'utf8');
+    const res = checkDiff(dir, { scope: ['lib'], constraints: BUILTIN });
+    assert.equal(res.hits.filter((h) => h.id === PROBE_ID).length, 0, JSON.stringify(res.hits));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -8,6 +8,50 @@
 - **上游预防 > 下游修复**：预防把红变少，CI 把漏网的拦住，两层各管一段。
 - **分字段定权威**：永远没有「两边同时改同一字段」，因此不需要冲突解决器。
 - **决策在人，记账和同步在插件**：人只做评审与高风险合并，其余全自动。
+- **审校报告是输入不是许可**：审校/审计结论只说明「要改什么」，写权只有一样 —— 副本写者位
+  （台账 `childId`）。插件自动起的会话（审校 FAIL 打回、回归重派）prompt 头部固定写明这一点；
+  写者位不是你的，就只读核对、等待交接，不得改动副本。
+- **开工先自检副本脏改动**：写会话动手前跑 `git --no-optional-locks -C <副本> status --porcelain`；
+  有改动且归属判不出是你的（按会话标记 / 台账 `childId` 判）就停下上报「副本已被 `<sid>` 占用」，
+  别覆盖别人的活 —— 工具闸同样按台账 `childId` 核对写者位（`WRITER_SLOT_TAKEN`），
+  `bash` / `pwsh` 也算（否则一条 `git checkout -- .` 就绕过去了）。
+- **换绑不是封锁**：`childId` 可能被人按会话名登记，而领位的会话报的是会话 id。两者是不同字符串时
+  一律按「另一个人」处理（不猜、不做名字/id 换算），老会话判出还活着就拒 `CHILD_CONFLICT` 并点名 owner，
+  台账一条不动。`settled` 墓碑只禁「复用那个已结算的会话」——不封锁这张单：判死照样换绑，且已有墓碑的键不再重复落。
+- **两道闸对墓碑的态度不一样，这不是矛盾**：派单侧（`decideReuse`）墓碑**不封锁这张单**（判死照样换绑到新
+  `childId`）；工具闸（`MARK_SETTLED`）墓碑**优先于登记**（退休的会话 id 永远不能再写，哪怕它的名字键上还留着
+  登记）。原因是「换绑换的是身份，不是复活身份」：新 `childId` 不是墓碑键，照样能派能写；旧会话是墓碑键，永远不能写。
+- **墓碑只增不减，被错落墓碑的唯一恢复路径是换绑新写者**：删墓碑没有入口，补登记也压不过它 —— 所以别试着去删或去
+  补。给这张单换一个新写者（`code_op {op:"set", id:N, childId:"<新会话>", rebind:true}`），这张单就继续往下走；
+  旧会话本来就该退休。会话 id 一旦被当成墓碑，它此后永远写不进这张单。撤销老登记失败（回执点名 `code_op unmark`）
+  时同理：老写者已被墓碑挡住，残留登记只是台账上的脏，按回执清掉即可，不影响新写者。
+- **`childId` 是身份键，会话名字只是别名（#191）**：台账与墓碑里只允许出现**能在 `marks.json` 里解析到登记**的键。
+  唯一写入口 `applyIssuePatch`（`set` / `dispatch` / `rebind` / 回滚都从它落盘）当场拒收解析不到的键
+  （`CHILD_ID_UNRESOLVED`）。**`set` 还要更早一层：没登记就拒 `CHILD_ID_UNREGISTERED`**，不再「先登记再落盘」——
+  闸的问询对象（`marks.json`）与写端如果落在同一次调用里，这条闸就退化成「谁声明谁算」（#191 三审返工）。
+  合法写入方各自在写之前建登记：派单走 `bindExisting` → `markChild`（host 登记）与 `ensureWriterMark`；
+  外部（非插件起的）会话只能显式 `adopt:true` 记名 —— 登记带 `provenance:'typed'`、台账带
+  `childIdProvenance: {kind:'typed', at, childId}`、回执只说「已记名（未验证）」。
+  **typed 不是判活证据**：`classify` 面对 typed 只出 `UNKNOWN`（连 `DEAD` 都不给，死证同样是借父会话目录借来的），
+  所以 typed 写者要走换绑必须人工 `rebind:true` + `operator`，不许由名字自己走成自动换绑。
+  **没有公开开关**（`childIdUnverified:true` 已撤回）：例外钉在来源（`opts.origin`）上：
+  `lib/remote-store.js` 的两条远端重放路径（`bindRemoteIssue` / `importRemoteIssues`）传 `{ origin:'remote' }`
+  跳过解析，并在台账记 `childIdUnverified: {at, reason:'remote-replay', childId}` 事后对账。
+  另有一条**回滚例外**：`lib/studio-writer.js` 领取失败按快照整体退回（老写者的登记可能早被 `MARK_TTL_MS`
+  清掉、或 #191 之前就没登记过）时传 `{ origin:'rollback' }`；来源放行之外还要求**值**是那个前任 ——
+  必须等于 `prev.rebind.from`（与 `prev.childId` 同值本来就按幂等放行），两个条件同时成立才放行，并记
+  `childIdRestored: {at, reason:'rollback', childId}`。只钉来源 = 谁都能自称回滚；只钉值 = 读到台账就能退回任意前任。
+  不放行的话整笔回滚不落盘，台账就停在「没建出来的新 childId + RUNNING」，比留着旧值更糟。
+  另有一层形态预检：`set` 在**登记之前**就挡掉不可能是会话 id 的值（中文、空白、控制字符），免得入口先把它
+  登记成身份。**这是对「守卫放一处」（施工单第 3 步）的显式偏离**：预检故意不进 `applyIssuePatch`，
+  因为它必须发生在 `markChild` 之前 —— 一旦登记成身份，真假就判不出来了；且它与入口闸的判据不同
+  （值像不像会话 id vs 解析不解析得出登记 / 是不是插件自己起的），不是同一道闸写两遍。
+- **能解析到登记还不够，那条登记得是你这张单的（#197）**：同一条入口闸里还要比对归属 —— 解析出的
+  `mark.issue` 非空且不等于本单号 → 抛 `CHILD_ID_FOREIGN`（回执点名它属于哪张单）。`mark.issue` 为空的历史
+  登记照旧放行（不追溯老台账），来源豁免（`remote` / `rollback`）同样不受影响。`set` 侧把这两条横向拒绝
+  （`CHILD_ID_UNRESOLVED` / `CHILD_ID_FOREIGN`）都收成结构化回执，不再以裸异常逃出。
+- **工具闸是已知不完整的**：主 Agent / 未登记会话的 shell、CLI 执行器的会话（不过工具钩子）都拦不到，
+  命令内部落了什么盘它更看不见。那两层归沙箱与合并闸；别把工具闸当唯一防线。
 
 ## 1. 真源与同步机（双向对账）
 
@@ -83,11 +127,15 @@
 
 ## 7. 合并：单人 vs 协作是两种模式，不是并存
 
-**一个副本只有一个写者（#164）**：`code_op set childId=<新会话>` 换绑时先判老会话死活 ——
-活着拒 `CHILD_CONFLICT`（要换人先 `code_op cancel id=N`，或等它结算）；死了才放行，台账记
-`rebind: { from, to, at }`；判不出死活（执行器拿不到会话状态）拒 `CHILD_LIVENESS_UNKNOWN`
-——判不了不放行。确实要强换传 `rebind=true`：台账记 `rebind.forced`，且 `code_merge` 合这单时
-回执会提醒「老会话的改动可能丢在原处」。
+**一个副本只有一个写者（#164 / #182）**：写者位只有一个领取点 `claimWriter`，`code_op set childId=<新会话>`
+与自动派单走同一份判定（fresh 读台账 → `classify()` 判老写者死活 → 写台账 + 登记 → 会话建出来后
+才撤老登记 + 落墓碑）。活着拒 `CHILD_CONFLICT`（要换人先 `code_op cancel id=N`，或等它结算）；
+死了才放行，台账记 `rebind: { from, to, at, operator, reason }`。
+判不出死活时分两条路：**人工换绑**拒 `CHILD_LIVENESS_UNKNOWN`（判不了不放行）；**自动派单**降级成强制换绑、
+留 `rebind.forced` + `operator:'auto:unknown'` + 探活失败原话（否则一个再也叫不醒的会话会把单永久锁死）。
+确实要强换传 `rebind=true`：台账记 `rebind.forced`，且 `code_merge` 合这单时回执会提醒「老会话的改动可能丢在原处」。
+起会话失败且执行器没带回 id → 这次领取按领取前快照整体退回（`childId` / `status` / `rebind` / 新会话登记），
+回执说「可直接重派」；墓碑只在会话真建出来之后才落，一次换绑只落一条（已有墓碑的键不再重复落）。
 
 **认知纠正**：PR 管的是「别踩别人」，不是「你没有权限」。
 - 判据 = 权限 + 历史关系：fast-forward 且有权限才能直推；分叉时强推 = 抹掉别人提交（事故）。
@@ -114,17 +162,30 @@
 
 | 闸 | 拒绝码 | 怎么过 |
 |---|---|---|
-| 审校结论 PASS | `REVIEW_REQUIRED` | `code_op dispatch id=N role=reviewer`（或 `skipReview=true` 留痕） |
-| 审的是现在这一版 | `REVIEW_STALE` | 结论绑在 `review.sha` 上：审后又提交、或审校时干净而现在多了未提交改动（合并会先把它们 commit）→ 重审，或确认改动不要了在副本里丢弃 |
+| 审校结论 PASS | `REVIEW_REQUIRED` | `code_op dispatch id=N role=reviewer`（或 `skipReview=true` 留痕）。结论只能由审校会话在副本上写出：没有起点（没派过审校 / 老账手写）→ `REVIEW_UNBOUND`；副本读不出 HEAD → `REVIEW_UNVERIFIED`；副本有未提交改动 → `REVIEW_DIRTY_COPY`，回执点名待提交文件 |
+| 审的是现在这一版 | `REVIEW_STALE` | 审校是一个区间：派单会先把副本未提交改动提交掉，再把**提交后的 HEAD** 记成起点（`review.startedAtSha` / `startedAt`），结论只在**起点与现在 HEAD 是同一个 commit** 时写出，并记 `review.headSha` + `review.dirty`。区间内又有人提交 → `REVIEW_STALE_SHA`（回执给两端 sha）。老台账 `dirty:true` 的 PASS 也按 `REVIEW_STALE` 拒；既无 `headSha` 也无 `sha` 的老台账 PASS 仍按 legacy 放行，但回执明写它没绑任何 commit（写入口已被 `recordReview` 堵死，这类记录只可能是本单之前的历史）。合并那一刻副本仍脏是另一条：`DIRTY_COPY`（合并不再替写者提交） |
+
 | 审计没写 FAIL | `AUDIT_FAILED` | 审计票可选；但 auditor 写了 FAIL 就是人工否决，按意见改或让 auditor 重审（`skipAudit` 绕不过） |
 | 判据引擎不判 FAIL | `CONSTRAINT_FAILED` | 修掉越界/删未声明/密钥等命中项。判据规则只从**合并目标**读，副本里改 `docs/constraints.md` 不会给自己降级（只会多一条 `constraint-rules-modified` 告警） |
 | 判据引擎判得动 | `CONSTRAINT_UNVERIFIED` | 副本里 `git diff` 跑不动、或基分支（main/master）解析不出（判不了≠通过）：人工确认后 `skipAudit=true` 留痕 |
 | 人工级高危 / 敏感 WARN 已由人确认 | `APPROVAL_REQUIRED` | 审校/审计报告（台账 `review.report` / `audit.report`）表格里有 `高`/`严重`/`high` 行，或判据 `WARN` 命中 `data-migration`/`secret-in-code`/`auth-weakened`：issue 转 `APPROVING`，看过风险表后由**主 Agent** 调 `code_merge id=N approve=true` 重试（放行身份由插件判，实现者/子会话调用被拒 `APPROVAL_IDENTITY_UNKNOWN`）；一旦停在 `APPROVING`，没有 `approve=true` 就不会自动放行 |
-| 副本 npm test 绿 | `TEST_FAILED` | 合并闸在**副本**里跑 `npm test`（副本改写 `scripts.test` 时由闸接管：目标三段原文 + npm 系拒）：非 0 退出拒合并，闸码 + `exitCode` + 输出尾部（截 1500 字符）落台账 `issue.gate`，回执带输出尾部。副本没有 `test` 脚本 → 跳过不拒（回执记 `TEST_SKIPPED`）；超时（上限 10 分钟）或跑不动（spawn 失败）→ `TEST_UNVERIFIED` 拒（判不了≠通过）。真要跳过：`code_merge id=N skipTest=true` 留痕（账本记 `testSkip`） |
+| 审校 PASS 的验证覆盖率够 | `REVIEW_PARTIAL` | 审校报告要有 `TEST-COVERAGE: executed=<n>/<m>`：`m=0` 或 `n=0`（一条验证都没跑成）一律拒，与沙箱无关。`n<m` 只有在**插件证明**了审校沙箱跑不动子进程时才不拒 —— 派单时插件把钉住的档位落进台账 `issue.reviewSandbox`（结算后是 `review.sandbox.spawnBlocked=true`），此时剩余覆盖交给测试闸：测试闸在**合并树**上跑绿才合并，并记台账 `reviewPartial{executed,total,satisfiedBy:'merge-tree-test-gate',tests}`（#189 前是副本上的 `'test-gate'`）；测试闸没跑（`skipTest` / 副本无 test 脚本）仍拒。报告里自称「我也 spawn EPERM 了」不算证明。想直接接受部分覆盖：`skipReview=true` 留痕（`reviewSkip.reason=partial-coverage`） |
+| 合并树 npm test 绿 | `TEST_FAILED` | 合并闸把测试跑在**合并树**上（`merge --no-commit` 之后、`commit` 之前，即主工作树；#189 前是副本里跑）：非 0 退出拒合并，闸码 + `exitCode` + 失败的用例名 + 输出尾部（截 1500 字符）落台账 `issue.gate`。副本改写 `scripts.test` 时由闸接管（目标三段原文 + npm 系拒）；测试子进程注入临时 `HOME`/`USERPROFILE`（它跑在开发者的真实树上，#208）。拒后回滚现场：只有 tracked 脏文件**全属本次合并**才 `reset --hard`，否则保留手改并在回执写明「未硬回退」+ 人工处置命令。没有 `test` 脚本 → 跳过不拒（`TEST_SKIPPED`）；超时（上限 10 分钟）或跑不动 → `TEST_UNVERIFIED` 拒（判不了≠通过）。真要跳过：`code_merge id=N skipTest=true` 留痕（账本记 `testSkip`） |
 | 主工作树干净 | `USER_DRIFT` | 先提交或确认主目录改动 |
 | 无冲突 | `MERGE_CONFLICT` | 去副本解冲突，`rebased=true` 重试 |
+| 分支确实还没进主干 | `ALREADY_MERGED` | 这不是拒：合并前先 `git merge-base --is-ancestor issue-N HEAD`，祖先命中就直说「`issue-N` 的内容已在主干的 `<sha>` 里，不需要合并」，**不执行测试命令、不跑 commit、不动工作区**（这三条只对**闸层**成立：工具层收尾照常拆副本、删 `issue-N` 分支 —— 见下文「按同一段落地序列把台账收尾」；它不落地新提交、不跑 `build:web`）（另外发几条只读 git 命令复核祖先关系，不读 `package.json`、不跑被测命令）。回执（**工具层** `code_merge`）`ok:true` —— 合并闸这一层回的是 `ok:false`（它只带拒因码，`ok` 的收尾结论在工具层；按 `if (res.ok)` 写的调用方会进失败分支），工具层**按同一段落地序列把台账收尾为 `DONE`**（`mergeCommit` 记那个已在主干上的 sha —— 口径是「承接 sha（当时主干 HEAD）」，已合过时主干里没有对应的合并提交，`regress` / 合并前检查只把它当引用与存在性用；没有落地任何新提交；台账没写进去时回执点名 `code_op set id=N status=DONE` 手工收尾；**已合过的单收尾一律 `skipBuild`** —— 没合进任何新代码，不在主干跑 `build:web`，也就不会因为 dist 变了多出一个 `chore(web-dist)` 提交（口径由构造保证，不靠回执文案承诺）；**台账已是 `DONE` 时直接回执**，连落地序列都不走）。台账先记 `gate.code=ALREADY_MERGED`、`ranOn:'ancestry'`、`sha`，**清掉 `gate.code`**（只留 `ranOn`/`sha`/`scene` 等现场证据）—— 归因只读 `gate.code`，留着它等于把「这条通知已经合过了」记成一次闸拒绝。清码发生在走落地序列**之前**：`settleIssue` 里的经验采集也读 `gate.code`，清晚了会把一次成功采成一次闸拒绝，所以落地失败（`LEDGER_WRITE_FAILED`）时闸码**也已经清了** —— 这是口径不是漏清，别把顺序改回去。**没有合并证据就不结案**：`ALREADY_MERGED` 还有一个生产者是「空壳副本」（台账无 `mergeCommit`、目录早被拆空），那种回执一个 sha 都没有 —— 工具层与审校 PASS 的自动合并（两条共用 `settleAlreadyMerged`）都只回 `ok:false` + `ALREADY_MERGED_NO_EVIDENCE`（终态码，**不与可重试的 `ALREADY_MERGED` 混**：拿不出证据再试还是同一个答案）并明说「没有合并证据」，**不会**把台账写成 `DONE`（否则没合过的单变成已合，`pending` 里再也看不见它）。自动合并路径同样收尾：审校 PASS 时分支若已是祖先，直接转 `DONE` 而不是停在 `REVIEW`。这条预判排在测试闸/覆盖率闸**之前**：已合过的单不该先吃 `TEST_UNVERIFIED` / `REVIEW_PARTIAL`。以前这种单会 exit 0 空合并 + `commit` 无东西可提交 exit 1，被报成 `COMMIT_FAILED`「合并树已就绪但提交失败」，把人指去查提交（#210）。判不出祖先关系（分支没了 / git 跑不动）→ `MERGE_BASE_UNKNOWN`，同样不伪装成提交失败 |
+| 收尾前读得到台账 | `LEDGER_UNREADABLE` | 第三种终点，**不是**「早已收尾」也**不是**「没证据」：`git merge-base --is-ancestor` 说分支已在主干里，但收尾时**现读**台账读不出这一行（读抛错 / 行不在）→ 判不了这单收过尾没有，所以不跑落地序列、不写 `DONE`、不写 `mergeCommit`、不拆副本，回执 `ok:false` + 这条码并明说「判不了」。`code_merge` 与审校 PASS 的自动合并两条共用 `settleAlreadyMerged`，判据同一份（#212 只接了工具层，自动路径漏接，会把「判不了」报成「台账按同一落地序列收尾为 DONE」并带一个 `undefined` 的 `mergeCommit`，#213）；但**「回执」的形态不同**：工具层 `code_merge` 把 `ok:false` + 这条码交给调用方；自动合并的唯一调用方（`lib/index-child-end.js` 的结算流程）只 `await`、不接返回值，所以它把「判不了」写成一行 `console.error`（单号 + 码 + 未跑落地序列/未宣布 DONE + 人工核对后重试）进 stderr，**台账一个字节都不写**（往读不出的台账写东西自相矛盾，也不写 `progress`）—— 返回值形状照旧，只是没有人接（#215）。怎么过：先确认台账能读（`.coordinate/issues/<id>.json` 是否被迁移/损坏/被别的进程占着锁），再重试；收尾确实没做就 `code_op set id=N status=DONE`（`mergeCommit` 手填当时主干 HEAD 的 sha） |
+| commit 真失败 | `COMMIT_FAILED` / `MERGE_TREE_NOT_STAGED` | 只在**有 `MERGE_HEAD`** 时才是 `COMMIT_FAILED`（合并态在、提交失败）。`commit --no-edit` 失败但 `git rev-parse -q --verify MERGE_HEAD` 读不出 → `MERGE_TREE_NOT_STAGED`：合并为啥没摆好现场说了才算，回执附 `git status --porcelain` 原文与 commit stderr，且**不 reset --hard**（没有可信的「合入前」参照，硬回退会顺手抹掉别人的手改） |
 
 审计是**可选的人工复核票**，判据闸是**合并闸自己跑的硬闸**（在可写会话里跑，git 一定跑得动）。两者不同源、不能互相顶替：审计票免了，判据照样跑。
+
+**`review.verdict` 的语义（#200）**：这个字段**只**表示「审校者真的给了结论」，取值只来自审校报告最后一行 `VERDICT: PASS|FAIL`。
+
+- 报告里**写了** `VERDICT:` 就是审校者给出的真结论：会话最后是正常收尾还是异常结束都不改这件事（`resolveReviewerOutcome` 先 `parseVerdict(report)`，再看 `stopReason`）。只有「没有结论可读」时 `stopReason` 才参与定因：`session-failed`（会话没跑完，且报告里没有 VERDICT）/ `verdict-missing`（正常收尾但没写那行）/ `verdict-unparsed`（写了行但解析不出 PASS|FAIL）。这三种都是**没审**，一律**不写** `review.verdict`（`audit.verdict` 同理）。#198 的反面教材：审校会话起不来也写了 `verdict:"FAIL"`，于是合并闸和回执都在说「审校未通过」，而其实没人审过。
+- 正常收尾的判定：`stopReasonText` 把 `completed`、`end_turn` 与「宿主没给 stopReason」都当正常（#200 收口：以前 `end_turn` 掉进 default 被当成异常，于是「没写 VERDICT」被误标成「会话崩了」）。
+- 没拿到结论时落的是另一套字段：`reviewGaps[]`（审计是 `auditGaps[]`）追加一条 `{kind, reason, at, stopReason?, sessionId?}`，`reason` 取 `session-failed` / `verdict-missing` / `verdict-unparsed`；同时写 `reviewNote`（人话，进面板）与一条 `progress`。台账状态不动 —— 它没被审过，就别装成审完了。
+- 合并闸看到「没有 verdict 但有 gap」时说**「审校未完成，重派审校」**，不能说「审校未通过 / FAIL」；`code_merge action=status` 的回执同口径。有 gap 不等于被判负，不需要先改代码。
+- 为什么不复用 `reviewUnverified`：那个字段已经是「报告里引用了仓库中不存在的 commit」的 sha 字符串数组（面板与台账视图直接 `join` 渲染），混进对象会让它们显示 `[object Object]`。两件事两个字段。
 
 **审校 PASS 后的自动合并（#86）与审计的时序**：审校一 PASS 就会自动走合并闸并落地（转 DONE + 拆副本），所以**审计必须与审校并行派**（审校还没结算就 `code_op dispatch role=auditor`），审校 PASS 之后不再接受审计票 —— 合并完的单是 DONE，`bindExisting`/dispatch 一律 `ISSUE_CLOSED`，事后补的审计票没有落点，`AUDIT_FAILED` 否决权也就无从触发。例外：单子标了 `auditRequired`（或审计票已在飞）时自动合并会让位，停在 REVIEW 等审计票落地后人工 `code_merge`。
 

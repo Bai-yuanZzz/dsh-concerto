@@ -1,4 +1,4 @@
-// #169：判活不许复用「可追回」集合。
+// #169：判活不许复用「可复用」集合。
 // DSH 宿主读 continuable 目录时**不激活会话**，已结束的 continuable 子会话仍留在目录里，
 // 运行中的也在里面 —— 所以「在 durable 里」既证不了活也证不了死。
 // 钉住三态只认两种证据：运行集里有 → alive；在**被判会话自己的**父目录里而运行集里没有 → dead；
@@ -33,7 +33,7 @@ test('durable 里有、运行集里没有 → dead（不是 alive，那是 #169 
   const ex = dsh({ kids: { 'p-169': [{ id: 'c-169-dead', mode: 'continuable', depth: 1 }] } });
   // 先让 durable 缓存填满（旧实现就是拿它当 alive）。
   await ex.list();
-  assert.equal(ex.isLive('c-169-dead'), true, 'isLive 仍按可追回处理（reuse/send 路径自己的判据）');
+  assert.equal(ex.isLive('c-169-dead'), true, 'isLive 仍按可复用处理（reuse/send 路径自己的判据）');
   assert.equal(await ex.liveness('c-169-dead', { parentId: 'p-169' }), 'dead');
 });
 

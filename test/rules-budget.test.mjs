@@ -22,26 +22,26 @@ function tmpWs() {
 const LESSON = (i, fill = 110) => `教训${i}${'填'.repeat(fill)}`;
 
 // 逐条加自动规则直到被拒（不预设条数/字数：常数改了这条路径也不假绿）
-function fillAutoUntilRefused(ws) {
+async function fillAutoUntilRefused(ws) {
   const accepted = [];
   for (let i = 0; i < AUTO_RULES_MAX + 20; i += 1) {
-    const r = addRule(ws, { text: LESSON(i), source: `lesson:${i}` });
+    const r = (await addRule(ws, { text: LESSON(i), source: `lesson:${i}` }));
     if (!r.ok) return { accepted, refusal: r };
     accepted.push(r.rule);
   }
   return { accepted, refusal: null };
 }
 
-test('① 预算满时写入期真拒：文件一条不多，也没有「先写再裁」的落盘痕迹', () => {
+test('① 预算满时写入期真拒：文件一条不多，也没有「先写再裁」的落盘痕迹', async () => {
   const ws = tmpWs();
   try {
-    const { accepted, refusal } = fillAutoUntilRefused(ws);
+    const { accepted, refusal } = await fillAutoUntilRefused(ws);
     assert.ok(refusal, '自动规则必须真的撞到预算上限，否则这条用例什么也没测');
     assert.equal(refusal.error, 'RULES_BUDGET_EXCEEDED');
     assert.ok(accepted.length > 0, '撞上限之前必须能正常写入');
 
     const before = loadRules(ws).rules.length;
-    const rejected = addRule(ws, { text: LESSON('再来一条'), source: 'lesson:extra' });
+    const rejected = await addRule(ws, { text: LESSON('再来一条'), source: 'lesson:extra' });
     assert.equal(rejected.ok, false);
     assert.equal(rejected.error, 'RULES_BUDGET_EXCEEDED');
     assert.equal(loadRules(ws).rules.length, before, '被拒的规则不许出现在 rules.json');
@@ -57,12 +57,12 @@ test('① 预算满时写入期真拒：文件一条不多，也没有「先写�
   }
 });
 
-test('② 同状态下手工规则照写：预算闸只拦自动规则', () => {
+test('② 同状态下手工规则照写：预算闸只拦自动规则', async () => {
   const ws = tmpWs();
   try {
-    const { refusal } = fillAutoUntilRefused(ws);
+    const { refusal } = await fillAutoUntilRefused(ws);
     assert.ok(refusal, '先得撞到上限');
-    const manual = addRule(ws, { text: `手工${'规'.repeat(MAX_TEXT)}`.slice(0, MAX_TEXT), source: 'chat' });
+    const manual = await addRule(ws, { text: `手工${'规'.repeat(MAX_TEXT)}`.slice(0, MAX_TEXT), source: 'chat' });
     assert.equal(manual.ok, true, '人写的规则不受 1/3 限额约束');
     assert.ok(loadRules(ws).rules.some((r) => r.id === manual.rule.id));
   } finally {
@@ -70,11 +70,11 @@ test('② 同状态下手工规则照写：预算闸只拦自动规则', () => {
   }
 });
 
-test('③ 自动规则合计超 1/3 就拒，回执里报得出数字与建议', () => {
+test('③ 自动规则合计超 1/3 就拒，回执里报得出数字与建议', async () => {
   assert.equal(AUTO_BUDGET_CHARS, Math.floor(SECTION_MAX_CHARS / 3), '1/3 必须现场由 SECTION_MAX_CHARS 派生');
   const ws = tmpWs();
   try {
-    const { refusal } = fillAutoUntilRefused(ws);
+    const { refusal } = await fillAutoUntilRefused(ws);
     assert.ok(refusal);
     const autoChars = loadRules(ws).rules.filter(isAutoRule)
       .reduce((n, r) => n + ruleLineOf(r).length + 1, 0);
@@ -93,12 +93,12 @@ test('③ 自动规则合计超 1/3 就拒，回执里报得出数字与建议',
   }
 });
 
-test('④ 手工占掉九成半预算时：自动规则要么写入期被拒，要么必须真被注入——不许静默丢（核心回归）', () => {
+test('④ 手工占掉九成半预算时：自动规则要么写入期被拒，要么必须真被注入——不许静默丢（核心回归）', async () => {
   const ws = tmpWs();
   try {
     // 手工规则顶到「整块已接近但还没超过预算」——这正是历史上把自动规则挤掉的状态
     for (let i = 0; i < 40; i += 1) {
-      const r = addRule(ws, { text: `手工${i} ${'规'.repeat(160)}`.slice(0, MAX_TEXT), source: 'chat' });
+      const r = await addRule(ws, { text: `手工${i} ${'规'.repeat(160)}`.slice(0, MAX_TEXT), source: 'chat' });
       assert.equal(r.ok, true, '手工规则不该被拒');
       if (rulesSectionText(ws).length > SECTION_MAX_CHARS * 0.95) break;
     }
@@ -106,7 +106,7 @@ test('④ 手工占掉九成半预算时：自动规则要么写入期被拒，�
     assert.ok(manualChars > SECTION_MAX_CHARS * 0.95, '前提没造出来：手工规则没占到 95% 以上');
     assert.ok(manualChars <= SECTION_MAX_CHARS, '前提没造出来：手工规则自己还没超预算');
 
-    const auto = addRule(ws, { text: `自动${'要'.repeat(MAX_TEXT)}`.slice(0, MAX_TEXT), source: 'lesson:1' });
+    const auto = await addRule(ws, { text: `自动${'要'.repeat(MAX_TEXT)}`.slice(0, MAX_TEXT), source: 'lesson:1' });
     const section = rulesSectionText(ws);
     // 允许拒（预算满），也允许写成功——但写成功就必须真的进注入块。
     assert.ok(
@@ -185,11 +185,11 @@ test('⑥ 采集路径：规则没落成时不许静默——回执里点名并�
   }
 });
 
-test('⑦ 注入块超出时如实告警（不裁手工规则，也不假装没超）', () => {
+test('⑦ 注入块超出时如实告警（不裁手工规则，也不假装没超）', async () => {
   const ws = tmpWs();
   try {
     for (let i = 0; i < 40; i += 1) {
-      addRule(ws, { text: `手工${i}${'规'.repeat(MAX_TEXT)}`.slice(0, MAX_TEXT), source: 'chat' });
+      await addRule(ws, { text: `手工${i}${'规'.repeat(MAX_TEXT)}`.slice(0, MAX_TEXT), source: 'chat' });
       if (rulesSectionText(ws).length > SECTION_MAX_CHARS * 1.15) break;
     }
     const section = rulesSectionText(ws);

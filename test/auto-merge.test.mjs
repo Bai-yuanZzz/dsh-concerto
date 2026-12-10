@@ -5,12 +5,13 @@
 import './helpers/coordinate-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { autoMergeAfterPass } from '../lib/index.js';
-import { recordReview } from '../lib/studio-dispatch.js';
+import { recordReview, stampReviewStart } from '../lib/studio-review-record.js';
 import { getIssue, upsertIssue } from '../lib/studio-store.js';
 import { markChild, unmarkChild } from '../lib/session-roles.js';
 import { runCommand as rc } from '../lib/runner.js';
@@ -38,6 +39,7 @@ async function makeRepo(label, { buildWeb = false } = {}) {
   await g('add -A', wt);
   await g('-c user.name=t -c user.email=t@t commit -q -m change', wt);
   await upsertIssue(repo, { id: '86', title: '自动合并', status: 'REVIEW', worktree: wt, write_scope: ['**'] });
+  await stampReviewStart(repo, '86'); // 夹具没有真派单，起点按副本现 HEAD 手记
   return { repo, wt, g };
 }
 
@@ -229,3 +231,165 @@ test('⑧ PASS 迁移（#141）的理由进回执与台账：自动路径不再�
     cleanup(repo);
   }
 });
+
+// #213：`settleAlreadyMerged` 的 `unreadable`（现读台账读不出）以前只有工具层 `code_merge` 接了，
+// 自动路径没接 —— 直接落到「台账按同一落地序列收尾为 DONE」，`String(undefined).slice(0,8)` 写成
+// `undefined`。这条钉住「判不了」的三种表现：不回 ALREADY_MERGED、不写任何 progress、不落 mergeCommit。
+test('⑩ 自动路径遇到台账读不出 → 明说判不了（不回 ALREADY_MERGED、不写 progress、不落 mergeCommit）', async () => {
+  const { repo, wt, g } = await makeRepo('auto-unreadable');
+  try {
+    await g('-c user.name=t -c user.email=t@t merge --no-ff -q -m "merge copy" issue-86');
+    writeFileSync(join(repo, 'after.txt'), 'AFTER\n');
+    await g('add -A');
+    await g('-c user.name=t -c user.email=t@t commit -q -m after');
+    assert.equal((await g('merge-base --is-ancestor issue-86 HEAD')).code, 0, '前置：分支应已是祖先');
+    await recordReview(repo, '86', { verdict: 'PASS', by: 'reviewer-1', byRole: 'reviewer', report: 'VERDICT: PASS' });
+    const before = await getIssue(repo, '86');
+    const rowFile = join(repo, '.coordinate', 'issues', '86.json');
+    assert.ok(existsSync(rowFile), `前置：台账一实体一文件（${rowFile}）`);
+    const hidden = `${rowFile}.hidden`;
+    // 真形态：闸跑到一半时这一行读不出来（另一进程在改 / 盘坏），同时台账也**写不进**。
+    // 两件事都必须有：① 这一行读不出（settleAlreadyMerged 的现读才走到 unreadable）；
+    // ② 闸码写盘失败 —— recordGate 只吞 LEDGER_LOCK_TIMEOUT / LEDGER_WRITE_CONFLICT，
+    // 写成功的话 applyIssuePatch 的 upsert 会把这一行重新造出来，settle 又有行了（实测过）。
+    // 落点选在祖先预判那条命令上：它之前没有任何台账写，之后再无别的写盘点，窗口最小。
+    const lockDir = join(repo, '.coordinate', 'issues.json.lock');
+    const budgetMs = process.env.DSH_LOCK_BUDGET_MS;
+    process.env.DSH_LOCK_BUDGET_MS = '200'; // 等锁预算：让「写不进」按产品自己的口径快速失败
+    const gateNotes = [];
+    const realError = console.error;
+    console.error = (...args) => { gateNotes.push(args.map((a) => String(a)).join(' ')); };
+    let armed = false;
+    const runner = async (command, opts) => {
+      const text = Array.isArray(command) ? command.join(' ') : String(command);
+      if (!armed && text.includes('merge-base --is-ancestor')) {
+        armed = true;
+        renameSync(rowFile, hidden); // ① 现读读不到
+        mkdirSync(lockDir, { recursive: true }); // ② 闸码写不进（锁被别的进程占着）
+      }
+      return rc(command, opts);
+    };
+    try {
+      const res = await autoMergeAfterPass({ dir: repo, issueId: '86', runCommand: runner });
+      assert.equal(armed, true, '前置：夹具真的在祖先预判那一步把台账挪开了');
+      assert.equal(res.code, 'LEDGER_UNREADABLE', `判不了就明说判不了：${JSON.stringify(res)}`);
+      assert.equal(res.ok, false, `判不了不是成功：${JSON.stringify(res)}`);
+      assert.equal(res.mergeCommit, undefined, '判不了不许落 mergeCommit（以前这里是个 undefined）');
+      assert.match(String(res.note ?? ''), /判不了/, `回执要说清判不了：${res.note}`);
+      assert.equal(existsSync(rowFile), false, '读不出就是读不出：不该有谁把这一行写回来');
+      assert.ok(gateNotes.some((line) => /闸码 ALREADY_MERGED 未写入台账（LEDGER_LOCK_TIMEOUT）/.test(line)),
+        `前置：闸码那次写盘确实被锁挡住（否则 upsert 会把行造回来）：${gateNotes.join(' | ')}`);
+      // #215：自动路径的调用方不接返回值，判不了只能靠 stderr 到达人眼前。
+      assert.ok(gateNotes.some((line) => /#86/.test(line) && /LEDGER_UNREADABLE/.test(line) && /判不了/.test(line)),
+        `判不了必须进 stderr，否则单子停在 REVIEW 没人能解释：${gateNotes.join(' | ')}`);
+      const branchStill = await g('branch --list issue-86');
+      assert.notEqual(String(branchStill.stdout ?? '').trim(), '', '判不了不许跑落地序列（分支还在）');
+      assert.ok(existsSync(wt), '判不了就不许拆副本');
+    } finally {
+      console.error = realError;
+      rmSync(lockDir, { recursive: true, force: true });
+      if (budgetMs === undefined) delete process.env.DSH_LOCK_BUDGET_MS;
+      else process.env.DSH_LOCK_BUDGET_MS = budgetMs;
+      if (existsSync(hidden)) renameSync(hidden, rowFile);
+    }
+    const row = await getIssue(repo, '86');
+    assert.equal(row.status, 'REVIEW', `台账状态不该动：${row.status}`);
+    assert.equal(row.mergeCommit, undefined, '不该写 mergeCommit');
+    assert.deepEqual(row.progress ?? [], before.progress ?? [], '不该写任何 progress（假措辞也不行）');
+    assert.ok(existsSync(wt), '判不了就不许拆副本');
+  } finally {
+    cleanup(repo);
+  }
+});
+
+// #210（审校 #2）：自动路径以前没接 ALREADY_MERGED —— 它落进失败分支只追加一句 reviewNote，
+// 单子仍停在 REVIEW（重试还是 ALREADY_MERGED，DONE 永远补不上）。这条钉住「PASS 时分支已是祖先
+// 也照样收尾为 DONE」，走的是与手动 code_merge 同一份 settleAlreadyMerged。
+test('⑨ 审校 PASS 时分支已是主干祖先 → 自动路径也收尾为 DONE（不停在 REVIEW）', async () => {
+  // #210 审校④：夹具必须真有 build:web 脚本，否则「没跑构建」只是「压根没脚本」，证明不了缺陷。
+  const { repo, wt, g } = await makeRepo('auto-ancestor', { buildWeb: true });
+  try {
+    // 真形态：副本分支先合进主干（--no-ff 留合并提交），主干再往前走一步 → 分支是祖先。
+    await g('-c user.name=t -c user.email=t@t merge --no-ff -q -m "merge copy" issue-86');
+    writeFileSync(join(repo, 'after.txt'), 'AFTER\n');
+    await g('add -A');
+    await g('-c user.name=t -c user.email=t@t commit -q -m after');
+    const headSha = String((await g('rev-parse HEAD')).stdout ?? '').trim();
+    assert.equal((await g('merge-base --is-ancestor issue-86 HEAD')).code, 0, '前置：分支应已是祖先');
+    await recordReview(repo, '86', { verdict: 'PASS', by: 'reviewer-1', byRole: 'reviewer', report: 'VERDICT: PASS' });
+
+    // 收尾路径上的 build:web 不该被调用：拦下来记账，别真跑（真跑会改 lib/web-dist 再带出一个 chore 提交）。
+    const seen = [];
+    let buildRan = false;
+    const runner = async (command, opts) => {
+      const text = Array.isArray(command) ? command.join(' ') : String(command);
+      seen.push(text);
+      if (text.startsWith('npm run build:web')) { buildRan = true; return { command, code: 0, timedOut: false, stdout: '', stderr: '' }; }
+      return rc(command, opts);
+    };
+    const res = await autoMergeAfterPass({ dir: repo, issueId: '86', runCommand: runner });
+    assert.equal(res.ok, true, `已合过不是失败：${JSON.stringify(res)}`);
+    assert.equal(res.code, 'ALREADY_MERGED', JSON.stringify(res));
+    const row = await getIssue(repo, '86');
+    assert.equal(row.status, 'DONE', `自动路径必须收尾为 DONE（以前停在 REVIEW）：${JSON.stringify(row)}`);
+    assert.equal(row.mergeCommit, headSha, 'mergeCommit 记那个已在主干上的 sha');
+    assert.match(String(row.progress?.at(-1)?.text ?? ''), /已在主干里/, '进度说清已在主干');
+    assert.equal(existsSync(wt), false, '落地序列照常拆副本');
+    assert.equal(buildRan, false, `已合过的单收尾不该在主干跑 build:web：${JSON.stringify(seen)}`);
+    assert.equal(String((await g('rev-parse HEAD')).stdout ?? '').trim(), headSha, '不该多出提交');
+  } finally {
+    cleanup(repo);
+  }
+});
+
+// #215：⑩ 只钉住「行不在」形态（getIssue 回空）；`settleAlreadyMerged` 另一条 unreadable 是**现读抛错**
+// （盘坏 / 另一进程正占着），note 不同、必须同样判不了。而且自动路径是唯一不接返回值的调用方 ——
+// 这条另钉「判不了进 stderr」，否则返回值里写什么都没人看见（注掉 index.js 那句 console.error 即红）。
+test('⑪ 自动路径遇到「现读台账抛错」→ 同样判不了，并且进 stderr（不写 progress）', async () => {
+  const { repo, wt, g } = await makeRepo('auto-unreadable-throw');
+  try {
+    await g('-c user.name=t -c user.email=t@t merge --no-ff -q -m "merge copy" issue-86');
+    writeFileSync(join(repo, 'after.txt'), 'AFTER\n');
+    await g('add -A');
+    await g('-c user.name=t -c user.email=t@t commit -q -m after');
+    assert.equal((await g('merge-base --is-ancestor issue-86 HEAD')).code, 0, '前置：分支应已是祖先');
+    await recordReview(repo, '86', { verdict: 'PASS', by: 'reviewer-1', byRole: 'reviewer', report: 'VERDICT: PASS' });
+    const before = await getIssue(repo, '86');
+    const issuesDir = join(repo, '.coordinate', 'issues');
+    assert.ok(existsSync(issuesDir), `前置：一实体一文件布局（${issuesDir}）`);
+    const realStat = fs.statSync;
+    const realError = console.error;
+    const errors = [];
+    console.error = (...args) => { errors.push(args.map((a) => String(a)).join(' ')); };
+    // 真形态：收尾时这一行读不出来（EIO）。只在 settleAlreadyMerged 的现读上炸 —— 闸码那次写盘
+    // （recordGate → mutateLedger）也读台账，早炸就会变成另一条路径，证明不了本分支。
+    fs.statSync = (p, ...rest) => {
+      if (String(p) === issuesDir && new Error().stack.includes('settleAlreadyMerged')) {
+        throw Object.assign(new Error(`EIO: i/o error, stat '${p}'`), { code: 'EIO' });
+      }
+      return realStat(p, ...rest);
+    };
+    try {
+      const res = await autoMergeAfterPass({ dir: repo, issueId: '86', runCommand: rc });
+      assert.equal(res.code, 'LEDGER_UNREADABLE', `判不了就明说判不了：${JSON.stringify(res)}`);
+      assert.equal(res.ok, false, `判不了不是成功：${JSON.stringify(res)}`);
+      assert.equal(res.mergeCommit, undefined, '判不了不许落 mergeCommit');
+      assert.match(String(res.note ?? ''), /判不了/, `回执要说清判不了：${res.note}`);
+      assert.ok(errors.some((line) => /#86/.test(line) && /LEDGER_UNREADABLE/.test(line) && /判不了/.test(line)
+        && /未跑落地序列/.test(line) && /未宣布 DONE/.test(line)),
+        `自动路径没人接返回值，判不了必须进 stderr：${errors.join(' | ')}`);
+    } finally {
+      fs.statSync = realStat;
+      console.error = realError;
+    }
+    const row = await getIssue(repo, '86');
+    assert.equal(row.status, 'REVIEW', `台账状态不该动：${row.status}`);
+    assert.deepEqual(row.progress ?? [], before.progress ?? [], '判不了不该写任何 progress');
+    assert.equal(row.mergeCommit, undefined, '不该写 mergeCommit');
+    assert.notEqual(String((await g('branch --list issue-86')).stdout ?? '').trim(), '', '判不了不许跑落地序列（分支还在）');
+    assert.ok(existsSync(wt), '判不了就不许拆副本');
+  } finally {
+    cleanup(repo);
+  }
+});
+
