@@ -6,6 +6,7 @@ import './helpers/coordinate-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -278,6 +279,9 @@ test('⑩ 自动路径遇到台账读不出 → 明说判不了（不回 ALREADY
       assert.equal(existsSync(rowFile), false, '读不出就是读不出：不该有谁把这一行写回来');
       assert.ok(gateNotes.some((line) => /闸码 ALREADY_MERGED 未写入台账（LEDGER_LOCK_TIMEOUT）/.test(line)),
         `前置：闸码那次写盘确实被锁挡住（否则 upsert 会把行造回来）：${gateNotes.join(' | ')}`);
+      // #215：自动路径的调用方不接返回值，判不了只能靠 stderr 到达人眼前。
+      assert.ok(gateNotes.some((line) => /#86/.test(line) && /LEDGER_UNREADABLE/.test(line) && /判不了/.test(line)),
+        `判不了必须进 stderr，否则单子停在 REVIEW 没人能解释：${gateNotes.join(' | ')}`);
       const branchStill = await g('branch --list issue-86');
       assert.notEqual(String(branchStill.stdout ?? '').trim(), '', '判不了不许跑落地序列（分支还在）');
       assert.ok(existsSync(wt), '判不了就不许拆副本');
@@ -337,3 +341,55 @@ test('⑨ 审校 PASS 时分支已是主干祖先 → 自动路径也收尾为 D
     cleanup(repo);
   }
 });
+
+// #215：⑩ 只钉住「行不在」形态（getIssue 回空）；`settleAlreadyMerged` 另一条 unreadable 是**现读抛错**
+// （盘坏 / 另一进程正占着），note 不同、必须同样判不了。而且自动路径是唯一不接返回值的调用方 ——
+// 这条另钉「判不了进 stderr」，否则返回值里写什么都没人看见（注掉 index.js 那句 console.error 即红）。
+test('⑪ 自动路径遇到「现读台账抛错」→ 同样判不了，并且进 stderr（不写 progress）', async () => {
+  const { repo, wt, g } = await makeRepo('auto-unreadable-throw');
+  try {
+    await g('-c user.name=t -c user.email=t@t merge --no-ff -q -m "merge copy" issue-86');
+    writeFileSync(join(repo, 'after.txt'), 'AFTER\n');
+    await g('add -A');
+    await g('-c user.name=t -c user.email=t@t commit -q -m after');
+    assert.equal((await g('merge-base --is-ancestor issue-86 HEAD')).code, 0, '前置：分支应已是祖先');
+    await recordReview(repo, '86', { verdict: 'PASS', by: 'reviewer-1', byRole: 'reviewer', report: 'VERDICT: PASS' });
+    const before = await getIssue(repo, '86');
+    const issuesDir = join(repo, '.coordinate', 'issues');
+    assert.ok(existsSync(issuesDir), `前置：一实体一文件布局（${issuesDir}）`);
+    const realStat = fs.statSync;
+    const realError = console.error;
+    const errors = [];
+    console.error = (...args) => { errors.push(args.map((a) => String(a)).join(' ')); };
+    // 真形态：收尾时这一行读不出来（EIO）。只在 settleAlreadyMerged 的现读上炸 —— 闸码那次写盘
+    // （recordGate → mutateLedger）也读台账，早炸就会变成另一条路径，证明不了本分支。
+    fs.statSync = (p, ...rest) => {
+      if (String(p) === issuesDir && new Error().stack.includes('settleAlreadyMerged')) {
+        throw Object.assign(new Error(`EIO: i/o error, stat '${p}'`), { code: 'EIO' });
+      }
+      return realStat(p, ...rest);
+    };
+    try {
+      const res = await autoMergeAfterPass({ dir: repo, issueId: '86', runCommand: rc });
+      assert.equal(res.code, 'LEDGER_UNREADABLE', `判不了就明说判不了：${JSON.stringify(res)}`);
+      assert.equal(res.ok, false, `判不了不是成功：${JSON.stringify(res)}`);
+      assert.equal(res.mergeCommit, undefined, '判不了不许落 mergeCommit');
+      assert.match(String(res.note ?? ''), /判不了/, `回执要说清判不了：${res.note}`);
+      assert.ok(errors.some((line) => /#86/.test(line) && /LEDGER_UNREADABLE/.test(line) && /判不了/.test(line)
+        && /未跑落地序列/.test(line) && /未宣布 DONE/.test(line)),
+        `自动路径没人接返回值，判不了必须进 stderr：${errors.join(' | ')}`);
+    } finally {
+      fs.statSync = realStat;
+      console.error = realError;
+    }
+    const row = await getIssue(repo, '86');
+    assert.equal(row.status, 'REVIEW', `台账状态不该动：${row.status}`);
+    assert.deepEqual(row.progress ?? [], before.progress ?? [], '判不了不该写任何 progress');
+    assert.equal(row.mergeCommit, undefined, '不该写 mergeCommit');
+    assert.notEqual(String((await g('branch --list issue-86')).stdout ?? '').trim(), '', '判不了不许跑落地序列（分支还在）');
+    assert.ok(existsSync(wt), '判不了就不许拆副本');
+  } finally {
+    cleanup(repo);
+  }
+});
+
