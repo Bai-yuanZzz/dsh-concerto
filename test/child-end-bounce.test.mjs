@@ -26,6 +26,13 @@ async function git(cwd, args) {
   return r;
 }
 
+// #194/#187：审校起点 sha —— 生产里派单记这一笔；夹具不记，recordReview 会判 REVIEW_UNBOUND 不落账。
+async function seedReviewStart(dir, issueId, worktree) {
+  const sha = String((await git(worktree, 'rev-parse HEAD')).stdout).trim();
+  await upsertIssue(dir, { id: issueId, review: { startedAtSha: sha, startedAt: new Date().toISOString() } });
+  return sha;
+}
+
 async function makeRepo() {
   const dir = mkdtempSync(join(tmpdir(), 'cs-child-end-'));
   // gate: safe dir 由上一行 mkdtempSync 现建，其余是写死字面量
@@ -54,6 +61,19 @@ async function runBounce(issueId, { taken, trackFails, seedReview, dirtyCopy, st
     await upsertIssue(dir, { id: issueId, review: { startedAtSha: seededSha, startedAt: new Date().toISOString() } });
   } else if (seedReview) {
     await upsertIssue(dir, { id: issueId, review: seedReview });
+  }
+  if (!seededSha) {
+    // #194：没有起点的结论会被 recordReview 判 REVIEW_UNBOUND 直接不落账，这些用例测的是 bounce
+    // 不是起点，所以替生产的派单把起点补上。
+    seededSha = String((await git(prepared.worktree, 'rev-parse HEAD')).stdout).trim();
+    await upsertIssue(dir, {
+      id: issueId,
+      review: {
+        ...(seedReview && typeof seedReview === 'object' ? seedReview : {}),
+        startedAtSha: seededSha,
+        startedAt: new Date().toISOString(),
+      },
+    });
   }
   // #201：脏副本 → recordReview 必然失败（REVIEW_DIRTY_COPY），用来走「结论没落账」那条分支。
   if (dirtyCopy) writeFileSync(join(prepared.worktree, 'src-dirty.txt'), 'DIRTY\n');
@@ -99,9 +119,16 @@ async function runBounce(issueId, { taken, trackFails, seedReview, dirtyCopy, st
 
   // handleChildEnd 是旁路异步：它把 promise 交回来，等它就等于等链路真实落定（#198）——
   // 不再按墙钟轮询台账：全量并发下链路没失败，只是被 git 子进程与调度拖过了固定预算。
-  await handleChildEnd({ childId: REVIEWER, lastAssistantMessage: 'VERDICT: FAIL', stopReason: 'end_turn' });
+  // #187：结论没落账时它会 reject（REVIEW_WRITE_FAILED）；夹具把那个拒绝收下来，
+  // 各条用例断言各自关心的东西（bounce 照样发生），不把拒绝当成测试失败。
+  let settleRejection = null;
+  try {
+    await handleChildEnd({ childId: REVIEWER, lastAssistantMessage: 'VERDICT: FAIL', stopReason: 'end_turn' });
+  } catch (error) {
+    settleRejection = error;
+  }
   const row = await getIssue(dir, issueId);
-  return { dir, worktree: prepared.worktree, row, tracked, newChildId, seededSha };
+  return { dir, worktree: prepared.worktree, row, tracked, newChildId, seededSha, settleRejection };
 }
 
 function cleanup(dir) {
@@ -147,9 +174,10 @@ test('#153 trackStudioChild 也失败：回执明说「会话 <id> 未登记，�
 // ---------------------------------------------------------------------------
 
 test('#201 结论没落账（脏副本）：bounce 只补 bounces，上一轮的 startedAtSha 不被 `{verdict:FAIL}` 盖掉', async () => {
-  const { dir, seededSha, row } = await runBounce('20101', { taken: false, trackFails: false, seedReview: 'current', dirtyCopy: true });
+  const { dir, seededSha, row, settleRejection } = await runBounce('20101', { taken: false, trackFails: false, seedReview: 'current', dirtyCopy: true });
   try {
     assert.ok(seededSha, '夹具前提：起点 sha 记下来了');
+    assert.equal(settleRejection?.code, 'REVIEW_WRITE_FAILED', `结论没写进台账就必须让结算失败：#187 ${settleRejection?.message ?? '（没有拒绝）'}`);
     assert.ok(row?.reviewNote, `应落下 reviewNote：${JSON.stringify(row)}`);
     // 结论没落账的原因记在 progress（FAIL 分支只留痕、不改 reviewNote —— 那一栏给 bounce 用）
     const progress = Array.isArray(row.progress) ? row.progress.map((p) => String(p?.text ?? '')).join('\n') : '';
@@ -185,6 +213,7 @@ test('#174 整改：实现者结算抹掉标记后，审校 FAIL 仍判活复用
       id: issueId, title: 't', folders: ['src'], status: 'RUNNING', worktree: prepared.worktree,
       childId: `w-${issueId}`, role: 'worker',
     });
+    await seedReviewStart(dir, issueId, prepared.worktree);
     clearMarks();
     const parent = { id: `p-${issueId}`, session: { header: { cwd: dir } } };
     const WORKER = `w-${issueId}`;
@@ -262,6 +291,7 @@ test('#174 整改：实现者已死 → 审校 FAIL 换绑出的新会话必须�
       childId: WORKER, role: 'worker',
     });
     await upsertIssue(dir, { id: issueId, body: '## 怎么做\n1. 改 src/a.js。' });
+    await seedReviewStart(dir, issueId, prepared.worktree);
     clearMarks();
     const parent = { id: `p-${issueId}`, session: { header: { cwd: dir } } };
     // 实现者的标记已经不在了（结算抹掉），且判活给的是死证 ⇒ 必须换绑。

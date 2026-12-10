@@ -53,7 +53,7 @@ const headOf = async (g) => String((await g('rev-parse HEAD')).stdout ?? '').tri
 test('① PASS → 真合并：主干出现该提交、转 DONE、副本目录没了', async () => {
   const { repo, wt, g } = await makeRepo('pass');
   try {
-    await recordReview(repo, '86', { verdict: 'PASS', by: 'reviewer-1', byRole: 'reviewer', report: 'VERDICT: PASS' });
+    await recordReview(repo, '86', { verdict: 'PASS', by: 'reviewer-1', byRole: 'reviewer', report: 'TEST-COVERAGE: executed=3/3\nVERDICT: PASS' });
     const res = await autoMergeAfterPass({ dir: repo, issueId: '86', runCommand: rc });
     assert.equal(res.ok, true, `应自动合并：${JSON.stringify(res)}`);
     assert.ok(readFileSync(join(repo, 'src.txt'), 'utf8').includes('CHANGED'), '改动已落地主干');
@@ -89,7 +89,7 @@ test('③ 失败不静默：主目录有未提交改动 → USER_DRIFT 写进 re
   const { repo } = await makeRepo('drift');
   try {
     writeFileSync(join(repo, 'dirty.txt'), '手改\n');
-    await recordReview(repo, '86', { verdict: 'PASS', by: 'reviewer-1', byRole: 'reviewer', report: 'VERDICT: PASS' });
+    await recordReview(repo, '86', { verdict: 'PASS', by: 'reviewer-1', byRole: 'reviewer', report: 'TEST-COVERAGE: executed=3/3\nVERDICT: PASS' });
     const res = await autoMergeAfterPass({ dir: repo, issueId: '86', runCommand: rc });
     assert.equal(res.code, 'USER_DRIFT', `应被漂移闸拦住：${JSON.stringify(res)}`);
     const row = await getIssue(repo, '86');
@@ -104,7 +104,7 @@ test('④ autoMerge:false 不合并：主干没有新提交、reviewNote 不提�
   const { repo, g } = await makeRepo('off');
   try {
     const before = await headOf(g);
-    await recordReview(repo, '86', { verdict: 'PASS', by: 'reviewer-1', byRole: 'reviewer', report: 'VERDICT: PASS' });
+    await recordReview(repo, '86', { verdict: 'PASS', by: 'reviewer-1', byRole: 'reviewer', report: 'TEST-COVERAGE: executed=3/3\nVERDICT: PASS' });
     const res = await autoMergeAfterPass({ dir: repo, issueId: '86', runCommand: rc, enabled: false });
     assert.equal(res.skipped, true, '开关关掉直接跳过');
     assert.equal(await headOf(g), before, '主干没有新提交');
@@ -130,7 +130,7 @@ test('⑤ landMerge 善后五步一次到位：spy runCommand 数真调用（行
     return rc(cmd, opts);
   };
   try {
-    await recordReview(repo, '86', { verdict: 'PASS', by: 'reviewer-1', byRole: 'reviewer', report: 'VERDICT: PASS' });
+    await recordReview(repo, '86', { verdict: 'PASS', by: 'reviewer-1', byRole: 'reviewer', report: 'TEST-COVERAGE: executed=3/3\nVERDICT: PASS' });
     const res = await autoMergeAfterPass({ dir: repo, issueId: '86', runCommand: spy });
     assert.equal(res.ok, true, `应自动合并：${JSON.stringify(res)}`);
     const count = (re) => calls.filter((c) => re.test(c)).length;
@@ -155,7 +155,7 @@ test('⑤ landMerge 善后五步一次到位：spy runCommand 数真调用（行
 test('⑥ 审计让位：auditRequired / auditor 在飞 → 不自动合并、停在 REVIEW', async () => {
   const { repo, g } = await makeRepo('audit');
   try {
-    await recordReview(repo, '86', { verdict: 'PASS', by: 'reviewer-1', byRole: 'reviewer', report: 'VERDICT: PASS' });
+    await recordReview(repo, '86', { verdict: 'PASS', by: 'reviewer-1', byRole: 'reviewer', report: 'TEST-COVERAGE: executed=3/3\nVERDICT: PASS' });
     await upsertIssue(repo, { id: '86', auditRequired: true });
     const res = await autoMergeAfterPass({ dir: repo, issueId: '86', runCommand: rc });
     assert.equal(res.code, 'AUDIT_PENDING', `auditRequired 应让位：${JSON.stringify(res)}`);
@@ -200,7 +200,7 @@ test('⑦ 同仓两单同时收尾也不交叠：autoMergeAfterPass 自带串行
     }
   };
   try {
-    await recordReview(repo, '86', { verdict: 'PASS', by: 'reviewer-1', byRole: 'reviewer', report: 'VERDICT: PASS' });
+    await recordReview(repo, '86', { verdict: 'PASS', by: 'reviewer-1', byRole: 'reviewer', report: 'TEST-COVERAGE: executed=3/3\nVERDICT: PASS' });
     await Promise.all([
       autoMergeAfterPass({ dir: repo, issueId: '86', runCommand: spy }),
       autoMergeAfterPass({ dir: repo, issueId: '86', runCommand: spy }),
@@ -214,7 +214,7 @@ test('⑦ 同仓两单同时收尾也不交叠：autoMergeAfterPass 自带串行
 test('⑧ PASS 迁移（#141）的理由进回执与台账：自动路径不再丢掉 mergeWorkspace 的 note', async () => {
   const { repo, wt, g } = await makeRepo('patch-migrate');
   try {
-    await recordReview(repo, '86', { verdict: 'PASS', by: 'reviewer-1', byRole: 'reviewer', report: 'VERDICT: PASS' });
+    await recordReview(repo, '86', { verdict: 'PASS', by: 'reviewer-1', byRole: 'reviewer', report: 'TEST-COVERAGE: executed=3/3\nVERDICT: PASS' });
     const reviewed = await getIssue(repo, '86');
     assert.match(String(reviewed.review?.patchId ?? ''), /^[0-9a-f]{40}$/, '审校时记下 patch-id');
     // 审校之后副本多一条空提交：sha 变了，diff 一个字节没变 → 合并闸按 patch-id 迁移 PASS。
@@ -243,7 +243,7 @@ test('⑩ 自动路径遇到台账读不出 → 明说判不了（不回 ALREADY
     await g('add -A');
     await g('-c user.name=t -c user.email=t@t commit -q -m after');
     assert.equal((await g('merge-base --is-ancestor issue-86 HEAD')).code, 0, '前置：分支应已是祖先');
-    await recordReview(repo, '86', { verdict: 'PASS', by: 'reviewer-1', byRole: 'reviewer', report: 'VERDICT: PASS' });
+    await recordReview(repo, '86', { verdict: 'PASS', by: 'reviewer-1', byRole: 'reviewer', report: 'TEST-COVERAGE: executed=3/3\nVERDICT: PASS' });
     const before = await getIssue(repo, '86');
     const rowFile = join(repo, '.coordinate', 'issues', '86.json');
     assert.ok(existsSync(rowFile), `前置：台账一实体一文件（${rowFile}）`);
@@ -316,7 +316,7 @@ test('⑨ 审校 PASS 时分支已是主干祖先 → 自动路径也收尾为 D
     await g('-c user.name=t -c user.email=t@t commit -q -m after');
     const headSha = String((await g('rev-parse HEAD')).stdout ?? '').trim();
     assert.equal((await g('merge-base --is-ancestor issue-86 HEAD')).code, 0, '前置：分支应已是祖先');
-    await recordReview(repo, '86', { verdict: 'PASS', by: 'reviewer-1', byRole: 'reviewer', report: 'VERDICT: PASS' });
+    await recordReview(repo, '86', { verdict: 'PASS', by: 'reviewer-1', byRole: 'reviewer', report: 'TEST-COVERAGE: executed=3/3\nVERDICT: PASS' });
 
     // 收尾路径上的 build:web 不该被调用：拦下来记账，别真跑（真跑会改 lib/web-dist 再带出一个 chore 提交）。
     const seen = [];
@@ -353,7 +353,7 @@ test('⑪ 自动路径遇到「现读台账抛错」→ 同样判不了，并且
     await g('add -A');
     await g('-c user.name=t -c user.email=t@t commit -q -m after');
     assert.equal((await g('merge-base --is-ancestor issue-86 HEAD')).code, 0, '前置：分支应已是祖先');
-    await recordReview(repo, '86', { verdict: 'PASS', by: 'reviewer-1', byRole: 'reviewer', report: 'VERDICT: PASS' });
+    await recordReview(repo, '86', { verdict: 'PASS', by: 'reviewer-1', byRole: 'reviewer', report: 'TEST-COVERAGE: executed=3/3\nVERDICT: PASS' });
     const before = await getIssue(repo, '86');
     const issuesDir = join(repo, '.coordinate', 'issues');
     assert.ok(existsSync(issuesDir), `前置：一实体一文件布局（${issuesDir}）`);
