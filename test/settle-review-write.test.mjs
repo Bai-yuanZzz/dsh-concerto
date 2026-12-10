@@ -5,7 +5,8 @@ import './helpers/coordinate-home.mjs';
  * 旧实现：`if (!rec.ok)` 只留 progress + reviewNote 就继续往下走，外层还有一只
  * `catch { /* 审校回写失败不影响主流程 *\/ }` 兜着 —— 台账看上去「结算过了」，报告正文却没了：
  * 事后连「它当时到底写了什么 PASS」都找不回来，也没人知道这一轮结算失败了。
- * 现在：原文落进 `reviewUnverified{at,reason,text}`，清理做完后整轮结算抛错（REVIEW_WRITE_FAILED）。
+ * 现在：原文落进 `reviewWriteFailed{at,reason,text}`（另起字段，`reviewUnverified` 保持 sha 数组形状），
+ * 清理做完后整轮结算抛错（REVIEW_WRITE_FAILED）。
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -38,7 +39,9 @@ async function settleReviewer(issueId, { seedStart }) {
   const dir = await makeRepo();
   const prepared = await prepareIssue({ dir, issue: { id: issueId, title: 't', folders: ['src'] }, runCommand });
   assert.equal(prepared.ok, true, JSON.stringify(prepared));
-  await upsertIssue(dir, { id: issueId, title: 't', status: 'REVIEW', worktree: prepared.worktree });
+  // 预置一条既有的幽灵 sha 数组：结算失败那条路径不许把它改写成对象
+  // （面板 web/src/App.jsx:1002 按数组展开，对象会让报告视图 TypeError）。
+  await upsertIssue(dir, { id: issueId, title: 't', status: 'REVIEW', worktree: prepared.worktree, reviewUnverified: ['deadbeef'] });
   if (seedStart) {
     // gate: cwd 是 mkdtemp 现建的仓库；命令是写死字面量
     const head = await runCommand(`git -C "${prepared.worktree}" rev-parse HEAD`, { cwd: prepared.worktree, timeoutMs: 60000 });
@@ -79,7 +82,7 @@ function cleanup(dir) {
 }
 
 // #187 反证：把 settleError 那段删掉（回到「只留 progress + reviewNote 就算结算成功」），这条必红。
-test('#187 VERDICT 解析出来了但 issue.review 没落账 → 结算失败，原文进 reviewUnverified', async () => {
+test('#187 VERDICT 解析出来了但 issue.review 没落账 → 结算失败，原文进 reviewWriteFailed', async () => {
   // 让 recordReview 必失败：台账里没有 review.startedAtSha（派单没记起点）→ REVIEW_UNBOUND。
   const { dir, row, settleError, reviewerId } = await settleReviewer('187f', { seedStart: false });
   try {
@@ -87,9 +90,13 @@ test('#187 VERDICT 解析出来了但 issue.review 没落账 → 结算失败，
     assert.equal(settleError.code, 'REVIEW_WRITE_FAILED', `要带明确错误码：${settleError.code}`);
     assert.match(settleError.message, /REVIEW_UNBOUND/, '错误里要写清真实拒因');
     // 原文必须留档：没有它，「它当时写了什么 PASS」永远查不回来。
-    assert.equal(row?.reviewUnverified?.text, '审校完毕，全文见下。\n\nVERDICT: PASS', '报告正文原样落账');
-    assert.match(String(row?.reviewUnverified?.reason ?? ''), /REVIEW_UNBOUND/, '留档要说清为什么没写进去');
-    assert.ok(row?.reviewUnverified?.at, '留档要有时刻');
+    assert.equal(row?.reviewWriteFailed?.text, '审校完毕，全文见下。\n\nVERDICT: PASS', '报告正文原样落账');
+    assert.match(String(row?.reviewWriteFailed?.reason ?? ''), /REVIEW_UNBOUND/, '留档要说清为什么没写进去');
+    assert.ok(row?.reviewWriteFailed?.at, '留档要有时刻');
+    assert.equal(Array.isArray(row?.reviewWriteFailed), false, '留档是对象，不是数组字段');
+    // 反证：把这条留档塞回 reviewUnverified（对象进 sha 数组字段）→ 这条必红，
+    // 面板按数组展开该字段（web/src/App.jsx:1002）会在命中 REVIEW_WRITE_FAILED 的单上 TypeError。
+    assert.deepEqual(row?.reviewUnverified, ['deadbeef'], '既有 sha 数组字段形状不许动');
     assert.equal(row?.review, undefined, '没写进去就不许有 review 结论');
     assert.match(String(row?.reviewNote ?? ''), /审校结论未落账/, 'reviewNote 仍要提示（#194 的可见性不许回退）');
     const progress = (Array.isArray(row?.progress) ? row.progress : []).map((p) => String(p?.text ?? '')).join('\n');
@@ -108,8 +115,10 @@ test('#187 反向：结论正常落账时结算不许误判失败', async () => 
   try {
     assert.equal(settleError, null, `正常落账不该抛：${settleError?.message}`);
     assert.equal(row?.review?.verdict, 'PASS', JSON.stringify(row?.review));
-    // recordReview 成功时会顺手写一次 sha 核对结果（没有幽灵 sha 时是空数组），那不是「没落账」的留档。
-    assert.equal(row?.reviewUnverified?.text, undefined, '没有失败就不该有留档');
+    // recordReview 成功时会顺手写一次 sha 核对结果（没有幽灵 sha 时是空数组）—— 那必须是数组，
+    // 且失败留档不许落在同一个字段里。
+    assert.equal(Array.isArray(row?.reviewUnverified), true, '正常落账时 reviewUnverified 仍是 sha 数组');
+    assert.equal(row?.reviewWriteFailed, undefined, '没有失败就不该有留档');
     assert.equal(autoMerged, 1, 'PASS 之后仍走自动合并钩子（config.autoMerge=false 由它自己判）');
   } finally {
     cleanup(dir);

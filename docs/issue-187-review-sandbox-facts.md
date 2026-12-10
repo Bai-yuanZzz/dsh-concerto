@@ -19,13 +19,31 @@
 | 块 | 位置 | 改动 |
 | --- | --- | --- |
 | 沙箱事实三态 | `lib/studio-review-parse.js:90`、`:111`、`normalizeSandboxFact` @ `lib/studio-review-parse.js:126` | 有 `sandbox` 字段就必落一条事实：`{mode, spawnBlocked}` 已知；判不出写 `{mode, spawnBlocked:null, source:'unknown', why}`。完全没有该字段（老台账 / CLI 执行器）才不写 —— 不伪造事实。合并闸仍然只认 `spawnBlocked === true`。 |
-| `reviewSkip` 留证据 | `lib/studio-gates-merge.js:395` | 跳过审校时记 `{at, reason, overrode:'PASS', cov:{executed,total}\|null, sandboxFact}`。 |
+| `reviewSkip` 留证据 | `lib/studio-gates-merge.js:832`（`:836` `cov`、`:837` `sandboxFact`） | 跳过审校时记 `{at, reason, overrode:'PASS', cov:{executed,total}\|null, sandboxFact}`。注意 `:395` 那个 `reviewSkip` 是既有的「审校 FAIL/缺席」跳过分支（`:393-400`），不带 `cov`/`sandboxFact`，别把两处认成同一段。 |
 | 沙箱结论来源 | `lib/studio-gates-merge.js:826` | `sandboxFact = {mode, spawnBlocked, source:'tier-lookup'}` —— 明说这是**查档位表**的结论（该档必然拦 named pipes），不是运行时观测；判不出时 `source:'unknown'`。 |
 | 覆盖率硬要求 | `lib/studio-gates-merge.js:39` `TEST_COVERAGE_SINCE`、`:885` `hasBody`、`:886` 判定、`:888` 记判据、`:890` 拒 | `review.at >= TEST_COVERAGE_SINCE` 且报告**有正文**，却没有 `TEST-COVERAGE:` 行 → `REVIEW_NO_COVERAGE` 拒，reason 里带 at、分界时刻、以及两条出口（派 reviewer / `skipReview=true`）。更早的报告与没有正文的结论仍走 legacy，但 note 里写明它的 at 和分界。 |
 | 归因表 | `lib/studio-knowledge-blame.js:49`、`:86` | 新码归 `constraint` 类、`implementer/test` 桶（与 `REVIEW_PARTIAL` 同桶）。加码不算回归，#209 的反向闸不受影响。 |
-| 结算失败可见 | `lib/index-child-end.js:182`（`settleError`）、`:196` `:202` `:209` `:213`（原文进 `reviewUnverified`）、`:276` 抛出 | `!rec.ok` 时把 `trimReport(outcome.report ?? report)` 存进 `reviewUnverified.text`（旧数组形态的幽灵 sha 收进 `.shas`，`lib/tools-basic.js:144` 同时认两种形态），并把这一轮判成 `REVIEW_WRITE_FAILED`。 |
+| 结算失败可见 | `lib/index-child-end.js:182`（`settleError`）、`:198`（`writeFailed` 对象）、`:208` `:212`（写进 `reviewWriteFailed`）、`:278`（`return Promise.reject(settleError)`） | `!rec.ok` 时把 `trimReport(outcome.report ?? report)` 存进**新字段** `reviewWriteFailed{at,reason,text}`，并把这一轮判成 `REVIEW_WRITE_FAILED`。不塞进 `reviewUnverified`：那个字段是幽灵 sha 的字符串数组，面板按数组展开（`web/src/App.jsx:1002`），塞对象会让它 TypeError（`docs/collaboration.md:206`）。 |
 | 派单回执不再吹 | `lib/tools-studio-dispatch.js:213` | 删掉「可写、能跑 demo」，改说 workspace-write 下走管道的子进程会被内核拦（`node --test` 之类 EPERM），没跑成的验证由合并闸测试闸在主工作树补。 |
 | 文档 | `docs/collaboration.md:189`、`:190` | `REVIEW_PARTIAL` 行补上三态与 `TEST_COVERAGE_SINCE`；新增 `REVIEW_NO_COVERAGE` 一行。 |
+
+### 与上一轮 `881073b`（被审校判 FAIL）的差异
+
+审校的高危发现是**形状错误**：上一版把留档对象塞进 `reviewUnverified`，而它是幽灵 sha 的字符串数组，
+面板 `const ghosts = [...(issue.reportUnverified || []), ...(issue.reviewUnverified || [])]`
+（`web/src/App.jsx:1002`）按数组展开 —— 对象不可迭代，命中 `REVIEW_WRITE_FAILED` 的单在面板里报告视图直接 TypeError。
+本单**不改面板**（`web/**` 不在写域），改的是不去动那个字段的形状：
+
+- `lib/index-child-end.js:198` 新起 `reviewWriteFailed = { at, reason, text }`（`text` 与报告同 8000 字上限），
+  `:208`、`:212` 两个分支都写它；`reviewUnverified` 一个字节都不碰。
+- `lib/tools-basic.js:142` 把上一轮加的「两种形状」兼容读回退掉，仍按 `Array.isArray` 读数组。
+- 既有台账兼容性实测：扫 `.coordinate/issues/` 全部 **218 份**，`reviewUnverified` 非数组的有 **0** 份
+  （上一版从未合进主干，没有要迁移的存量）。
+
+上一会话被宿主重启杀掉时留在副本里的 6 个未提交改动（`lib/index-child-end.js`、`lib/tools-basic.js`、
+`test/settle-review-write.test.mjs`、`docs/collaboration.md`、`docs/issue-187-review-sandbox-facts.md`、
+`changelog.d/187.md`）**逐文件 `git diff` 读过、就地续写，没有 checkout 重来**：形状修复这四条它已经做对，
+本轮补的是文档口径（偏离声明、行号重取）与全量复跑。
 
 ### 分界时刻为什么是「重启时刻」不是「commit 时刻」
 
@@ -35,18 +53,24 @@
 按 commit 时刻画线会把这一小时里「怎么写都不可能合规」的报告判成漏写。#168 的 `review.at`
 是 `2026-12-08T10:13:15.580Z`，落在 legacy 一侧，符合事实。
 
-### 一处刻意的选择
+### 偏离第 2 步：覆盖率闸只对「有正文」的报告判拒
 
-`review.at` 缺失或解析不出来时走 legacy 放行，**不拒**。理由：`normalizeReview` 给每条结论都盖 `at`，
+- **第 2 步原文**：「legacy 放行改成按代际：`:363` 的 `else if (!cov)` 不再无条件放行，改为按 `review.at` 卡 ——
+  `review.at` 早于该闸上线时刻才 legacy 放行；**之后的报告无 `TEST-COVERAGE` 行一律拒**」
+  （`:363` 是**施工单写下时主干**的行号，本单改完后这段已不在该行，引用前重新 grep）。
+- **实际做法**：判据拆出两个放行口 —— `review.at` 缺失/解析不出 → legacy；`review.at >= TEST_COVERAGE_SINCE`
+  但报告没有正文 → 也 legacy。只有「有正文 + 新代际 + 缺行」才 `REVIEW_NO_COVERAGE`
+  （`lib/studio-gates-merge.js:885` `hasBody`、`:886` 判定、`:888` 记判据、`:890` 拒）。
+- **为什么**：正文缺席正是**失败路径**（`reviewGaps[]` 那套：会话崩了 / 没写 VERDICT / 解析不出），
+  不是「新报告」的特征 —— 拿 `review.at` 一刀切会把它们一起判成漏写。对一条没有正文的结论硬要覆盖率行，
+  实际是逼每个手工盖章补一行没人跑过的假覆盖率，比放行更糟。全仓 53 处只记 `{verdict:'PASS'}` 的
+  夹具/手工结论就是这个形态（首轮全量 35 条红里的一批）。代价：伪造一条只含
+  `TEST-COVERAGE: executed=9/9\nVERDICT: PASS` 的报告仍算「写了正文」，但那需要 reviewer 会话真的产出这段文字，
+  且它自报的覆盖率本来就无法机器核实（见下节上限）。
+
+`review.at` 缺失时走 legacy 放行，**不拒**。理由：`normalizeReview` 给每条结论都盖 `at`，
 缺失只可能是手改台账；而这套闸对「判不出」的历史口径（`review.sha`、`patchId`）都是放行并留痕 ——
-口径不一致比放水更难查。代价写在下面。
-
-`review.report` 没有正文（只有 `verdict`/`by` 的手工盖章，或只用 `recordReview` 记一条结论）时，
-缺行也只走 legacy 放行、不判 `REVIEW_NO_COVERAGE`。理由：从来没有正文的结论不存在「声明可漏」——
-它压根不是报告。要拦的是「写了报告却把这一行删了」（删一行从 `REVIEW_PARTIAL` 滑进放行的那个口子），
-对无正文的结论硬要一行，只会让所有人补一行没人跑过的假覆盖率，那比放行更糟。
-代价：伪造一条只含 `TEST-COVERAGE: executed=9/9\nVERDICT: PASS` 的报告仍算「写了正文」，
-不过那需要 reviewer 会话真的产出这段文字，且它自报的覆盖率本来就无法机器核实（见下节上限）。
+口径不一致比放水更难查。
 
 ## 三、证据（都跑过）
 
@@ -57,7 +81,7 @@
   - `176f` → 沙箱判不出时不再等于 `undefined`，而是带 `why` 的三态对象；
   - 173c 改成历史用例（旧 `at` → 放行，note 里写清 at 与分界）。
 - `node --import ./test/helpers/coordinate-home.mjs --test test/settle-review-write.test.mjs`：**3/3**
-  - 正向（`REVIEW_UNBOUND`）→ 结算 reject `REVIEW_WRITE_FAILED`，`reviewUnverified.text` 恰为 `审校完毕，全文见下。\n\nVERDICT: PASS`，`review` 仍为空，`reviewNote`/`progress` 都留痕，会话登记已抹除且不留墓碑；
+  - 正向（`REVIEW_UNBOUND`）→ 结算 reject `REVIEW_WRITE_FAILED`，`reviewWriteFailed.text` 恰为 `审校完毕，全文见下。\n\nVERDICT: PASS`，`review` 仍为空，`reviewNote`/`progress` 都留痕，既有 `reviewUnverified` 数组原样不动，会话登记已抹除且不留墓碑；
   - 反向（正常落账）→ 不 reject、`review.verdict==='PASS'`、自动合并钩子照常触发、不写失败留档；
   - 回执文案 → 不再出现「能跑 demo」。
 - `npm test`（本副本 `75619be` 之上、合并前最后一次全量）：**719/719 pass，0 fail**，`self-check-constraints` 也过。
@@ -76,4 +100,4 @@
 - **「审校自己跑 `npm test`」已从设计上划掉。** 证据只来自合并闸在主工作树那次真跑；报告里写 `TEST-COVERAGE` 时
   `n=0` 一律被 `REVIEW_PARTIAL` 拒，所以「沙箱起不了子进程却说跑过测试」在闸上过不去（`docs/collaboration.md:189`）。
 - **`recordReview` 成功时也会写 `reviewUnverified: []`**（`unverifiedShas` 为空也写）。这是既有行为，本单没动，
-  只在测试里区分「空数组 = 核对过没发现」与「`.text` 存在 = 真没落账」。
+  只在测试里区分「空数组 = 核对过没发现」与「`reviewWriteFailed` 存在 = 真没落账」。
