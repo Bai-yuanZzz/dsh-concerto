@@ -21,7 +21,7 @@
 | 尾巴 3 | `docs/collaboration.md:169` | 「首次派单没有台账行也照样领位」。 |
 | 尾巴 4 | `docs/atomic-write-inventory.md:54`（`## 已知残余`，清单在 `:62-66`） | `rules.json` 单写入口的字面范围没覆盖全部 `.coordinate/**` JSON：逐条列 `lib/studio-projects.js:53`、`lib/studio-memory-events.js:97`（追加写；同文件 `:213`、`:225` 也是追加，`:77` 的压缩重写走原子原语）、`lib/open-items-store.js:125`、`lib/studio-store.js:704`/`:714`（经 `:107` 的 `writeAtomic`）、`lib/studio-live.js:114`，并写明本次不动的理由（各自有属主与事务边界，收口要单独立单）。 |
 | 碎片 | `changelog.d/188.md` | 一行根因 + 5 条明细。 |
-| 行号 | `docs/issue-220-copy-rebuild.md:21`、`:24`；`docs/plugin-reload-2026-12-09.md:44`；`docs/issue-187-review-sandbox-facts.md:26`、`:28`、`:106` | 本单的插入使被引文件位移，同单重取：`studio-dispatch-send.js:294`、`:323`、`:339`；`docs/collaboration.md:204`、`:205`、`:221`。`plugin-reload` 那句还把 `roleName === 'reviewer'` 更正成 `wantRole === 'reviewer'`（原文抄错变量名）。 |
+| 行号 | `docs/issue-220-copy-rebuild.md:21`、`:24`；`docs/plugin-reload-2026-12-09.md:44`；`docs/issue-187-review-sandbox-facts.md:26`、`:28`、`:116` | 本单的插入使被引文件位移，同单重取：`studio-dispatch-send.js:294`、`:323`、`:339`；`docs/collaboration.md:205`、`:206`、`:222`。`plugin-reload` 那句还把 `roleName === 'reviewer'` 更正成 `wantRole === 'reviewer'`（原文抄错变量名）。 |
 
 ## 反证（各红一次，已用 `git checkout --` 还原）
 
