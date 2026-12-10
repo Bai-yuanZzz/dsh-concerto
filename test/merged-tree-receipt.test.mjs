@@ -30,7 +30,7 @@ async function makeRepo(id) {
   if (c.code !== 0) throw new Error(`worktree commit => ${c.code} ${c.stderr}`);
   await upsertIssue(repo, { id, status: 'REVIEW', worktree: wt, write_scope: ['**'], title: `mergedTree #${id}` });
   await stampReviewStart(repo, id); // 夹具没有真派单，起点按副本现 HEAD 手记
-  await recordReview(repo, id, { verdict: 'PASS', by: 'reviewer-1', byRole: 'reviewer', report: 'VERDICT: PASS' });
+  await recordReview(repo, id, { verdict: 'PASS', by: 'reviewer-1', byRole: 'reviewer', report: 'TEST-COVERAGE: executed=3/3\nVERDICT: PASS' });
   return { repo, wt };
 }
 
