@@ -34,6 +34,14 @@
   每次都往 `runtime/marks-sweep-<executor>.jsonl` 留一条 `{at, basis, removed, kept}`。
   `MARK_TTL_MS` 的数值只是**清理宽限期**，不是有效期。守这条形状的是判据 `marks-ttl-in-write-path`（FAIL）；
   它只认 `updateMarksFile` 函数体内新增的时间判定（不追被调函数），所以别以为「包一层 helper」就绕得过审校。
+- **判不出归属的登记用 `adopt=true` 接管（#218）**：`code_op {op:"unmark", id:N, sessionId:"<键>", adopt:true}`
+  只放行「登记自身判不出 `(repo, issue)`」的键（没有 `issue` 字段、没有 `issue:<N>` label、也没有 `issue-<N>`
+  副本路径）—— 正是过去三个入口一起抛 `MARK_OWNERSHIP_UNKNOWN` 的那批。有归属的键照旧逐条比对，所以 `adopt`
+  删不掉别人的活登记，它不是抢键后门；`id` 仍然必填（接管的是登记，标签只给流水与台账用）。接管必留痕：
+  回执写「已接管无主登记 `<键>`（原 issue 字段为空）」，审计流水 `runtime/adopted-<executor>.jsonl`
+  （`{key, by, issue, at}`），台账 `unmarkAdopted: [{key, at, by}]`（追加，不覆盖历史）。
+  **上限**：`adopt` 不加身份闸 —— 无主登记按定义没有属主，加闸等于把它重新锁死；任何能调 `code_op` 的会话都能接管删除，
+  代价靠 `runtime/adopted-*.jsonl` + 台账 `unmarkAdopted` 事后对账，不靠事前校验。
 - **`childId` 是身份键，会话名字只是别名（#191）**：台账与墓碑里只允许出现**能在 `marks.json` 里解析到登记**的键。
   唯一写入口 `applyIssuePatch`（`set` / `dispatch` / `rebind` / 回滚都从它落盘）当场拒收解析不到的键
   （`CHILD_ID_UNRESOLVED`）。**`set` 还要更早一层：没登记就拒 `CHILD_ID_UNREGISTERED`**，不再「先登记再落盘」——
