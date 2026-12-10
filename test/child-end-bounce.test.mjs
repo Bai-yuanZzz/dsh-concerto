@@ -169,6 +169,43 @@ test('#153 trackStudioChild 也失败：回执明说「会话 <id> 未登记，�
   }
 });
 
+// #227 审校发现 3：结算被拒（报告里有编造的 sha）时，链路仍把 issue.report 当「处理结果」
+// 回写 GitHub 评论 —— 幽灵 sha 于是对外可见。被拒的那一轮不许发。
+test('#227 结算被拒（幽灵 sha）⇒ 不把报告回写 GitHub 评论', async () => {
+  const dir = await makeRepo();
+  const issueId = '22701';
+  const WORKER = `w-${issueId}`;
+  try {
+    const prepared = await prepareIssue({ dir, issue: { id: issueId, title: 't', folders: ['src'] }, runCommand });
+    assert.equal(prepared.ok, true, JSON.stringify(prepared));
+    // 工作区级 GitHub 源：loadSessionGithub 会回退读 <dir>/.coordinate/github.json。
+    writeFileSync(join(dir, '.coordinate', 'github.json'), JSON.stringify({ repo: 'o/r' }));
+    markChild(WORKER, { role: 'worker', issue: issueId, repo: dir, worktree: prepared.worktree });
+    await upsertIssue(dir, {
+      id: issueId, title: 't', folders: ['src'], status: 'RUNNING', worktree: prepared.worktree,
+      childId: WORKER, role: 'worker', source: 'github', githubNumber: '7',
+    });
+    const calls = [];
+    const { handleChildEnd } = createChildEnd({
+      ctx: { get: () => undefined, logger: { info() {}, debug() {}, warn() {} } },
+      config: { autoMerge: false },
+      STUDIO_CHILDREN: new Map([[WORKER, { dir, issueIds: [issueId] }]]),
+      trackStudioChild: () => {},
+      executorFor: () => ({ adapter: 'fake', caps: {}, start: async () => ({}), send: async () => {}, list: async () => [], isLive: () => false }),
+      makeMemoryFor: () => (async () => ''),
+      autoMergeAfterPass: async () => {},
+      writeBackIssue: async (args) => { calls.push(args); return {}; },
+    });
+    await handleChildEnd({ childId: WORKER, lastAssistantMessage: '改完，提交 8a6c4f0，npm test 全绿。', stopReason: 'completed' });
+    const row = await getIssue(dir, issueId);
+    assert.equal(row.status, 'RUNNING', '幽灵 sha ⇒ 结算被拒，status 不前移');
+    assert.deepEqual(row.reportUnverified, ['8a6c4f0'], '幽灵 sha 留档');
+    assert.equal(calls.length, 0, '被拒报告不许回写 GitHub 评论（幽灵 sha 不得对外可见）');
+  } finally {
+    cleanup(dir);
+  }
+});
+
 // ---------------------------------------------------------------------------
 // #201：结算那侧的两处 fail-open
 // ---------------------------------------------------------------------------

@@ -171,6 +171,12 @@ test('⑤ settleIssue 第二次写失败：回执说清「已结案、标记没�
   try {
     const git = spawnSync('git', ['-C', repo, 'init', '-q', '-b', 'main'], { encoding: 'utf8' });
     assert.equal(git.status, 0, `git init 失败：${git.stderr}`);
+    // #227：结算现在硬验报告里的提交号 —— 这个夹具必须给一个**真能解析**的 sha，
+    // 否则它会先被 REPORT_SHA_UNVERIFIED 拒掉，压根走不到「第二次写失败」这一段。
+    const seed = spawnSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'init'], { encoding: 'utf8' });
+    assert.equal(seed.status, 0, `git commit 失败：${seed.stderr}`);
+    const sha = spawnSync('git', ['-C', repo, 'rev-parse', '--short', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
+    assert.match(sha, /^[0-9a-f]{7,40}$/);
     await upsertIssue(repo, { id: '7', status: 'RUNNING' });
     await appendProgress(repo, '7', 'before');
     // 按**内容**判定是哪一段写，不数 rename 次数（#163 一审：计数会随落盘次数变化静默漂移）；
@@ -187,7 +193,7 @@ test('⑤ settleIssue 第二次写失败：回执说清「已结案、标记没�
       }
       return realRename(from, to, ...rest);
     };
-    const res = await settleIssue(repo, '7', { ok: true, merged: true, report: '改了一个不存在的提交 abcdef0' });
+    const res = await settleIssue(repo, '7', { ok: true, merged: true, report: `改完，提交 ${sha}（测试全绿）` });
     fs.renameSync = realRename;
     // 拦住的只可能是那一个实体文件（writeAtomic 会重试一次，所以是 1~2 次），且都指向 7.json。
     assert.ok(blocked.length >= 1, '必须真的拦住第二次写');

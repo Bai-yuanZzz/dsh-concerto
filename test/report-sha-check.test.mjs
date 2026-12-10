@@ -1,0 +1,181 @@
+// #227：结算报告里的提交号没人核 —— 写一个不存在的 sha 也能落账。
+// 钉住：结算报告里每个 `\b[0-9a-f]{7,40}\b` token 必须在「副本 → 主仓」两级里至少一级解析得出，
+// 两级都查不到 ⇒ 拒结算（status 不前移、报告与幽灵 sha 留档、回执点名 + 给出出口）。
+// 判不了（两边都不是 git 仓库）⇒ 不拒绝也不当作通过。反证：注掉 settleIssue 里的硬门，①②必红。
+import './helpers/coordinate-home.mjs';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
+
+import { settleIssue } from '../lib/studio-dispatch-land.js';
+import { getIssue, upsertIssue } from '../lib/studio-store.js';
+import { unresolvedReportShas, reportShas, exemptedReportShas } from '../lib/report-sha-check.js';
+
+const FAKE = 'abcdef0'; // 7 位，仓库里不存在
+// gate: safe 数组参数直传 git，不经过 shell 拼接，无注入面
+const git = (dir, ...args) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8' }).trim();
+const commit = (cwd, message) => execFileSync('git', [
+  '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', message,
+], { cwd, encoding: 'utf8' });
+
+function makeRepo(label) {
+  const repo = mkdtempSync(join(tmpdir(), `cs-sha227-${label}-`));
+  git(repo, 'init', '-q', '-b', 'main');
+  commit(repo, 'init');
+  return repo;
+}
+
+function addCopy(repo, label) {
+  const wt = join(repo, '..', `${repo.split(/[\\/]/).pop()}-wt-${label}`);
+  git(repo, 'worktree', 'add', '-q', '-b', `issue-${label}`, wt);
+  writeFileSync(join(wt, 'f.txt'), 'changed\n');
+  git(wt, 'add', '-A');
+  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'work'], { cwd: wt });
+  return { wt, sha: git(wt, 'rev-parse', 'HEAD') };
+}
+
+function cleanup(repo) {
+  rmSync(repo, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+  for (const entry of [join(repo, '..')]) void entry;
+}
+
+test('① 报告写一个不存在的 sha ⇒ 拒结算，回执点名该 sha 并给出真实值出口', async () => {
+  const repo = makeRepo('fake');
+  try {
+    const { wt } = addCopy(repo, '227a');
+    await upsertIssue(repo, { id: '227a', status: 'RUNNING', worktree: wt, title: 't' });
+    const res = await settleIssue(repo, '227a', { ok: true, report: `改完了，提交 ${FAKE}，npm test 全绿。` });
+    assert.equal(res.ok, false, `必须拒结算：${JSON.stringify(res)}`);
+    assert.equal(res.code, 'REPORT_SHA_UNVERIFIED');
+    assert.deepEqual(res.unresolved, [FAKE], '回执要点名解析不出来的 token');
+    assert.match(res.note, /abcdef0/);
+    assert.match(res.note, /log --oneline -1/, '出口必须给出取真实提交号的命令');
+    const row = await getIssue(repo, '227a');
+    assert.equal(row.status, 'RUNNING', '拒结算 = status 不前移');
+    assert.ok(String(row.report ?? '').includes(FAKE), '报告正文必须留档，否则证据跟着报告一起丢');
+    assert.deepEqual(row.reportUnverified, [FAKE], '幽灵 sha 记进既有字段');
+  } finally { cleanup(repo); }
+});
+
+test('② 报告写副本 HEAD 的真 sha ⇒ 放行（RUNNING→REVIEW）', async () => {
+  const repo = makeRepo('copy-head');
+  try {
+    const { wt, sha } = addCopy(repo, '227b');
+    await upsertIssue(repo, { id: '227b', status: 'RUNNING', worktree: wt, title: 't' });
+    const res = await settleIssue(repo, '227b', { ok: true, report: `改完，提交 ${sha}。` });
+    assert.equal(res.ok, true, `副本 HEAD 必须放行：${JSON.stringify(res)}`);
+    assert.equal((await getIssue(repo, '227b')).status, 'REVIEW');
+  } finally { cleanup(repo); }
+});
+
+test('③ 只在主仓能解析的 sha ⇒ 放行；副本已拆也照样先试主仓（不是「全判不可解析」）', async () => {
+  const repo = makeRepo('main-only');
+  try {
+    const { wt } = addCopy(repo, '227c');
+    commit(repo, 'main-only'); // 主干上、副本里没有的提交
+    const mainSha = git(repo, 'rev-parse', 'HEAD');
+    await upsertIssue(repo, { id: '227c', status: 'RUNNING', worktree: wt, title: 't' });
+    const res = await settleIssue(repo, '227c', { ok: true, report: `主干提交 ${mainSha}` });
+    assert.equal(res.ok, true, `主干 sha 必须放行：${JSON.stringify(res)}`);
+    assert.equal((await getIssue(repo, '227c')).status, 'REVIEW');
+
+    // 副本已被 landMerge 拆掉：copyDir 不存在，只许落到主仓，不许把一切都判成不可解析。
+    await upsertIssue(repo, { id: '227d', status: 'RUNNING', worktree: join(repo, '..', 'gone-copy-227d'), title: 't' });
+    const gone = await settleIssue(repo, '227d', { ok: true, report: `主干提交 ${mainSha}` });
+    assert.equal(gone.ok, true, `副本不存在时必须先试主仓：${JSON.stringify(gone)}`);
+    // 但假 sha 在同样形态下仍然要拒（证明上一条不是「判不了所以放行」）。
+    await upsertIssue(repo, { id: '227e', status: 'RUNNING', worktree: join(repo, '..', 'gone-copy-227e'), title: 't' });
+    const stillFake = await settleIssue(repo, '227e', { ok: true, report: `提交 ${FAKE}` });
+    assert.equal(stillFake.code, 'REPORT_SHA_UNVERIFIED');
+  } finally { cleanup(repo); }
+});
+
+test('④ 协议行与计数不误判：TEST-COVERAGE: executed=21/24', async () => {
+  const repo = makeRepo('protocol');
+  try {
+    const { wt } = addCopy(repo, '227f');
+    await upsertIssue(repo, { id: '227f', status: 'RUNNING', worktree: wt, title: 't' });
+    const report = [
+      '改完。',
+      'TEST-COVERAGE: executed=21/24',
+      'VERDICT: PASS',
+    ].join('\n');
+    assert.deepEqual(reportShas(report), [], '协议行/计数里没有 7-40 位十六进制 token');
+    const res = await settleIssue(repo, '227f', { ok: true, report });
+    assert.equal(res.ok, true, `协议行不许误判：${JSON.stringify(res)}`);
+  } finally { cleanup(repo); }
+});
+
+test('⑤ 一真一假 ⇒ 仍拒，且只点名假的（严格逐 token）', async () => {
+  const repo = makeRepo('mixed');
+  try {
+    const { wt, sha } = addCopy(repo, '227g');
+    await upsertIssue(repo, { id: '227g', status: 'RUNNING', worktree: wt, title: 't' });
+    const res = await settleIssue(repo, '227g', { ok: true, report: `真提交 ${sha}，另一个 ${FAKE}` });
+    assert.equal(res.code, 'REPORT_SHA_UNVERIFIED');
+    assert.deepEqual(res.unresolved, [FAKE], '真的那个不许被连坐');
+  } finally { cleanup(repo); }
+});
+
+test('⑥ 判不了（两边都不是 git 仓库）⇒ 不拒绝、不写标记', async () => {
+  const plain = mkdtempSync(join(tmpdir(), 'cs-sha227-plain-'));
+  try {
+    assert.equal(unresolvedReportShas({ copyDir: undefined, repoDir: plain, text: `提交 ${FAKE}` }), null, '非 git 目录 = 判不了');
+    await upsertIssue(plain, { id: '227h', status: 'RUNNING', title: 't' });
+    const res = await settleIssue(plain, '227h', { ok: true, report: `改完，提交 ${FAKE}` });
+    assert.equal(res.ok, true, '判不了不许当「全错」拒绝');
+    const row = await getIssue(plain, '227h');
+    assert.equal(row.status, 'REVIEW');
+    assert.equal(row.reportUnverified, undefined, '判不了也不许当「全对」写标记');
+  } finally { rmSync(plain, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }); }
+});
+
+// #227 审校发现 1：`repo@sha` 豁免曾经只是注释里的一句谎（`@` 是词边界，照样被抓去本仓验）。
+test('⑦ 外部仓库提交写 repo@sha ⇒ 不拿本仓校验，回执回显豁免清单', async () => {
+  const repo = makeRepo('external');
+  try {
+    const { wt } = addCopy(repo, '227i');
+    await upsertIssue(repo, { id: '227i', status: 'RUNNING', worktree: wt, title: 't' });
+    const text = '外部仓库 owner/repo@8a6c4f0 已合并到它那边的主干。';
+    assert.deepEqual(reportShas(text), [], 'repo@sha 后的 sha 不算本仓提交号');
+    assert.deepEqual(exemptedReportShas(text), ['8a6c4f0'], '豁免清单要能单独取出来');
+    // 仓库名碰巧是 hex（`abcdef0@...`）也不许把前半段当提交号。
+    assert.deepEqual(reportShas('见 owner/abcdef0@1234567'), []);
+    const res = await settleIssue(repo, '227i', { ok: true, report: text });
+    assert.equal(res.ok, true, `repo@sha 必须放行：${JSON.stringify(res)}`);
+    assert.deepEqual(res.exempted, ['8a6c4f0'], '回执必须回显豁免了哪几个 token');
+    assert.match(String(res.note ?? ''), /8a6c4f0/, 'note 里也要点名');
+  } finally { cleanup(repo); }
+});
+
+// #227 审校发现 4：git 接受大写对象名，正则却只认小写 ⇒ 大写幽灵 sha 能落账。
+test('⑧ 大写 sha 同等待遇：真值放行、幽灵拒', async () => {
+  const repo = makeRepo('upper');
+  try {
+    const { wt, sha } = addCopy(repo, '227j');
+    await upsertIssue(repo, { id: '227j', status: 'RUNNING', worktree: wt, title: 't' });
+    assert.deepEqual(reportShas(`提交 ${sha.toUpperCase()}`), [sha], '大写归一为小写后仍要验');
+    const res = await settleIssue(repo, '227j', { ok: true, report: `提交 ${sha.toUpperCase()}` });
+    assert.equal(res.ok, true, `大写真值必须放行：${JSON.stringify(res)}`);
+    await upsertIssue(repo, { id: '227k', status: 'RUNNING', worktree: wt, title: 't' });
+    const ghost = await settleIssue(repo, '227k', { ok: true, report: `提交 ${FAKE.toUpperCase()}` });
+    assert.equal(ghost.code, 'REPORT_SHA_UNVERIFIED');
+    assert.deepEqual(ghost.unresolved, [FAKE], '大写幽灵归一后点名小写');
+  } finally { cleanup(repo); }
+});
+
+// #227 审校发现 5：硬门把日期/单号这类纯十进制 7+ 位也当提交号，误伤面太大。
+test('⑨ 日期/单号/计数这类纯十进制不当提交号', async () => {
+  const repo = makeRepo('decimal');
+  try {
+    const { wt } = addCopy(repo, '227l');
+    await upsertIssue(repo, { id: '227l', status: 'RUNNING', worktree: wt, title: 't' });
+    const text = '2026-12-11 完成，单号 #1234567，耗时 1234567 毫秒，日期 20261211。';
+    assert.deepEqual(reportShas(text), [], '纯十进制 7+ 位不是提交号形态');
+    const res = await settleIssue(repo, '227l', { ok: true, report: text });
+    assert.equal(res.ok, true, `日期/单号不许被当成幽灵 sha：${JSON.stringify(res)}`);
+  } finally { cleanup(repo); }
+});
