@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { mergeWorkspace } from '../lib/studio-dispatch.js';
 import { autoMergeAfterPass } from '../lib/index.js';
 import { upsertIssue, getIssue } from '../lib/studio-store.js';
+import { gitDouble } from './git-double.mjs';
 
 const BOOM = 'boom: 1 failing';
 
@@ -23,19 +24,16 @@ function setupRepo(t) {
   return { dir, wt };
 }
 
-// git 命令（漂移闸/副本状态）放行；判据子进程（数组参数）回 PASS；测试命令一律假红。
-const fakeRun = async (cmd) => {
-  if (Array.isArray(cmd)) return { code: 0, stdout: JSON.stringify({ verdict: 'PASS', hits: [], warnings: [] }), stderr: '' };
-  if (String(cmd).startsWith('git ')) return { code: 0, stdout: '', stderr: '' };
-  return { code: 1, stdout: BOOM, stderr: '' };
-};
+// #211：替身按命令作答（不再「git 开头一律 exit 0」），未知命令直接抛错。见 test/git-double.mjs。
+// 这些夹具里测试命令一律假红 —— 那正是本文件要验的证据通道。
+const NPM_BOOM = { code: 1, stdout: BOOM, stderr: '' };
 
 const PASS_REVIEW = { verdict: 'PASS', by: 'r1', at: new Date().toISOString() };
 
 test('TEST_FAILED 落账带 exitCode 与输出尾部（证据通道：recordGate extra）', async (t) => {
   const { dir, wt } = setupRepo(t);
   const issue = { id: '161a', worktree: wt, write_scope: ['**'], review: PASS_REVIEW, status: 'REVIEW' };
-  const res = await mergeWorkspace({ issue, dir, runCommand: fakeRun, skipAudit: true });
+  const res = await mergeWorkspace({ issue, dir, runCommand: gitDouble({ dir, issueId: '161a', npmTest: NPM_BOOM }), skipAudit: true });
   assert.equal(res.ok, false);
   assert.equal(res.code, 'TEST_FAILED');
   const stored = await getIssue(dir, '161a');
@@ -47,7 +45,7 @@ test('TEST_FAILED 落账带 exitCode 与输出尾部（证据通道：recordGate
 test('自动合并失败时 reviewNote 保留整段 reason（不许 split 首行丢证据）', async (t) => {
   const { dir, wt } = setupRepo(t);
   await upsertIssue(dir, { id: '161b', worktree: wt, write_scope: ['**'], review: PASS_REVIEW, status: 'REVIEW' });
-  const res = await autoMergeAfterPass({ dir, issueId: '161b', runCommand: fakeRun });
+  const res = await autoMergeAfterPass({ dir, issueId: '161b', runCommand: gitDouble({ dir, issueId: '161b', npmTest: NPM_BOOM }) });
   assert.equal(res.ok, false);
   assert.equal(res.code, 'TEST_FAILED');
   const stored = await getIssue(dir, '161b');
@@ -61,10 +59,7 @@ const LONG_STDOUT = `${Array.from({ length: 100 }, (_, i) => `✔ case ${i} pass
 test('长输出：outputTail 结束于失败行、reviewNote 含失败行与首行摘要（截断方向必须保尾）', async (t) => {
   const { dir, wt } = setupRepo(t);
   await upsertIssue(dir, { id: '161c', worktree: wt, write_scope: ['**'], review: PASS_REVIEW, status: 'REVIEW' });
-  const longRun = async (cmd) => (Array.isArray(cmd)
-    ? { code: 0, stdout: JSON.stringify({ verdict: 'PASS', hits: [], warnings: [] }), stderr: '' }
-    : String(cmd).startsWith('git ') ? { code: 0, stdout: '', stderr: '' } : { code: 1, stdout: LONG_STDOUT, stderr: '' });
-  const res = await autoMergeAfterPass({ dir, issueId: '161c', runCommand: longRun });
+  const res = await autoMergeAfterPass({ dir, issueId: '161c', runCommand: gitDouble({ dir, issueId: '161c', npmTest: { code: 1, stdout: LONG_STDOUT, stderr: '' } }) });
   assert.equal(res.code, 'TEST_FAILED');
   const stored = await getIssue(dir, '161c');
   const tailOut = String(stored?.gate?.outputTail ?? '');
