@@ -79,7 +79,11 @@ UNKNOWN 是一等公民，下游固定三拒且调用方无权覆盖：不复用
 
 - stale = **派生标记，不落库**：`status==RUNNING && childId 非空 && classify(childId)!==LIVE`。childId 为空的 RUNNING 不算 stale，进 ORPHAN 侧。
 - stale 不挡重派，但必须出现在待合并区/心跳风险行。
-- 在飞计数派生：`runningCount = count(childId classify==LIVE)`，不再按 status=RUNNING 直数。
+- 在飞计数派生（#221 落地）：并发闸数的是**活写者**，不是 status 字符串 ——
+  `probeWriterSlots()`（`lib/studio-dispatch-decide.js`）逐单 `classify()`：LIVE 计 1、DEAD 计 0、
+  UNKNOWN **计 1**（缺失不是死亡证据，#174 的规矩压过本条原先的 `count(==LIVE)` 写法：判不出来就少派）。
+  DEAD 只在计数里释放名额，**不改 status**、不自动 rebind（那是结算/人工的事）；
+  `runningCount()` 退回「台账视图」（RUNNING 行数，面板/回执用），闸不再用它。
 
 ## 7. API 面
 

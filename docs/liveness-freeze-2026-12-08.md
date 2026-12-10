@@ -21,7 +21,7 @@
 3. **追回失败在上层是终局**：`lib/tools-studio-dispatch.js:134-147` 直接 `return {ok:false}`，不再尝试新建，也没有任何代码回头检查旧会话是否已被唤醒。
 4. **两个执行器对同一个 `isLive` 回答的是不同问题**：CLI 执行器只认本进程 `live` 集合（跨进程历史会话一律 false），DSH 执行器认「目录里有没有它」。同名两义。
 5. **`childLiveness` 判 dead 需要 `parentId`**，唯一来源是会话标记 `markOf(childId)?.parentId`；`tools-studio-dispatch.js` 登记时写了 `parentId: parent.id`。标记读不到 → 一律 `unknown`（`lib/executor.js:158-173`）。
-6. **在飞计数包含被派单这条 issue 自己**：`runningCount(issues)`（`lib/studio-dispatch-decide.js:142-145`）按 `status=RUNNING` 数，`decidePlan` 的 queue 闸与 `startNew` 的 maxGroups 闸都直接用它 —— 「RUNNING 但会话已死」的单重派时会被自己那一行挡住（`TOO_MANY_GROUPS` / `REPO_QUEUED`）。
+6. **在飞计数包含被派单这条 issue 自己**：`runningCount(issues)`（#221 之后在 `lib/studio-dispatch-decide.js:256`）按 `status=RUNNING` 数，`decidePlan` 的 queue 闸与 `startNew` 的 maxGroups 闸当时都直接用它 —— 「RUNNING 但会话已死」的单重派时会被自己那一行挡住（`TOO_MANY_GROUPS` / `REPO_QUEUED`）。**#221 已修**：两道闸改数活写者（`probeWriterSlots`，同文件 `:348`；LIVE/UNKNOWN 计 1、DEAD 计 0），`runningCount` 退回台账视图。
 7. **`lib/tools-studio-dispatch.js:162-173`**：`markChild` 只在 `MARK_NAME_TAKEN` 时转结构化回执；其它错误（`MARKS_READ_FAILED` / `MARKS_WRITE_CONFLICT` / `MARKS_LOCK_TIMEOUT`，见 `lib/session-roles.js:306-317` 只放行普通 IO 失败）在 `:170` 原样 throw，而 `trackStudioChild` 在 `:173` —— 抛出时子会话已建出，且既无身份登记也无在飞登记。
 8. **`lib/tools-op.js:24-38`**：无论是否传显式 `sessionId`，都会把 `issue.childId / reviewerChildId / auditorChildId` 一并 push 进 `keys` 再交 `unmarkChildren` 整批删 —— 显式点名抹一个会话时，连带抹掉该单其它登记，与「谁还活着」无关。
 
