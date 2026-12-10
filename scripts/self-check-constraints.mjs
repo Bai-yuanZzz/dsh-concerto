@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// #81 判据自检（观测层，不是判据层）：钉住判据自己的三处边界。
+// #81 判据自检（观测层，不是判据层）：钉住判据自己的四处边界。
 //
 //   1. 自指命中：判据源码里不许出现会被自己命中的 sink 模板（#77 踩过：注释里写了真实样例，
 //      判据扫自己就 FAIL，靠人工发现）。做法：把 lib/**/*.js 全量当「新增行」跑一遍
@@ -7,6 +7,8 @@
 //      新增命中 → 失败；白名单条目不再命中 → 也失败（白名单会腐烂，得有人删）。
 //   2. 条数漂移：全仓 .md 与 lib/tools*.js 里的「内置 N 条」必须等于 BUILTIN.length。
 //   3. gate: safe 台账：把生产代码里的 `// gate: safe` 出口全量列出并计数，只统计不判定。
+//   4. 文档行号基准（#235）：在临时仓里对 docs/*.md 真跑一次引擎子进程 —— 加一条判据必须
+//      证明它真被引擎调用过；注册漏接线、run() 被 try 吞掉，都只有这里看得见。
 //
 // 白名单用「路径 + 该行原文」做身份，不用行号：行号会在任何人往上面插一行时全部失效，
 // 那是噪音不是信号；原文变了才是真该重看一遍。line 字段只留给人看，不参与匹配。
@@ -317,13 +319,10 @@ function scanGateSafe() {
 }
 
 /**
- * 「自检自身出错」唯一通道（#84）：判据引擎崩了、白名单 JSON 坏了、checkDiff 改了签名 ——
- * 这些和「本机没有 git」是两回事，必须同一条文案 + 非 0 退出，混进 SKIP 就是无声失效。
- */
-/**
- * 4. 文档行号基准（#235）：三种文档变体各真跑一次引擎子进程。
+ * 4. 文档行号基准（#235）：几种文档变体各真跑一次引擎子进程。
  * 加一条判据必须证明它真被引擎调用过 —— 注册漏接线、run() 被 try 吞掉，都只有这里看得见。
- * 「banner = merge-base」用现算的 HEAD sha，不写死：写死的 sha 会随本仓历史立刻过期。
+ * banner sha 用现算的 HEAD sha，不写死：写死的 sha 会随本仓历史立刻过期；
+ * 「是 head 的祖先」这个口径下 HEAD 自身恒成立（`merge-base --is-ancestor X X` 退出 0）。
  * @returns {{skipped:boolean, reason?:string, error?:Error, cases?:Array<{name:string,want:number,got:number}>}}
  */
 export function scanDocLineRefBasis(exec = execFileSync) {
@@ -351,8 +350,17 @@ export function scanDocLineRefBasis(exec = execFileSync) {
       skipped: false,
       cases: [
         { name: '没有 banner', want: 1, got: run(`# demo\n\n${refs}`) },
-        { name: 'banner 落后（0000000）', want: 1, got: run(`> 按 main 0000000 取\n\n${refs}`) },
-        { name: `banner = merge-base（${baseSha.slice(0, 7)}）`, want: 0, got: run(`> 按 main ${baseSha} 取\n\n${refs}`) },
+        {
+          name: `banner 是 head 的祖先（反引号 + 加粗，${baseSha.slice(0, 7)}）`,
+          want: 0,
+          got: run(`> 行号按 **main \`${baseSha.slice(0, 7)}\`** 取\n\n${refs}`),
+        },
+        {
+          name: '引用块外的叙述不算声明',
+          want: 1,
+          got: run(`${refs}\n说明：这里按 main \`${baseSha.slice(0, 7)}\` 取过旧值。\n`),
+        },
+        { name: 'banner 指向未并入的提交（0000000）', want: 1, got: run(`> 按 main 0000000 取\n\n${refs}`) },
       ],
     };
   } catch (error) {
@@ -368,6 +376,10 @@ export function scanDocLineRefBasis(exec = execFileSync) {
   }
 }
 
+/**
+ * 「自检自身出错」唯一通道（#84）：判据引擎崩了、白名单 JSON 坏了、checkDiff 改了签名 ——
+ * 这些和「本机没有 git」是两回事，必须同一条文案 + 非 0 退出，混进 SKIP 就是无声失效。
+ */
 function failSelf(error, what) {
   console.error(`\n!! 自检自身出错（不是「判不了」，按 FAIL 处理）：${what}`);
   console.error(error?.stack ?? String(error));
@@ -420,7 +432,7 @@ function main() {
   console.log(`共 ${gates.length} 处`);
   for (const g of gates) console.log(`  ${g.path}:${g.line} — ${g.reason || '（理由为空，判据不认它当出口）'}`);
 
-  console.log('\n== 4. 文档行号基准（改动的 .md：banner sha 必须 = merge-base）==');
+  console.log('\n== 4. 文档行号基准（改动的 .md：banner sha 必须是 head 的祖先）==');
   const skipped = self.skipped ? [`第 1 项：${self.reason}`] : [];
   const docBasis = scanDocLineRefBasis();
   if (docBasis.error) {
@@ -437,7 +449,7 @@ function main() {
       console.log(`  ${c.name}：命中 ${c.got} 条（应为 ${c.want}）`);
       if (c.got !== c.want) {
         problems.push(`第 4 项用例失效：${c.name} 命中 ${c.got} 条，应为 ${c.want} 条`
-          + ' —— 判据没接上引擎，或 banner/merge-base 的判定逻辑被改坏了');
+          + ' —— 判据没接上引擎，或 banner 声明/祖先判定被改坏了');
       }
     }
   }
