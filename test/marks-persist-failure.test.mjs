@@ -76,6 +76,43 @@ test('#170 ③ 已提交但读回没确认 → 返回 persisted:true,verified:fa
   assert.ok(warns.some((line) => /写盘未校验失败/.test(line)), `未校验要留一条告警：${warns.join(' | ')}`);
 });
 
+test('#193 已提交未校验：markChild 回执带 persisted:true / verified:false（不在库边界蒸发，也不冒充 incomplete）', () => {
+  clearMarks();
+  const realRead = fs.readFileSync;
+  const realRename = fs.renameSync;
+  const realWarn = console.warn;
+  let armed = false;
+  let receipt;
+  try {
+    fs.renameSync = (from, to, ...rest) => {
+      const done = realRename(from, to, ...rest);
+      if (String(to) === MARKS_FILE) armed = true;   // 提交点已过：盘上就是本次字节
+      return done;
+    };
+    // 只让 rename 之后的那一次读回失败（Win32 EPERM 常态）；其余读盘照常。
+    fs.readFileSync = (p, ...rest) => {
+      if (armed && String(p) === MARKS_FILE) {
+        armed = false;
+        const error = new Error('EPERM: operation not permitted, open');
+        error.code = 'EPERM';
+        throw error;
+      }
+      return realRead(p, ...rest);
+    };
+    console.warn = () => {};
+    receipt = markChild('unverified-writer', { role: 'worker', label: 'issue:193' });
+  } finally {
+    fs.readFileSync = realRead;
+    fs.renameSync = realRename;
+    console.warn = realWarn;
+  }
+  assert.equal(receipt?.persisted, true, 'rename 已成功 = 盘上是本次字节，别报成没写');
+  assert.equal(receipt?.verified, false, '读回没确认必须带出库边界（#193）');
+  assert.equal(receipt?.registration, undefined, '已写入 ≠ 没落盘：不许报成 incomplete');
+  assert.equal(receipt?.role, 'worker', '新增字段不许挤掉原有字段');
+  assert.ok(onDisk()['unverified-writer'], '盘上确实是本次字节');
+});
+
 test('#170 未提交类失败两次 → 写层抛 MARKS_PERSIST_FAILED，markChild 回 incomplete 回执，盘上留的是上一次的内容', () => {
   clearMarks();
   markChild('keep', { role: 'worker', label: 'issue:170' });
