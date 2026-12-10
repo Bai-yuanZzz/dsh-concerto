@@ -20,6 +20,19 @@ import { runCommand as rc } from '../lib/runner.js';
  *  这里让 CLI 命令照走真 runner，断言仍测合并语义。 */
 const isConstraintCli = (command) => Array.isArray(command) && String(command[1] ?? '').includes('constraint-cli');
 
+/** 替身只该劫持 `npm test` 这一族。按前缀 `startsWith('npm test')` 判的话，闸哪天改跑
+ *  `npm --silent test` 就会静默漏过替身、去跑真 npm，用例变成「碰巧绿」而不是「断言住了」（#214）。 */
+const IS_NPM_TEST = /^npm(?:\s+--silent)*\s+test\b/;
+
+test('测试闸⓪：npm 形态识别不按前缀 —— `npm --silent test` 也是被劫持的 npm test', () => {
+  for (const hit of ['npm test', 'npm --silent test', 'npm  test']) {
+    assert.equal(IS_NPM_TEST.test(hit), true, `应认作 npm test：${hit}`);
+  }
+  for (const miss of ['npm run test:unit', 'npm install', 'node test', 'npm --silent run test']) {
+    assert.equal(IS_NPM_TEST.test(miss), false, `不该认作 npm test：${miss}`);
+  }
+});
+
 /** 建一个真 git 仓库 + 副本 worktree（照 demo 的做法，git 走真 runner）。
  *  targetScripts：先在主目录提交 package.json 再开副本 —— 副本改它才是 modify，合并不会 add/add 冲突。 */
 async function makeRepo(label, targetScripts = null) {
@@ -47,7 +60,7 @@ async function makeRepo(label, targetScripts = null) {
   /** 只劫持 `npm test`，git 与判据子进程照走真 runner。 */
   const gate = (npmResult, calls = []) => async (command, opts) => {
     if (isConstraintCli(command)) return rc(command, opts);
-    if (String(command).startsWith('npm test')) {
+    if (IS_NPM_TEST.test(String(command))) {
       calls.push({ command, opts });
       return npmResult();
     }

@@ -12,21 +12,20 @@ import { upsertIssue, getIssue, loadIssues, mutateLedger } from '../lib/studio-s
 
 // 假 git：regress 取 merge commit 的那条 log。
 // 命令串必须锚定 —— --grep 是正则子串匹配，不锚 `#6` 会撞 `#60-#69`，所以这里断言入参。
+// #214：替身按命令串作答（老写法不问命令就回 code 0 + 固定一行输出，等于「git 说什么都对」）；
+// 没准备到的命令直接抛，免得实现以后多发一条命令、夹具还静默绿着。
 const seenCommands = [];
-function makeContext(dir) {
+const LOG_CMD = /^git log --oneline --grep="\^merge issue-\d+\$" -1$/;
+function makeContext(dir, { log = { code: 0, stdout: '16d36a4 merge issue-64\n' } } = {}) {
   seenCommands.length = 0;
   const tools = createTools({
     workDir: () => dir,
-    runCommand: async (command) => {
-      seenCommands.push(command);
-      return {
-        command,
-        code: 0,
-        signal: null,
-        timedOut: false,
-        stdout: '16d36a4 merge issue-64\n',
-        stderr: '',
-      };
+    runCommand: async (command, opts) => {
+      const line = String(command);
+      seenCommands.push(line);
+      assert.match(line, LOG_CMD, `替身没准备这条命令：${line}`);
+      assert.equal(opts?.cwd, dir, '取 merge commit 必须在台账仓库里查');
+      return { command, signal: null, timedOut: false, stderr: '', ...log };
     },
     config: {},
   });

@@ -144,7 +144,19 @@ test('④ 「已落地」谓词只剩一份：DONE / mergeCommit / 副本已拆�
     const shell = join(repo, '..', `${repo.split(/[\\/]/).pop()}-shell`);
     fs.mkdirSync(shell, { recursive: true });
     await upsertIssue(repo, { id: '9', status: 'REVIEW', worktree: shell, mergeCommit: 'deadbeefcafe' });
-    const res = await mergeWorkspace({ issue: await getIssue(repo, '9'), dir: repo, runCommand: async () => ({ code: 0, stdout: '', stderr: '' }) });
+    // #214：空壳判定（lib/studio-gates-merge.js:167）排在漂移/判据/测试**任何**闸之前，这条路径
+    // 一条 git 都不该发 —— 替身按「收到命令就算用例失败」作答。老写法 `async () => ({ code: 0 })`
+    // 不问命令就回成功，等于给「闸门口就收手」这件事配了个永远不被调用的证词（实测它一次都没被调）。
+    const seen = [];
+    const res = await mergeWorkspace({
+      issue: await getIssue(repo, '9'),
+      dir: repo,
+      runCommand: async (command) => {
+        seen.push(Array.isArray(command) ? command.join(' ') : String(command));
+        assert.fail(`空壳副本在闸门口就该收手，不该发命令：${seen.join(' | ')}`);
+      },
+    });
+    assert.equal(seen.length, 0, `空壳路径不发命令，实际：${seen.join(' | ')}`);
     assert.equal(res.code, 'ALREADY_MERGED');
     assert.match(res.reason, /空壳/);
     assert.match(res.reason, /已落地但未结案/);
