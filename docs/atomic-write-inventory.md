@@ -44,7 +44,7 @@
 - `lib/kb.js:34` —— 坏索引改名 `.bad-<ts>` 隔离，之后由原语重写。
 - `lib/studio-store.js:137`、`lib/studio-store.js:320` —— 坏实体/坏台账改名留档，读侧降级，不挡调用方。
 - `lib/studio-store.js:377`、`lib/studio-store.js:378` —— 一次性迁移：`issues.json` → `issues/` 目录，老文件改名 `.migrated-<ts>` 永不删。
-- `lib/session-roles.js:398` —— **解析失败留档**：`marks.json` 读到半截 JSON（崩溃残留）时改名 `marks.json.bad-<ts>`（`:381` 注释、`:391` 只有 `SyntaxError` 走到这里、`:395-404` 改名后按空表继续写）；不是轮转，该文件没有任何条数/大小上限（grep `MAX|rotate|轮转|归档` 零命中）。
+- `lib/session-roles.js:416` —— **解析失败留档**：`marks.json` 读到半截 JSON（崩溃残留）时改名 `marks.json.bad-<ts>`（`:412` 注释、`:422` 只有 `SyntaxError` 走到这里、`:427` 拼归档名、`:429` 改名、`:437-441` 改名后按空表继续写）；不是轮转，该文件没有任何条数/大小上限（grep `MAX|rotate|轮转|归档` 零命中）。
 - `lib/studio-roles.js:117` —— `decisions.md` 轮转到 `.1`。
 - `lib/web-server-targeting.js:143` —— 日志轮转 `.old`。
 - `lib/studio-watch.js:98` —— inbox 文件移进 `done/`；失败不删源文件，留在 inbox 等下轮。

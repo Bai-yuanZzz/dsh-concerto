@@ -752,8 +752,8 @@ test('#201 审校：同名 `const data = await loadIssues()` 出现多次 → �
   assert.deepEqual(res.mine.map((h) => h.line).sort((x, y) => x - y), [4, 9]);
 });
 
-// #201 审校：`if (nowPatch.ok && …)` / `if (now.sha && …)` 是把探针结果的成员当布尔短路，
-// 只认裸标识符会把真仓 studio-gates-merge.js:306 那形状整段漏掉。
+// #201 审校：`if (nowPatch.ok && …)` / `if (now.sha !== reviewedSha)` 是把探针结果的成员当布尔短路，
+// 只认裸标识符会把真仓 studio-gates-merge.js:485/:490 那形状整段漏掉。
 test('#201 审校：`if (nowPatch.ok && …)` 成员形态 → 仍命中', () => {
   const res = runProbe([
     PROBE_HEAD,

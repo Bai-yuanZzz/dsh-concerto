@@ -113,6 +113,6 @@
   单里追记过这条，`lead` 当时的决定是「只写进文档，不追机器判据」（CLI 执行器那侧观察不到，写了也是假闸）。
   所以这条仍只在文档里可见，别当成已经有闸。
 - **「审校自己跑 `npm test`」已从设计上划掉。** 证据只来自合并闸在主工作树那次真跑；报告里写 `TEST-COVERAGE` 时
-  `n=0` 一律被 `REVIEW_PARTIAL` 拒，所以「沙箱起不了子进程却说跑过测试」在闸上过不去（`docs/collaboration.md:204`）。
+  `n=0` 一律被 `REVIEW_PARTIAL` 拒，所以「沙箱起不了子进程却说跑过测试」在闸上过不去（`docs/collaboration.md:205`）。
 - **`recordReview` 成功时也会写 `reviewUnverified: []`**（`unverifiedShas` 为空也写）。这是既有行为，本单没动，
   只在测试里区分「空数组 = 核对过没发现」与「`reviewWriteFailed` 存在 = 真没落账」。
