@@ -495,11 +495,12 @@ test('#188-1 起会话真失败 → 回滚后台账与登记对同一写者一�
 test('#188-2 从未 submit 的新单首次派单也在起会话前领位：台账与登记同时有这一个人', async () => {
   // 没有 prepareIssue：台账里根本没这一行（submit 之前就 dispatch 的那种新单）。
   const dir = await mkdtemp(join(tmpdir(), 'writer-slot-'));
-  const git = (cmd) => runCommand(`git -C "${dir}" ${cmd}`, { timeoutMs: 60000 });
-  await git('init -q');
+  // 命令串里不拼路径（判据 shell-template-injection），目录一律走 cwd。
+  const gitEnv = { cwd: dir, timeoutMs: 60000 };
+  await runCommand('git init -q', gitEnv);
   await writeFile(join(dir, 'a.txt'), 'x\n');
-  await git('add .');
-  await git('-c user.name=t -c user.email=t@t commit -q -m base');
+  await runCommand('git add .', gitEnv);
+  await runCommand('git -c user.name=t -c user.email=t@t commit -q -m base', gitEnv);
   let atStart = null;
   const ex = {
     kind: 'dsh',
