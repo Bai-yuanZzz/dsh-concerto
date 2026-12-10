@@ -36,6 +36,15 @@ export const COORDINATE_DIR = mkdtempSync(join(tmpdir(), 'cs-coord-test-'));
 process.env.DSH_COORDINATE_DIR = COORDINATE_DIR;
 process.env.DSH_TEST_GUARD = '1';
 
+/**
+ * 子进程 env（#233）：spawn / execFile 起 node 时用它，别手抄那几个变量 ——
+ * 抄漏 `DSH_COORDINATE_DIR` 子进程就写真实 `~/.dsh`，而 preload 只覆盖本进程。
+ * 需要给子进程额外变量时传进来，后者覆盖前者。
+ */
+export function childEnv(extra = {}) {
+  return { ...process.env, DSH_COORDINATE_DIR: COORDINATE_DIR, DSH_TEST_GUARD: '1', ...extra };
+}
+
 process.on('exit', () => {
   try { rmSync(COORDINATE_DIR, { recursive: true, force: true }); } catch { /* 清不掉不影响测试 */ }
 });
