@@ -105,7 +105,7 @@ test('回滚来源：退回前任（predecessorOnly）放行并留 childIdRestor
   const OLD = 'cs-191-rollback-old';
   const NEW = 'cs-191-rollback-new';
   try {
-    // 前任只活在台账里、登记已解析不到（TTL 清掉 / #191 之前落的）—— 这正是回滚被自己的闸堵死的现场。
+    // 前任只活在台账里、登记已解析不到（人工清掉 / #191 之前落的）—— 这正是回滚被自己的闸堵死的现场。
     await upsertIssue(dir, { id: '965', status: 'RUNNING', childId: OLD }, { origin: 'remote' });
     markChild(NEW, { role: 'worker', issue: '965', repo: dir });
     await upsertIssue(dir, { id: '965', childId: NEW, status: 'RUNNING', rebind: { from: OLD, to: NEW, operator: 'x' } });
@@ -240,7 +240,7 @@ test('#197 登记在查完之后被抹掉：set 回结构化拒绝，不裸抛',
   let fired = false;
   const raceDeps = {
     ...deps,
-    // 窄窗模拟：入口闸（:191）已查过登记，落盘前登记被抹（结算 unmarkChild / TTL 清理）。
+    // 窄窗模拟：入口闸（:191）已查过登记，落盘前登记被抹（结算 unmarkChild / 人工 unmark）。
     runCommand: async (cmd, opts) => {
       if (!fired && /rev-parse --is-inside-work-tree/.test(String(cmd))) {
         fired = true;

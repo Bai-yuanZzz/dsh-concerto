@@ -394,7 +394,7 @@ export function resume?(childId)       // 可选：dsh 有（常驻会话按 id 
 
 **人怎么参与**：不懂技术的用户只维护 `constraints.md` 里的话术条目，甚至不写也行（内置集先兜底）；想加约束就说一句话，主管把它转成条目。审计者不判断「这个功能是否合理」——那是主管的活，审计只判「是否踩了已知红线」。
 
-**附录 A：内置默认判据集（v1，19 条）**
+**附录 A：内置默认判据集（v1，20 条）**
 
 | id | 层级 | 判据 | 动作 |
 |---|---|---|---|
@@ -417,7 +417,8 @@ export function resume?(childId)       // 可选：dsh 有（常驻会话按 id 
 | `changelog-fragment-bullet` | FAIL | 本次 diff 里**新增**（`status=A`）的 `changelog.d/<名>.md`，磁盘内容没有任何一行匹配 `/^\s*- \S/`。发版脚本 `scripts/changelog-release.mjs` 只收 `- ` 行，纯叙述段会被当空碎片跳过（退出码 0），条目永远进不了 CHANGELOG。存量碎片不回溯；碎片读不到降级 WARN 并写进 warnings（判不了不当有罪） | 打回：碎片正文至少要一条 `- ` bullet（#162） |
 | `blame-code-mapped` | FAIL | 源码里 `recordGate('<码>')` 的字面量码没有同时登记进**扫描树 HEAD 的** `lib/studio-knowledge-blame.js`（`git -C <dir> show HEAD:lib/studio-knowledge-blame.js`，不是进程内 import 的宿主模块——宿主表停在 DSH 启动那一刻的主干，与扫描面不同源时「新增闸码的单必被自己的闸判红」，见下面规则 4）的 `CODE_KIND` 与 `BLAME_TABLE`，或两张表的键集合彼此不一致，或闭集比分支起点少了码（`BLAME_TABLE_REGRESSED`）。闸码是写进台账 `issue.gate.code` 的归因入口，两张表是闭集：查不到就回 `unknown/unknown`，新闸码会被静默算成指标退化（抬高 `unknownShare`）。只认 `/^[A-Z][A-Z0-9_]*$/` 的裸字符串字面量（单/双引号皆可，模板字符串拼接仍漏报），扫两个面：`recordGate('<码>')`（`lib/**` 全部源码，共 10 处）与 `refuse('<码>', …)`（仅 `lib/studio-gate-policy.js:93-116` 的 4 个发布决策码）。后者正是 `recordGate(code)` 变量通路的唯一来源（`code = decideRelease().code`，`lib/studio-gates-merge.js`），所以变量形态**已被覆盖**，不算漏扫。函数返回值的 `code: '<码>'`（如 `COMMIT_OUT_OF_SCOPE`）与普通参数校验码不进台账，不在覆盖面内（#142）。表源读不出来（文件不在 / git 非零退出 / 解析不出块）判 `UNKNOWN` 而不是 PASS（#209） | 打回：补 `CODE_KIND` 的 kind（test/constraint/state/git/env）与 `BLAME_TABLE` 的 `{role,stage}`；闭集比分支起点少了码说明有人删登记换放行 |
 | `test-double-always-success` | FAIL（`fixed`） | `test/**/*.mjs` 新增行把 `runCommand` 直接赋成**不读命令串**的函数字面量（`async` 箭头 / `function`）：判据按括号配平取到函数体，体里有对象字面量出口（`return {…}` 或表达式体 `({…})`）且 `code` 缺省或为 `0`、整行又没有任何分流（`if` / `switch` / `?` / 比较 / `assert` / `throw` / `.test(` `.match(` 这类按命令串判定的调用）即为「不问命令一律成功」，打回。来历（#211 审校实测）：把 `git` 替身改回 `exit 0` + 空 stdout，22 条合并闸用例仍然全绿——用例嘴上断言「闸拒了红测试」，实际没有一条命令失败过。出口：交给 `test/git-double.mjs` 工厂按命令作答，或在体里断言收到的命令串；确实要「一律成功」用 `// gate: safe <理由>` 留痕。搬家豁免与「本行/上一行 `// gate: safe`」同 shell 规则。已知上限：只认 `runCommand:` 这个键（其它替身键不看）、参数在另一行构造、函数体跨 40 行以上窗口、花括号配不平——这些判不了就不判（不假装覆盖） | 打回：替身按命令作答、未知命令抛错；确需「一律成功」则 `// gate: safe 理由` 留痕 |
-判据集随插件版本演进，项目可在 `constraints.md` 追加同 `id` 覆盖默认 level/action（如把某条 FAIL 降为 WARN，需写明理由）。
+| `marks-ttl-in-write-path` | FAIL | `lib/session-roles.js` 的 `updateMarksFile` **函数体内**新增行出现基于 `at` / 墙钟的过期判定或删除（命中 `isExpired` / `MARK_TTL_MS` / `Date.now(` / `Date.parse(` / `expired`）。从 head 版本按 `function updateMarksFile(` 定位再括号配平取函数体；定位不到写进 warnings 报「未判」，不静默放行。来历（#196）：写盘路径曾按 `at` 直接删过期键，于是注册一个新会话就把别人 25h 前登记的活写者清掉——`at` 只在重写登记时刷新，长跑会话没有续期路径。已知上限：不追被调函数（包一层 helper 在别处按时间删判不出），这是形状闸不是无害证明 | 打回：写盘路径不许读时间、不许删任何键；清理只能走 `sweepSettledMarks()`（「过期 + 结算墓碑」双条件、显式触发、每次留痕） |
+
 
 **四条防自证规则**（判据是合并闸的执法依据，不能由被审对象自己改写，也不能让闸跑旧代码）：
 
@@ -532,7 +533,7 @@ export function resume?(childId)       // 可选：dsh 有（常驻会话按 id 
 
 **仍待定**
 - **实施阶段计划**：本节偏设计稿，落地需要一份可执行的阶段计划（依赖排序、每阶段的验收物、可回滚点）。待设计稿定稿后单独出 `docs/implementation-plan.md`。
-- ~~安全审计判据从哪来~~ → **已定**：三层判据（内置 19 条 + `docs/constraints.md` + `rules.json` 派生），格式与判定顺序见 §6.7，用户不需要懂技术，内置集先兜底。
+- ~~安全审计判据从哪来~~ → **已定**：三层判据（内置 20 条 + `docs/constraints.md` + `rules.json` 派生），格式与判定顺序见 §6.7，用户不需要懂技术，内置集先兜底。
 - ~~信使角色卡是否单独成节~~ → **已定**：§6.8 独立成卡，含禁则与最小工具集。
 
 ## 11. 约束反推
