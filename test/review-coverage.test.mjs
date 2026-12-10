@@ -11,6 +11,7 @@ import { mergeWorkspace } from '../lib/studio-dispatch.js';
 import { parseTestCoverage } from '../lib/studio-review-parse.js';
 import { buildReviewPrompt } from '../lib/studio-review.js';
 import { runCommand } from '../lib/runner.js';
+import { gitDouble } from './git-double.mjs';
 
 test('parseTestCoverage：标准行 / 加粗 / 引号 / 取最后一次出现 / 缺行返 null', () => {
   assert.deepEqual(parseTestCoverage('TEST-COVERAGE: executed=9/9'), { executed: 9, total: 9 });
@@ -40,21 +41,18 @@ function setupRepo(t) {
   mkdirSync(wt, { recursive: true });
   writeFileSync(join(dir, 'package.json'), JSON.stringify({ scripts: { test: 'node test.js' } }));
   writeFileSync(join(wt, 'package.json'), JSON.stringify({ scripts: {} }));
-  return { dir, wt };
+  // #211：替身按命令作答，不再「git 开头一律 exit 0」（那会让 #210 的祖先预判把整片夹具判成已合并）。
+  // 未知命令直接抛错，见 test/git-double.mjs。
+  const run = (issue, opts = {}) => gitDouble({ issueId: typeof issue === 'string' ? issue : issue.id, dir, ...opts });
+  return { dir, wt, run };
 }
-
-const fakeRun = async (cmd) => {
-  if (Array.isArray(cmd)) return { code: 0, stdout: JSON.stringify({ verdict: 'PASS', hits: [], warnings: [] }), stderr: '' };
-  if (String(cmd).startsWith('git ')) return { code: 0, stdout: '', stderr: '' };
-  return { code: 0, stdout: 'ok\n', stderr: '' };
-};
 
 const reviewWith = (report) => ({ verdict: 'PASS', by: 'r1', at: new Date().toISOString(), report });
 
 test('executed<total → REVIEW_PARTIAL，回执点名未执行条数，不落 gate 之后的闸', async (t) => {
-  const { dir, wt } = setupRepo(t);
+  const { dir, wt, run } = setupRepo(t);
   const issue = { id: '173a', worktree: wt, write_scope: ['**'], review: reviewWith('只跑了 2 条\nTEST-COVERAGE: executed=2/9'), status: 'REVIEW' };
-  const res = await mergeWorkspace({ issue, dir, runCommand: fakeRun, skipAudit: true });
+  const res = await mergeWorkspace({ issue, dir, runCommand: run(issue), skipAudit: true });
   assert.equal(res.ok, false);
   assert.equal(res.code, 'REVIEW_PARTIAL');
   assert.ok(String(res.reason).includes('2/9') && String(res.reason).includes('7'), `回执要点名未执行条数：${res.reason}`);
@@ -62,33 +60,33 @@ test('executed<total → REVIEW_PARTIAL，回执点名未执行条数，不落 g
 });
 
 test('executed==total → 不拦，走完后续闸正常合并', async (t) => {
-  const { dir, wt } = setupRepo(t);
+  const { dir, wt, run } = setupRepo(t);
   const issue = { id: '173b', worktree: wt, write_scope: ['**'], review: reviewWith('全跑过\nTEST-COVERAGE: executed=9/9'), status: 'REVIEW' };
-  const res = await mergeWorkspace({ issue, dir, runCommand: fakeRun, skipAudit: true });
+  const res = await mergeWorkspace({ issue, dir, runCommand: run(issue), skipAudit: true });
   assert.equal(res.ok, true, `全覆盖应放行：${JSON.stringify(res)}`);
 });
 
 test('没有 TEST-COVERAGE 行（旧台账）→ legacy 放行，回执带提示', async (t) => {
-  const { dir, wt } = setupRepo(t);
+  const { dir, wt, run } = setupRepo(t);
   const issue = { id: '173c', worktree: wt, write_scope: ['**'], review: reviewWith('老格式报告，没有覆盖率行'), status: 'REVIEW' };
-  const res = await mergeWorkspace({ issue, dir, runCommand: fakeRun, skipAudit: true });
+  const res = await mergeWorkspace({ issue, dir, runCommand: run(issue), skipAudit: true });
   assert.equal(res.ok, true, `legacy 应放行：${JSON.stringify(res)}`);
   assert.ok(String(res.note ?? '').includes('TEST-COVERAGE'), '回执要提示缺覆盖率行');
 });
 
 test('executed=0/0（一条验证都没试图执行）→ REVIEW_PARTIAL 拒放', async (t) => {
-  const { dir, wt } = setupRepo(t);
+  const { dir, wt, run } = setupRepo(t);
   const issue = { id: '173d', worktree: wt, write_scope: ['**'], review: reviewWith('一条都没跑\nTEST-COVERAGE: executed=0/0'), status: 'REVIEW' };
-  const res = await mergeWorkspace({ issue, dir, runCommand: fakeRun, skipAudit: true });
+  const res = await mergeWorkspace({ issue, dir, runCommand: run(issue), skipAudit: true });
   assert.equal(res.ok, false, `0/0 不得放行：${JSON.stringify(res)}`);
   assert.equal(res.code, 'REVIEW_PARTIAL');
 });
 
 test('PASS + 部分覆盖 + skipReview=true → 放行且台账写 reviewSkip{reason:partial-coverage}', async (t) => {
   const { loadIssues } = await import('../lib/studio-store.js');
-  const { dir, wt } = setupRepo(t);
+  const { dir, wt, run } = setupRepo(t);
   const issue = { id: '173e', worktree: wt, write_scope: ['**'], review: reviewWith('只跑了 2 条\nTEST-COVERAGE: executed=2/9'), status: 'REVIEW' };
-  const res = await mergeWorkspace({ issue, dir, runCommand: fakeRun, skipAudit: true, skipReview: true });
+  const res = await mergeWorkspace({ issue, dir, runCommand: run(issue), skipAudit: true, skipReview: true });
   assert.equal(res.ok, true, `显式跳过应放行：${JSON.stringify(res)}`);
   const ledger = await loadIssues(dir);
   const entry = (ledger.issues ?? []).find((it) => it.id === '173e');
@@ -97,13 +95,13 @@ test('PASS + 部分覆盖 + skipReview=true → 放行且台账写 reviewSkip{re
 });
 
 test('部分覆盖 + audit FAIL → AUDIT_FAILED（人的否决权盖过机器覆盖率理由）', async (t) => {
-  const { dir, wt } = setupRepo(t);
+  const { dir, wt, run } = setupRepo(t);
   const issue = {
     id: '173f', worktree: wt, write_scope: ['**'], status: 'REVIEW',
     review: reviewWith('只跑了 2 条\nTEST-COVERAGE: executed=2/9'),
     audit: { verdict: 'FAIL', by: 'a1', note: '人工否决', at: new Date().toISOString() },
   };
-  const res = await mergeWorkspace({ issue, dir, runCommand: fakeRun, skipAudit: true });
+  const res = await mergeWorkspace({ issue, dir, runCommand: run(issue), skipAudit: true });
   assert.equal(res.ok, false);
   assert.equal(res.code, 'AUDIT_FAILED', `人的否决权应排最前：${JSON.stringify(res)}`);
 });
@@ -119,19 +117,17 @@ const sandboxedReview = (report, spawnBlocked = true) => ({
   sandbox: { mode: 'workspace-write', spawnBlocked },
 });
 
-const NPM_TEST = 'npm test';
-const failingTest = async (cmd) => (String(cmd) === NPM_TEST
-  ? { code: 1, stdout: 'not ok 1 - boom\n', stderr: '' }
-  : fakeRun(cmd));
+// 测试闸红的答案：替身其余命令照旧按形状作答，只有 npm test 回红。
+const NPM_RED = { code: 1, stdout: 'not ok 1 - boom\n', stderr: '' };
 
 test('#176 部分覆盖 + 沙箱事实 spawnBlocked + 测试闸绿 → 放行，台账记 reviewPartial', async (t) => {
   const { loadIssues } = await import('../lib/studio-store.js');
-  const { dir, wt } = setupRepo(t);
+  const { dir, wt, run } = setupRepo(t);
   const issue = {
     id: '176a', worktree: wt, write_scope: ['**'], status: 'REVIEW',
     review: sandboxedReview('报告：沙箱里起不了 node --test，只跑了 2 条\nTEST-COVERAGE: executed=2/9'),
   };
-  const res = await mergeWorkspace({ issue, dir, runCommand: fakeRun, skipAudit: true });
+  const res = await mergeWorkspace({ issue, dir, runCommand: run(issue), skipAudit: true });
   assert.equal(res.ok, true, `沙箱已证明 + 测试闸绿应放行：${JSON.stringify(res)}`);
   const entry = ((await loadIssues(dir)).issues ?? []).find((it) => it.id === '176a');
   assert.ok(entry?.reviewPartial, '台账必须记 reviewPartial（补验的替代证据）');
@@ -143,23 +139,23 @@ test('#176 部分覆盖 + 沙箱事实 spawnBlocked + 测试闸绿 → 放行，
 });
 
 test('#176 部分覆盖 + 沙箱事实 + 测试闸红 → 仍拒（TEST_FAILED）', async (t) => {
-  const { dir, wt } = setupRepo(t);
+  const { dir, wt, run } = setupRepo(t);
   const issue = {
     id: '176b', worktree: wt, write_scope: ['**'], status: 'REVIEW',
     review: sandboxedReview('只跑了 2 条\nTEST-COVERAGE: executed=2/9'),
   };
-  const res = await mergeWorkspace({ issue, dir, runCommand: failingTest, skipAudit: true });
+  const res = await mergeWorkspace({ issue, dir, runCommand: run(issue, { npmTest: NPM_RED }), skipAudit: true });
   assert.equal(res.ok, false, `测试闸红不得放行：${JSON.stringify(res)}`);
   assert.equal(res.code, 'TEST_FAILED');
 });
 
 test('#176 executed=0 + 沙箱事实 → 仍拒（与沙箱无关）', async (t) => {
-  const { dir, wt } = setupRepo(t);
+  const { dir, wt, run } = setupRepo(t);
   const issue = {
     id: '176c', worktree: wt, write_scope: ['**'], status: 'REVIEW',
     review: sandboxedReview('一条都没跑成\nTEST-COVERAGE: executed=0/9'),
   };
-  const res = await mergeWorkspace({ issue, dir, runCommand: fakeRun, skipAudit: true });
+  const res = await mergeWorkspace({ issue, dir, runCommand: run(issue), skipAudit: true });
   assert.equal(res.ok, false, `一条都没跑成不得放行：${JSON.stringify(res)}`);
   assert.equal(res.code, 'REVIEW_PARTIAL');
 });
@@ -167,35 +163,35 @@ test('#176 executed=0 + 沙箱事实 → 仍拒（与沙箱无关）', async (t)
 test('#176 沙箱事实 spawnBlocked=false（钉住了但拦不住子进程）→ 部分覆盖照旧拒', async (t) => {
   // 这条才是真正钉住闸里 `spawnBlocked === true` 那一行的用例：把 :322 改成 `!!review?.sandbox`
   // （只看有没有证明）它就变绿。176a/176b 用的都是 spawnBlocked:true，改成 `!!sandbox` 也照样绿。
-  const { dir, wt } = setupRepo(t);
+  const { dir, wt, run } = setupRepo(t);
   const issue = {
     id: '176k', worktree: wt, write_scope: ['**'], status: 'REVIEW',
     review: sandboxedReview('只跑了 2 条\nTEST-COVERAGE: executed=2/9', false),
   };
-  const res = await mergeWorkspace({ issue, dir, runCommand: fakeRun, skipAudit: true });
+  const res = await mergeWorkspace({ issue, dir, runCommand: run(issue), skipAudit: true });
   assert.equal(res.ok, false, `false 不是证明：${JSON.stringify(res)}`);
   assert.equal(res.code, 'REVIEW_PARTIAL');
 });
 
 test('#176 部分覆盖 + 没有沙箱事实（旧台账/CLI 执行器）→ 照旧拒，回执指向重派审校', async (t) => {
-  const { dir, wt } = setupRepo(t);
+  const { dir, wt, run } = setupRepo(t);
   const issue = {
     id: '176d', worktree: wt, write_scope: ['**'], status: 'REVIEW',
     review: reviewWith('报告里自称「我也 EPERM 了」\nTEST-COVERAGE: executed=2/9'),
   };
-  const res = await mergeWorkspace({ issue, dir, runCommand: fakeRun, skipAudit: true });
+  const res = await mergeWorkspace({ issue, dir, runCommand: run(issue), skipAudit: true });
   assert.equal(res.ok, false, `报告自述不算证明：${JSON.stringify(res)}`);
   assert.equal(res.code, 'REVIEW_PARTIAL');
   assert.ok(String(res.reason).includes('spawnBlocked'), '回执要说清缺的是哪条事实');
 });
 
 test('#176 部分覆盖 + 沙箱事实但测试闸没跑（skipTest）→ 仍拒', async (t) => {
-  const { dir, wt } = setupRepo(t);
+  const { dir, wt, run } = setupRepo(t);
   const issue = {
     id: '176e', worktree: wt, write_scope: ['**'], status: 'REVIEW',
     review: sandboxedReview('只跑了 2 条\nTEST-COVERAGE: executed=2/9'),
   };
-  const res = await mergeWorkspace({ issue, dir, runCommand: fakeRun, skipAudit: true, skipTest: true });
+  const res = await mergeWorkspace({ issue, dir, runCommand: run(issue), skipAudit: true, skipTest: true });
   assert.equal(res.ok, false, `没有替代证据不得放行：${JSON.stringify(res)}`);
   assert.equal(res.code, 'REVIEW_PARTIAL');
 });
@@ -210,12 +206,12 @@ test('#176 只有 mode、没有 spawnBlocked 布尔 → 仍拒（规范化白名
     undefined,
     '沙箱事实缺 spawnBlocked 布尔 → 规范化就该整块剥掉',
   );
-  const { dir, wt } = setupRepo(t);
+  const { dir, wt, run } = setupRepo(t);
   const issue = {
     id: '176f', worktree: wt, write_scope: ['**'], status: 'REVIEW',
     review: { ...reviewWith('只跑了 2 条\nTEST-COVERAGE: executed=2/9'), sandbox: { mode: 'workspace-write' } },
   };
-  const res = await mergeWorkspace({ issue, dir, runCommand: fakeRun, skipAudit: true });
+  const res = await mergeWorkspace({ issue, dir, runCommand: run(issue), skipAudit: true });
   assert.equal(res.ok, false, `缺 spawnBlocked 不得当证明：${JSON.stringify(res)}`);
   assert.equal(res.code, 'REVIEW_PARTIAL');
 });
@@ -307,7 +303,7 @@ test('#176 recordLedger：没钉住的那一轮必须清掉上一轮的沙箱事
   assert.equal(res.review.sandbox, undefined, '没有本轮事实就不许有沙箱证词');
   const merged = await mergeWorkspace({
     issue: { ...(await row()), review: res.review, write_scope: ['**'], status: 'REVIEW' },
-    dir, runCommand: fakeRun, skipAudit: true,
+    dir, runCommand: gitDouble({ dir, issueId: '176h' }), skipAudit: true,
   });
   assert.equal(merged.ok, false, `继承旧证词的 PASS 不得放行：${JSON.stringify(merged)}`);
   assert.equal(merged.code, 'REVIEW_PARTIAL');
