@@ -240,7 +240,7 @@ PR 目的地独立于 issue 来源：
 - [x] `lib/studio-rules.js`：读写 `memory/rules.json`、`addRule/listRules/removeRule` 纯函数、`rulesForRole(rules, role)` 过滤、归一化+去重+超限归档。
 - [x] `code_studio` 工具加 `action:"rule"`（op=add/list/remove，带 scope/tags）。
 - [x] `code_role_heartbeat` 工具：写 `.coordinate/memory/roles/<role>/state.md`（delta/state/risk/next）并可选追加 `decisions.md`；`lib/preset.js` 在 system prompt 里注入主管锚点 + 台账摘要（`lib/studio-roles.js`）。
-- [x] `lib/studio-constraints.js` + `code_constraints` 工具：三层判据合并（内置 20 条 / `docs/constraints.md` / `rules.json` 派生），`collectDiff`/`checkDiff`/`formatReport` 纯函数，git 与文件失败不抛、返回 `verdict:'UNKNOWN'` 并在 `reason` 写原因（**判不了 ≠ 通过**；早期版本写成「降级 WARN」是把跑不动当合格）。判据层已可调用（审校会话直接用）；合并闸自动接线在 S4b，且**不静态 import 引擎**——每次起 `lib/constraint-cli.mjs` 子进程现读盘上代码。
+- [x] `lib/studio-constraints.js` + `code_constraints` 工具：三层判据合并（内置 21 条 / `docs/constraints.md` / `rules.json` 派生），`collectDiff`/`checkDiff`/`formatReport` 纯函数，git 与文件失败不抛、返回 `verdict:'UNKNOWN'` 并在 `reason` 写原因（**判不了 ≠ 通过**；早期版本写成「降级 WARN」是把跑不动当合格）。判据层已可调用（审校会话直接用）；合并闸自动接线在 S4b，且**不静态 import 引擎**——每次起 `lib/constraint-cli.mjs` 子进程现读盘上代码。
 - [x] 记忆四层迁到 `.coordinate`（`studio-memory.js` 扩展根路径 + 分层注入）；规则段也在这里注入（按 `markOf` 的 role 过滤）。
 - [x] `dispatchIssue` 探 git → 非仓库就地改、不做 worktree。
 - [x] `lib/executor.js` 对外签名不变，内部委派到 `lib/adapters/*`（`dsh` / `cli` 两个适配器、手写 caps 清单、`normalizeOutcome` / `checkCaps`）；派单层接线留到 S6。

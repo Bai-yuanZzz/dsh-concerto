@@ -18,7 +18,7 @@
 // 判据引擎崩了、白名单 JSON 坏了、checkDiff 改了签名、临时目录写不了，这些和「环境跑不了 git」
 // 完全是两回事，混进 SKIP 通道就是无声失效（#83）。
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -33,6 +33,7 @@ const ALLOW_PATH = join(HERE, 'constraint-self-allow.json');
 const CONSTRAINT_CLI = join(HERE, '..', 'lib', 'constraint-cli.mjs');
 
 const INJECTION_ID = 'shell-template-injection';
+const DOC_LINE_REF_ID = 'doc-line-ref-basis';
 const COUNT_TEXT = /内置\s*(\d+)\s*条/g;
 // 与 lib/studio-constraints.js 的 GATE_SAFE 同形，但**锚在注释开头**：真豁免是一条只有
 // `// gate: safe <理由>` 的注释；而「文档里提到这个语法」的句子（判据自己的 check/action
@@ -319,6 +320,54 @@ function scanGateSafe() {
  * 「自检自身出错」唯一通道（#84）：判据引擎崩了、白名单 JSON 坏了、checkDiff 改了签名 ——
  * 这些和「本机没有 git」是两回事，必须同一条文案 + 非 0 退出，混进 SKIP 就是无声失效。
  */
+/**
+ * 4. 文档行号基准（#235）：三种文档变体各真跑一次引擎子进程。
+ * 加一条判据必须证明它真被引擎调用过 —— 注册漏接线、run() 被 try 吞掉，都只有这里看得见。
+ * 「banner = merge-base」用现算的 HEAD sha，不写死：写死的 sha 会随本仓历史立刻过期。
+ * @returns {{skipped:boolean, reason?:string, error?:Error, cases?:Array<{name:string,want:number,got:number}>}}
+ */
+export function scanDocLineRefBasis(exec = execFileSync) {
+  let tmp = null;
+  try {
+    const why = gitUsable(exec);
+    if (why) return { skipped: true, reason: why };
+    tmp = mkdtempSync(join(tmpdir(), 'cs-selfcheck-doc-'));
+    const git = (...args) => exec('git', ['-C', tmp, ...args], { encoding: 'utf8', stdio: EXEC_STDIO });
+    git('init', '-q', '-b', 'main');
+    git('config', 'user.email', 'self-check@local');
+    git('config', 'user.name', 'self-check');
+    git('commit', '-q', '--allow-empty', '-m', 'base');
+    const baseSha = git('rev-parse', 'HEAD').trim();
+    const doc = join(tmp, 'docs', 'demo.md');
+    mkdirSync(dirname(doc), { recursive: true });
+    const refs = '见 `lib/studio-constraints.js:12`。\n';
+    // 未跟踪文件在 checkDiff 里就是「本次新增」，不污染本仓工作区。
+    const run = (text) => {
+      writeFileSync(doc, text, 'utf8');
+      return runConstraintCli({ dir: tmp, scope: ['**'] }, exec)
+        .hits.filter((h) => h.id === DOC_LINE_REF_ID).length;
+    };
+    return {
+      skipped: false,
+      cases: [
+        { name: '没有 banner', want: 1, got: run(`# demo\n\n${refs}`) },
+        { name: 'banner 落后（0000000）', want: 1, got: run(`> 按 main 0000000 取\n\n${refs}`) },
+        { name: `banner = merge-base（${baseSha.slice(0, 7)}）`, want: 0, got: run(`> 按 main ${baseSha} 取\n\n${refs}`) },
+      ],
+    };
+  } catch (error) {
+    const refused = captureRefused(error);
+    if (refused) return { skipped: true, reason: refused };
+    if (typeof error?.stderr === 'string' && error.stderr.trim()) {
+      const detail = new Error(`${error.message}\n子进程 stderr：${error.stderr.trim().slice(0, 800)}`);
+      return { skipped: false, error: detail };
+    }
+    return { skipped: false, error };
+  } finally {
+    if (tmp) rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
 function failSelf(error, what) {
   console.error(`\n!! 自检自身出错（不是「判不了」，按 FAIL 处理）：${what}`);
   console.error(error?.stack ?? String(error));
@@ -371,14 +420,36 @@ function main() {
   console.log(`共 ${gates.length} 处`);
   for (const g of gates) console.log(`  ${g.path}:${g.line} — ${g.reason || '（理由为空，判据不认它当出口）'}`);
 
+  console.log('\n== 4. 文档行号基准（改动的 .md：banner sha 必须 = merge-base）==');
+  const skipped = self.skipped ? [`第 1 项：${self.reason}`] : [];
+  const docBasis = scanDocLineRefBasis();
+  if (docBasis.error) {
+    problems.push(failSelf(docBasis.error, '第 4 项跑不动'));
+  } else if (docBasis.skipped) {
+    console.log('');
+    console.log('!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!');
+    console.log(`!! SKIP：第 4 项未判定（${docBasis.reason}）`);
+    console.log('!! 文档行号基准这项在本次运行里没有判定力，覆盖缺口见末尾汇总');
+    console.log('!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!');
+    skipped.push(`第 4 项：${docBasis.reason}`);
+  } else {
+    for (const c of docBasis.cases) {
+      console.log(`  ${c.name}：命中 ${c.got} 条（应为 ${c.want}）`);
+      if (c.got !== c.want) {
+        problems.push(`第 4 项用例失效：${c.name} 命中 ${c.got} 条，应为 ${c.want} 条`
+          + ' —— 判据没接上引擎，或 banner/merge-base 的判定逻辑被改坏了');
+      }
+    }
+  }
+
   if (problems.length) {
     console.log(`\nFAIL（${problems.length} 条）`);
     for (const p of problems) console.log(`- ${p}`);
     return 1;
   }
   // 通过也要把覆盖缺口写在最后一行：SKIP 不是 PASS，别让「全绿」把未判定盖过去。
-  if (self.skipped) {
-    console.log(`\nPASS（注意：第 1 项未判定 —— ${self.reason}）`);
+  if (skipped.length) {
+    console.log(`\nPASS（注意：未判定 —— ${skipped.join('；')}）`);
     return 0;
   }
   console.log('\nPASS');
