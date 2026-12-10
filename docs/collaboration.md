@@ -139,7 +139,7 @@
 ```
 
 - tag 段只在 issue 有显式 tags 时出现；folders 不进标题。
-- **报告里的提交号必须可解析**（#227）：`settleIssue`（`lib/studio-dispatch-land.js:232`，判定在 `lib/report-sha-check.js:83` 的 `unresolvedReportShas`）把报告里所有 7–40 位十六进制 token 逐个在「副本 → 主仓」两级里 `git cat-file -e`。副本已合完被拆掉时先试主仓 —— 引用主干 merge commit 照常放行；两级都解析不出来 ⇒ 结算拒绝（`REPORT_SHA_UNVERIFIED`，status 不前移），报告正文与幽灵 sha 照录进 `reportUnverified` 留证。出口只有一条：把报告里的号换成 `git -C <副本> log --oneline -1` 的真值，再 `code_op set id=N status=REVIEW report='<修正后的报告>'` 重落（status 白名单无额外闸，这条真能走通）。外部仓库的提交写 `owner/repo@<sha>` 形态（`@` 前不是纯 hex，不会整段被抓成 token）。行号按 issue-227 分支的写文档时点取；查询计数（`executed=21/24`）、`VERDICT:` 等协议行不含 7 位以上连续 hex，不误判。
+- **报告里的提交号必须可解析**（#227）：`settleIssue`（`lib/studio-dispatch-land.js:232`，判定在 `lib/report-sha-check.js:109` 的 `unresolvedReportShas`）把报告里每个像提交号的 token 逐个在「副本 → 主仓」两级里 `git cat-file` 验（大小写不敏感，比对前归一为小写）。副本已合完被拆掉时先试主仓 —— 引用主干 merge commit 照常放行；两级都解析不出来 ⇒ 结算拒绝（`REPORT_SHA_UNVERIFIED`，status 不前移），报告正文与幽灵 sha 照录进 `reportUnverified` 留证，且这一轮**不回写 GitHub 评论**（幽灵 sha 不对外发）。出口只有一条：把报告里的号换成 `git -C <副本> log --oneline -1` 的真值，再 `code_op set id=N status=REVIEW report='<修正后的报告>'` 重落（`reportUnverified` 由这次重算清掉）。外部仓库的提交写 `owner/repo@<sha>`：`@` 后的 sha 不纳入本仓校验，但结算与 `set report=` 的回执会列出「豁免了哪几个 token」。纯十进制 7–39 位（日期 `20261211`、单号 `#1234567`、计数）不算提交号形态；`executed=21/24`、`VERDICT:` 协议行同理不误判。行号按 issue-227 写文档时点取。
 - reviewer 报告的发现表放在「做法」，「需人工确认」写进「遗留」，`- [经验]` 行在 `VERDICT:` 之前，`VERDICT:` 仍是最后一行。
 - 面板渲染只把 `问题/做法/验证/遗留` 四个标签行加粗换色，正文与段落顺序不动（不引 markdown 渲染库）。
 

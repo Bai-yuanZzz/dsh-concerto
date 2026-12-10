@@ -12,7 +12,7 @@ import { execFileSync } from 'node:child_process';
 
 import { settleIssue } from '../lib/studio-dispatch-land.js';
 import { getIssue, upsertIssue } from '../lib/studio-store.js';
-import { unresolvedReportShas, reportShas } from '../lib/report-sha-check.js';
+import { unresolvedReportShas, reportShas, exemptedReportShas } from '../lib/report-sha-check.js';
 
 const FAKE = 'abcdef0'; // 7 位，仓库里不存在
 // gate: safe 数组参数直传 git，不经过 shell 拼接，无注入面
@@ -131,4 +131,51 @@ test('⑥ 判不了（两边都不是 git 仓库）⇒ 不拒绝、不写标记'
     assert.equal(row.status, 'REVIEW');
     assert.equal(row.reportUnverified, undefined, '判不了也不许当「全对」写标记');
   } finally { rmSync(plain, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }); }
+});
+
+// #227 审校发现 1：`repo@sha` 豁免曾经只是注释里的一句谎（`@` 是词边界，照样被抓去本仓验）。
+test('⑦ 外部仓库提交写 repo@sha ⇒ 不拿本仓校验，回执回显豁免清单', async () => {
+  const repo = makeRepo('external');
+  try {
+    const { wt } = addCopy(repo, '227i');
+    await upsertIssue(repo, { id: '227i', status: 'RUNNING', worktree: wt, title: 't' });
+    const text = '外部仓库 owner/repo@8a6c4f0 已合并到它那边的主干。';
+    assert.deepEqual(reportShas(text), [], 'repo@sha 后的 sha 不算本仓提交号');
+    assert.deepEqual(exemptedReportShas(text), ['8a6c4f0'], '豁免清单要能单独取出来');
+    // 仓库名碰巧是 hex（`abcdef0@...`）也不许把前半段当提交号。
+    assert.deepEqual(reportShas('见 owner/abcdef0@1234567'), []);
+    const res = await settleIssue(repo, '227i', { ok: true, report: text });
+    assert.equal(res.ok, true, `repo@sha 必须放行：${JSON.stringify(res)}`);
+    assert.deepEqual(res.exempted, ['8a6c4f0'], '回执必须回显豁免了哪几个 token');
+    assert.match(String(res.note ?? ''), /8a6c4f0/, 'note 里也要点名');
+  } finally { cleanup(repo); }
+});
+
+// #227 审校发现 4：git 接受大写对象名，正则却只认小写 ⇒ 大写幽灵 sha 能落账。
+test('⑧ 大写 sha 同等待遇：真值放行、幽灵拒', async () => {
+  const repo = makeRepo('upper');
+  try {
+    const { wt, sha } = addCopy(repo, '227j');
+    await upsertIssue(repo, { id: '227j', status: 'RUNNING', worktree: wt, title: 't' });
+    assert.deepEqual(reportShas(`提交 ${sha.toUpperCase()}`), [sha], '大写归一为小写后仍要验');
+    const res = await settleIssue(repo, '227j', { ok: true, report: `提交 ${sha.toUpperCase()}` });
+    assert.equal(res.ok, true, `大写真值必须放行：${JSON.stringify(res)}`);
+    await upsertIssue(repo, { id: '227k', status: 'RUNNING', worktree: wt, title: 't' });
+    const ghost = await settleIssue(repo, '227k', { ok: true, report: `提交 ${FAKE.toUpperCase()}` });
+    assert.equal(ghost.code, 'REPORT_SHA_UNVERIFIED');
+    assert.deepEqual(ghost.unresolved, [FAKE], '大写幽灵归一后点名小写');
+  } finally { cleanup(repo); }
+});
+
+// #227 审校发现 5：硬门把日期/单号这类纯十进制 7+ 位也当提交号，误伤面太大。
+test('⑨ 日期/单号/计数这类纯十进制不当提交号', async () => {
+  const repo = makeRepo('decimal');
+  try {
+    const { wt } = addCopy(repo, '227l');
+    await upsertIssue(repo, { id: '227l', status: 'RUNNING', worktree: wt, title: 't' });
+    const text = '2026-12-11 完成，单号 #1234567，耗时 1234567 毫秒，日期 20261211。';
+    assert.deepEqual(reportShas(text), [], '纯十进制 7+ 位不是提交号形态');
+    const res = await settleIssue(repo, '227l', { ok: true, report: text });
+    assert.equal(res.ok, true, `日期/单号不许被当成幽灵 sha：${JSON.stringify(res)}`);
+  } finally { cleanup(repo); }
 });
