@@ -25,6 +25,15 @@
   补。给这张单换一个新写者（`code_op {op:"set", id:N, childId:"<新会话>", rebind:true}`），这张单就继续往下走；
   旧会话本来就该退休。会话 id 一旦被当成墓碑，它此后永远写不进这张单。撤销老登记失败（回执点名 `code_op unmark`）
   时同理：老写者已被墓碑挡住，残留登记只是台账上的脏，按回执清掉即可，不影响新写者。
+- **过期只影响清理，不影响写盘（#196）**：`marks.json` 的 `at` 是「登记写了多久」，拿它决定「现在还算不算数」
+  会删掉活的写者 —— 长跑会话没有续期路径，25h 前登记的会话照样在跑。所以写盘路径（`updateMarksFile`）
+  **一个时间判定都不许有**，删任何键之前必须过 `sweepSettledMarks()`：**唯一允许判死的地方**，判死证据是
+  **结算墓碑**（`runtime/settled-<executor>.jsonl`），条件是「过期 且 有墓碑」，两个都缺就留；
+  判不出死活的一律留（宁留脏，不许凭空判死）。触发点只有两个：插件启动（`lib/index.js`，新进程必扫一遍）、
+  结算收尾（`lib/index-child-end.js` 的 `sweepSettledMarksIfDue`，同进程 1 小时内不重复）；
+  每次都往 `runtime/marks-sweep-<executor>.jsonl` 留一条 `{at, basis, removed, kept}`。
+  `MARK_TTL_MS` 的数值只是**清理宽限期**，不是有效期。守这条形状的是判据 `marks-ttl-in-write-path`（FAIL）；
+  它只认 `updateMarksFile` 函数体内新增的时间判定（不追被调函数），所以别以为「包一层 helper」就绕得过审校。
 - **`childId` 是身份键，会话名字只是别名（#191）**：台账与墓碑里只允许出现**能在 `marks.json` 里解析到登记**的键。
   唯一写入口 `applyIssuePatch`（`set` / `dispatch` / `rebind` / 回滚都从它落盘）当场拒收解析不到的键
   （`CHILD_ID_UNRESOLVED`）。**`set` 还要更早一层：没登记就拒 `CHILD_ID_UNREGISTERED`**，不再「先登记再落盘」——
@@ -37,8 +46,8 @@
   **没有公开开关**（`childIdUnverified:true` 已撤回）：例外钉在来源（`opts.origin`）上：
   `lib/remote-store.js` 的两条远端重放路径（`bindRemoteIssue` / `importRemoteIssues`）传 `{ origin:'remote' }`
   跳过解析，并在台账记 `childIdUnverified: {at, reason:'remote-replay', childId}` 事后对账。
-  另有一条**回滚例外**：`lib/studio-writer.js` 领取失败按快照整体退回（老写者的登记可能早被 `MARK_TTL_MS`
-  清掉、或 #191 之前就没登记过）时传 `{ origin:'rollback' }`；来源放行之外还要求**值**是那个前任 ——
+  另有一条**回滚例外**：`lib/studio-writer.js` 领取失败按快照整体退回（老写者的登记可能早被清理清掉 ——
+  清理只认「过期 + 结算墓碑」，见上文 #196 那条、或 #191 之前就没登记过）时传 `{ origin:'rollback' }`；来源放行之外还要求**值**是那个前任 ——
   必须等于 `prev.rebind.from`（与 `prev.childId` 同值本来就按幂等放行），两个条件同时成立才放行，并记
   `childIdRestored: {at, reason:'rollback', childId}`。只钉来源 = 谁都能自称回滚；只钉值 = 读到台账就能退回任意前任。
   不放行的话整笔回滚不落盘，台账就停在「没建出来的新 childId + RUNNING」，比留着旧值更糟。
