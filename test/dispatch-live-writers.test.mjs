@@ -15,7 +15,7 @@ import { join } from 'node:path';
 import { startNew } from '../lib/studio-dispatch-send.js';
 import { MAX_GROUPS, probeWriterSlots } from '../lib/studio-dispatch-decide.js';
 import { prepareIssue } from '../lib/studio-dispatch.js';
-import { getIssue, upsertIssue } from '../lib/studio-store.js';
+import { getIssue, saveQueue, upsertIssue } from '../lib/studio-store.js';
 import { markChild, unmarkChild } from '../lib/session-roles.js';
 import { runCommand } from '../lib/runner.js';
 
@@ -145,5 +145,80 @@ test('#221 判活只走 classify()：probeWriterSlots 的三态与年龄都是�
     assert.equal(slots.dead.length, 0);
   } finally {
     /* 本用例不写 childId，无需撤登记 */
+  }
+});
+
+// ── #222：同一类洞的第三处 —— 备单闸（prepareIssue 的 REPO_QUEUED）也按活写者数，不按 status。
+// #221 只改了派单闸（TOO_MANY_GROUPS）与派单路径的 queue 闸，备单路径漏在外面：
+// 一句 429 秒死的尸体就能让整仓备不出新单，重派被拒、备单也被拒，只能人工 rebind 腾位。
+// 反证：把 prepareIssue 的判定改回 `runningCount(issues) >= 1`（数 status）→ 下面第一条必须红。
+
+/** 队列仓库：备单路径的串行闸只在这里面生效。 */
+async function queuedRepo(ids) {
+  const dir = await makeRepo(ids);
+  await saveQueue(dir, true);
+  return dir;
+}
+
+const prepareNew = (dir, id, extra = {}) => prepareIssue({
+  dir, issue: { id, title: 't', body: '' }, runCommand, ...extra,
+});
+
+test('#222 队列仓库：一具可证 DEAD 的尸体不挡备单（旧实现数 status 会永久卡死）', async () => {
+  const dir = await queuedRepo(['961', '962']);
+  const dead = await inFlight(dir, '961', 'cs-222-dead-1', { minutes: 21 });
+  try {
+    const out = await prepareNew(dir, '962', { ex: exWith({ [dead]: 'dead' }), parentId: 'lead-222' });
+
+    assert.equal(out.ok, true, `DEAD 不该挡备单：${JSON.stringify(out)}`);
+    // 放行也要说清：尸体没计入在飞、但台账状态没被动过。
+    assert.match(String(out.writerNote ?? ''), /未计入在飞/, '回执要明说死写者没计入在飞');
+    assert.match(String(out.writerNote ?? ''), /#961 DEAD\(21m/, '死写者要逐单带三态与年龄');
+    assert.equal((await getIssue(dir, '961')).status, 'RUNNING', '备单不许顺手改尸体 status');
+  } finally {
+    unmarkChild(dead, { issue: '961' });
+    await saveQueue(dir, false);
+    const second = await getIssue(dir, '962');
+    if (second?.childId) unmarkChild(second.childId, { issue: '962' });
+  }
+});
+
+test('#222 队列仓库：LIVE + UNKNOWN → 拒 REPO_QUEUED，回执逐单带三态与年龄', async () => {
+  const dir = await queuedRepo(['971', '972']);
+  const live = await inFlight(dir, '971', 'cs-222-live-1', { minutes: 2 });
+  const unknown = await inFlight(dir, '972', 'cs-222-unknown-1', { minutes: 11 });
+  try {
+    const out = await prepareNew(dir, '973', {
+      ex: exWith({ [live]: 'alive', [unknown]: 'unknown' }), parentId: 'lead-222',
+    });
+
+    assert.equal(out.ok, false, JSON.stringify(out));
+    assert.equal(out.code, 'REPO_QUEUED');
+    // 人能据此决定「等它跑完」还是「它早死了、去腾位」——所以逐单三态 + 年龄，不只一个总数。
+    assert.match(out.reason, /#971 LIVE\(2m\)/, out.reason);
+    assert.match(out.reason, /#972 UNKNOWN\(11m/, out.reason);
+    assert.match(out.reason, /判不出死活，按占用处理/, out.reason);
+  } finally {
+    unmarkChild(live, { issue: '971' });
+    unmarkChild(unknown, { issue: '972' });
+    await saveQueue(dir, false);
+  }
+});
+
+test('#222 没拿到执行器时不许退化成数 status：一律 UNKNOWN 按占用拒，并明说没有执行器', async () => {
+  const dir = await queuedRepo(['981']);
+  const row = await inFlight(dir, '981', 'cs-222-unknown-2', { minutes: 4 });
+  try {
+    // 故意不给 ex：台账行是 RUNNING，旧实现在这条路径上也「恰好」拒 —— 这里锚的是口径不是结果，
+    // 回执必须说「UNKNOWN / 没拿到执行器」，不许把 status 当判活证据。
+    const out = await prepareNew(dir, '982');
+
+    assert.equal(out.ok, false, JSON.stringify(out));
+    assert.equal(out.code, 'REPO_QUEUED');
+    assert.match(out.reason, /#981 UNKNOWN\(4m/, out.reason);
+    assert.match(out.reason, /没拿到执行器/, out.reason);
+  } finally {
+    unmarkChild(row, { issue: '981' });
+    await saveQueue(dir, false);
   }
 });
