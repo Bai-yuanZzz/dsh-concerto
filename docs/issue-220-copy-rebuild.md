@@ -18,10 +18,10 @@
 | --- | --- |
 | 复用前先问盘：`.git` 存在 + `git -C … rev-parse --is-inside-work-tree` 成功 + 分支名必须等于 `issue-<id>` | `lib/studio-worktree.js:257`（`probeCopy`） |
 | 校验不过 → 走 `makeWorkspace()` 重建（分支在就 `worktree add <path> <branch>`，分支没了就从 base 建）→ 重写台账 → 回执 `COPY_REBUILT` | `lib/studio-dispatch-run.js:179`–`190`，`lib/studio-dispatch-run.js:199`、`:259` |
-| 启动失败清理只拆目录：`cleanupWorkspace(..., keepBranch: true)` | `lib/studio-dispatch-send.js:270` |
+| 启动失败清理只拆目录：`cleanupWorkspace(..., keepBranch: true)` | `lib/studio-dispatch-send.js:298` |
 | `keepBranch` 语义：`keep = keepBranch === true \|\| (!force && unmerged > 0)` | `lib/studio-worktree.js:541`–`549`（`removeWorktree`）、`lib/studio-worktree.js:482`（`cleanupWorkspace`） |
 | 子会话自然结束（异常/失败结算）也按同一口径保留分支 | `lib/index-child-end.js:407` |
-| 回执与工具文案带原因码 | `lib/studio-dispatch-send.js:296`（`SPAWN_FAILED`）、`lib/tools-studio-dispatch.js:146`–`148`、`lib/tools-studio-dispatch.js:194` |
+| 回执与工具文案带原因码 | `lib/studio-dispatch-send.js:327`（`SPAWN_FAILED`）、`lib/tools-studio-dispatch.js:146`–`148`、`lib/tools-studio-dispatch.js:194` |
 
 原因码口径：`COPY_MISSING`（副本不可用）、`COPY_REBUILT`（本轮重建了副本）、`SPAWN_FAILED`（会话没建出来）。
 
