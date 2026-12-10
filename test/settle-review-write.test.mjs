@@ -27,7 +27,7 @@ async function makeRepo() {
   writeFileSync(join(dir, '.gitignore'), '.coordinate/\n');
   writeFileSync(join(dir, 'README.md'), 'BASE\n');
   for (const args of ['add -A', '-c user.name=t -c user.email=t@t commit -q -m base']) {
-    // gate: cwd 是同目录 mkdtemp，args 是写死字面量
+    // gate: safe cwd 是同目录 mkdtemp，args 是写死字面量
     const r = await runCommand(`git -C "${dir}" ${args}`, { cwd: dir, timeoutMs: 60000 });
     assert.equal(r.code, 0, `git ${args} 失败：${r.stderr}`);
   }
@@ -43,7 +43,7 @@ async function settleReviewer(issueId, { seedStart }) {
   // （面板 web/src/App.jsx:1002 按数组展开，对象会让报告视图 TypeError）。
   await upsertIssue(dir, { id: issueId, title: 't', status: 'REVIEW', worktree: prepared.worktree, reviewUnverified: ['deadbeef'] });
   if (seedStart) {
-    // gate: cwd 是 mkdtemp 现建的仓库；命令是写死字面量
+    // gate: safe cwd 是 mkdtemp 现建的仓库；命令是写死字面量
     const head = await runCommand(`git -C "${prepared.worktree}" rev-parse HEAD`, { cwd: prepared.worktree, timeoutMs: 60000 });
     assert.equal(head.code, 0, head.stderr);
     await upsertIssue(dir, {
