@@ -1,7 +1,9 @@
 // #69：合并闸自动跑 npm test（skipTest 显式出口）。
-// 钉住：闸序在判据闸之后、USER_DRIFT 之前；跑的是副本；
-// TEST_FAILED 带输出尾 / 无 test 脚本跳过（TEST_SKIPPED）/ skipTest=true 账本留痕 testSkip /
-// 超时与 spawn 失败判 TEST_UNVERIFIED（判不了 ≠ 通过）。
+// #189：闸跑**合并树**（git merge --no-commit 之后、commit 之前）—— 副本与合并目标各自绿、
+// 合成之后才红的那种改动，以前能带着红测试进主干（#174×#178）。
+// 钉住：闸序在判据闸之后、USER_DRIFT 之前；TEST_FAILED 带输出尾与失败用例名 / 无 test 脚本跳过（TEST_SKIPPED）/
+// skipTest=true 账本留痕 testSkip 且 gate.test.ranOn=null / 超时与 spawn 失败判 TEST_UNVERIFIED（判不了 ≠ 通过）/
+// 合并树红时 abort 且工作区复核干净。
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
@@ -74,8 +76,18 @@ test('测试闸①：npm test 通过 → 继续合并，回执带通过注记', 
     const res = await mergeWorkspace({ issue, dir: repo, runCommand: gate(() => ({ code: 0, timedOut: false, stdout: 'ok\n', stderr: '' }), calls) });
     assert.equal(res.ok, true, `应合并成功：${JSON.stringify(res)}`);
     assert.equal(calls.length, 1, 'npm test 被跑了一次');
-    assert.equal(calls[0].opts.cwd, wt, 'npm test 跑在副本里，不是主目录');
+    // #189：cwd 是主工作树 —— 那一刻它就是合并结果，跑副本证明不了合成后能过。
+    assert.equal(calls[0].opts.cwd, repo, 'npm test 跑在合并树（主工作树）上，不是副本');
     assert.ok((res.note ?? '').includes('npm test 通过'), `回执应带通过注记：${res.note ?? ''}`);
+    assert.ok((res.note ?? '').includes('合并树'), `回执应说明测的是合并树：${res.note ?? ''}`);
+    // #189：落地的单必须留下「闸跑过、跑在哪棵树上」——gate={} 分不出「跑过」与「没跑」。
+    const row = await getIssue(repo, '69');
+    assert.equal(row?.gate?.test?.ranOn, 'merge-tree', `gate.test 应记合并树：${JSON.stringify(row?.gate)}`);
+    assert.ok(row.gate.test.mergeHead, 'gate.test.mergeHead 应是被合进来的那个 commit');
+    // #189 需求②：回执要带被合进来的 sha，让人能自己核对「测的是谁」。
+    assert.ok((res.note ?? '').includes(row.gate.test.mergeHead.slice(0, 12)), `回执应带被合进来的 sha：${res.note ?? ''}`);
+    assert.ok(Array.isArray(row.gate.trace) && row.gate.trace.some((t) => t.gate === 'merge' && t.result === 'committed'), `trace 应记合并落地：${JSON.stringify(row.gate.trace)}`);
+    assert.equal(row?.gate?.code, undefined, '成功落地不该留拒因码');
     assert.ok(readFileSync(join(repo, 'src.txt'), 'utf8').includes('CHANGED'), '改动已落地');
   } finally {
     cleanup(repo);
@@ -135,6 +147,9 @@ test('测试闸④：skipTest=true → 跳过测试闸且账本留痕 testSkip',
     const row = await getIssue(repo, '69');
     assert.ok(row?.testSkip?.at, `账本应记 testSkip：${JSON.stringify(row?.testSkip)}`);
     assert.equal(row.testSkip.reason, 'requested');
+    // #189 补1：跳过也要落「没跑」—— gate={} 区分不出「跑过并通过」与「根本没跑」。
+    assert.equal(row?.gate?.test?.ranOn, null, `跳过时 gate.test.ranOn 必须是 null：${JSON.stringify(row?.gate)}`);
+    assert.equal(row?.gate?.test?.why, 'skipTest=true', `跳过要写清原因：${JSON.stringify(row?.gate)}`);
   } finally {
     cleanup(repo);
   }
@@ -167,10 +182,11 @@ test('测试闸⑤：超时 / spawn 失败 → TEST_UNVERIFIED，不静默放行
 });
 
 test('测试闸⑥：副本删掉 scripts.test 不能自跳闸 —— 脚本定义从合并目标读', async () => {
-  const { repo, wt, issue, gate } = await makeRepo('nokill');
+  // 主目录（合并目标）有 test 脚本，副本把它删了：待合并的代码不能自己决定这道闸跑不跑。
+  // #189：目标的 package.json 必须在开副本**之前**就提交（makeRepo 的第二参）—— 两侧各自改
+  // package.json 会在合并树上撞成 add/add 冲突，那就测不到「脚本从哪读」这件事了。
+  const { repo, wt, issue, gate } = await makeRepo('nokill', { test: 'node -e ""' });
   try {
-    // 主目录（合并目标）有 test 脚本，副本把它删了：待合并的代码不能自己决定这道闸跑不跑。
-    writeFileSync(join(repo, 'package.json'), JSON.stringify({ name: 'x', scripts: { test: 'node -e ""' } }));
     writeFileSync(join(wt, 'package.json'), JSON.stringify({ name: 'x', scripts: { build: 'true' } }));
     await commitCopy(wt); // #142：脏检查在测试闸之前
     const calls = [];
@@ -220,10 +236,10 @@ function commandGate(result, calls = []) {
 }
 
 test('测试闸⑧：副本改写 scripts.test 不能自选测试命令 —— 改跑合并目标里的那句', async () => {
-  const { repo, wt, issue } = await makeRepo('rewrite');
+  // #189：目标的脚本随 makeRepo 在建副本前提交（两侧各改 package.json 会在合并树上撞冲突）。
+  const target = 'node -e "process.exit(1)"';
+  const { repo, wt, issue } = await makeRepo('rewrite', { test: target });
   try {
-    const target = 'node -e "process.exit(1)"';
-    await commitTargetPackage(repo, { test: target });
     writeFileSync(join(wt, 'package.json'), JSON.stringify({ name: 'x', scripts: { test: 'node -e "process.exit(0)"' } }));
     await commitCopy(wt); // #142：脏检查在测试闸之前
     const calls = [];
@@ -234,10 +250,10 @@ test('测试闸⑧：副本改写 scripts.test 不能自选测试命令 —— �
     assert.equal(calls.length, 1, '测试闸应跑一次');
     assert.equal(calls[0].command, target, `应改跑合并目标的脚本原文：${calls[0].command}`);
     assert.notEqual(calls[0].command, 'npm test', '不能跑副本自选的 npm test');
-    assert.equal(calls[0].opts.cwd, wt, '仍跑在副本里');
+    assert.equal(calls[0].opts.cwd, repo, '跑在合并树上（主工作树）');
     const pathKey = Object.keys(calls[0].opts.env ?? {}).find((k) => k.toUpperCase() === 'PATH');
-    assert.ok(pathKey, `应前置副本 node_modules/.bin：${JSON.stringify(calls[0].opts.env)}`);
-    assert.ok(String(calls[0].opts.env[pathKey]).startsWith(join(wt, 'node_modules', '.bin')), 'PATH 首位是副本的 .bin');
+    assert.ok(pathKey, `应前置 node_modules/.bin：${JSON.stringify(calls[0].opts.env)}`);
+    assert.ok(String(calls[0].opts.env[pathKey]).startsWith(join(repo, 'node_modules', '.bin')), 'PATH 首位是合并树的 .bin');
     assert.equal(res.ok, false, '目标脚本失败就不该合并');
     assert.equal(res.code, 'TEST_FAILED', `错误码应为 TEST_FAILED：${res.code}`);
     assert.ok((res.reason ?? '').includes(target), `回执应说明跑的是目标脚本：${res.reason ?? ''}`);
@@ -302,9 +318,10 @@ test('测试闸⑪：目标有 pretest → 改写路径按 pretest → test 顺�
     });
     assert.equal(res.ok, true, `应合并成功：${JSON.stringify(res)}`);
     assert.deepEqual(calls.map((c) => c.command), [pre, body], `应按 pretest → test 顺序跑原文：${JSON.stringify(calls.map((c) => c.command))}`);
-    assert.ok(calls.every((c) => c.opts.cwd === wt), '每一段都跑在副本里');
+    assert.ok(calls.every((c) => c.opts.cwd === repo), '每一段都跑在合并树上');
     const pathKey = Object.keys(calls[0].opts.env ?? {}).find((k) => k.toUpperCase() === 'PATH');
-    assert.ok(pathKey, '每段都应前置副本 node_modules/.bin');
+    assert.ok(pathKey, '每段都应前置 node_modules/.bin');
+    assert.ok(String(calls[0].opts.env[pathKey]).startsWith(join(repo, 'node_modules', '.bin')), 'PATH 首位是合并树的 .bin');
   } finally {
     cleanup(repo);
   }
@@ -419,13 +436,15 @@ async function seedIssue(repo, wt, extra = {}) {
   });
 }
 
-test('#146①：真并发 —— 第一路挂在 npm test、第二路已写 mergeCommit 未写 DONE，失败闸码不得落盘', async () => {
+test('#146①：真并发 —— 第一路挂在合并树的 npm test、第二路被 MERGE_IN_PROGRESS 挡住，失败闸码不得落盘', async () => {
   const { repo, wt, issue } = await makeRepo('race-real', { test: 'node -e ""' });
   try {
     await seedIssue(repo, wt);
     // 第一路（手动合并）挂在 npm test 上；第二路跑完再放行 —— 不靠 setTimeout 猜窗口，
     // 用可控 runCommand 把顺序钉死。旧用例不是这样：两条路套同一把进程内锁（实际串行），
     // 「落地」由假 npm test 自己 git merge + upsertIssue(DONE) 造出来，等于没测并发（#146）。
+    // #189 改了并发窗口的形状：测试闸在合并之后跑，于是第一路在 npm test 上时**合并树已经摆进
+    // 工作区**（MERGE_HEAD 在）。第二路这时不能把它当「用户漂移」、更不能叠上去 —— 它该被 MERGE_IN_PROGRESS 挡住。
     let releaseFirst;
     const held = new Promise((r) => { releaseFirst = r; });
     let markAtTest;
@@ -445,27 +464,53 @@ test('#146①：真并发 —— 第一路挂在 npm test、第二路已写 merg
       return rc(command, opts);
     };
     const first = mergeWorkspace({ issue: { ...issue }, dir: repo, runCommand: runFirst });
-    await atTest; // 第一路确实停在 npm test 上
+    await atTest; // 第一路确实停在 npm test 上（此时合并树已在工作区、未提交）
     const second = await mergeWorkspace({ issue: { ...issue }, dir: repo, runCommand: runSecond });
-    assert.equal(second.ok, true, `第二路应落地：${JSON.stringify(second)}`);
-    const mid = await getIssue(repo, '69');
-    assert.equal(String(mid.status).toUpperCase(), 'REVIEW', '此时 settleIssue 还没写 DONE（中断窗口）');
-    assert.ok(mid.mergeCommit, `mergeCommit 应在册：${JSON.stringify(mid.mergeCommit)}`);
+    assert.equal(second.ok, false, `第二路不该叠在别人的合并树上：${JSON.stringify(second)}`);
+    assert.equal(second.code, 'MERGE_IN_PROGRESS', `第二路应被 MERGE_IN_PROGRESS 挡住：${second.code}`);
+    const beforeAbort = await getIssue(repo, '69');
+    assert.equal(String(beforeAbort.status).toUpperCase(), 'REVIEW', '第一路还没结论，状态不动');
     releaseFirst();
     const firstRes = await first;
     assert.equal(firstRes.ok, false);
-    assert.equal(firstRes.code, 'TEST_FAILED', `第一路的闸结论是 TEST_FAILED（只是不得写盘）：${firstRes.code}`);
+    assert.equal(firstRes.code, 'TEST_FAILED', `第一路的闸结论是 TEST_FAILED：${firstRes.code}`);
+    // 合并树红就该撤净：没有合并提交、没有 MERGE_HEAD、工作区干净（台账目录不算漂移）。
+    const afterAbort = await rc(`git -C "${repo}" status --porcelain`, { timeoutMs: 30000 });
+    const strayLines = String(afterAbort.stdout ?? '').split('\n').map((l) => l.trim()).filter(Boolean).filter((l) => !l.includes('.coordinate'));
+    assert.deepEqual(strayLines, [], `abort 之后工作区应干净：${String(afterAbort.stdout)}`);
+    const headLine = await rc(`git -C "${repo}" rev-parse --verify -q MERGE_HEAD`, { timeoutMs: 30000 });
+    assert.notEqual(headLine.code, 0, 'MERGE_HEAD 应已消失');
+    const log0 = await rc(`git -C "${repo}" log --oneline`, { timeoutMs: 30000 });
+    assert.equal(String(log0.stdout).split('\n').filter((l) => l.includes('merge issue-69')).length, 0, '合并树红不该留下合并提交');
+
+    // 第二路重试（这次没人挡）：落地成功、mergeCommit 在册、DONE 还没写 —— 这就是 #146 的中断窗口。
+    const landed = await mergeWorkspace({ issue: { ...issue }, dir: repo, runCommand: runSecond });
+    assert.equal(landed.ok, true, `重试应落地：${JSON.stringify(landed)}`);
+    const mid = await getIssue(repo, '69');
+    assert.equal(String(mid.status).toUpperCase(), 'REVIEW', '此时 settleIssue 还没写 DONE（中断窗口）');
+    assert.ok(mid.mergeCommit, `mergeCommit 应在册：${JSON.stringify(mid.mergeCommit)}`);
+    assert.equal(mid.gate?.code, undefined, `已落地单不该被写入拒因码：${JSON.stringify(mid.gate)}`);
+    assert.equal(mid.gate?.test?.ranOn, 'merge-tree', `gate.test 应记合并树：${JSON.stringify(mid.gate)}`);
+
+    // 落在窗口之后的失败重试：不得把闸码写进已落地的单，回执要同时点明中断窗口与收尾命令。
+    const late = await mergeWorkspace({ issue: { ...issue }, dir: repo, runCommand: runFirst });
+    assert.equal(late.ok, false);
+    assert.equal(late.code, 'ALREADY_MERGED', `已落地应回 ALREADY_MERGED：${late.code}`);
+    assert.ok((late.reason ?? '').includes('已落地但未结案'), `回执应明写中断窗口：${late.reason ?? ''}`);
+    assert.ok((late.reason ?? '').includes('code_op set id=69 status=DONE'), `回执应给人收尾命令：${late.reason ?? ''}`);
+    const stillClean = await getIssue(repo, '69');
+    assert.equal(stillClean.gate?.code, undefined, `已落地单不该被写入闸码：${JSON.stringify(stillClean.gate)}`);
+
     // 第一路跑完才补 DONE（= landMerge 的 settleIssue 落在窗口之后）。
-    const land = await landMerge({ dir: repo, issue: { ...issue }, id: '69', runCommand: runSecond, mergeCommit: second.mergeCommit });
+    const land = await landMerge({ dir: repo, issue: { ...issue }, id: '69', runCommand: runSecond, mergeCommit: landed.mergeCommit });
     assert.equal(land.ok, true, `落地善后应成功：${JSON.stringify(land)}`);
     const log = await rc(`git -C "${repo}" log --oneline`, { timeoutMs: 30000 });
     assert.equal(String(log.stdout).split('\n').filter((l) => l.includes('merge issue-69')).length, 1, '主干只应有一个合并提交');
     const row = await getIssue(repo, '69');
     assert.equal(String(row.status).toUpperCase(), 'DONE');
     assert.equal(row.gate?.code, undefined, `已落地单不该被写入闸码：${JSON.stringify(row.gate)}`);
-    const progress = (row.progress ?? []).map((p) => p.text).join('\n');
-    assert.ok(progress.includes('已落地但未结案'), `进度应明写中断窗口：${progress}`);
-    assert.ok(progress.includes('code_op set id=69 status=DONE'), `进度应给人收尾命令：${progress}`);
+    // 落地后 gate.test 仍在：它是「这单合进来之前测过合并树」的证据，不该被落地清掉。
+    assert.equal(row.gate?.test?.ranOn, 'merge-tree', `落地后 gate.test 应保留：${JSON.stringify(row.gate)}`);
   } finally {
     cleanup(repo);
   }
@@ -550,6 +595,67 @@ test('#145③：台账已 DONE + mergeCommit 后再拿旧快照合并 → ALREAD
     assert.equal(calls.length, 0, '不该跑任何闸');
     const row = await getIssue(repo, '69');
     assert.equal(row.gate, undefined, `不该写入闸码：${JSON.stringify(row.gate)}`);
+  } finally {
+    cleanup(repo);
+  }
+});
+
+// #189 的核心：这条改动两侧各自绿、合成之后才红 —— 以前跑副本，红着进了主干（#174×#178）。
+// 现在闸跑合并树：合进来、跑红、abort，主干一行不动。
+test('测试闸⑯（#189）：两侧各自绿、合并后红 → 合并树上的红必须拦下（TEST_FAILED + 用例名 + 未落地）', async () => {
+  const script = 'node run-test.js';
+  const { repo, wt, issue } = await makeRepo('merged-red', { test: script });
+  const commit = async (dir) => {
+    const r = await rc(`git -C "${dir}" add -A && git -C "${dir}" -c user.name=t -c user.email=t@t commit -q -m sync`, { timeoutMs: 60000 });
+    if (r.code !== 0) throw new Error(`commit => ${r.code} ${r.stderr}`);
+  };
+  try {
+    // 目标侧：a.txt + 只看「两份是否同时在」的用例。
+    const runTest = [
+      "const fs = require('node:fs');",
+      "if (fs.existsSync('a.txt') && fs.existsSync('b.txt')) {",
+      "  console.log('✖ 两侧各留一份，合成后两份都在');",
+      '  process.exit(1);',
+      '}',
+      "console.log('ok');",
+      '',
+    ].join('\n');
+    writeFileSync(join(repo, 'run-test.js'), runTest);
+    writeFileSync(join(repo, 'a.txt'), 'A\n');
+    await commit(repo);
+    // 副本侧：同一份用例 + b.txt（同一处不改，只有行为冲突 —— 合并是干净的）。
+    writeFileSync(join(wt, 'run-test.js'), runTest);
+    writeFileSync(join(wt, 'b.txt'), 'B\n');
+    await commit(wt);
+
+    // 两侧各自跑：都是绿的（这就是「各自绿」的证据，别靠嘴说）。
+    const targetAlone = await rc(script, { cwd: repo, timeoutMs: 60000 });
+    assert.equal(targetAlone.code, 0, `目标侧单独跑应绿：${targetAlone.stdout}${targetAlone.stderr}`);
+    const copyAlone = await rc(script, { cwd: wt, timeoutMs: 60000 });
+    assert.equal(copyAlone.code, 0, `副本侧单独跑应绿：${copyAlone.stdout}${copyAlone.stderr}`);
+
+    const headBefore = String((await rc(`git -C "${repo}" rev-parse HEAD`, { timeoutMs: 30000 })).stdout).trim();
+    const res = await mergeWorkspace({ issue, dir: repo, runCommand: (command, opts) => rc(command, opts) });
+    assert.equal(res.ok, false, `合并树红就必须拒：${JSON.stringify(res)}`);
+    assert.equal(res.code, 'TEST_FAILED', `错误码应为 TEST_FAILED：${res.code}`);
+    assert.ok((res.reason ?? '').includes('合并树'), `回执应说清测的是合并树：${res.reason ?? ''}`);
+    assert.ok((res.reason ?? '').includes('两侧各留一份'), `回执应点名失败的用例：${res.reason ?? ''}`);
+    // 未落地：主干 sha 前后相同（不存在「合了又 revert」的中间态）、MERGE_HEAD 已撤、工作区干净。
+    assert.equal(String((await rc(`git -C "${repo}" rev-parse HEAD`, { timeoutMs: 30000 })).stdout).trim(), headBefore, '主干 HEAD 必须与合并前一字不差');
+    const log = await rc(`git -C "${repo}" log --oneline`, { timeoutMs: 30000 });
+    assert.equal(String(log.stdout).split('\n').filter((l) => l.includes('merge issue-69')).length, 0, '合并树红不该留下合并提交');
+    const mergeHead = await rc(`git -C "${repo}" rev-parse --verify -q MERGE_HEAD`, { timeoutMs: 30000 });
+    assert.notEqual(mergeHead.code, 0, 'MERGE_HEAD 应已消失');
+    const status = await rc(`git -C "${repo}" status --porcelain`, { timeoutMs: 30000 });
+    const stray = String(status.stdout ?? '').split('\n').map((l) => l.trim()).filter(Boolean).filter((l) => !l.includes('.coordinate'));
+    assert.deepEqual(stray, [], `abort 之后工作区应干净：${String(status.stdout)}`);
+    assert.ok(!existsInRepo(repo, 'b.txt'), '副本的文件不该被合进来');
+    // 证据落账：拒因 + 合并树 + 失败的用例名。
+    const row = await getIssue(repo, '69');
+    assert.equal(row.gate?.code, 'TEST_FAILED', `闸码应落账：${JSON.stringify(row.gate)}`);
+    assert.equal(row.gate?.ranOn, 'merge-tree', `拒因应记合并树：${JSON.stringify(row.gate)}`);
+    assert.ok((row.gate?.cases ?? []).some((c) => c.includes('两侧各留一份')), `失败的用例名应落账：${JSON.stringify(row.gate?.cases)}`);
+    assert.ok(row.gate?.mergeHead, 'mergeHead 应落账（否则不知道测的是谁）');
   } finally {
     cleanup(repo);
   }

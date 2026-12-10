@@ -137,7 +137,8 @@ test('#176 部分覆盖 + 沙箱事实 spawnBlocked + 测试闸绿 → 放行，
   assert.ok(entry?.reviewPartial, '台账必须记 reviewPartial（补验的替代证据）');
   assert.equal(entry.reviewPartial.executed, 2);
   assert.equal(entry.reviewPartial.total, 9);
-  assert.equal(entry.reviewPartial.satisfiedBy, 'test-gate');
+  // #189：补验发生在**合并树**上（不是副本），台账里如实写 merge-tree-test-gate。
+  assert.equal(entry.reviewPartial.satisfiedBy, 'merge-tree-test-gate');
   assert.deepEqual(entry.reviewPartial.tests, { total: 1, pass: 1 });
 });
 
