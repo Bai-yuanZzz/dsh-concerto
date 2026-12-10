@@ -5,7 +5,7 @@
 // 于是别单能抹掉别人过期的登记。#191 的闸上线后，前一条从「少一条记录」变成**功能失败**。
 //
 // A/B/C 三条都能反证：把修复改回去（写盘路径上按 at 删 / 归属校验按 at 放过）就红。
-// D/E 钉清理通道：只删「既过期、又有结算墓碑」的键，判不出死活的一律留。
+// D/E/F 钉清理通道与节流：只删「既过期、又有结算墓碑」的键，判不出死活的一律留。
 import './helpers/coordinate-home.mjs'; // 必须第一行：#147 落盘目录指向本进程独占的临时目录
 import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
@@ -15,7 +15,7 @@ import { join } from 'node:path';
 import { COORDINATE_DIR } from './helpers/coordinate-home.mjs';
 
 const {
-  clearMarks, markChild, unmarkOne, sweepSettledMarks, sweepSettledMarksIfDue, appendSettledTombstone,
+  clearMarks, markChild, unmarkOne, sweepSettledMarks, sweepSettledMarksIfDue, appendSettledTombstone, markOf,
 } = await import('../lib/session-roles.js');
 
 const MARKS = join(COORDINATE_DIR, 'marks.json');
@@ -39,6 +39,11 @@ test('A 25h 前的活写者登记：一次无关写盘之后仍在（改回「�
 
   assert.ok(onDisk()['fresh-writer'], '前提：无关写盘本身要成功');
   assert.ok(onDisk()['live-writer'], '活写者的登记被无关写盘清掉了：TTL 不该在写盘路径上判死');
+  // #191 的闸读的是 markOf（不是盘上有没有那个键）：过期登记必须仍能被解析出来 ——
+  // 否则「键在盘上、闸却当没有登记」，写闸会按「无登记」放行或误拦。
+  const resolved = markOf('live-writer');
+  assert.ok(resolved, '#191 的闸解析不出这条 25h 前的登记：过期不该影响可解析性');
+  assert.equal(resolved.issue, '101', '解析出来的必须是原归属，别把过期登记解析成一条空壳');
 });
 
 test('B 25h 前的登记：别单 unmarkOne 仍拒 MARK_OWNERSHIP_MISMATCH（改回「过期即放过」→ 红）', () => {
