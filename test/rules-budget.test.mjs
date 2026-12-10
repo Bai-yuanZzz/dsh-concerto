@@ -1,0 +1,204 @@
+// #180 注入预算：自动规则超 1/3（或让注入块溢出）在**写入期**就拒；已超额的老数据由回填降级并逐条开待办。
+// 全部性质断言：不硬编码「几条几字」，条数/字数都从现场算。
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, rmSync, readFileSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  addRule, loadRules, isAutoRule, rulesSectionText, autoBudgetRefusal,
+  backfillAutoBudget, planAutoBudget, ruleLineOf, rulesBlockChars,
+  AUTO_BUDGET_CHARS, SECTION_MAX_CHARS, MAX_TEXT, AUTO_RULES_MAX, archivePath, rulesPath, writeJsonAtomic,
+} from '../lib/studio-rules.js';
+import { readOpen } from '../lib/open-items-store.js';
+import { harvestAndStore } from '../lib/studio-experience.js';
+
+function tmpWs() {
+  const root = mkdtempSync(join(tmpdir(), 'rules-budget-'));
+  mkdirSync(join(root, '.coordinate', 'memory'), { recursive: true });
+  return root;
+}
+
+const LESSON = (i, fill = 110) => `教训${i}${'填'.repeat(fill)}`;
+
+// 逐条加自动规则直到被拒（不预设条数/字数：常数改了这条路径也不假绿）
+function fillAutoUntilRefused(ws) {
+  const accepted = [];
+  for (let i = 0; i < AUTO_RULES_MAX + 20; i += 1) {
+    const r = addRule(ws, { text: LESSON(i), source: `lesson:${i}` });
+    if (!r.ok) return { accepted, refusal: r };
+    accepted.push(r.rule);
+  }
+  return { accepted, refusal: null };
+}
+
+test('① 预算满时写入期真拒：文件一条不多，也没有「先写再裁」的落盘痕迹', () => {
+  const ws = tmpWs();
+  try {
+    const { accepted, refusal } = fillAutoUntilRefused(ws);
+    assert.ok(refusal, '自动规则必须真的撞到预算上限，否则这条用例什么也没测');
+    assert.equal(refusal.error, 'RULES_BUDGET_EXCEEDED');
+    assert.ok(accepted.length > 0, '撞上限之前必须能正常写入');
+
+    const before = loadRules(ws).rules.length;
+    const rejected = addRule(ws, { text: LESSON('再来一条'), source: 'lesson:extra' });
+    assert.equal(rejected.ok, false);
+    assert.equal(rejected.error, 'RULES_BUDGET_EXCEEDED');
+    assert.equal(loadRules(ws).rules.length, before, '被拒的规则不许出现在 rules.json');
+    assert.equal(loadRules(ws).rules.length, accepted.length, '盘上只该有写入成功的那些');
+
+    // 旧实现是「写进去、读取时裁掉」：裁掉的会进 rules.archive.json。这里必须一条都没有。
+    const arch = existsSync(archivePath(ws)) ? JSON.parse(readFileSync(archivePath(ws), 'utf8')) : { entries: [] };
+    const archivedTexts = (arch.entries ?? []).map((e) => e.text);
+    assert.ok(!archivedTexts.some((t) => String(t ?? '').includes('再来一条')), '被拒的规则更不该进留档');
+    assert.ok(!archivedTexts.some((t) => String(t ?? '').includes('教训')), '写入成功的规则不该被任何机制裁进留档');
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test('② 同状态下手工规则照写：预算闸只拦自动规则', () => {
+  const ws = tmpWs();
+  try {
+    const { refusal } = fillAutoUntilRefused(ws);
+    assert.ok(refusal, '先得撞到上限');
+    const manual = addRule(ws, { text: `手工${'规'.repeat(MAX_TEXT)}`.slice(0, MAX_TEXT), source: 'chat' });
+    assert.equal(manual.ok, true, '人写的规则不受 1/3 限额约束');
+    assert.ok(loadRules(ws).rules.some((r) => r.id === manual.rule.id));
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test('③ 自动规则合计超 1/3 就拒，回执里报得出数字与建议', () => {
+  assert.equal(AUTO_BUDGET_CHARS, Math.floor(SECTION_MAX_CHARS / 3), '1/3 必须现场由 SECTION_MAX_CHARS 派生');
+  const ws = tmpWs();
+  try {
+    const { refusal } = fillAutoUntilRefused(ws);
+    assert.ok(refusal);
+    const autoChars = loadRules(ws).rules.filter(isAutoRule)
+      .reduce((n, r) => n + ruleLineOf(r).length + 1, 0);
+    assert.ok(autoChars <= AUTO_BUDGET_CHARS, '拒付后盘上的自动规则必须落在上限内');
+    assert.ok(refusal.budget.autoChars > AUTO_BUDGET_CHARS || refusal.budget.blockChars > SECTION_MAX_CHARS);
+    assert.ok(refusal.budget.existing.length > 0, '要报出现有自动规则，人才知道删哪条');
+    assert.ok(String(refusal.message).includes(String(AUTO_BUDGET_CHARS)), '回执要带上限值');
+    assert.ok(String(refusal.message).includes('rule remove'), '回执要给出路');
+    // 纯函数同一判据：库里已有的自动规则把 1/3 占满，候选再小也拒
+    const fat = Array.from({ length: 4 }, (_, i) => ({ id: `r${i}`, text: '满'.repeat(MAX_TEXT), source: 'lesson:1', createdAt: '2026-01-01T00:00:00.000Z' }));
+    const lonely = autoBudgetRefusal(fat, { source: 'lesson:2', text: '小' });
+    assert.equal(lonely?.error, 'RULES_BUDGET_EXCEEDED');
+    assert.equal(lonely.budget.reason, 'auto-share');
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test('④ 手工占掉九成半预算时：自动规则要么写入期被拒，要么必须真被注入——不许静默丢（核心回归）', () => {
+  const ws = tmpWs();
+  try {
+    // 手工规则顶到「整块已接近但还没超过预算」——这正是历史上把自动规则挤掉的状态
+    for (let i = 0; i < 40; i += 1) {
+      const r = addRule(ws, { text: `手工${i} ${'规'.repeat(160)}`.slice(0, MAX_TEXT), source: 'chat' });
+      assert.equal(r.ok, true, '手工规则不该被拒');
+      if (rulesSectionText(ws).length > SECTION_MAX_CHARS * 0.95) break;
+    }
+    const manualChars = rulesSectionText(ws).length;
+    assert.ok(manualChars > SECTION_MAX_CHARS * 0.95, '前提没造出来：手工规则没占到 95% 以上');
+    assert.ok(manualChars <= SECTION_MAX_CHARS, '前提没造出来：手工规则自己还没超预算');
+
+    const auto = addRule(ws, { text: `自动${'要'.repeat(MAX_TEXT)}`.slice(0, MAX_TEXT), source: 'lesson:1' });
+    const section = rulesSectionText(ws);
+    // 允许拒（预算满），也允许写成功——但写成功就必须真的进注入块。
+    assert.ok(
+      auto.ok === false || section.includes(String(auto.rule?.text ?? '').slice(0, 12)),
+      '自动规则被写进 rules.json 却挤出注入块 = 静默丢失（#180 的根因）',
+    );
+    if (!auto.ok) assert.equal(auto.error, 'RULES_BUDGET_EXCEEDED');
+    // 手工一条不丢
+    assert.equal((section.match(/手工\d+/g) ?? []).length, loadRules(ws).rules.filter((r) => !isAutoRule(r) && /手工/.test(r.text)).length);
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test('⑤ 回填：超额老数据降级到 1/3 以内，并且每条都单独开一条待办', async () => {
+  const ws = tmpWs();
+  try {
+    // 造「历史数据」：库里已有的自动规则合计远超 1/3（写入期闸管不到存量）
+    const doc = loadRules(ws);
+    doc.rules = Array.from({ length: 5 }, (_, i) => ({
+      id: `r-old${i}`, text: `老自动${i}${'旧'.repeat(150)}`, source: `lesson:${i}`, tags: [], roles: [],
+      createdAt: '2026-01-01T00:00:00.000Z',
+    }));
+    writeJsonAtomic(rulesPath(ws), doc);
+    const plan = planAutoBudget(ws);
+    assert.ok(plan.dropped.length > 0, '夹具必须真的超额');
+    const before = readOpen(ws).items.length;
+
+    const res = await backfillAutoBudget(ws, { dryRun: true });
+    assert.equal(res.dryRun, true);
+    assert.equal(readOpen(ws).items.length, before, 'dry-run 不许写待办');
+
+    const done = await backfillAutoBudget(ws, { dryRun: false });
+    const after = readOpen(ws).items;
+    assert.equal(done.dropped, plan.dropped.length, '回填掉的条数必须与计划一致');
+    assert.equal(after.length - before, plan.dropped.length, '溢出几条就开几条待办，不许汇总成一句');
+    const keys = new Set();
+    for (const d of plan.dropped) {
+      const item = after.find((it) => it.key === `rule-budget:${d.id}`);
+      assert.ok(item, `缺待办：rule-budget:${d.id}`);
+      assert.ok(String(item.title).includes(String(d.text).slice(0, 20)), '待办标题要能认出是哪条规则');
+      assert.ok(String(item.detail).includes('rules.archive.json'), '待办要写降级去了哪');
+      keys.add(item.key);
+    }
+    assert.equal(keys.size, plan.dropped.length, 'key 必须逐条唯一，否则会互相覆盖');
+    // 销账后账本自己的不变量：自动规则字符回到上限内，保留的规则还在
+    assert.ok(planAutoBudget(ws).autoChars <= AUTO_BUDGET_CHARS);
+    assert.equal(loadRules(ws).rules.length, done.kept);
+    assert.ok(JSON.parse(readFileSync(archivePath(ws), 'utf8')).rules.some((e) => String(e.text).includes('老自动')), '降级掉的规则要留档，不是删掉');
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test('⑥ 采集路径：规则没落成时不许静默——回执里点名并开待办', async () => {
+  const ws = tmpWs();
+  try {
+    let i = 0;
+    let out = null;
+    for (; i < AUTO_RULES_MAX + 20; i += 1) {
+      out = await harvestAndStore(ws, {
+        text: `- [经验] 采集教训${i}${'填'.repeat(110)} @nongate:依赖主观判断 #x`,
+        issue: `${900 + i}`,
+        role: 'worker',
+      });
+      if (out.rulesRejected.length > 0) break;
+    }
+    assert.ok(out && out.rulesRejected.length > 0, '自动规则写不进去时采集必须报出来');
+    const rej = out.rulesRejected[0];
+    assert.equal(rej.reason, 'auto-share');
+    const item = readOpen(ws).items.find((it) => it.key === rej.key);
+    assert.ok(item, '被拒的教训要进 open.json，否则知识库进了、提示词没有、没人知道');
+    assert.ok(String(item.detail).includes('knowledge.json'), '待办要说清教训本体还在哪');
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test('⑦ 注入块超出时如实告警（不裁手工规则，也不假装没超）', () => {
+  const ws = tmpWs();
+  try {
+    for (let i = 0; i < 40; i += 1) {
+      addRule(ws, { text: `手工${i}${'规'.repeat(MAX_TEXT)}`.slice(0, MAX_TEXT), source: 'chat' });
+      if (rulesSectionText(ws).length > SECTION_MAX_CHARS * 1.15) break;
+    }
+    const section = rulesSectionText(ws);
+    assert.ok(section.length > SECTION_MAX_CHARS, '夹具必须真的超了');
+    assert.match(section, /工作区规则共 \d+ 条，已超出每会话预算/);
+    const manual = loadRules(ws).rules.filter((r) => !isAutoRule(r));
+    for (const r of manual) assert.ok(section.includes(r.text.slice(0, 12)), '手工规则不许被裁');
+    assert.ok(rulesBlockChars(section.split('\n')) > SECTION_MAX_CHARS);
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
