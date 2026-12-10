@@ -38,19 +38,26 @@
 - **反证**（改回去必须红，已实测并还原）：
   a) 写入期闸关掉 + 读取期恢复裁剪 → `① ② ③ ④ ⑥` 与 lesson-gate 用例全红，⑤⑦ 仍绿（它们测的是另一条路径）。
   b) 回填把逐条待办改成一句汇总 → 只有 `⑤` 红。
-- 现场实测（主仓，只读 dry-run）：`node lib/studio-rules.js backfill --dry-run <主仓根>`
-  → `{"limit":666,"autoChars":633,"kept":5,"dropped":0,"openItems":[]}`：当前 5 条自动规则已占 633/666，**不需要降级，但下一条 `@nongate` 教训会被直接拒并开待办**。
+- 现场实测（主仓，只读 dry-run，**#180 落地当时快照**；此后自动规则继续被采集写入，现网取数见「已知后果」）：`node lib/studio-rules.js backfill --dry-run <主仓根>`
+  → `{"limit":666,"autoChars":633,"kept":5,"dropped":0,"openItems":[]}`：当时 5 条自动规则占 633/666，**不需要降级，但下一条 `@nongate` 教训会被直接拒并开待办**。
 
-## 已知后果：自动轮转已静止
+## 已知后果：预算满时轮转不可达，预算有余量时轮转照旧生效
 
-- `AUTO_RULES_MAX = 5`（`lib/studio-rules.js:53`）的轮转逻辑还在 `addRule` 里（`:295-297`），但它排在写入期闸**之后**：自动规则撞到 1/3 预算时先被拒（`RULES_BUDGET_EXCEEDED`），根本走不到轮转。旧行为「滚掉最老的、写进新的」事实上已经不会发生。
-- 现场实测 5 条自动规则占 633/666（见上节 dry-run）：这意味着**下一条 `@nongate` 教训必被拒**，并作为 `rule-budget:<id>` 待办落进 `open.json`（面板可见）。
-- 出口只有一个：先 `code_op rule remove <id>`（或面板删规则）腾出空间，再重跑采集。自动轮转要复活必须另开单重新排「拒写 vs 轮转」谁是主——本单只记录，不改行为。
+- `AUTO_RULES_MAX = 5`（`lib/studio-rules.js:53`）的轮转逻辑仍在 `addRule` 里（`lib/studio-rules.js:295-297`），但排在写入期闸（`lib/studio-rules.js:285-289`）**之后**：**预算已满**（自动规则合计超 1/3）时先被拒（`RULES_BUDGET_EXCEEDED`），根本走不到轮转；**预算还有余量**时轮转仍会把最老的一条滚进 `rules.archive.json`。
+  最小夹具（2026-12-10 实测，临时工作区只调 `addRule`，每条 5 字）：连加 6 条自动规则 → 前 5 条 `ok:true, rotated:0`，第 6 条 `ok:true, rotated:1`，全程无 `RULES_BUDGET_EXCEEDED`，收尾 `rules.json` 5 条、`rules.archive.json` 1 条。旧行为「滚掉最老的、写进新的」只在预算满时不可达，不是整个机制已静止。
+- 现场取数（主仓 `rules.json`，`updatedAt=2026-12-10T08:09:12Z`；2026-12-10 18:52 +08:00 只读实测）。两个口径算法不同，别当成同一个数：
+  - 注入块口径 `rulesBlockChars(autos.map(ruleLineOf))` = **734 / 666**（5 条自动规则按注入顺序拼起来的字符数）；
+  - 回填口径 `planAutoBudget` = `autoChars 610, kept 4, dropped 1`（从新到旧逐条装，装不下就列进 `dropped`；被列出来的是最老的 `r-mxh45fvj-2cj`）。
+  两个口径都已超 1/3：这 5 条是写入期闸上线前写进 `rules.json` 的存量。现网仍跑 #180 之前的 `lib/`（宿主无热重载），闸要重启宿主才生效；生效后下一条自动规则会被拒，并作为 `rule-budget:<id>` 待办落进 `open.json`（面板可见）。上节 dry-run 的 `633/666, kept 5` 是 #180 落地当时的快照，此后自动规则继续被采集写入，数字已变。
+- 预算满时的出口（各自用该错误自身的场景实测过）：
+  - `code_op rule remove <id>`（或面板删规则）：填满自动预算 → 第 6 条被拒（`autoChars 766 > 666`）→ 删回执建议的那条 → 同一条重写成功（`ok:true`，`autoChars 639`）。
+  - `node lib/studio-rules.js backfill`：存量本身就超额时，把装不下的自动规则移进 `rules.archive.json` 也能腾地方。实测：造 5 条大自动规则（`planAutoBudget` 待移出 1 条）→ 新规则被拒（`774 > 666`）→ `backfill` 移出最老一条并开 `rule-budget:<id>` 待办 → 同一条重写成功。腾出的量等于被移出规则占的字符，不保证够装多少新规则。
+  轮转不是预算满时的出口（见上）；要让预算满也自动轮转，得另开单重排「拒写 vs 轮转」谁优先——本单只记录现状，不改行为。
 - 本文件所有 `path:line` 均按本单副本 HEAD 现场 `grep -n` 取（合并后即主干 merge commit）；跨 commit 后整篇可能整体漂移，引用前请重取，别按偏移推算。
 
 ## 遗留与风险
 
-- **现场已到 633/666**：按新闸，工作区下一条经验教训会被拒（进 open.json 等人工销账）。这是设计后果，不是缺陷——但要想继续自动沉淀，得先 `code_op rule remove` 掉不再适用的规则；面板 openItems 里能看到。
+- **现场已超 1/3（734/666，取数见「已知后果」）**：按新闸，工作区下一条经验教训会被拒（进 open.json 等人工销账）。这是设计后果，不是缺陷——但要想继续自动沉淀，得先 `code_op rule remove` 掉不再适用的规则；面板 openItems 里能看到。
 - 1/3 与 2000 都是拍的数（`SECTION_MAX_CHARS` 的派生），真按提示词实测再调需要真实注入长度，本单没做。
 - `@gate` 教训走判据层，不受此闸影响；本单只动 `@nongate` 的自动准入规则。
 
