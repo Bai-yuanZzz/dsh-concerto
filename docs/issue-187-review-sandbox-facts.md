@@ -19,9 +19,9 @@
 | 块 | 位置 | 改动 |
 | --- | --- | --- |
 | 沙箱事实三态 | `lib/studio-review-parse.js:90`、`:111`、`normalizeSandboxFact` @ `lib/studio-review-parse.js:126` | 有 `sandbox` 字段就必落一条事实：`{mode, spawnBlocked}` 已知；判不出写 `{mode, spawnBlocked:null, source:'unknown', why}`。完全没有该字段（老台账 / CLI 执行器）才不写 —— 不伪造事实。合并闸仍然只认 `spawnBlocked === true`。 |
-| `reviewSkip` 留证据 | `lib/studio-gates-merge.js:832`（`:836` `cov`、`:837` `sandboxFact`） | 跳过审校时记 `{at, reason, overrode:'PASS', cov:{executed,total}\|null, sandboxFact}`。注意 `:395` 那个 `reviewSkip` 是既有的「审校 FAIL/缺席」跳过分支（`:393-400`），不带 `cov`/`sandboxFact`，别把两处认成同一段。 |
+| `reviewSkip` 留证据 | `lib/studio-gates-merge.js:45` `reviewSkipTrace`、`:60` `reviewSkipNote`、`:422`（FAIL/缺席分支）、`:857`（PASS 跳过分支） | 跳过审校时记 `{at, cov, sandboxFact, reason, overrode}`。两处写点共用同一个 helper，形状一致（#225 之前 FAIL/缺席那条只写 `at/reason/overrode`，读台账的人判不出「这条 skip 有没有记沙箱结论」）；`unknown` 连 `why` 一起落。 |
 | 沙箱结论来源 | `lib/studio-gates-merge.js:826` | `sandboxFact = {mode, spawnBlocked, source:'tier-lookup'}` —— 明说这是**查档位表**的结论（该档必然拦 named pipes），不是运行时观测；判不出时 `source:'unknown'`。 |
-| 覆盖率硬要求 | `lib/studio-gates-merge.js:39` `TEST_COVERAGE_SINCE`、`:885` `hasBody`、`:886` 判定、`:888` 记判据、`:890` 拒 | `review.at >= TEST_COVERAGE_SINCE` 且报告**有正文**，却没有 `TEST-COVERAGE:` 行 → `REVIEW_NO_COVERAGE` 拒，reason 里带 at、分界时刻、以及两条出口（派 reviewer / `skipReview=true`）。更早的报告与没有正文的结论仍走 legacy，但 note 里写明它的 at 和分界。 |
+| 覆盖率硬要求 | `lib/studio-gates-merge.js:39` `TEST_COVERAGE_SINCE`、`:908` `hasBody` 取样、`:913` 判定、`:915` 记判据、`:917` 拒 | `review.at >= TEST_COVERAGE_SINCE` 且报告**有正文**，却没有 `TEST-COVERAGE:` 行 → `REVIEW_NO_COVERAGE` 拒，reason 里带 at、分界时刻、以及两条出口（派 reviewer / `skipReview=true`）。更早的报告与没有正文的结论仍走 legacy，但 note 里写明它的 at 和分界。**行号按 #225 之后的树取**；#225 同时把分界的依据从「宿主重启时刻」改成「最早一次真被拦的现场记录」，见下节。 |
 | 归因表 | `lib/studio-knowledge-blame.js:49`、`:86` | 新码归 `constraint` 类、`implementer/test` 桶（与 `REVIEW_PARTIAL` 同桶）。加码不算回归，#209 的反向闸不受影响。 |
 | 结算失败可见 | `lib/index-child-end.js:182`（`settleError`）、`:198`（`writeFailed` 对象）、`:208` `:212`（写进 `reviewWriteFailed`）、`:278`（`return Promise.reject(settleError)`） | `!rec.ok` 时把 `trimReport(outcome.report ?? report)` 存进**新字段** `reviewWriteFailed{at,reason,text}`，并把这一轮判成 `REVIEW_WRITE_FAILED`。不塞进 `reviewUnverified`：那个字段是幽灵 sha 的字符串数组，面板按数组展开（`web/src/App.jsx:1002`），塞对象会让它 TypeError（`docs/collaboration.md:206`）。 |
 | 派单回执不再吹 | `lib/tools-studio-dispatch.js:213` | 删掉「可写、能跑 demo」，改说 workspace-write 下走管道的子进程会被内核拦（`node --test` 之类 EPERM），没跑成的验证由合并闸测试闸在主工作树补。 |
@@ -46,13 +46,23 @@
 `changelog.d/187.md`）**逐文件 `git diff` 读过、就地续写，没有 checkout 重来**：形状修复这四条它已经做对，
 本轮补的是文档口径（偏离声明、行号重取）与全量复跑。
 
-### 分界时刻为什么是「重启时刻」不是「commit 时刻」
+### 分界时刻的依据（#225 修正：最早拦截记录，不是重启时刻）
 
-`TEST_COVERAGE_SINCE = 2026-12-09T04:58:45.000Z`。让这条要求生效的那次提交 `7883a66` 是
-2026-12-08T17:10:16+08:00 落的，但宿主直到 2026-12-09 12:58:45 +0800 才完全重启（新 PID 34992，
-见 `docs/plugin-reload-2026-12-09.md`）—— 在那之前这段代码是死代码，任何审校都不可能被它拦。
-按 commit 时刻画线会把这一小时里「怎么写都不可能合规」的报告判成漏写。#168 的 `review.at`
-是 `2026-12-08T10:13:15.580Z`，落在 legacy 一侧，符合事实。
+原实现取宿主重启时刻 `2026-12-09T04:58:45.000Z`（12:58:45 +0800，新 PID 34992）。但
+`docs/plugin-reload-2026-12-09.md:11` 记着 **12:28** `code_merge id=178` 已被 `REVIEW_PARTIAL`
+拒过一次（措辞逐字来自 `7883a66`）—— 闸在重启之前半小时就在拦人了；重启只是让新代码进内存，
+不是要求生效的时刻。#225 把常量改成最早留档的拦截时刻：
+
+`TEST_COVERAGE_SINCE = 2026-12-09T04:28:00.000Z`（2026-12-09 12:28 +0800）
+
+- 方向：旧值偏晚 → legacy 窗口更宽 → 只放宽不放严，现状行为无害，但会误导下一个收紧的人；
+  新值更早 → 更严。合并前扫过台账 194 份 PASS：`review.at >= 04:28Z`、有正文、无覆盖率行的只有
+  `#214`（已 DONE，且已合并单在覆盖率闸之前先报 `ALREADY_MERGED`），没有在飞单被卡住。
+- 上限：这是「要求已存在」的**上界**（最早留档的拦截证据）。更早若还有拦过却没留档的单，会被多放行 ——
+  真要再收紧，去找更早的实测回执，别猜。
+- 仍不按 commit 时刻：`7883a66` 落于 2026-12-08T17:10:16+08:00，但到 12-09 12:28 才第一次拦人；
+  按 commit 时刻画线会把那段「怎么写都不可能合规」的窗口判成漏写。#168 的 `review.at`
+  是 `2026-12-08T10:13:15.580Z`，落在任一分界之前，仍按 legacy，符合事实。
 
 ### 偏离第 2 步：覆盖率闸只对「有正文」的报告判拒
 
@@ -61,7 +71,7 @@
   （`:363` 是**施工单写下时主干**的行号，本单改完后这段已不在该行，引用前重新 grep）。
 - **实际做法**：判据拆出两个放行口 —— `review.at` 缺失/解析不出 → legacy；`review.at >= TEST_COVERAGE_SINCE`
   但报告没有正文 → 也 legacy。只有「有正文 + 新代际 + 缺行」才 `REVIEW_NO_COVERAGE`
-  （`lib/studio-gates-merge.js:885` `hasBody`、`:886` 判定、`:888` 记判据、`:890` 拒）。
+  （`lib/studio-gates-merge.js:908` 取 at、`:913` 判定、`:915` 记判据、`:917` 拒；行号按 #225 之后的树取）。
 - **为什么**：正文缺席正是**失败路径**（`reviewGaps[]` 那套：会话崩了 / 没写 VERDICT / 解析不出），
   不是「新报告」的特征 —— 拿 `review.at` 一刀切会把它们一起判成漏写。对一条没有正文的结论硬要覆盖率行，
   实际是逼每个手工盖章补一行没人跑过的假覆盖率，比放行更糟。全仓 53 处只记 `{verdict:'PASS'}` 的
