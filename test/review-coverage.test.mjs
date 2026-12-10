@@ -48,6 +48,10 @@ function setupRepo(t) {
 }
 
 const reviewWith = (report) => ({ verdict: 'PASS', by: 'r1', at: new Date().toISOString(), report });
+// #187： legacy 的判据是「写报告的那一刻这条要求还不存在」。用 #168 的真实结论时刻
+// （2026-12-08T10:13:15.580Z，早于 TEST_COVERAGE_SINCE 那次重启）当历史台账的样本。
+const LEGACY_AT = '2026-12-08T10:13:15.580Z';
+const legacyReviewWith = (report) => ({ ...reviewWith(report), at: LEGACY_AT });
 
 test('executed<total → REVIEW_PARTIAL，回执点名未执行条数，不落 gate 之后的闸', async (t) => {
   const { dir, wt, run } = setupRepo(t);
@@ -66,12 +70,36 @@ test('executed==total → 不拦，走完后续闸正常合并', async (t) => {
   assert.equal(res.ok, true, `全覆盖应放行：${JSON.stringify(res)}`);
 });
 
-test('没有 TEST-COVERAGE 行（旧台账）→ legacy 放行，回执带提示', async (t) => {
+test('没有 TEST-COVERAGE 行的**历史**报告（review.at 早于判据生效）→ legacy 放行，回执带提示', async (t) => {
   const { dir, wt, run } = setupRepo(t);
-  const issue = { id: '173c', worktree: wt, write_scope: ['**'], review: reviewWith('老格式报告，没有覆盖率行'), status: 'REVIEW' };
+  const issue = { id: '173c', worktree: wt, write_scope: ['**'], review: legacyReviewWith('老格式报告（#168 那种形状），没有覆盖率行'), status: 'REVIEW' };
   const res = await mergeWorkspace({ issue, dir, runCommand: run(issue), skipAudit: true });
-  assert.equal(res.ok, true, `legacy 应放行：${JSON.stringify(res)}`);
+  assert.equal(res.ok, true, `历史报告应放行：${JSON.stringify(res)}`);
   assert.ok(String(res.note ?? '').includes('TEST-COVERAGE'), '回执要提示缺覆盖率行');
+  assert.ok(String(res.note ?? '').includes(LEGACY_AT), `回执要说出凭什么算 legacy（结论时刻）：${res.note}`);
+});
+
+// #187 反证：去掉「按 review.at 分代」这道判据（改回无条件 legacy 放行），这条会变绿 —— 也就是
+// 「删掉 TEST-COVERAGE 那一行」重新变成一条从「部分覆盖被拒」滑到放行的后门。
+test('#187 结论晚于判据生效却没有 TEST-COVERAGE 行 → REVIEW_NO_COVERAGE 拒（不是 legacy）', async (t) => {
+  const { TEST_COVERAGE_SINCE } = await import('../lib/studio-gates-merge.js');
+  const { dir, wt, run } = setupRepo(t);
+  const issue = { id: '187a', worktree: wt, write_scope: ['**'], review: reviewWith('新报告，但忘了写覆盖率行'), status: 'REVIEW' };
+  const res = await mergeWorkspace({ issue, dir, runCommand: run(issue), skipAudit: true });
+  assert.equal(res.ok, false, `漏写声明不得放行：${JSON.stringify(res)}`);
+  assert.equal(res.code, 'REVIEW_NO_COVERAGE');
+  assert.ok(String(res.reason).includes(TEST_COVERAGE_SINCE), `回执要给出分代边界：${res.reason}`);
+  assert.ok(String(res.reason).includes('skipReview=true'), '回执要给人工放行的路');
+});
+
+test('没有报告正文的 PASS（只盖章）按 legacy 放行并提示 —— 没有可核对的声明就不算漏写', async (t) => {
+  const { dir, wt, run } = setupRepo(t);
+  // 刻意的取舍：正文都没有的结论从来不存在「覆盖率声明」可漏，逼它补一行只会造出假覆盖率。
+  // 真正逃不掉的是写了正文却漏这行的（上面 187a）。
+  const issue = { id: '187f', worktree: wt, write_scope: ['**'], review: { verdict: 'PASS', by: 'r1', at: new Date().toISOString() }, status: 'REVIEW' };
+  const res = await mergeWorkspace({ issue, dir, runCommand: run(issue), skipAudit: true });
+  assert.equal(res.ok, true, `无正文的结论不该被缺行拦住：${JSON.stringify(res)}`);
+  assert.ok(String(res.note ?? '').includes('TEST-COVERAGE'), `回执仍要提示缺这行：${res.note}`);
 });
 
 test('executed=0/0（一条验证都没试图执行）→ REVIEW_PARTIAL 拒放', async (t) => {
@@ -82,7 +110,7 @@ test('executed=0/0（一条验证都没试图执行）→ REVIEW_PARTIAL 拒放'
   assert.equal(res.code, 'REVIEW_PARTIAL');
 });
 
-test('PASS + 部分覆盖 + skipReview=true → 放行且台账写 reviewSkip{reason:partial-coverage}', async (t) => {
+test('PASS + 部分覆盖 + skipReview=true → 放行且台账写 reviewSkip{reason:partial-coverage,cov,sandboxFact}', async (t) => {
   const { loadIssues } = await import('../lib/studio-store.js');
   const { dir, wt, run } = setupRepo(t);
   const issue = { id: '173e', worktree: wt, write_scope: ['**'], review: reviewWith('只跑了 2 条\nTEST-COVERAGE: executed=2/9'), status: 'REVIEW' };
@@ -92,6 +120,43 @@ test('PASS + 部分覆盖 + skipReview=true → 放行且台账写 reviewSkip{re
   const entry = (ledger.issues ?? []).find((it) => it.id === '173e');
   assert.ok(entry?.reviewSkip, '台账必须留 reviewSkip 痕');
   assert.equal(entry.reviewSkip.reason, 'partial-coverage');
+  // #187：跳过的是什么也要写下来 —— 只写 reason 的话，事后分不清「0/0」还是「8/9」，
+  // 也不知道 spawnBlocked 那条结论哪来的（本单没有沙箱事实 → 如实 null，不编一条「观测」）。
+  assert.deepEqual(entry.reviewSkip.cov, { executed: 2, total: 9 }, '跳过时的覆盖率数字要落账');
+  assert.equal(entry.reviewSkip.sandboxFact, null, '没有沙箱事实就写 null');
+});
+
+// #187 反证：删掉 reviewSkip 里的 cov / sandboxFact 两个字段，下面两条会红。
+test('#187 skipReview 留痕要标明沙箱结论的来源（查表，不是观测）', async (t) => {
+  const { loadIssues } = await import('../lib/studio-store.js');
+  const { dir, wt, run } = setupRepo(t);
+  const issue = {
+    id: '187c', worktree: wt, write_scope: ['**'], status: 'REVIEW',
+    review: { ...sandboxedReview('只跑了 2 条\nTEST-COVERAGE: executed=2/9'), at: new Date().toISOString() },
+  };
+  const res = await mergeWorkspace({ issue, dir, runCommand: run(issue), skipAudit: true, skipReview: true });
+  assert.equal(res.ok, true, `显式跳过应放行：${JSON.stringify(res)}`);
+  const entry = ((await loadIssues(dir)).issues ?? []).find((it) => it.id === '187c');
+  assert.deepEqual(
+    entry.reviewSkip.sandboxFact,
+    { mode: 'workspace-write', spawnBlocked: true, source: 'tier-lookup' },
+    '沙箱事实要带来源：tier-lookup = 档位表结论，不是运行时观测',
+  );
+  assert.deepEqual(entry.reviewSkip.cov, { executed: 2, total: 9 });
+
+  // 三态的「未知」落到留痕里也不许冒充查表结论。
+  const unknown = {
+    id: '187e', worktree: wt, write_scope: ['**'], status: 'REVIEW',
+    review: {
+      ...reviewWith('只跑了 2 条\nTEST-COVERAGE: executed=2/9'),
+      at: new Date().toISOString(),
+      sandbox: { mode: 'workspace-write', spawnBlocked: null, source: 'unknown', why: 'x' },
+    },
+  };
+  const res2 = await mergeWorkspace({ issue: unknown, dir, runCommand: run(unknown), skipAudit: true, skipReview: true });
+  assert.equal(res2.ok, true, JSON.stringify(res2));
+  const entry2 = ((await loadIssues(dir)).issues ?? []).find((it) => it.id === '187e');
+  assert.deepEqual(entry2.reviewSkip.sandboxFact, { mode: 'workspace-write', spawnBlocked: null, source: 'unknown' });
 });
 
 test('部分覆盖 + audit FAIL → AUDIT_FAILED（人的否决权盖过机器覆盖率理由）', async (t) => {
@@ -196,16 +261,20 @@ test('#176 部分覆盖 + 沙箱事实但测试闸没跑（skipTest）→ 仍拒
   assert.equal(res.code, 'REVIEW_PARTIAL');
 });
 
-test('#176 只有 mode、没有 spawnBlocked 布尔 → 仍拒（规范化白名单先剥掉整块）', async (t) => {
-  // 这条钉的是 normalizeReview 的白名单：缺 boolean spawnBlocked 的 sandbox 整块丢弃，
-  // 拒绝发生在规范化而非闸的关键字判定上。钉住闸「只认 === true」的是 176k
-  // （spawnBlocked:false 的部分覆盖；把闸改成看 sandbox 存在就放行，176k 会变绿而 176a/176b 不会）。
+test('#176/#187 只有 mode、没有 spawnBlocked 布尔 → 仍拒；但 sandbox 键保留成三态（source:unknown）', async (t) => {
+  // 这条钉两件事：
+  // ① 闸只认 `spawnBlocked === true`（钉住它的是 176k：spawnBlocked:false 的部分覆盖照旧拒）；
+  // ② #187：规范化**不再把整块沙箱事实摊掉**。键消失时「钉住了但没记」与「根本没钉」在台账里一模一样，
+  //    事故只能靠人回忆现场；现在缺什么就写 source:'unknown' + why。
   const { normalizeReview } = await import('../lib/studio-review-parse.js');
+  const fact = normalizeReview({ verdict: 'PASS', sandbox: { mode: 'workspace-write' } })?.sandbox;
   assert.deepEqual(
-    normalizeReview({ verdict: 'PASS', sandbox: { mode: 'workspace-write' } })?.sandbox,
-    undefined,
-    '沙箱事实缺 spawnBlocked 布尔 → 规范化就该整块剥掉',
+    fact,
+    { mode: 'workspace-write', spawnBlocked: null, source: 'unknown', why: 'spawnBlocked 不是布尔（不知道能不能起子进程）' },
+    '缺 spawnBlocked 布尔 → 三态的「未知」，键不许消失',
   );
+  assert.equal(normalizeReview({ verdict: 'PASS', sandbox: {} })?.sandbox?.why, '缺 mode（不知道钉的是什么档位）', '只有空对象也要说清缺 mode');
+  assert.equal(normalizeReview({ verdict: 'PASS' })?.sandbox, undefined, '压根没有沙箱字段 → 不凭空造一条事实');
   const { dir, wt, run } = setupRepo(t);
   const issue = {
     id: '176f', worktree: wt, write_scope: ['**'], status: 'REVIEW',

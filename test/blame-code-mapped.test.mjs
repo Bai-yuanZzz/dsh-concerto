@@ -345,3 +345,51 @@ test('#217：宿主表比被扫树表少一个码 → warnings 写出该码名�
     );
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+// ── #226：合并现场（HEAD 仍是主干、索引是合并结果）──
+// 合并闸是 `git merge --no-ff --no-commit` → 跑测试 → commit（#189）。测试跑的时候 HEAD 还没动，
+// 表源读 HEAD 就会把「本单新增闸码并同步登记」判成「新码未登记」——新增闸码的单必被自己的闸判红
+// （#209 族第 4 次，实测卡住 #187 合并：717 pass / 2 fail，合完再跑同一份用例 18/18 全绿）。
+
+test('#226：合并中（HEAD 仍是主干）→ 表源读索引，新增闸码的单 PASS', () => {
+  const dir = makeRepo({ 'lib/studio-knowledge-blame.js': tableSrc(['ALPHA']) });
+  try {
+    gitIn(dir, 'checkout', '-q', '-b', 'issue-226');
+    writeFiles(dir, {
+      'lib/studio-knowledge-blame.js': tableSrc(['ALPHA', 'NEW_IN_MERGE']),
+      'lib/gates.js': "export function g() {\n  return recordGate('NEW_IN_MERGE');\n}\n",
+    });
+    commitAll(dir, 'add new code');
+    gitIn(dir, 'checkout', '-q', 'main');
+    gitIn(dir, 'merge', '--no-ff', '--no-commit', 'issue-226');
+    // 合成现场必须真的是缺陷形状：HEAD 表落后于索引（合并结果）。
+    assert.ok(!gitIn(dir, 'show', `HEAD:${BLAME_REL}`).includes('NEW_IN_MERGE'), 'HEAD 表里不该有新码');
+    assert.ok(gitIn(dir, 'show', `:${BLAME_REL}`).includes('NEW_IN_MERGE'), '索引里必须有新码');
+    const res = VERDICT(dir);
+    assert.equal(res.verdict, 'PASS', formatReport(res));
+    assert.deepEqual(res.hits, []);
+    assert.match(String(res.tableSource), /^merge:[0-9a-f]{7}\.\.[0-9a-f]{7}$/, formatReport(res));
+    assert.ok(
+      res.warnings.some((w) => /索引/.test(w) && /不是 HEAD/.test(w)),
+      `报告里必须显式说「判据源是合并结果的索引」：${res.warnings.join('\n')}`,
+    );
+    assert.match(formatReport(res), /表源: merge:/, '报告里也要有一行表源');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('#226：合并中只改工作区（未暂存）→ 仍按索引判，仍然 FAIL（作弊路径没被打开）', () => {
+  const dir = makeRepo({ 'lib/studio-knowledge-blame.js': tableSrc(['ALPHA']) });
+  try {
+    gitIn(dir, 'checkout', '-q', '-b', 'issue-226-cheat');
+    writeFiles(dir, { 'lib/gates.js': "export function g() {\n  return recordGate('UNSTAGED_IN_MERGE');\n}\n" });
+    commitAll(dir, 'gate uses new code');
+    gitIn(dir, 'checkout', '-q', 'main');
+    gitIn(dir, 'merge', '--no-ff', '--no-commit', 'issue-226-cheat');
+    // 索引（合并结果）里没有这条登记；只在工作区补、不 git add —— 不算证据。
+    writeFiles(dir, { 'lib/studio-knowledge-blame.js': tableSrc(['ALPHA', 'UNSTAGED_IN_MERGE']) });
+    const res = VERDICT(dir);
+    assert.equal(res.verdict, 'FAIL', formatReport(res));
+    assert.ok(res.hits.some((h) => /UNSTAGED_IN_MERGE/.test(h.evidence)), JSON.stringify(res.hits));
+    assert.match(formatReport(res), /表源=合并结果的索引/, '命中里要写清用的是索引表');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

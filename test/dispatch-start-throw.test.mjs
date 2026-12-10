@@ -133,6 +133,15 @@ test('#154 打回：审校 FAIL 触发 bounce，起会话抛异常时 reviewNote
     const prepared = await prepareIssue({ dir, issue: { id: '15402', title: 't', folders: ['lib'] }, runCommand });
     assert.equal(prepared.ok, true, JSON.stringify(prepared));
     await upsertIssue(dir, { id: '15402', title: 't', status: 'REVIEW', worktree: prepared.worktree });
+    // #194：审校起点必须与副本 HEAD 对齐，否则 recordReview 判 REVIEW_UNBOUND 直接不落账，
+    // bounce 就不会发生（生产里派单会记这一笔，夹具得替它记）。
+    await upsertIssue(dir, {
+      id: '15402',
+      review: {
+        startedAtSha: String((await runCommand('git rev-parse HEAD', { cwd: prepared.worktree, timeoutMs: 30000 })).stdout).trim(),
+        startedAt: new Date().toISOString(),
+      },
+    });
     clearMarks();
     const parent = { id: 'p-15402', session: { header: { cwd: dir } } };
     const REVIEWER = 'rev-15402';

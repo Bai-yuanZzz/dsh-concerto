@@ -29,7 +29,7 @@ async function makeRepo(label) {
   if (c.code !== 0) throw new Error(`worktree commit => ${c.code} ${c.stderr}`);
   await upsertIssue(repo, { id: '94', status: 'REVIEW', worktree: wt, write_scope: ['**'], title: '自动合并后被收尾写入打回' });
   await stampReviewStart(repo, '94'); // 夹具没有真派单，起点按副本现 HEAD 手记
-  await recordReview(repo, '94', { verdict: 'PASS', by: 'reviewer-1', byRole: 'reviewer', report: 'VERDICT: PASS' });
+  await recordReview(repo, '94', { verdict: 'PASS', by: 'reviewer-1', byRole: 'reviewer', report: 'TEST-COVERAGE: executed=3/3\nVERDICT: PASS' });
   return { repo, wt };
 }
 
