@@ -12,6 +12,7 @@ import { join } from 'node:path';
 
 import { mergeWorkspace, delegatesToNpm } from '../lib/studio-dispatch.js';
 import { landMerge } from '../lib/studio-dispatch-land.js';
+import { buildMergeTool } from '../lib/tools-merge.js';
 import { getIssue, upsertIssue } from '../lib/studio-store.js';
 import { runCommand as rc } from '../lib/runner.js';
 
@@ -779,6 +780,74 @@ test('#210④：commit 失败且无 MERGE_HEAD → MERGE_TREE_NOT_STAGED，附 s
     const row = await getIssue(repo, '69');
     assert.equal(row.gate?.code, 'MERGE_TREE_NOT_STAGED', `闸码应落账：${JSON.stringify(row.gate)}`);
     assert.ok(String(row.gate?.scene ?? '').includes('MERGE_HEAD 不在'), `gate.scene 应记现场：${JSON.stringify(row.gate?.scene)}`);
+  } finally {
+    cleanup(repo);
+  }
+});
+
+// #210（补，#189 遗留缺口）：只回 `ok:true` 不够 —— 内容已在主干里就是合并事实上已完成。
+// 以前台账停在 REVIEW：`pending` 一直列、重试仍 ALREADY_MERGED、DONE 永远补不上（#143/#174 手工收的尾）。
+// 这条测**工具层**（code_merge 的入口），因为收尾写在 lib/tools-merge.js 里，不在合并闸内部。
+test('#210⑤：工具层祖先命中 → ok:true 且台账收尾为 DONE（不再停在 REVIEW），不落新提交', async () => {
+  const { repo, wt, issue } = await makeRepo('ancestor-tool');
+  try {
+    const g = async (cmd) => {
+      const r = await rc(`git -C "${repo}" ${cmd}`, { timeoutMs: 60000 });
+      if (r.code !== 0) throw new Error(`git ${cmd} => ${r.code} ${r.stderr}`);
+      return r;
+    };
+    // 真形态：副本分支先合进主干，主干再往前走一步 → 分支已是祖先。
+    await g('-c user.name=t -c user.email=t@t merge --no-ff -q -m "merge copy" issue-69');
+    writeFileSync(join(repo, 'after.txt'), 'AFTER\n');
+    await g('add -A');
+    await g('-c user.name=t -c user.email=t@t commit -q -m after');
+    const headBefore = String((await g('rev-parse HEAD')).stdout).trim();
+    const countBefore = String((await g('rev-list --count HEAD')).stdout).trim();
+    // 工具层要先读到台账这一行（code_merge 进来先 getIssue）。
+    await upsertIssue(repo, {
+      id: '69', title: 'ancestor-tool', status: 'REVIEW', worktree: wt,
+      write_scope: ['**'], review: issue.review,
+    });
+
+    const tool = buildMergeTool({ workDir: () => repo, runCommand: (command, opts) => rc(command, opts) });
+    const res = await tool.execute({ id: '69', action: 'merge' }, { agent: null });
+
+    assert.equal(res.ok, true, `已合过不是失败：${JSON.stringify(res)}`);
+    assert.match(String(res.report), /已在主干/, `回执应说清内容已在主干：${res.report}`);
+    assert.match(String(res.report), /DONE/, `回执应说清台账已收尾：${res.report}`);
+    const row = await getIssue(repo, '69');
+    assert.equal(row.status, 'DONE', `台账必须收尾为 DONE（否则 pending 一直列）：${JSON.stringify(row)}`);
+    assert.equal(row.mergeCommit, headBefore, 'mergeCommit 记那个已在主干上的 sha');
+    assert.equal(row.gate?.code, 'ALREADY_MERGED', `闸码仍要留痕：${JSON.stringify(row.gate)}`);
+    // 没有落地任何新提交：HEAD 与提交数都不变。
+    assert.equal(String((await g('rev-parse HEAD')).stdout).trim(), headBefore, '不该多出提交');
+    assert.equal(String((await g('rev-list --count HEAD')).stdout).trim(), countBefore, '提交数不该变');
+  } finally {
+    cleanup(repo);
+  }
+});
+
+// #210⑥（回归，顺序）：祖先预判排在测试计划 / 覆盖率闸之前 —— 已合过的单不许先吃 TEST_UNVERIFIED。
+// 形态：主干后来加了 test 脚本，副本（已合进主干）里没有 package.json → 旧顺序先报「副本跑不起来」。
+test('#210⑥：已祖先 + 副本没有 package.json → 仍回 ALREADY_MERGED（不是 TEST_UNVERIFIED），不跑 npm', async () => {
+  const { repo, issue, gate } = await makeRepo('ancestor-no-pkg');
+  try {
+    const g = async (cmd) => {
+      const r = await rc(`git -C "${repo}" ${cmd}`, { timeoutMs: 60000 });
+      if (r.code !== 0) throw new Error(`git ${cmd} => ${r.code} ${r.stderr}`);
+      return r;
+    };
+    await g('-c user.name=t -c user.email=t@t merge --no-ff -q -m "merge copy" issue-69');
+    // 主干此后才有 test 脚本；副本（已祖先、早已合掉）里没有 package.json。
+    writeFileSync(join(repo, 'package.json'), JSON.stringify({ name: 'x', scripts: { test: 'node -e ""' } }));
+    await g('add -A');
+    await g('-c user.name=t -c user.email=t@t commit -q -m add-test');
+    assert.equal((await g('merge-base --is-ancestor issue-69 HEAD')).code, 0, '前置：分支应已是祖先');
+
+    const calls = [];
+    const res = await mergeWorkspace({ issue, dir: repo, runCommand: gate(() => ({ code: 0, stdout: '', stderr: '' }), calls) });
+    assert.equal(res.code, 'ALREADY_MERGED', `已祖先就不该走测试计划：${JSON.stringify(res)}`);
+    assert.deepEqual(calls, [], '这条路径不该执行任何 npm 命令');
   } finally {
     cleanup(repo);
   }
