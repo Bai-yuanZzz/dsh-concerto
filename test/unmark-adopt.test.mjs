@@ -108,3 +108,28 @@ test('adopt 只接管真存在且真删掉的键：不存在的键照旧「没�
   assert.deepEqual((await getIssue(dir, '218')).unmarkAdopted ?? [], []);
   assert.equal(adoptionLog().length, before, '没删掉任何键就不许留「已接管」的流水');
 });
+
+test('无宿主路径（context 里没有 agent）：by 回落 name 再回落 unknown，记空串就红（改回 sessionIdOf 直出 → 红）', async (t) => {
+  const dir = tempRepo(t, 'unmark-adopt-no-agent');
+  await upsertIssue(dir, { id: '218', title: 't' });
+  markChild('cs-legacy-headless', { role: 'worker' });
+  markChild('cs-legacy-named', { role: 'worker' });
+
+  // MCP / CLI 的 opRegistry.run 只给 exec:{}，context.agent 是 undefined（lib/mcp.js createHeadlessRun）
+  const headless = await opRegistry().run(
+    'unmark', { id: '218', sessionId: 'cs-legacy-headless', adopt: true }, { dir, exec: {} },
+  );
+  assert.equal(headless.ok, true, headless.text);
+  // 只有 name 的 agent（没有 session/header.id）：回落 name
+  const named = await opRegistry().run(
+    'unmark', { id: '218', sessionId: 'cs-legacy-named', adopt: true }, { dir, agent: { name: 'cli-operator' } },
+  );
+  assert.equal(named.ok, true, named.text);
+
+  const trail = (await getIssue(dir, '218')).unmarkAdopted ?? [];
+  const byKey = Object.fromEntries(trail.map((one) => [one.key, one.by]));
+  assert.equal(byKey['cs-legacy-headless'], 'unknown', JSON.stringify(trail));
+  assert.equal(byKey['cs-legacy-named'], 'cli-operator', JSON.stringify(trail));
+  const log = adoptionLog();
+  assert.equal(log.find((one) => one.key === 'cs-legacy-headless')?.by, 'unknown', '审计流水同样不许空串');
+});

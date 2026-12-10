@@ -40,6 +40,8 @@
   删不掉别人的活登记，它不是抢键后门；`id` 仍然必填（接管的是登记，标签只给流水与台账用）。接管必留痕：
   回执写「已接管无主登记 `<键>`（原 issue 字段为空）」，审计流水 `runtime/adopted-<executor>.jsonl`
   （`{key, by, issue, at}`），台账 `unmarkAdopted: [{key, at, by}]`（追加，不覆盖历史）。
+  **上限**：`adopt` 不加身份闸 —— 无主登记按定义没有属主，加闸等于把它重新锁死；任何能调 `code_op` 的会话都能接管删除，
+  代价靠 `runtime/adopted-*.jsonl` + 台账 `unmarkAdopted` 事后对账，不靠事前校验。
 - **`childId` 是身份键，会话名字只是别名（#191）**：台账与墓碑里只允许出现**能在 `marks.json` 里解析到登记**的键。
   唯一写入口 `applyIssuePatch`（`set` / `dispatch` / `rebind` / 回滚都从它落盘）当场拒收解析不到的键
   （`CHILD_ID_UNRESOLVED`）。**`set` 还要更早一层：没登记就拒 `CHILD_ID_UNREGISTERED`**，不再「先登记再落盘」——
