@@ -164,6 +164,16 @@ content-type: application/json
 
 > 旧的 `.codewrite/`、`.code-studio/` 已不再兼容：插件只认 `.coordinate/`，历史目录留原地不管。
 
+### 用户级台账 `~/.dsh/coordinate`（`DSH_HOME` 重定位后去哪找）
+
+会话登记 `marks.json`、面板仓库授权 `workspaces.json`、项目表 `projects.json`、Bot 绑定 `bindings.json` 是**用户级**的，不在工作区里。落点只有一处解析（`lib/coordinate-home.js`），优先级 `DSH_COORDINATE_DIR` > `$DSH_HOME/coordinate` > `~/.dsh/coordinate`，每次调用求值。
+
+设了 `DSH_HOME`（且不是默认的 `~/.dsh`）后这四张表**整体搬到** `$DSH_HOME/coordinate`，旧 `~/.dsh/coordinate` 里的数据就成了孤儿。程序**不自动搬迁**（迁移是用户决定）：
+
+- `workspaces.json`：唯一带**只读回退**的表。新位置没有文件、旧位置有时，`loadWorkspaces()` 读旧位置（`loadWorkspacesWithSource()` 报 `source:'legacy'`），面板照旧列出仓库；第一次写授权清单时新旧条目合并落进新位置，旧文件原样留着。`DSH_COORDINATE_DIR`（测试/调试用）设了就不回退，免得测试读到用户真实台账。
+- `marks.json` / `projects.json` / `bindings.json`：不自动回退。要沿用旧数据就把文件手工移到 `$DSH_HOME/coordinate/`。
+- **写永远只写新位置**：回退只发生在读上，不会出现旧位置被继续写、两张表各自为真。
+
 - **记忆按主管归**：除 `memory/workspace.md` 外，记忆都在 `memory/directors/<directorKey>/` 下——键是「这个仓库的主管」（Agent 模式取会话链的根会话 id），不是当前会话 id。所以主管换会话，记忆不断；不同仓库的主管也不会串。子 Agent 的记忆挂在主管名下，随它一起走。
 - **工作区规则**：用户口头提醒主管「以后别这样」时，主管用 `code_studio` 的 `rule` action 记下来，全 Agent / 指定角色 / 本会话 三种适用范围：
 
