@@ -338,6 +338,10 @@ test('⑲ 授权清单 workspaces.json 被读句柄持有 → 仍写入（HOME �
   // 而不是等 authorizeWorkspace 写完开发者真实的 ~/.dsh/coordinate/workspaces.json 才红（#207）。
   const file = join(home, '.dsh', 'coordinate', 'workspaces.json');
   assert.equal(workspacesFile(), file, '落点必须在覆写后的 home 下（没碰真实用户目录）');
+  // #236：测试进程写「解析出来等于生产根」的落点前必须显式声明落点。这里声明的是刚由 HOME
+  // 解析出的同一个临时目录 —— 上面的解析断言仍然先跑，`homedir()` 不读 env 时它照样先红。
+  process.env.DSH_COORDINATE_DIR = join(home, '.dsh', 'coordinate');
+  assert.equal(workspacesFile(), file, '显式落点与 HOME 解析结果同址');
   const wsA = join(root, 'ws-a');
   const wsB = join(root, 'ws-b');
   fs.mkdirSync(wsA, { recursive: true });
