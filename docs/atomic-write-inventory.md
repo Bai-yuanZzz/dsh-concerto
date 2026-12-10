@@ -26,15 +26,15 @@
 | `projects.json` | `lib/studio-projects.js:53` |
 | `memory.md` | `lib/studio-memory.js:66` |
 | 事件热层 | `lib/studio-memory-events.js:77` |
-| 副本知识包 `memory.md`、`rules.md` | `lib/studio-knowledge-base.js:59`、`lib/studio-knowledge-base.js:63` |
+| 副本知识包 `memory.md`、`rules.md` | `lib/studio-knowledge-base.js:58`、`lib/studio-knowledge-base.js:62` |
 | `heartbeat.json` | `lib/studio-heartbeat.js:71` |
 | 角色 `state.md` | `lib/studio-roles.js:85` |
 | `open.json` | `lib/open-items-store.js:125` |
-| `rules.json`（含 factory rules、归档） | `lib/studio-rules.js:74` |
+| `rules.json`（含 factory rules、归档） | `lib/studio-rules.js:158` |
 | `session-cwds.json` | `lib/web-server-targeting.js:113` |
 | `~/.dsh/coordinate/workspaces.json` | `lib/studio-workspaces.js:86` |
 | 信使 outbox | `lib/remote-outbox.js:102` |
-| `marks.json`（同步版 + 自带一次退避重试，#170） | `lib/session-roles.js:285` |
+| `marks.json`（同步版 + 自带一次退避重试，#170） | `lib/session-roles.js:309` |
 | CLI 现场心跳（同步版，写不进不影响执行） | `lib/executor.js:336` |
 
 不在上面那份测试里的三处各有验证形式：outbox 在自身 demo 里持真句柄压过（`lib/remote-outbox.js:453`），`marks.json` 由 #170 的重试用例守，CLI 心跳是尽力而为。
@@ -55,14 +55,14 @@
 
 `lib/studio-knowledge-store.js:157-168` 自带 tmp+rename（进程内串行队列 `withWriteLock`），没有共享冲突重试：Win32 上别人开着读句柄时 rename 失败、unlink tmp 后直接抛。收口就是换 `writeFileAtomicAsync`，但那会动知识库的队列语义，留给单独一单。
 
-已收口（#207）：`lib/studio-knowledge-base.js` 写副本知识包的两处覆盖写（原 `:49`/`:53`）已换成 `writeFileAtomicAsync`（现 `:59`/`:63`），写失败不再被吞成空包 —— 返回 `ok:false` + `error`（带落点），已写成的那半份照旧给指针。
+已收口（#207）：`lib/studio-knowledge-base.js` 写副本知识包的两处覆盖写（原 `:49`/`:53`）已换成 `writeFileAtomicAsync`（现 `:58`/`:62`），写失败不再被吞成空包 —— 返回 `ok:false` + `error`（带落点），已写成的那半份照旧给指针。
 
 「`rules.json` 只有一个写入口 `writeRulesDoc`」这条规矩的字面范围**没有收口到全部 `.coordinate/**` JSON**（#188），仍各自直写、互不串行：
 
 - `lib/studio-projects.js:53`（`projects.json`，整表覆盖）
-- `lib/studio-memory-events.js:77`（事件热层 `.jsonl`，追加写）
+- `lib/studio-memory-events.js:97`（事件热层 `.jsonl`，追加写；同文件 `:213`、`:225` 也是追加，`:77` 的压缩重写走上表的原子原语）
 - `lib/open-items-store.js:125`（`open.json`，按 key 归并）
-- `lib/studio-store.js:694` / `lib/studio-store.js:704`（台账实体 / `issues` meta，经同文件的 `writeAtomic` `lib/studio-store.js:107`）
+- `lib/studio-store.js:704` / `lib/studio-store.js:714`（台账实体 / `issues` meta，经同文件的 `writeAtomic` `lib/studio-store.js:107`）
 - `lib/studio-live.js:114`（`live.json`）
 
 它们都已走原子原语（见上表），缺的是「同一份文件只有一个写入口 + 跨写点串行」，不是原子性。**本次不动**：每处都有自己的属主与事务边界（追加日志、按 key 归并、发现结果快照），硬并进一个写入口会把语义一起改掉；要做得单独立单，按文件逐个收口并各补并发用例。
