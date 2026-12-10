@@ -21,13 +21,24 @@
 
 重试次数固定 1 次（`for attempt <= 1`）：有界，不做无上限重投。`updateMarksFile` 返回该元信息，`persistMark` 原样透传。
 
-## 失败如何抵达用户
+## 失败如何抵达用户（#175 回执化、#193 补上 verified）
 
-`markChild` 抛 → 工具层（`lib/tools-studio-set.js:265`、`lib/studio-dispatch-bind.js:70,82` 只吞 `MARK_NAME_TAKEN`）上抛 → `code_op set childId` 回执写明「登记没落盘」，不再回「已登记…」。子会话结算侧的 `unmarkSettled`（`lib/index-child-end.js:107`）本来就有 try/catch + 日志，不因抛错中断结算。
+写层与工具层是**两个层次**，回执不许混：
+
+| 现场 | 写层（`persistMark` → `updateMarksFile`） | `markChild` 回执 | 工具层回执（`code_op set childId`、派单落账、认领） |
+| --- | --- | --- | --- |
+| 没写成（未提交类，重试一次仍失败） | 抛 `MARKS_PERSIST_FAILED` | 收成 `registration:'incomplete'` + `registrationError`，**不抛** | 「登记没落盘」，不回「已登记…」 |
+| rename 成功、读回没确认 | 返回 `{ persisted: true, verified: false }`（一条 `warnDropped` 告警） | 带出 `persisted/verified` 两字段（#193，不再蒸发在库边界） | 「登记已写但未校验，重跑写口可复核」（`registration:'unverified'`） |
+
+`markChild` 不把存储失败抛给「会话已建」的调用方（#175）：会话本身能跑能结算，把派单报成失败会诱使调用方丢掉这个 id。
+但也不许静默 —— `registration` / `verified` 两个独立字段程序化可判，文案分别说清处置。
+工具层只吞 `MARK_NAME_TAKEN`（`lib/tools-studio-set.js:382`、`lib/studio-dispatch-bind.js:182,203`），其余异常照旧上抛。
+子会话结算侧的 `unmarkSettled`（`lib/index-child-end.js:136`）本来就有 try/catch + 日志，不因抛错中断结算。
 
 ## 验证
 
-- `test/marks-persist-failure.test.mjs`：①重试一次成功且键在盘上；②两次失败抛 `MARKS_PERSIST_FAILED` 且盘上字节不变；③已提交未校验返回 `persisted:true,verified:false` 且盘上是新内容。
+- `test/marks-persist-failure.test.mjs`：①重试一次成功且键在盘上；②两次失败抛 `MARKS_PERSIST_FAILED` 且盘上字节不变；③已提交未校验返回 `persisted:true,verified:false` 且盘上是新内容；④（#193）同一现场经 `markChild` 回执带出 `persisted:true / verified:false`，不冒充 `incomplete`。
+- `test/incomplete-receipt.test.mjs`：A1–A3 钉「没落盘」的三处回执；A4（#193）钉 `code_op set childId` 回执带 `registration:'unverified'`、文案说「读回未校验 / 重跑这次写口」且不谎称「登记没落盘」。
 - 反证（人工执行，改完即还原）：去掉重试 → ①红；把抛错改回 `warnDropped` + 返回 → ②红与 `marks-warn-dropped` 的 #170 用例红。
 - 重试有界性由 `test/marks-concurrency.test.mjs` 断言「恰好 2 次尝试」。
 - `npm test` 全绿；满载复跑结果见报告。

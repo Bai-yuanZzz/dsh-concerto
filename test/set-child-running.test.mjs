@@ -207,6 +207,23 @@ test('已落地的单绑定后状态被守卫保住，回执点名不静默', as
     unmarkChild('cs-178-landed', { issue: '985' });
   }
 });
+test('#228 set 把 RUNNING 打回 READY 被单调性守卫拒：报告照写、回执点名出口', async () => {
+  const dir = await makeRepo(['992']);
+  try {
+    markChild('cs-228-run', { role: 'worker', issue: '992', repo: dir });
+    await upsertIssue(dir, { id: '992', status: 'RUNNING', childId: 'cs-228-run' });
+    const out = await set(dir, '992', { status: 'READY', report: '#992 报告' });
+    assert.equal(out.ok, undefined, JSON.stringify(out));
+    assert.match(out.report, /status 未改（守卫 ISSUE_STATUS_REGRESSION：该单还在跑（RUNNING）/);
+    assert.match(out.report, /force: true/, '回执要给真正的出口');
+    const row = await getIssue(dir, '992');
+    assert.equal(row.status, 'RUNNING', '还在跑的单不许被 set 打回待开工区');
+    assert.equal(row.childId, 'cs-228-run', '写者位不动');
+    assert.equal(row.report, '#992 报告', '同批其它字段照常落盘');
+  } finally {
+    unmarkChild('cs-228-run', { issue: '992' });
+  }
+});
 test('#191 同一次 set 里显式 status:REVIEW + childId → 别把刚写下的 REVIEW 盖回 RUNNING', async () => {
   // 判据要读「本次写完之后」的行（saved），不是函数入口的 prev 快照：READY 单上
   // `set {status:REVIEW, childId}` 以前会落成 {status:RUNNING, childId}，等待合并的单被踢回在飞。

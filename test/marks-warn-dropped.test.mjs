@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { COORDINATE_DIR } from './helpers/coordinate-home.mjs';
+import { COORDINATE_DIR, childEnv } from './helpers/coordinate-home.mjs';
 import { markChild, markOf, updateMarksFile } from '../lib/session-roles.js';
 
 const MARKS_PATH = join(COORDINATE_DIR, 'marks.json');
@@ -76,7 +76,7 @@ test('#162 同类失败每 10 条汇总一次（真实读失败，独立进程�
       console.log(JSON.stringify(lines));
     `], {
       encoding: 'utf8',
-      env: { ...process.env, DSH_COORDINATE_DIR: dir, CS_AGG_DIR: dir, CS_ROLES_MODULE: MODULE_URL, CS_MARKS_QUIET: '' },
+      env: childEnv({ DSH_COORDINATE_DIR: dir, CS_AGG_DIR: dir, CS_ROLES_MODULE: MODULE_URL, CS_MARKS_QUIET: '' }),
     });
     assert.equal(child.status, 0, `子进程要跑成功：${child.stderr}`);
     const lines = JSON.parse(child.stdout.trim().split('\n').pop());

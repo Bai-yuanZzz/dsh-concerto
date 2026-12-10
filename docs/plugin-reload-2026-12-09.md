@@ -41,7 +41,7 @@
 
 ## 上界的逐事件证据（不要只看单号）
 
-`reviewSandbox` 只在 `wantRole === 'reviewer'` 分支写（`lib/studio-dispatch-send.js:312`，按 #188 之后的树重取；#221 时引作 `:246`、再后来引作 `:332`，两次都已漂），worker 派单在新代码上也永远没有这个键 —— 所以只有 **`#176` 落盘（`2026-12-09T02:52Z`）之后发生的 reviewer 派单**才有信息量：
+`reviewSandbox` 只在 `wantRole === 'reviewer'` 分支写（`lib/studio-dispatch-send.js:339`，按 #228 之后的树重取；#221 时引作 `:246`、再后来引作 `:332`，两次都已漂），worker 派单在新代码上也永远没有这个键 —— 所以只有 **`#176` 落盘（`2026-12-09T02:52Z`）之后发生的 reviewer 派单**才有信息量：
 
 | 单 | reviewer 派单（UTC） | 相对 02:52Z | `reviewSandbox` |
 | --- | --- | --- | --- |

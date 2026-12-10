@@ -43,6 +43,28 @@ function failMarksWrites() {
   return { restore: () => { fs.writeFileSync = real; }, attempts: () => attempts };
 }
 
+/** 只打掉 rename 之后**那一次**读回（提交点已过）：模拟 Win32 EPERM 下的「已写但没校验」。 */
+function failMarksReadbackOnce() {
+  const realRead = fs.readFileSync;
+  const realRename = fs.renameSync;
+  let armed = false;
+  fs.renameSync = (from, to, ...rest) => {
+    const done = realRename(from, to, ...rest);
+    if (String(to) === MARKS_FILE) armed = true;
+    return done;
+  };
+  fs.readFileSync = (p, ...rest) => {
+    if (armed && String(p) === MARKS_FILE) {
+      armed = false;
+      const error = new Error('EPERM: operation not permitted, open');
+      error.code = 'EPERM';
+      throw error;
+    }
+    return realRead(p, ...rest);
+  };
+  return { restore: () => { fs.readFileSync = realRead; fs.renameSync = realRename; } };
+}
+
 function makeGitRepo(label) {
   const dir = mkdtempSync(join(tmpdir(), `cs-175-${label}-`));
   const git = (...argv) => execFileSync('git', argv, { cwd: dir, stdio: ['ignore', 'pipe', 'ignore'] });
@@ -135,6 +157,33 @@ test('A3 set childId：回执带 registration=incomplete，文案含「登记未
     assert.equal(res.registrationError, 'MARKS_PERSIST_FAILED');
     assert.match(res.report, /登记未落盘/);
     assert.doesNotMatch(res.report, /子会话 w175-set 已登记（/, '半套登记不许报成「已登记」');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('A4 set childId：已写入但读回未校验（#193）→ 回执带 registration=unverified，不说成「登记没落盘」', async () => {
+  clearMarks();
+  const dir = makeGitRepo('set-verify');
+  try {
+    await upsertIssue(dir, { id: '19301', title: 't', folders: ['lib'] });
+    // 同 A3：先按宿主起过会话登记（本用例测的是「写了但没校验」的回执，不是登记本身）。
+    markChild('w193-set', { role: 'worker', label: 'issue:19301', issue: '19301', repo: dir });
+    const { studioTool } = makeHarness(dir);
+    const inject = failMarksReadbackOnce();
+    let res;
+    try {
+      res = await studioTool.execute(
+        { action: 'set', id: '19301', childId: 'w193-set' },
+        { agent: { id: 'root-193', session: { header: { id: 'root-193' } } } },
+      );
+    } finally {
+      inject.restore();
+    }
+    assert.equal(res.registration, 'unverified', `要独立字段透出 verified:false：${JSON.stringify(res)}`);
+    assert.match(res.report, /读回未校验/, `回执要点名未校验：${res.report}`);
+    assert.match(res.report, /重跑这次写口/, '要说清处置：重跑写口可复核');
+    assert.doesNotMatch(res.report, /登记没落盘/, '盘上已经是本次字节，不许说成没落盘');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -24,8 +24,7 @@
  * 本模块自己会设 `DSH_COORDINATE_DIR` + `DSH_TEST_GUARD=1`，所以只要 import 到了，写生产路径
  * 就会被改成写本次进程独占的临时目录；漏了这行也不会静默放过 —— 硬闸把它拦成
  * `PRODUCTION_WRITE_REFUSED` 红（`test/marks-path-guard.test.mjs` 守这条）。
- * 当前带这行首 import 的文件：plan-section / receipt-scope-notes / auto-merge / bind-existing /
- * gate-sessions / gate-mark-keys / mark-name-taken / marks-ownership / marks-concurrency / marks-read-failure。
+ * 凡 import 到 `lib/session-roles.js` 的测试文件都该带这行首 import；清单会漂，别在这里数。
  */
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -35,6 +34,15 @@ export const COORDINATE_DIR = mkdtempSync(join(tmpdir(), 'cs-coord-test-'));
 
 process.env.DSH_COORDINATE_DIR = COORDINATE_DIR;
 process.env.DSH_TEST_GUARD = '1';
+
+/**
+ * 子进程 env（#233）：spawn / execFile 起 node 时用它，别手抄那几个变量 ——
+ * 抄漏 `DSH_COORDINATE_DIR` 子进程就写真实 `~/.dsh`，而 preload 只覆盖本进程。
+ * 需要给子进程额外变量时传进来，后者覆盖前者。
+ */
+export function childEnv(extra = {}) {
+  return { ...process.env, DSH_COORDINATE_DIR: COORDINATE_DIR, DSH_TEST_GUARD: '1', ...extra };
+}
 
 process.on('exit', () => {
   try { rmSync(COORDINATE_DIR, { recursive: true, force: true }); } catch { /* 清不掉不影响测试 */ }
