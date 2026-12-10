@@ -48,8 +48,11 @@ test('① 预算满时写入期真拒：文件一条不多，也没有「先写�
     assert.equal(loadRules(ws).rules.length, accepted.length, '盘上只该有写入成功的那些');
 
     // 旧实现是「写进去、读取时裁掉」：裁掉的会进 rules.archive.json。这里必须一条都没有。
-    const arch = existsSync(archivePath(ws)) ? JSON.parse(readFileSync(archivePath(ws), 'utf8')) : { entries: [] };
-    const archivedTexts = (arch.entries ?? []).map((e) => e.text);
+    // 留档的实际形状是 `{version, rules:[...]}`（lib/studio-rules.js:310-312、:442-446）；
+    // 读错字段（曾经读 arch.entries）会让下面两条断言恒真 —— 闸看着在，实际不咬（#219）。
+    const arch = existsSync(archivePath(ws)) ? JSON.parse(readFileSync(archivePath(ws), 'utf8')) : { rules: [] };
+    assert.ok(Array.isArray(arch.rules), '留档形状变了（不是 {rules:[...]}）就先修这条用例，别让它退化成恒真断言');
+    const archivedTexts = arch.rules.map((e) => e.text);
     assert.ok(!archivedTexts.some((t) => String(t ?? '').includes('再来一条')), '被拒的规则更不该进留档');
     assert.ok(!archivedTexts.some((t) => String(t ?? '').includes('教训')), '写入成功的规则不该被任何机制裁进留档');
   } finally {
