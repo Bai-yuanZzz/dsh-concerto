@@ -27,7 +27,7 @@
 
 | 反证 | 动作 | 结果 |
 | --- | --- | --- |
-| 尾巴 1 | 删掉 `lib/studio-dispatch-send.js:242-246` 的降级分支（`CHILD_LIVENESS_UNKNOWN` 时 `claimWriter({ force: true, operator: 'auto:unknown', reason })` 再领一次） | `#182-5` 与 `#188-1` 同时红（10 pass / 2 fail） |
+| 尾巴 1 | 删掉 `lib/studio-dispatch-send.js:238-241` 的降级分支（`CHILD_LIVENESS_UNKNOWN` 时 `claimWriter({ force: true, operator: 'auto:unknown', reason })` 再领一次） | `#182-5` 与 `#188-1` 同时红（10 pass / 2 fail） |
 | 尾巴 2 | `lib/studio-writer.js:208` 的 `const patch = { id, childId: before.previous };` 改成 `const patch = { id };` | `#188-1` 红（11 pass / 1 fail）—— 用例真的在看回滚后的归属 |
 | 尾巴 3 | `lib/studio-dispatch-send.js:208` 恢复 `&& ledgerRow` | `#188-2` 红（11 pass / 1 fail） |
 
