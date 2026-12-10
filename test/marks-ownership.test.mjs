@@ -27,8 +27,13 @@ function tempRepo(t, name) {
 }
 
 function opRegistry() {
+  // #214：unmark 这条链不该发任何 shell 命令 —— 替身按「收到命令就算用例失败」作答。
+  // 老写法 `async () => ({})` 不问命令一律回成功，多跑一条 git 也会静默绿着（#211 审校实测）。
+  const runCommand = async (command) => {
+    assert.fail(`unmark op 不该发命令：${Array.isArray(command) ? command.join(' ') : command}`);
+  };
   return buildOpRegistry({
-    studioTool: {}, mergeTool: {}, cancelIssue: async () => ({}), runCommand: async () => ({}),
+    studioTool: {}, mergeTool: {}, cancelIssue: async () => ({}), runCommand,
   });
 }
 
