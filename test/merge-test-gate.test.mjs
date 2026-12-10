@@ -6,7 +6,7 @@
 // 合并树红时 abort 且工作区复核干净。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -709,7 +709,14 @@ test('测试闸⑰（#208）：测试跑动期间出现合并之外的手改 →
     assert.ok((await strayStatus(repo)).some((l) => l.includes('notes.txt')), '手改应仍是主树上的未提交改动');
     // 回执要说清没回退、点名路径、给人工处置命令 —— 否则人以为现场已经干净了。
     assert.ok((res.reason ?? '').includes('未硬回退'), `回执应说明未硬回退：${res.reason ?? ''}`);
-    assert.ok((res.reason ?? '').includes('notes.txt'), `回执应点名保留的路径：${res.reason ?? ''}`);
+    // #208 审校：只断言 includes('notes.txt') 会被「现场复核：…（M notes.txt）」满足 —— pathOf 把状态列
+    // 一起削进路径（notes.txt → otes.txt）也照样绿。这里只认「合并之外的改动」那张表里的路径，
+    // 并要求每一条都能在盘上 resolve：路径错一个字符就红。
+    const kept = /处合并之外的改动（([^）]*)）/.exec(String(res.reason ?? ''))?.[1] ?? '';
+    const keptPaths = kept.split('、').map((p) => p.trim()).filter(Boolean);
+    assert.ok(keptPaths.length > 0, `回执应点名保留的路径：${res.reason ?? ''}`);
+    for (const p of keptPaths) assert.ok(existsSync(join(repo, p)), `回执列出的路径「${p}」在盘上不存在（状态列被吃进路径了？）`);
+    assert.ok(keptPaths.includes('notes.txt'), `回执应点名 notes.txt：${keptPaths.join('、')}`);
     assert.ok((res.reason ?? '').includes('git -C'), `回执应给可照抄的处置命令：${res.reason ?? ''}`);
     // 未落地：没有合并提交、合并带来的文件也没进来。
     const log = await rc(`git -C "${repo}" log --oneline`, { timeoutMs: 30000 });
