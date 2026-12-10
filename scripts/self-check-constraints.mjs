@@ -9,6 +9,8 @@
 //   3. gate: safe 台账：把生产代码里的 `// gate: safe` 出口全量列出并计数，只统计不判定。
 //   4. 文档行号基准（#235）：在临时仓里对 docs/*.md 真跑一次引擎子进程 —— 加一条判据必须
 //      证明它真被引擎调用过；注册漏接线、run() 被 try 吞掉，都只有这里看得见。
+//      用例覆盖：#237 之后的两种 banner 认法（声明行任意位置 / 文首 12 行裸句）、
+//      正文深处的裸句不算、changelog.d 碎片豁免、banner sha 必须是 head 祖先。
 //
 // 白名单用「路径 + 该行原文」做身份，不用行号：行号会在任何人往上面插一行时全部失效，
 // 那是噪音不是信号；原文变了才是真该重看一遍。line 字段只留给人看，不参与匹配。
@@ -340,9 +342,11 @@ export function scanDocLineRefBasis(exec = execFileSync) {
     const doc = join(tmp, 'docs', 'demo.md');
     mkdirSync(dirname(doc), { recursive: true });
     const refs = '见 `lib/studio-constraints.js:12`。\n';
+    const pushDown = (n) => Array.from({ length: n }, (_, i) => `第 ${i + 1} 段说明。`).join('\n');
     // 未跟踪文件在 checkDiff 里就是「本次新增」，不污染本仓工作区。
-    const run = (text) => {
-      writeFileSync(doc, text, 'utf8');
+    const run = (text, path = doc) => {
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, text, 'utf8');
       return runConstraintCli({ dir: tmp, scope: ['**'] }, exec)
         .hits.filter((h) => h.id === DOC_LINE_REF_ID).length;
     };
@@ -351,16 +355,28 @@ export function scanDocLineRefBasis(exec = execFileSync) {
       cases: [
         { name: '没有 banner', want: 1, got: run(`# demo\n\n${refs}`) },
         {
-          name: `banner 是 head 的祖先（反引号 + 加粗，${baseSha.slice(0, 7)}）`,
+          name: `banner 是 head 的祖先（引用块 + 反引号 + 加粗，${baseSha.slice(0, 7)}）`,
           want: 0,
           got: run(`> 行号按 **main \`${baseSha.slice(0, 7)}\`** 取\n\n${refs}`),
         },
         {
-          name: '引用块外的叙述不算声明',
+          name: '文首裸句「按 main <sha> 取」算声明',
+          want: 0,
+          got: run(`按 main \`${baseSha.slice(0, 7)}\` 取。\n\n${refs}`),
+        },
+        {
+          name: '第 15 行的裸句不算声明（正文叙述）',
           want: 1,
-          got: run(`${refs}\n说明：这里按 main \`${baseSha.slice(0, 7)}\` 取过旧值。\n`),
+          got: run(`${refs}\n${pushDown(12)}\n说明：这里按 main \`${baseSha.slice(0, 7)}\` 取过旧值。\n`),
         },
         { name: 'banner 指向未并入的提交（0000000）', want: 1, got: run(`> 按 main 0000000 取\n\n${refs}`) },
+        {
+          name: 'changelog.d 碎片整类豁免',
+          want: 0,
+          // 先让 docs/ 回到合规状态，否则上一条用例留下的 0000000 banner 会混进计数。
+          got: (run(`> 行号按 main \`${baseSha.slice(0, 7)}\` 取\n\n${refs}`),
+            run(`- 修好了\n\n${refs}`, join(tmp, 'changelog.d', '237.md'))),
+        },
       ],
     };
   } catch (error) {

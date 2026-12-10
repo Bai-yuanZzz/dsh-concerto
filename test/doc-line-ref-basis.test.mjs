@@ -1,17 +1,20 @@
 // #235 / #237：改动文档里的 `path:line` 必须按「落地后那棵树」取 —— 必须有基准 banner，
-// 且 banner 的 sha 必须是本条 head 的祖先（不是「等于 merge-base」：#235 合入主干后
-// merge-base 会变成副本自己的合并提交，合法 banner 每合一次被咬一次，#229 已白跑一轮）。
+// 且 banner 的 sha 必须是本条 head（或基线分支 tip）的祖先（不是「等于 merge-base」：#235 合入
+// 主干后 merge-base 会变成副本自己的合并提交，合法 banner 每合一次被咬一次，#229 已白跑一轮）。
 // ① 引用块 banner（反引号 + 加粗、短 sha）→ 不命中（#229 的真实写法）
-// ② banner 写在文中（首处引用之前没有 banner）→ 不命中（旧实现只看文首 12 行）
-// ③ 无 banner → 命中，点名首处引用行；changelog.d 碎片不是豁免区
-// ④ 引用块外的叙述「按 main <sha> 取」不算声明 → 命中
-// ⑤ 存档文档不比对 sha：中文存档措辞、banner 指向未并入的提交都放行；都没有才命中
-// ⑥ banner 不是 head 的祖先 → 命中，证据给 banner sha 与当前基线
-// ⑦ banner 指向非本仓对象（0000000）→ 命中，不当成「判不了」放过
-// ⑧ 仓里三类真实 banner 写法 → 纯函数全部认
-// ⑨ 没有 path:line 引用的 md 不判（时间 `12:30` 不是引用）
-// ⑩ 取不到 merge-base → 整轮 UNKNOWN 而不是 PASS（判不了 ≠ 通过）
-// ⑪ 反证：banner 正则不容忍反引号后，① 的用例必须变红
+// ② banner 写在正文中段（引用块 / 带「行号」，首处引用之前没有）→ 不命中
+// ③ 无 banner → 命中，点名首处引用行
+// ④ 文首 12 行内的**裸句**「按 main <sha> 取」算声明（现行打回文案教的写法）
+// ⑤ 引用块外、且在第 15 行之后的裸句 → 不算声明，命中
+// ⑥ changelog.d/*.md 整类豁免（发版原料，不承载文档坐标）
+// ⑦ 存档文档不比对 sha：中文存档措辞、banner 指向未并入的提交都放行；都没有才命中
+// ⑧ banner 既不是 head 祖先、也不是 main tip 祖先 → 命中，证据给 banner sha 与当前基线
+// ⑨ banner = main tip，head 不含它（副本落后 main 时如实取值的形状）→ 放行
+// ⑩ banner 指向非本仓对象（0000000）→ 命中，不当成「判不了」放过
+// ⑪ 仓里三类真实 banner 写法 → 纯函数全部认
+// ⑫ 没有 path:line 引用的 md 不判（时间 `12:30` 不是引用）
+// ⑬ 取不到 merge-base → 整轮 UNKNOWN 而不是 PASS（判不了 ≠ 通过）
+// ⑭ 反证：sha 尾段不容忍反引号后，① 的用例必须变红
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -53,6 +56,9 @@ function basisHits(dir, opts = {}) {
 
 const DOC = '见 `lib/session-roles.js:42`。\n';
 
+/** 用 n 段填充行把目标行推到文首 12 行之外。 */
+const pushDown = (n) => Array.from({ length: n }, (_, i) => `第 ${i + 1} 段说明。`).join('\n');
+
 test('① 引用块 banner（反引号 + 加粗、短 sha）→ 不命中', (t) => {
   const dir = makeRepo(t);
   const head = sh(dir, 'rev-parse', 'HEAD').trim();
@@ -60,35 +66,44 @@ test('① 引用块 banner（反引号 + 加粗、短 sha）→ 不命中', (t) 
   assert.deepEqual(basisHits(dir), []);
 });
 
-test('② banner 在文中（不在文首、在首处引用之后）→ 不命中', (t) => {
+test('② banner 在正文中段（引用块）→ 不命中，不看位置', (t) => {
   const dir = makeRepo(t);
   const head = sh(dir, 'rev-parse', 'HEAD').trim();
-  const filler = Array.from({ length: 30 }, (_, i) => `第 ${i + 1} 段说明。`).join('\n');
-  put(dir, 'docs/late.md', `${DOC}\n${filler}\n> 行号按 main \`${head.slice(0, 7)}\` 取\n`);
+  put(dir, 'docs/late.md', `${DOC}\n${pushDown(30)}\n> 行号按 main \`${head.slice(0, 7)}\` 取\n`);
   assert.deepEqual(basisHits(dir), []);
 });
 
-test('③ 无 banner → 命中并点名首处引用行；changelog.d 碎片不是豁免区', (t) => {
+test('③ 无 banner → 命中并点名首处引用行', (t) => {
   const dir = makeRepo(t);
   put(dir, 'docs/nobanner.md', `# 说明\n\n${DOC}`);
   const hits = basisHits(dir);
   assert.equal(hits.length, 1, `应命中一次：${JSON.stringify(hits)}`);
   assert.match(hits[0].evidence, /第 3 行/, `证据要给出首处引用的行号：${hits[0].evidence}`);
   assert.match(hits[0].evidence, /按 main/);
-
-  put(dir, 'changelog.d/237.md', `- 修好了\n\n${DOC}`);
-  assert.equal(basisHits(dir).length, 2, 'changelog.d 里的引用同样要 banner（#237 取消了碎片豁免）');
 });
 
-test('④ 引用块外的叙述「按 main <sha> 取」不算声明 → 命中', (t) => {
+test('④ 文首裸句「按 main <sha> 取」→ 放行（打回文案教的就是这句）', (t) => {
   const dir = makeRepo(t);
   const head = sh(dir, 'rev-parse', 'HEAD').trim();
-  put(dir, 'docs/narrative.md', `${DOC}\n说明：这里按 main \`${head.slice(0, 7)}\` 取过旧值。\n`);
-  const hits = basisHits(dir);
-  assert.equal(hits.length, 1, `叙述不是基准声明：${JSON.stringify(hits)}`);
+  put(dir, 'docs/bare.md', `按 main \`${head.slice(0, 7)}\` 取。\n\n${DOC}`);
+  assert.deepEqual(basisHits(dir), []);
 });
 
-test('⑤ 存档文档不比对 sha：中文存档措辞 / banner 指向未并入提交都放行；都没有才命中', (t) => {
+test('⑤ 第 15 行的裸句不算声明 → 命中', (t) => {
+  const dir = makeRepo(t);
+  const head = sh(dir, 'rev-parse', 'HEAD').trim();
+  put(dir, 'docs/deep.md', `${DOC}\n${pushDown(12)}\n说明：这里按 main \`${head.slice(0, 7)}\` 取过旧值。\n`);
+  const hits = basisHits(dir);
+  assert.equal(hits.length, 1, `正文深处的裸句不是基准声明：${JSON.stringify(hits)}`);
+});
+
+test('⑥ changelog.d/*.md 整类豁免（发版原料，不承载文档坐标）', (t) => {
+  const dir = makeRepo(t);
+  put(dir, 'changelog.d/237.md', `- 修好了\n\n${DOC}`);
+  assert.deepEqual(basisHits(dir), []);
+});
+
+test('⑦ 存档文档不比对 sha：中文存档措辞 / banner 指向未并入提交都放行；都没有才命中', (t) => {
   const dir = makeRepo(t);
   put(dir, 'docs/review-229-tails.md', `> **存档：以下 \`path:line\` 是当时那棵树取的值**\n\n${DOC}`);
   assert.deepEqual(basisHits(dir), [], '写明「存档 / 当时那棵树」即通过，不需要 sha');
@@ -100,14 +115,19 @@ test('⑤ 存档文档不比对 sha：中文存档措辞 / banner 指向未并�
   assert.equal(basisHits(dir).length, 1, '存档不是免死金牌：既没 banner 也没存档说明一样命中');
 });
 
-test('⑥ banner 不是 head 的祖先 → 命中，证据给 banner sha 与当前基线', (t) => {
+test('⑧ banner 既不是 head 祖先、也不是 main tip 祖先 → 命中，证据给 banner sha 与当前基线', (t) => {
   const dir = makeRepo(t);
   put(dir, 'docs/later.md', '后来才有的文件\n');
   sh(dir, 'add', '-A');
   sh(dir, 'commit', '-q', '-m', 'later');
   const later = sh(dir, 'rev-parse', 'HEAD').trim();
-  // 回到第一条提交：`later` 变成「不在本条历史里」的提交，正是 #235 合入主干后冒出来的形状。
+  // 两条分支各走一步：`later` 既不在 feature 历史里，也不在 main(已退回 base) 里。
   sh(dir, 'checkout', '-q', '-b', 'feature', 'HEAD~1');
+  put(dir, 'docs/feature-only.md', '分支上的文件\n');
+  sh(dir, 'add', '-A');
+  sh(dir, 'commit', '-q', '-m', 'feature work');
+  sh(dir, 'branch', '-f', 'main', 'feature');
+  sh(dir, 'reset', '-q', '--hard', 'HEAD~1');
   const base = sh(dir, 'rev-parse', 'HEAD').trim();
   put(dir, 'docs/future.md', `> 按 main \`${later.slice(0, 7)}\` 取\n\n${DOC}`);
   const hits = basisHits(dir);
@@ -117,7 +137,19 @@ test('⑥ banner 不是 head 的祖先 → 命中，证据给 banner sha 与当�
   assert.match(hits[0].evidence, /祖先/);
 });
 
-test('⑦ banner 指向非本仓对象（0000000）→ 命中，不当成「判不了」放过', (t) => {
+test('⑨ banner = main tip、head 不含它（副本落后 main 时如实取值）→ 放行', (t) => {
+  const dir = makeRepo(t);
+  put(dir, 'docs/on-main.md', '主干上的文件\n');
+  sh(dir, 'add', '-A');
+  sh(dir, 'commit', '-q', '-m', 'main moves on');
+  const mainTip = sh(dir, 'rev-parse', 'HEAD').trim();
+  // 副本停在 base：main tip 必然不是它的祖先（#237 审校实测：50a2bfd → origin/issue-229 exit=1）
+  sh(dir, 'checkout', '-q', '-b', 'feature', 'HEAD~1');
+  put(dir, 'docs/copy.md', `> 行号按 main \`${mainTip.slice(0, 7)}\` 取（与取值同源）\n\n${DOC}`);
+  assert.deepEqual(basisHits(dir), []);
+});
+
+test('⑩ banner 指向非本仓对象（0000000）→ 命中，不当成「判不了」放过', (t) => {
   const dir = makeRepo(t);
   put(dir, 'docs/fake.md', `> 按 main 0000000 取\n\n${DOC}`);
   const hits = basisHits(dir);
@@ -125,7 +157,7 @@ test('⑦ banner 指向非本仓对象（0000000）→ 命中，不当成「判�
   assert.match(hits[0].evidence, /0000000/);
 });
 
-test('⑧ 仓里三类真实 banner 写法（#229 原文）→ 纯函数全部认', () => {
+test('⑪ 仓里三类真实 banner 写法（#229 原文）→ 纯函数全部认', () => {
   const sha = '4aba7a9';
   const files = [
     { path: 'docs/atomic-write-inventory.md', text: `一句话：范围是写盘机制的盘点。**行号基准**：按 main \`${sha}\` 取（merge #234）\n\n${DOC}` },
@@ -138,13 +170,13 @@ test('⑧ 仓里三类真实 banner 写法（#229 原文）→ 纯函数全部�
   }
 });
 
-test('⑨ 没有 path:line 引用的 md 不判（时刻 12:30 不算引用）', (t) => {
+test('⑫ 没有 path:line 引用的 md 不判（时刻 12:30 不是引用）', (t) => {
   const dir = makeRepo(t);
   put(dir, 'docs/plain.md', '会议 12:30 开始，改动见 src 目录。\n');
   assert.deepEqual(basisHits(dir), []);
 });
 
-test('⑩ 取不到 merge-base → 整轮 UNKNOWN，而不是 PASS', (t) => {
+test('⑬ 取不到 merge-base → 整轮 UNKNOWN，而不是 PASS', (t) => {
   const dir = makeRepo(t);
   sh(dir, 'checkout', '-q', '--orphan', 'orphan');
   sh(dir, 'commit', '-q', '--allow-empty', '-m', 'orphan');
@@ -155,13 +187,13 @@ test('⑩ 取不到 merge-base → 整轮 UNKNOWN，而不是 PASS', (t) => {
   assert.match(String(res.reason), new RegExp(ID), `理由要点名判据：${res.reason}`);
 });
 
-test('⑪ 反证：banner 正则不容忍反引号后，① 的用例必须变红', async (t) => {
+test('⑭ 反证：sha 尾段不容忍反引号后，① 的用例必须变红', async (t) => {
   const original = readFileSync(SRC, 'utf8');
   const patched = original.replace(
-    /const BANNER = [^\n]+;/,
-    'const BANNER = /(?:^[ \\t]*>[^\\n]*?|行号[^\\n]{0,12}?)按\\s*(?:main\\s*)?([0-9a-f]{7,40})\\s*取/m;',
+    /const SHA_CORE = [^\n]+;/,
+    "const SHA_CORE = '按\\\\s*(?:main\\\\s*)?([0-9a-f]{7,40})\\\\s*取';",
   );
-  assert.notEqual(patched, original, '反证前提：源码里必须存在 BANNER 常量');
+  assert.notEqual(patched, original, '反证前提：源码里必须存在 SHA_CORE 常量');
   const dir = mkdtempSync(join(tmpdir(), 'cs-doc-basis-proof-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const copy = join(dir, 'patched.mjs');
