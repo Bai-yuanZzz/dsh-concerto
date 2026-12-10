@@ -55,7 +55,7 @@ function writeFiles(dir, files) {
 }
 
 function gitIn(dir, ...args) {
-  execFileSync('git', ['--no-optional-locks', '-C', dir, ...args], {
+  return execFileSync('git', ['--no-optional-locks', '-C', dir, ...args], {
     encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
   });
 }
@@ -289,4 +289,59 @@ test('blame-code-mapped：recordGate(变量) 与 code: 返回码都不算台账�
 test('blame-code-mapped：本仓 lib/ 零命中（全量台账码都已登记）', () => {
   // 走引擎（有 ctx.base）而不是裸 run()：防倒退闸的基线是分支起点，裸 run() 没有 base 只能退回宿主表。
   assert.deepEqual(VERDICT(repoRoot).hits, []);
+});
+
+// ── #217：tableSource（判据用的是哪份归因表）──
+// 同一棵副本在宿主进程内与子进程里能给出相反 verdict（#209 FAIL×3、#196 FAIL×6，都是宿主旧表造的假红）。
+// 这三条钉住「回执说清用的哪份表」+「宿主表出 hits 时显式警告」+「键集合差集不许静默」。
+
+test('#217：tableSource=tree:<sha>，sha 就是被扫树的 HEAD', () => {
+  const dir = makeRepo({ 'lib/studio-knowledge-blame.js': tableSrc(['ALPHA']) });
+  try {
+    gitIn(dir, 'checkout', '-b', 'issue-217-tree');
+    writeFiles(dir, { 'lib/gates.js': "export function g() {\n  return recordGate('ALPHA');\n}\n" });
+    commitAll(dir, 'add gate');
+    const head = gitIn(dir, 'rev-parse', 'HEAD').trim();
+    const res = VERDICT(dir);
+    assert.equal(res.tableSource, `tree:${head}`, formatReport(res));
+    assert.ok(formatReport(res).includes(`表源: tree:${head}`), '报告里也要有一行表源');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('#217：走宿主表且出 hits → tableSource=host:* 且报告出现「可能是假红」警告（不改 verdict）', () => {
+  // 本仓副本的形状但表文件没了（引擎哨兵在）：表源退回宿主进程，gates.js 的码宿主表里没有 → 命中。
+  // 这正是 #196 审校那一轮的形状：宿主旧表把副本里的码报成未登记。
+  const dir = makeRepo({ 'lib/constraint-engine.js': 'export const x = 1;\n' });
+  try {
+    gitIn(dir, 'checkout', '-b', 'issue-217-host');
+    writeFiles(dir, { 'lib/gates.js': "export function g() {\n  return recordGate('ALPHA');\n}\n" });
+    commitAll(dir, 'add code');
+    const res = VERDICT(dir);
+    assert.match(String(res.tableSource), /^host:/, formatReport(res));
+    assert.ok(res.hits.length > 0, `夹具必须真出 hits（否则警告分支没被走到）：${JSON.stringify(res.hits)}`);
+    assert.ok(
+      res.warnings.some((w) => /可能是假红/.test(w) && /constraint-cli\.mjs/.test(w)),
+      `走宿主表出 hits 必须在 warnings 里说「可能是假红，用子进程复算」：${res.warnings.join('\n')}`,
+    );
+    assert.match(formatReport(res), /可能是假红/, '报告（合并闸/工具回执都读它）里也要有这条');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('#217：宿主表比被扫树表少一个码 → warnings 写出该码名（差集不许静默）', () => {
+  // 树表里登记了一个宿主进程内那两张表必然没有的码（#209 的真实形状：副本新增闸码）。
+  const dir = makeRepo({ 'lib/studio-knowledge-blame.js': tableSrc(['ALPHA', 'HOST_TABLE_MISSING_CODE']) });
+  try {
+    gitIn(dir, 'checkout', '-b', 'issue-217-diff');
+    writeFiles(dir, {
+      'lib/gates.js': "export function g() {\n  return recordGate('HOST_TABLE_MISSING_CODE');\n}\n",
+    });
+    commitAll(dir, 'add code');
+    const res = VERDICT(dir);
+    assert.equal(res.verdict, 'PASS', formatReport(res));
+    assert.match(String(res.tableSource), /^tree:/, formatReport(res));
+    assert.ok(
+      res.warnings.some((w) => /宿主 CODE_KIND 少/.test(w) && /HOST_TABLE_MISSING_CODE/.test(w)),
+      `宿主表少的码必须出现在 warnings 差集里：${res.warnings.join('\n')}`,
+    );
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

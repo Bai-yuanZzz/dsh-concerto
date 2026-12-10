@@ -53,7 +53,42 @@ test('自动合并失败时 reviewNote 保留整段 reason（不许 split 首行
 });
 
 const FAIL_LINE = '✖ REAL FAILURE LINE AT END';
-// 3000+ 字符的「全过」行在前，失败行在最后 —— tail 语义（保尾）才能留下它。
+
+// ── #217：合并闸留痕要带 tableSource（判据用的是哪份归因表）──
+// 同一棵副本在宿主进程内与子进程里能给出相反 verdict（#196 实证 6 条假红），账本里必须查得到「谁判的」。
+const cliJson = (obj) => ({ code: 0, stdout: JSON.stringify(obj), stderr: '' });
+
+test('#217：合并成功 → 回执与 issue.gate（含 trace）都带 tableSource', async (t) => {
+  const { dir, wt } = setupRepo(t);
+  const issue = { id: '217a', worktree: wt, write_scope: ['**'], review: PASS_REVIEW, status: 'REVIEW' };
+  const audit = cliJson({ verdict: 'PASS', hits: [], warnings: [], tableSource: 'tree:deadbeef' });
+  const res = await mergeWorkspace({ issue, dir, runCommand: gitDouble({ dir, issueId: '217a', audit }) });
+  assert.equal(res.ok, true, res.reason);
+  assert.equal(res.tableSource, 'tree:deadbeef', '回执要原样带出表源');
+  const stored = await getIssue(dir, '217a');
+  assert.equal(stored?.gate?.tableSource, 'tree:deadbeef', 'issue.gate 要记表源');
+  const row = (stored?.gate?.trace ?? []).find((x) => x.gate === 'constraints');
+  assert.ok(String(row?.why ?? '').includes('表源=tree:deadbeef'), `trace 里也要说清表源：${JSON.stringify(row)}`);
+});
+
+test('#217：判据 FAIL 拒绝 → 回执 constraints 与 issue.gate 都带 tableSource', async (t) => {
+  const { dir, wt } = setupRepo(t);
+  const issue = { id: '217b', worktree: wt, write_scope: ['**'], review: PASS_REVIEW, status: 'REVIEW' };
+  const audit = cliJson({
+    verdict: 'FAIL',
+    hits: [{ id: 'blame-code-mapped', level: 'FAIL', path: 'lib/a.js', evidence: 'X 未登记' }],
+    warnings: [],
+    report: 'VERDICT: FAIL',
+    tableSource: 'host:2026-01-01T00:00:00.000Z',
+  });
+  const res = await mergeWorkspace({ issue, dir, runCommand: gitDouble({ dir, issueId: '217b', audit }) });
+  assert.equal(res.ok, false);
+  assert.equal(res.code, 'CONSTRAINT_FAILED');
+  assert.equal(res.constraints?.tableSource, 'host:2026-01-01T00:00:00.000Z', '拒绝回执要带表源');
+  const stored = await getIssue(dir, '217b');
+  assert.equal(stored?.gate?.code, 'CONSTRAINT_FAILED');
+  assert.equal(stored?.gate?.tableSource, 'host:2026-01-01T00:00:00.000Z', '账本里查得到用的是宿主表');
+});// 3000+ 字符的「全过」行在前，失败行在最后 —— tail 语义（保尾）才能留下它。
 const LONG_STDOUT = `${Array.from({ length: 100 }, (_, i) => `✔ case ${i} passed`).join('\n')}\n${FAIL_LINE}`;
 
 test('长输出：outputTail 结束于失败行、reviewNote 含失败行与首行摘要（截断方向必须保尾）', async (t) => {
