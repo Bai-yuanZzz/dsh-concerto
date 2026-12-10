@@ -15,14 +15,16 @@
 import './helpers/coordinate-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { zstdCompressSync } from 'node:zlib';
 
 import { runCommand } from '../lib/runner.js';
 import { dispatchIssue, prepareIssue } from '../lib/studio-dispatch.js';
 import { getIssue, upsertIssue } from '../lib/studio-store.js';
 import { appendSettledTombstone, clearMarks, isTombstoned, markChild, markOf, unmarkChild } from '../lib/session-roles.js';
+import { DSH_SESSION_FILE } from '../lib/session-classify.js';
 import { setAction } from '../lib/tools-studio-set.js';
 import { buildMergeTool } from '../lib/tools-merge.js';
 import { needsChildRegistration } from '../lib/studio-dispatch-decide.js';
@@ -56,11 +58,11 @@ async function seed(dir, id, childId, { status = 'RUNNING', mark = true } = {}) 
   return prepared.worktree;
 }
 
-/** 执行器桩：liveness 决定三态（可给函数，用于「先活后判不出」这类回查场景）。 */
-function fakeExec(liveness, { onSend } = {}) {
+/** 执行器桩：liveness 决定三态（可给函数，用于「先活后判不出」这类回查场景）。kind 决定判活窄化走哪条路（#224）。 */
+function fakeExec(liveness, { onSend, kind = 'fake' } = {}) {
   const calls = { send: 0, start: 0, sent: [], parentIds: [] };
   const ex = {
-    kind: 'fake', adapter: 'fake', caps: { sandbox: true },
+    kind, adapter: kind, caps: { sandbox: true },
     list: async () => [],
     isLive: () => false,
     liveness: async (key, opts = {}) => {
@@ -443,6 +445,148 @@ test('#185 标记已抹 + 判不出（无 E1/E2）→ CHILD_LIVENESS_UNKNOWN 三
     assert.equal(row.childId, old, '副本写权仍归老会话');
     assert.equal(row.rebind, undefined);
     assert.equal(markOf(old), undefined);
+  } finally {
+    clearMarks();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ── #224：会话日志真字段区分「结算式结束」与「中断式结束」 ───────────────────────────────
+// 现场（#187）：宿主重启杀掉的会话在父目录里留下的结束记录，与「子会话自己 end_turn 结算完了」
+// 形状一模一样 ⇒ 被当尸体换绑、落墓碑，一个本来能唤醒续跑的会话就此作废。
+
+/** 按宿主的格式造一份会话日志：多帧 zstd，帧按 JSONL 行边界追加（这里一帧装完，读侧照样逐行解）。 */
+function writeSessionLog(home, sid, events) {
+  const at = join(home, 'sessions', 'ws-1', sid);
+  mkdirSync(at, { recursive: true });
+  const body = events.map((item) => JSON.stringify(item)).join('\n') + '\n';
+  writeFileSync(join(at, DSH_SESSION_FILE), zstdCompressSync(Buffer.from(body)));
+}
+
+/**
+ * 宿主崩溃现场：一帧完整的前缀 + 一帧只写了一半的尾帧 —— 整份解压必失败，
+ * 读侧必须退到「逐帧解、丢掉坏尾」，否则该续跑的会话会降成 UNKNOWN 连派单都过不去。
+ */
+function writeCrashedSessionLog(home, sid, events) {
+  const at = join(home, 'sessions', 'ws-1', sid);
+  mkdirSync(at, { recursive: true });
+  const head = zstdCompressSync(Buffer.from(events.map((item) => JSON.stringify(item)).join('\n') + '\n'));
+  const tail = zstdCompressSync(Buffer.from('{"seq":3,"type":"tool/call"}\n'));
+  writeFileSync(join(at, DSH_SESSION_FILE), Buffer.concat([head, tail.subarray(0, tail.length - 5)]));
+}
+
+/** 把 DSH 会话日志根指到临时目录（classify 缺省读 `DSH_HOME/sessions`）。 */
+async function withDshHome(fn) {
+  const home = mkdtempSync(join(tmpdir(), 'cs-224-home-'));
+  const before = process.env.DSH_HOME;
+  process.env.DSH_HOME = home;
+  try {
+    return await fn(home);
+  } finally {
+    if (before === undefined) delete process.env.DSH_HOME; else process.env.DSH_HOME = before;
+    rmSync(home, { recursive: true, force: true });
+  }
+}
+
+test('#224 最后一轮没收尾（宿主重启打断）→ RESUMABLE：续跑原会话，不换绑、不落墓碑', async () => {
+  const dir = await makeRepo('resumable');
+  try {
+    const old = 'cs-224-resume-1';
+    await seed(dir, '22401', old);
+    await withDshHome(async (home) => {
+      // 只有 turn/start、没有 turn/end = 这一轮被中断（宿主关闭 / 429 / 停摆）
+      writeSessionLog(home, old, [{ seq: 1, type: 'turn/start' }, { seq: 2, type: 'tool/call' }]);
+      const { ex, calls } = fakeExec('dead', { kind: 'dsh' });
+
+      const r = await dispatch(dir, '22401', ex, '接着干');
+      assert.equal(r.ok, true, JSON.stringify(r));
+      assert.equal(r.mode, 'reuse', '可续跑的会话必须续跑，不许新建白扔一个写者');
+      assert.equal(r.childId, old);
+      assert.equal(calls.send, 1, '任务真的投给原会话');
+      assert.equal(calls.start, 0, '续跑不许另开枝杈');
+      assert.equal(r.resume?.state, 'RESUMABLE', '回执自报「续跑」而不是「复用活会话」');
+
+      const row = await getIssue(dir, '22401');
+      assert.equal(row.childId, old, '写权仍在原会话');
+      assert.equal(row.rebind, undefined, '没换绑就没有 rebind 留痕');
+      assert.equal(isTombstoned(old), false, '可续跑的会话不许落墓碑 —— 落了就永远复活不了');
+      assert.notEqual(markOf(old), undefined, '登记也不许被撤销（撤销=写权悬空）');
+    });
+  } finally {
+    clearMarks();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('#224 尾帧被写坏（崩溃现场）→ 仍按已完整帧判 RESUMABLE，不降 UNKNOWN', async () => {
+  const dir = await makeRepo('crashed-tail');
+  try {
+    const old = 'cs-224-crash-1';
+    await seed(dir, '22411', old);
+    await withDshHome(async (home) => {
+      writeCrashedSessionLog(home, old, [{ seq: 1, type: 'turn/start' }, { seq: 2, type: 'tool/call' }]);
+      const { ex } = fakeExec('dead', { kind: 'dsh' });
+
+      const r = await dispatch(dir, '22411', ex, '接着干');
+      assert.equal(r.ok, true, `坏尾不许把可续跑的会话判成读不出：${JSON.stringify(r)}`);
+      assert.equal(r.resume?.state, 'RESUMABLE');
+      assert.equal(isTombstoned(old), false, '崩溃现场的会话同样不许落墓碑');
+    });
+  } finally {
+    clearMarks();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('#224 最后一轮正常收尾（结算式）→ DEAD：换绑 + 落墓碑（既有自愈能力不许退化）', async () => {
+  const dir = await makeRepo('settled');
+  try {
+    const old = 'cs-224-settled-1';
+    await seed(dir, '22402', old);
+    await withDshHome(async (home) => {
+      writeSessionLog(home, old, [
+        { seq: 1, type: 'turn/start' },
+        { seq: 2, type: 'turn/end', data: { reason: { kind: 'completed' } } },
+      ]);
+      const { ex, calls } = fakeExec('dead', { kind: 'dsh' });
+
+      const r = await dispatch(dir, '22402', ex);
+      assert.equal(r.ok, true, JSON.stringify(r));
+      assert.equal(r.mode, 'rebind', '结算式结束才是 DEAD，才换绑');
+      assert.notEqual(r.childId, old);
+      assert.equal(calls.send, 0, '判死的会话一个字都不许投');
+      assert.equal(r.resume, undefined, '换绑不是续跑');
+
+      const row = await getIssue(dir, '22402');
+      assert.equal(row.childId, r.childId);
+      assert.equal(row.rebind?.from, old);
+      assert.equal(row.rebind?.operator, 'auto:dead');
+      assert.equal(isTombstoned(old), true, '真换绑才落墓碑');
+    });
+  } finally {
+    clearMarks();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('#224 会话日志读不出（残缺/找不到）→ UNKNOWN：拒派，写权不动', async () => {
+  const dir = await makeRepo('nolog');
+  try {
+    const old = 'cs-224-nolog-1';
+    await seed(dir, '22403', old);
+    await withDshHome(async () => {
+      // 一个字节都不写：判不出是结算式还是中断式 —— 缺失不得当死亡证据
+      const { ex, calls } = fakeExec('dead', { kind: 'dsh' });
+
+      const r = await dispatch(dir, '22403', ex);
+      assert.equal(r.ok, false, JSON.stringify(r));
+      assert.equal(r.code, 'CHILD_LIVENESS_UNKNOWN', JSON.stringify(r));
+      assert.match(r.reason, /缺 E2/, '缺的是结束记录本身，理由要说清');
+      assert.equal(calls.start, 0, '判不出不许换绑');
+      assert.equal(calls.send, 0, '判不出不许投');
+      assert.equal((await getIssue(dir, '22403')).childId, old, '副本写权仍归老会话');
+      assert.equal(isTombstoned(old), false);
+    });
   } finally {
     clearMarks();
     rmSync(dir, { recursive: true, force: true });

@@ -66,6 +66,7 @@
    - 顺带核 `review.sandbox` 是否被 `lib/studio-review-parse.js:102` 的 `typeof` 守卫吞掉。
 2. **`#178` 行为**：`code_op set id=<READY 单> childId=<会话>` → 台账状态应转 RUNNING（旧代码保持 READY）。
 3. **`#174` REUSE 双出口**：派一单到已有副本的 issue → 回执应报复用三态之一，而不是「新建」。
+   - **#224 起是四态**：多一个 `RESUMABLE`（会话没在跑、但没结算 = 被宿主重启/429 打断），回执措辞是「续跑原会话（上次被中断，未结算，串行追加）」+ `resume:{state,from,reason}`，不是「复用已有子会话」。用 `kill` 一单的会话再 `code_op dispatch id=` 复现。
 4. **`#177` 文案**：`CHILD_LIVENESS_UNKNOWN` 的回执应列出 `classify()` 的真实分支。
 5. **测试基线**：`npm test` 应 ≥ 493（主目录），并核对 `C:\Users\White\.dsh\coordinate\marks.json` 未被测试改写（#147 未修）。
 6. 复测通过后再决定 `#187`：只留两小块（`:102` 静默丢键、legacy 代际按 `review.at` 不按 `createdAt`），其余「事实改从宿主读」在复测证伪前不立项。
