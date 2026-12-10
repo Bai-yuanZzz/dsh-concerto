@@ -9,13 +9,13 @@
 import './helpers/coordinate-home.mjs'; // 必须第一行：#147 落盘目录指向本进程独占的临时目录
 import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync, rmSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { COORDINATE_DIR } from './helpers/coordinate-home.mjs';
 
 const {
-  clearMarks, markChild, unmarkOne, sweepSettledMarks, appendSettledTombstone,
+  clearMarks, markChild, unmarkOne, sweepSettledMarks, sweepSettledMarksIfDue, appendSettledTombstone,
 } = await import('../lib/session-roles.js');
 
 const MARKS = join(COORDINATE_DIR, 'marks.json');
@@ -86,4 +86,19 @@ test('E 有墓碑但没过宽限期的不清：墓碑只解决「死没死」，
 
   assert.deepEqual(res.removed, []);
   assert.ok(onDisk()['settled-fresh'], '刚结算的登记留满宽限期再清（登记要能被回滚/换绑读到）');
+});
+
+test('F 清理失败不占节流窗口：一次异常不许换一小时静默', () => {
+  // 坏 JSON 不算失败（会留档后当空表继续写），所以用「路径被目录占住」造真读失败：EISDIR → 抛。
+  rmSync(MARKS, { force: true });
+  mkdirSync(MARKS);
+  const now = Date.now();
+  const fail = () => {
+    try { sweepSettledMarksIfDue({ now }); return null; } catch (e) { return e; }
+  };
+  const first = fail();
+  const second = fail();
+  assert.ok(first, '前提：读不动台账要让清理抛，而不是悄悄当空表');
+  // 关键字面判据：若失败也把节流窗口推走，第二次会返回 null（「刚清过」）而不是再抛一次。
+  assert.ok(second, '清理失败后下一单结算必须再试一次（lastAutoSweep 回滚），不能等满一小时');
 });
