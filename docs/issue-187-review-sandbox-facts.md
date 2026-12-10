@@ -36,7 +36,8 @@
 
 - `lib/index-child-end.js:198` 新起 `reviewWriteFailed = { at, reason, text }`（`text` 与报告同 8000 字上限），
   `:208`、`:212` 两个分支都写它；`reviewUnverified` 一个字节都不碰。
-- `lib/tools-basic.js:142` 把上一轮加的「两种形状」兼容读回退掉，仍按 `Array.isArray` 读数组。
+- `lib/tools-basic.js:142` 把上一轮加的「两种形状」兼容读回退掉，仍按 `Array.isArray` 读数组
+  （因此该文件对主干**零净改动**，`git diff --name-only main...HEAD` 里没有它 —— 这不是漏改）。
 - 既有台账兼容性实测：扫 `.coordinate/issues/` 全部 **218 份**，`reviewUnverified` 非数组的有 **0** 份
   （上一版从未合进主干，没有要迁移的存量）。
 
@@ -76,7 +77,7 @@
 
 - `node --import ./test/helpers/coordinate-home.mjs --test test/review-coverage.test.mjs`：**22/22**
   - `#187a` 全新的 `review.at` + 报告有正文但没 `TEST-COVERAGE` 行 → `REVIEW_NO_COVERAGE`，reason 含 `TEST_COVERAGE_SINCE` 与 `skipReview=true`；
-  - `#187f` 同一时刻、**没有正文**的 PASS → 放行，note 里仍提示缺这行（上面那处刻意的选择的机器判据）；
+  - `#187f` 同一时刻、**没有正文**的 PASS → 放行，note 里仍提示缺这行（上面「偏离第 2 步」那段的机器判据）；
   - `#187c` / `#187e` → `sandboxFact` 分别是 `{mode:'workspace-write',spawnBlocked:true,source:'tier-lookup'}` 与 `{mode,spawnBlocked:null,source:'unknown'}`；
   - `176f` → 沙箱判不出时不再等于 `undefined`，而是带 `why` 的三态对象；
   - 173c 改成历史用例（旧 `at` → 放行，note 里写清 at 与分界）。
@@ -84,9 +85,13 @@
   - 正向（`REVIEW_UNBOUND`）→ 结算 reject `REVIEW_WRITE_FAILED`，`reviewWriteFailed.text` 恰为 `审校完毕，全文见下。\n\nVERDICT: PASS`，`review` 仍为空，`reviewNote`/`progress` 都留痕，既有 `reviewUnverified` 数组原样不动，会话登记已抹除且不留墓碑；
   - 反向（正常落账）→ 不 reject、`review.verdict==='PASS'`、自动合并钩子照常触发、不写失败留档；
   - 回执文案 → 不再出现「能跑 demo」。
-- `npm test`（本副本 `75619be` 之上、合并前最后一次全量）：**719/719 pass，0 fail**，`self-check-constraints` 也过。
+- **反证（真跑过，跑完 `git checkout -- lib/index-child-end.js` 还原）**：
+  - 把两处写点从 `reviewWriteFailed` 改回 `reviewUnverified` → 3/3 变 **1 fail**，红在「报告正文原样落账」（留档根本读不到）；
+  - 追加 `reviewUnverified: writeFailed`（两个字段都写，只为单独验数组断言）→ 红在 **`既有 sha 数组字段形状不许动`**。
+- `npm test`（本副本 `HEAD` 之上、合并前最后一次全量，行号与断言按这棵树取）：**719/719 pass，0 fail**，`self-check-constraints` 也过；
+  跑前备份 `~/.dsh/coordinate/marks.json`（`.bak-187-r2`），跑后 SHA256 与备份一致（`E0929C00…68C7E7A`）。
   - 全量第一轮暴露的口径冲突已收口：新闸要求覆盖率行后，一批只记 `{verdict:'PASS'}` 的夹具、以及一批没记
-    `review.startedAtSha` 的 bounce 夹具（`#201`/`#174`/`#154`）全红 —— 前者按上面那处抉择改成「只对有正文的报告生效」，
+    `review.startedAtSha` 的 bounce 夹具（`#201`/`#174`/`#154`）全红 —— 前者按「偏离第 2 步」改成「只对有正文的报告生效」，
     后者替生产派单补上起点 sha（`test/child-end-bounce.test.mjs` 的 `seedReviewStart`）。
 
 ## 四、没做 / 已知上限
