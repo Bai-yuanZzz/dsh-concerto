@@ -24,8 +24,7 @@
  * 本模块自己会设 `DSH_COORDINATE_DIR` + `DSH_TEST_GUARD=1`，所以只要 import 到了，写生产路径
  * 就会被改成写本次进程独占的临时目录；漏了这行也不会静默放过 —— 硬闸把它拦成
  * `PRODUCTION_WRITE_REFUSED` 红（`test/marks-path-guard.test.mjs` 守这条）。
- * 当前带这行首 import 的文件：plan-section / receipt-scope-notes / auto-merge / bind-existing /
- * gate-sessions / gate-mark-keys / mark-name-taken / marks-ownership / marks-concurrency / marks-read-failure。
+ * 凡 import 到 `lib/session-roles.js` 的测试文件都该带这行首 import；清单会漂，别在这里数。
  */
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';

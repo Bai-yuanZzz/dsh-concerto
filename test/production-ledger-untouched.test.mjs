@@ -10,6 +10,9 @@
  *   ② 隔离（门守住了）：一个真会写 marks 的测试文件照常跑完（**不带** npm 脚本里的
  *      `--import` preload），「生产」文件逐字节不变 —— 隔离来自每个测试文件自己首行
  *      import helper，而不是跑法运气。
+ *   ③ 重定位宿主（`DSH_HOME`）也是生产：解析跟着 `DSH_HOME` 走之后，硬闸必须把
+ *      `<DSH_HOME>/coordinate` 一并当真实台账，否则 `clearMarks()` 在重定位宿主上能真抹表。
+ *      只认 `~/.dsh/coordinate` 的旧判据在这条上会绿着放行。
  *
  * 注意诚实边界：真实 `~/.dsh/coordinate/marks.json` 不在这里比对 —— DSH 宿主派单/结算
  * 也会写它（#233 排查时观察到的哈希变化就是宿主登记，不是 npm test），拿它当闸会随机变红。
@@ -18,7 +21,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -75,4 +78,33 @@ test('#233 隔离：带 helper 的测试文件照常跑完，「生产」文件�
   });
   assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
   assert.equal(sha(), before, '测试进程不得改「生产」marks.json（helper 首行 import 就是那道隔离）');
+});
+
+test('#233 重定位宿主：`DSH_HOME` 下的 coordinate 也是生产，两个硬闸都得拒', () => {
+  const relocated = mkdtempSync(join(tmpdir(), 'cs-prod-reloc-'));
+  const relocatedMarks = join(relocated, 'coordinate', 'marks.json');
+  try {
+    const probe = (body) => `
+      const roles = await import(process.env.CS_MARKS_MODULE);
+      try { ${body} console.log('ALLOWED'); }
+      catch (e) { console.log(e.code ?? e.message); }
+    `;
+    const run = (body, extra) => spawnSync(process.execPath, ['--input-type=module', '-e', probe(body)], {
+      cwd: repoRoot,
+      encoding: 'utf8',
+      env: childEnv({ DSH_HOME: relocated, ...extra }),
+    });
+
+    const clear = run('roles.clearMarks();');
+    assert.equal(clear.status, 0, clear.stderr);
+    assert.equal(clear.stdout.trim(), 'PRODUCTION_WRITE_REFUSED', `clearMarks 必须拒抹重定位后的真实台账：${clear.stdout}`);
+
+    const write = run('roles.markChild(\'reloc-probe\', { role: \'worker\' });', { DSH_TEST_GUARD: '1' });
+    assert.equal(write.status, 0, write.stderr);
+    assert.equal(write.stdout.trim(), 'PRODUCTION_WRITE_REFUSED', `测试上下文必须拒写重定位后的真实台账：${write.stdout}`);
+
+    assert.equal(existsSync(relocatedMarks), false, '两次都该在落盘前就拒掉，盘上不该出现文件');
+  } finally {
+    rmSync(relocated, { recursive: true, force: true });
+  }
 });

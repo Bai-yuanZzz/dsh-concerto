@@ -15,7 +15,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { fileURLToPath } from 'node:url';
 
-import { COORDINATE_DIR } from './helpers/coordinate-home.mjs';
+import { COORDINATE_DIR, childEnv } from './helpers/coordinate-home.mjs';
 
 const repoRoot = join(fileURLToPath(new URL('.', import.meta.url)), '..');
 const MODULE_URL = pathToFileURL(join(repoRoot, 'lib', 'session-roles.js')).href;
@@ -53,15 +53,12 @@ console.log('wrote', count);
 function runChild(prefix, count, barrier) {
   const child = spawn(process.execPath, ['--input-type=module', '-e', CHILD], {
     cwd: repoRoot,
-    env: {
-      ...process.env,
-      DSH_COORDINATE_DIR: COORDINATE_DIR,
-      DSH_TEST_GUARD: '1',
+    env: childEnv({
       CS_MARKS_MODULE: MODULE_URL,
       CS_MARKS_PREFIX: prefix,
       CS_MARKS_COUNT: String(count),
       CS_MARKS_BARRIER: barrier,
-    },
+    }),
   });
   let out = '';
   let err = '';
