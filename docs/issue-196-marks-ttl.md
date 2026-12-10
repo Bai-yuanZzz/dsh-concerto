@@ -81,11 +81,12 @@ A 行就是事故本体：一次**与本键毫无关系**的写盘把 25h 前的
 - **运维出口只有一条，且只对有归属的登记有效**：人工核对归属后 `code_op op=unmark id=<issue>`
   （`lib/session-roles.js:1071`；#196 的纪律段在 `docs/collaboration.md:28-36`）。回执也照这句写：
   判不出归属时不再承诺「等 24h 自动过期」（见 §7 第 1/2 行）；
-- **判不出归属的登记当前没有任何 op 能删**（三审实测，改正本节旧文与回执里的假出口）：`unmark` 的 `id`
-  必填，而这类登记自身没有 `issue` 字段，`unmarkOne` / `unmarkChildren`（带不带 repo）三个入口都被同一条闸拒
-  （2026-12-10 实测 `MARK_OWNERSHIP_UNKNOWN`，盘上原样不动）。它会一直留在 `marks.json`，实际影响只是多一条
-  永不回收的记录 —— 同名键被新会话重新登记时直接覆盖（`markChild` 实测成功）。出口单
-  `code_op unmark adopt=true`（只放行自身没有 `issue` 字段的键）落地前**不要手改 marks.json**；
+- **判不出归属的登记只能人工接管**（#218 落地后的口径，本节旧文那句「没有任何 op 能删」已过期）：`unmark` 的
+  `id` 必填，而这类登记自身没有 `issue` 字段，`unmarkOne` / `unmarkChildren`（带不带 repo）三个入口都被同一条闸拒
+  （2026-12-10 实测 `MARK_OWNERSHIP_UNKNOWN`，盘上原样不动）。#218 加了极窄出口：人工核对确认它确实无主后
+  `code_op op=unmark id=<任一单号> sessionId=<键> adopt=true` —— 只放行自身判不出归属的键（有归属的键仍拒
+  `MARK_OWNERSHIP_MISMATCH`），回执写「已接管无主登记」，审计流水 `runtime/adopted-*.jsonl`、台账
+  `unmarkAdopted` 留痕。**不要手改 marks.json**；
 - 升级路径（真胀到碍事再做，别退回写盘路径删）：按仓库 / 按 executor 分文件，或「过期 + 台账墓碑」双证据扩判
   （`lib/session-roles.js:1072`）。
 
@@ -127,7 +128,7 @@ A 行就是事故本体：一次**与本键毫无关系**的写盘把 25h 前的
 
 | # | 位置 | 原句 | 新句 |
 |---|------|------|------|
-| 1 | `lib/session-roles.js:886-893`（`MARK_OWNERSHIP_UNKNOWN` 回执） | `老登记等 24h TTL 自动过期，或人工核对后再删（不要手改 marks.json）。` | 过期不等于可回收：sweepSettledMarks 只清「既过期、又有结算墓碑」的键，判不出死活的一律留，没有「等 24h 自动消失」这回事。**这类登记当前没有任何 op 能删**：unmark 的 `id` 必填，而它没有归属，unmarkOne / unmarkChildren（带不带 repo）三个入口都被同一条闸拒，盘上原样不动。它会一直留在 marks.json —— 同名键被新会话重新登记时直接覆盖（实测 markChild 成功），所以实际影响只是文件里多一条永不回收的记录。出口单 `code_op unmark adopt=true`（只放行自身没有 issue 字段的键）；在那之前不要手改 marks.json。**（三审再改：本条「新句」原写的「出口是 code_op op=unmark」是假出口，见 §5）** |
+| 1 | `lib/session-roles.js`（`MARK_OWNERSHIP_UNKNOWN` 回执） | `老登记等 24h TTL 自动过期，或人工核对后再删（不要手改 marks.json）。` | 过期不等于可回收：sweepSettledMarks 只清「既过期、又有结算墓碑」的键，判不出死活的一律留，没有「等 24h 自动消失」这回事。这类登记没有归属，`unmarkOne` / `unmarkChildren`（带不带 repo）三个入口都被同一条闸拒、盘上原样不动 —— 唯一出口是人工核对后 `code_op op=unmark id=<任一单号> sessionId=<键> adopt=true`（#218）：只放行自身判不出归属的键，回执写「已接管无主登记」、`runtime/adopted-*.jsonl` + 台账 `unmarkAdopted` 留痕。**不要手改 marks.json。** |
 | 2 | `lib/session-roles.js:899-902`（`MARK_OWNERSHIP_MISMATCH` 回执） | `换 issue 号重试，或确认该登记确实是过期残留（24h TTL 也会清）。` | `换 issue 号重试。过期不会自动消失：只有 sweepSettledMarks 在「过期 且 有结算墓碑」双条件下才清，否则人工 code_op op=unmark。` |
 | 3 | `lib/session-roles.js:533`（`persistMark` 函数头注释） | `把一条登记写进落盘副本（只动这一个键，顺带清掉过期残留）。` | `把一条登记写进落盘副本（只动这一个键；判死/清理不在这条路径上，见 sweepSettledMarks）。` |
 | 4 | `changelog.d/196.md:6` | `test/marks-ttl-boundary.test.mjs 五条用例` | `六条用例`（`Select-String '^test\('` 实测 6 条：A/B/C/D/E/F，行号 34/49/60/70/86/96；原文 D/E 也只写了 5 条里的 3 条，已补 F） |
