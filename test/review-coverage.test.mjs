@@ -156,7 +156,56 @@ test('#187 skipReview 留痕要标明沙箱结论的来源（查表，不是观�
   const res2 = await mergeWorkspace({ issue: unknown, dir, runCommand: run(unknown), skipAudit: true, skipReview: true });
   assert.equal(res2.ok, true, JSON.stringify(res2));
   const entry2 = ((await loadIssues(dir)).issues ?? []).find((it) => it.id === '187e');
-  assert.deepEqual(entry2.reviewSkip.sandboxFact, { mode: 'workspace-write', spawnBlocked: null, source: 'unknown' });
+  // #225：unknown 连同 why 一起落进留痕（与 PASS 分支同一份 reviewSkipTrace），不是只留一个空壳。
+  assert.deepEqual(entry2.reviewSkip.sandboxFact, {
+    mode: 'workspace-write', spawnBlocked: null, source: 'unknown',
+    why: 'spawnBlocked 不是布尔（不知道能不能起子进程）',
+  });
+});
+
+// #225：两条 reviewSkip 分支（审校 FAIL/缺席、PASS 跳过）必须同形状 ——
+// 反证：把 FAIL 分支的 cov 去掉（或把 PASS 分支多加一个键），下面一条立刻红。
+test('#225 reviewSkip 两条分支形状一致：FAIL / 缺席 / PASS 跳过 → 同一组键', async (t) => {
+  const { loadIssues } = await import('../lib/studio-store.js');
+  const { dir, wt, run } = setupRepo(t);
+  const base = { worktree: wt, write_scope: ['**'], status: 'REVIEW' };
+  const cases = [
+    { ...base, id: '225f', review: { ...reviewWith('FAIL 单也带覆盖率声明\nTEST-COVERAGE: executed=2/9'), verdict: 'FAIL', by: 'r1' } },
+    { ...base, id: '225m' }, // 压根没有 review 字段（审校缺席）
+    { ...base, id: '225p', review: reviewWith('PASS 被跳过\nTEST-COVERAGE: executed=9/9') },
+  ];
+  const shapes = [];
+  for (const issue of cases) {
+    const res = await mergeWorkspace({ issue, dir, runCommand: run(issue), skipAudit: true, skipReview: true });
+    assert.equal(res.ok, true, `${issue.id} 应放行：${JSON.stringify(res)}`);
+    assert.ok(String(res.note ?? '').includes('reviewSkip'), `${issue.id} 回执要说清跳过时记了什么：${res.note}`);
+    const entry = ((await loadIssues(dir)).issues ?? []).find((it) => it.id === issue.id);
+    assert.ok(entry?.reviewSkip, `${issue.id} 必须留 reviewSkip 痕`);
+    shapes.push(Object.keys(entry.reviewSkip).sort().join(','));
+  }
+  assert.equal(shapes[1], shapes[0], '审校缺席的行与 FAIL 行同形状');
+  assert.equal(shapes[2], shapes[0], 'PASS 跳过行与 FAIL/缺席行同形状');
+  // 同形状之外还要内容对：FAIL 分支的覆盖率声明照样要落下来。
+  const fail = ((await loadIssues(dir)).issues ?? []).find((it) => it.id === '225f');
+  assert.deepEqual(fail.reviewSkip.cov, { executed: 2, total: 9 }, 'FAIL 分支也要记覆盖率');
+  assert.equal(fail.reviewSkip.sandboxFact, null, '没有沙箱事实就写 null（与 PASS 分支同口径）');
+});
+
+// #225：分界改为「最早一次真被这道闸拦下」（docs/plugin-reload-2026-12-09.md:11，2026-12-09 12:28），
+// 不再拿宿主重启时刻（12:58:45）当替身。#178 的 review.at = 04:28:02.023Z 正好落在两者之间：
+// 按新分界是漏写（REVIEW_NO_COVERAGE），按旧分界是 legacy —— 这条同时钉住常量值与行为。
+// 反证：分界调回 04:58:45，本用例变绿（loosen），也就是把半小时的拦人历史又算回 legacy。
+test('#225 分界取最早拦截时刻：04:28:02 的 #178 形状判 REVIEW_NO_COVERAGE', async (t) => {
+  const { TEST_COVERAGE_SINCE } = await import('../lib/studio-gates-merge.js');
+  assert.equal(TEST_COVERAGE_SINCE, '2026-12-09T04:28:00.000Z');
+  const at = '2026-12-09T04:28:02.023Z';
+  assert.ok(Date.parse(at) >= Date.parse(TEST_COVERAGE_SINCE));
+  assert.ok(Date.parse(at) < Date.parse('2026-12-09T04:58:45.000Z'), '样本必须落在新旧分界之间，否则测不出收紧');
+  const { dir, wt, run } = setupRepo(t);
+  const issue = { id: '225a', worktree: wt, write_scope: ['**'], status: 'REVIEW', review: { ...reviewWith('#178 形状：有正文、没有覆盖率行'), at } };
+  const res = await mergeWorkspace({ issue, dir, runCommand: run(issue), skipAudit: true });
+  assert.equal(res.ok, false, `新分界之后缺行不得按 legacy 放行：${JSON.stringify(res)}`);
+  assert.equal(res.code, 'REVIEW_NO_COVERAGE');
 });
 
 test('部分覆盖 + audit FAIL → AUDIT_FAILED（人的否决权盖过机器覆盖率理由）', async (t) => {
