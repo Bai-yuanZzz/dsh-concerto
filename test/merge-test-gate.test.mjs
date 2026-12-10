@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { mergeWorkspace, delegatesToNpm } from '../lib/studio-dispatch.js';
-import { landMerge } from '../lib/studio-dispatch-land.js';
+import { landMerge, settleAlreadyMerged } from '../lib/studio-dispatch-land.js';
 import { buildMergeTool } from '../lib/tools-merge.js';
 import { getIssue, upsertIssue } from '../lib/studio-store.js';
 import { runCommand as rc } from '../lib/runner.js';
@@ -1019,6 +1019,76 @@ test('#210⑧：空壳副本（台账无 mergeCommit）经工具层 → ok:false
     const progress = (Array.isArray(row.progress) ? row.progress : []).map((p) => String(p?.text ?? '')).join('\n');
     assert.ok(!progress.includes('合并已落地'), `不许往 progress 写「合并已落地」的假证据：${progress}`);
     assert.ok(!progress.includes('拿不到 mergeCommit'), `不许往 progress 写假证据：${progress}`);
+  } finally {
+    cleanup(repo);
+  }
+});
+
+// #212①（#210 收尾遗留）：判「台账早已 DONE」以前读的是**调用方快照** —— 那是合并闸开跑（60 秒量级）
+// 之前读的，闸跑完后台账可能已被另一路收尾成 DONE。拿旧快照判就走回落地序列：多两次台账写 +
+// `git branch -D issue-N` + `git worktree prune`，与 collaboration.md「台账已是 DONE 就直接回执」相反。
+// 这条把审校的探针固化成用例：调用方快照 REVIEW、盘上 DONE → 必须空操作。
+test('#212①：调用方快照是 REVIEW、盘上已 DONE → 空操作，不删分支、不 prune 副本', async () => {
+  const { repo, wt, issue } = await makeRepo('stale-snapshot');
+  try {
+    const g = async (cmd) => {
+      const r = await rc(`git -C "${repo}" ${cmd}`, { timeoutMs: 60000 });
+      if (r.code !== 0) throw new Error(`git ${cmd} => ${r.code} ${r.stderr}`);
+      return r;
+    };
+    await g('-c user.name=t -c user.email=t@t merge --no-ff -q -m "merge copy" issue-69');
+    const headSha = String((await g('rev-parse HEAD')).stdout).trim();
+    // 盘上：这单早被另一路收尾成 DONE。
+    await upsertIssue(repo, {
+      id: '69', title: 'stale-snapshot', status: 'DONE', worktree: wt, mergeCommit: headSha,
+      mergedAt: new Date().toISOString(), write_scope: ['**'], review: issue.review,
+    });
+
+    const seen = [];
+    const runner = async (command, opts) => {
+      seen.push(Array.isArray(command) ? command.join(' ') : String(command));
+      return rc(command, opts);
+    };
+    // 调用方手里还是进门那一刻的快照（REVIEW）。
+    const settled = await settleAlreadyMerged({
+      dir: repo, issue: { ...issue, status: 'REVIEW', mergeCommit: undefined }, id: '69', runCommand: runner,
+      res: { code: 'ALREADY_MERGED', mergeCommit: headSha, ancestry: { sha: headSha, branch: 'issue-69' } },
+    });
+
+    assert.equal(settled.settled, true, `台账已 DONE 就该空操作：${JSON.stringify(settled)}`);
+    assert.equal(settled.sha, headSha, 'sha 取台账里那个已在主干上的');
+    const touchedCopy = seen.filter((c) => /\bbranch\s+-D\b|worktree (remove|prune)/.test(c));
+    assert.deepEqual(touchedCopy, [], `空操作不许拆副本/删分支：${JSON.stringify(touchedCopy)}`);
+    assert.ok(existsSync(wt), '副本不该被动过');
+    const row = await getIssue(repo, '69');
+    assert.equal(row.status, 'DONE', '台账状态不该被改写');
+    assert.equal(row.mergeCommit, headSha, 'mergeCommit 不该被改写');
+  } finally {
+    cleanup(repo);
+  }
+});
+
+// #212②：降级路径 —— 台账读不出来时**不许**当成「没 DONE」去跑落地序列（那正是本单要堵的方向）。
+test('#212②：台账读不出来 → 不回退跑落地序列（一条命令都不发、副本不动）', async () => {
+  const { repo, wt, issue } = await makeRepo('unreadable-ledger');
+  try {
+    // 没有台账（.coordinate/issues 不存在）→ getIssue 现读为空。
+    const sha = String((await rc(`git -C "${repo}" rev-parse HEAD`, { timeoutMs: 30000 })).stdout ?? '').trim();
+    const seen = [];
+    const runner = async (command, opts) => {
+      seen.push(Array.isArray(command) ? command.join(' ') : String(command));
+      return rc(command, opts);
+    };
+    const settled = await settleAlreadyMerged({
+      dir: repo, issue: { ...issue, status: 'REVIEW' }, id: '69', runCommand: runner,
+      res: { code: 'ALREADY_MERGED', mergeCommit: sha, ancestry: { sha, branch: 'issue-69' } },
+    });
+
+    assert.equal(settled.unreadable, true, `读不出台账要如实说：${JSON.stringify(settled)}`);
+    assert.equal(settled.code, 'LEDGER_UNREADABLE', `应有独立码：${settled.code}`);
+    assert.equal(settled.settled, undefined, '读不出来就不许说「早已收尾」');
+    assert.deepEqual(seen, [], `读不出台账时一条命令都不该跑：${JSON.stringify(seen)}`);
+    assert.ok(existsSync(wt), '副本不该被动过');
   } finally {
     cleanup(repo);
   }
