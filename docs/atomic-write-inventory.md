@@ -1,6 +1,6 @@
 # 原子写盘点：哪些写点走原语、哪些是搬家
 
-一句话：**活文件被原地改写，一律走 `lib/fs-lock.js`；裸 `rename` 只保留在「搬家/留档」**——那里没有「把新内容换进活文件」这回事。
+一句话：**活文件被原地改写，一律走 `lib/fs-lock.js`；裸 `rename` 只保留在「搬家/留档」**——那里没有「把新内容换进活文件」这回事。**行号基准**：按 main `4aba7a9` 取（2026-12-11 `git show 4aba7a9:<path>` 逐处核过函数名与句子），跨 commit 会漂，核现状按符号名重 grep。
 
 ## 原语
 
@@ -26,15 +26,15 @@
 | `projects.json` | `lib/studio-projects.js:53` |
 | `memory.md` | `lib/studio-memory.js:66` |
 | 事件热层 | `lib/studio-memory-events.js:77` |
-| 副本知识包 `memory.md`、`rules.md` | `lib/studio-knowledge-base.js:59`、`lib/studio-knowledge-base.js:63` |
+| 副本知识包 `memory.md`、`rules.md` | `lib/studio-knowledge-base.js:58`、`lib/studio-knowledge-base.js:62` |
 | `heartbeat.json` | `lib/studio-heartbeat.js:71` |
 | 角色 `state.md` | `lib/studio-roles.js:85` |
 | `open.json` | `lib/open-items-store.js:125` |
-| `rules.json`（含 factory rules、归档） | `lib/studio-rules.js:74` |
+| `rules.json`（含 factory rules、归档） | `lib/studio-rules.js:158` |
 | `session-cwds.json` | `lib/web-server-targeting.js:113` |
 | `~/.dsh/coordinate/workspaces.json` | `lib/studio-workspaces.js:86` |
 | 信使 outbox | `lib/remote-outbox.js:102` |
-| `marks.json`（同步版 + 自带一次退避重试，#170） | `lib/session-roles.js:285` |
+| `marks.json`（同步版 + 自带一次退避重试，#170） | `lib/session-roles.js:312` |
 | CLI 现场心跳（同步版，写不进不影响执行） | `lib/executor.js:336` |
 
 不在上面那份测试里的三处各有验证形式：outbox 在自身 demo 里持真句柄压过（`lib/remote-outbox.js:453`），`marks.json` 由 #170 的重试用例守，CLI 心跳是尽力而为。
@@ -44,7 +44,7 @@
 - `lib/kb.js:34` —— 坏索引改名 `.bad-<ts>` 隔离，之后由原语重写。
 - `lib/studio-store.js:137`、`lib/studio-store.js:320` —— 坏实体/坏台账改名留档，读侧降级，不挡调用方。
 - `lib/studio-store.js:377`、`lib/studio-store.js:378` —— 一次性迁移：`issues.json` → `issues/` 目录，老文件改名 `.migrated-<ts>` 永不删。
-- `lib/session-roles.js:398` —— **解析失败留档**：`marks.json` 读到半截 JSON（崩溃残留）时改名 `marks.json.bad-<ts>`（`:381` 注释、`:391` 只有 `SyntaxError` 走到这里、`:395-404` 改名后按空表继续写）；不是轮转，该文件没有任何条数/大小上限（grep `MAX|rotate|轮转|归档` 零命中）。
+- `lib/session-roles.js:419` —— **解析失败留档**：`marks.json` 读到半截 JSON（崩溃残留）时改名 `marks.json.bad-<ts>`（`:415` 注释、`:425` 只有 `SyntaxError` 走到这里、`:430` 拼归档名、`:432` 改名、`:440-444` 改名后按空表继续写）；不是轮转，该文件没有任何条数/大小上限（grep `MAX|rotate|轮转|归档` 零命中）。
 - `lib/studio-roles.js:117` —— `decisions.md` 轮转到 `.1`。
 - `lib/web-server-targeting.js:143` —— 日志轮转 `.old`。
 - `lib/studio-watch.js:98` —— inbox 文件移进 `done/`；失败不删源文件，留在 inbox 等下轮。
@@ -55,7 +55,7 @@
 
 `lib/studio-knowledge-store.js:157-168` 自带 tmp+rename（进程内串行队列 `withWriteLock`），没有共享冲突重试：Win32 上别人开着读句柄时 rename 失败、unlink tmp 后直接抛。收口就是换 `writeFileAtomicAsync`，但那会动知识库的队列语义，留给单独一单。
 
-已收口（#207）：`lib/studio-knowledge-base.js` 写副本知识包的两处覆盖写（原 `:49`/`:53`）已换成 `writeFileAtomicAsync`（现 `:59`/`:63`），写失败不再被吞成空包 —— 返回 `ok:false` + `error`（带落点），已写成的那半份照旧给指针。
+已收口（#207）：`lib/studio-knowledge-base.js` 写副本知识包的两处覆盖写（原 `:49`/`:53`）已换成 `writeFileAtomicAsync`（现 `:58`/`:62`），写失败不再被吞成空包 —— 返回 `ok:false` + `error`（带落点），已写成的那半份照旧给指针。
 
 「`rules.json` 只有一个写入口 `writeRulesDoc`」这条规矩的字面范围**没有收口到全部 `.coordinate/**` JSON**（#188），仍各自直写、互不串行：
 

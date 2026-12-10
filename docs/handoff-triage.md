@@ -85,8 +85,8 @@
 
 | 项 | 结论 |
 |---|---|
-| 1 `docs/memory-architecture.md:88-89,168` 指错文件 | **已不成立（内容早被后续单修正）**，文件在、18.5KB。逐条核过：`:88` 的 `settleIssue` 确在 `lib/studio-dispatch-land.js:111`、`sessionMemorySectionText` 在 `lib/studio-memory.js:140`；`:89` 的结算钩子同为该函数；`:168` 提到的 `lib/index-child-end.js` 存在，`harvestAndStore` 的三个生产调用点正是 `studio-dispatch-land.js:142`、`index-child-end.js:133/176/256`、`tools-studio-set.js:184`，与文档一致。**无需修**，结案。（另：`docs/` 全量扫 `lib/*.js` 引用，唯一不存在的是 `forms-comparison.md:81` 的 `lib/studio-form.js`，原文已标「提议；未实现」。） |
-| 2 `test/self-check-demos.test.mjs` 平台跳过前移到 assert 之前 | 已由 **#136** 一起改完（该文件 `:39-43`），并入 `9b14a63`。 |
+| 1 `docs/memory-architecture.md:88-89,168` 指错文件 | **已不成立（内容早被后续单修正）**，文件在、18.5KB。逐条核过：`:88` 的 `settleIssue` 确在 `lib/studio-dispatch-land.js:232`、`sessionMemorySectionText` 在 `lib/studio-memory.js:139`；`:89` 的结算钩子同为该函数；`:168` 提到的 `lib/index-child-end.js` 存在，`harvestAndStore` 的五个生产调用点正是 `lib/studio-dispatch-land.js:316`、`lib/index-child-end.js:272/329/431-432`、`lib/tools-studio-set.js:121`（行号按 main `4aba7a9` 取：未 rebase 的副本里 grep 到的是副本行号，合并后落地以 main 为准），与文档「三处（按模块）」一致。**无需修**，结案。（另：`docs/` 全量扫 `lib/*.js` 引用，唯一不存在的是 `forms-comparison.md:81` 的 `lib/studio-form.js`，原文已标「提议；未实现」。） |
+| 2 `test/self-check-demos.test.mjs` 平台跳过前移到 assert 之前 | 已由 **#136** 一起改完（该文件 `:48-50`，平台跳过在 spawn/assert 之前，按 main `4aba7a9` 取），并入 `9b14a63`。 |
 | 3 `mergeWorkspace` 不回 `mergedTree` | 已开 **#135**，**已合并 `0d3da45`**（两次判据闸/冲突返工后落地）。 |
 | 4 win32 下 `demo()` 路径大小写失败 | 已开 **#136**，已合并 `9b14a63`；`node lib/web-server.js` 在本机 Win32 exit 0。 |
 | 5 CHANGELOG 同处追加必冲突 | 证据见本文 §二。碎片方案属机制变更，**待批**，已记进待办 `changelog-fragment-scheme`(#2)，未开单。 |
@@ -203,7 +203,7 @@
 
 ### #150 落地后新增的待开单缺口（四审/五审逐条实证）
 
-8. `unmarkChild`（`lib/session-roles.js:447`）仍只按会话键无条件删除、不校验归属：掩盖了「登记侧不许覆盖」，但**抹除侧没堵** —— 判不出归属的老登记仍可被先结算者抹掉。**#151 已修**：`unmarkChild(sessionId, expect)` 的 `expect.issue` 是**必填**（不给 issue 直接 `MARK_OWNERSHIP_UNKNOWN` 拒删 —— 「不传也能删」等于没校验删除者），校验 `(repo, issue)`（repo 仍从副本路径回推），别的单 → `MARK_OWNERSHIP_MISMATCH`，登记自身判不出 issue 也 `MARK_OWNERSHIP_UNKNOWN`；`index-child-end` 三处结算都带上账本的 `{issue, repo}`（`unmarkSettled`，异常只留日志不逃出 async IIFE）。
+8. `unmarkChild`（`lib/session-roles.js:1008`）仍只按会话键无条件删除、不校验归属：掩盖了「登记侧不许覆盖」，但**抹除侧没堵** —— 判不出归属的老登记仍可被先结算者抹掉。**#151 已修**：`unmarkChild(sessionId, expect)` 的 `expect.issue` 是**必填**（不给 issue 直接 `MARK_OWNERSHIP_UNKNOWN` 拒删 —— 「不传也能删」等于没校验删除者），校验 `(repo, issue)`（repo 仍从副本路径回推），别的单 → `MARK_OWNERSHIP_MISMATCH`，登记自身判不出 issue 也 `MARK_OWNERSHIP_UNKNOWN`；`index-child-end` 三处结算都带上账本的 `{issue, repo}`（`unmarkSettled`，异常只留日志不逃出 async IIFE）。
 9. 过期登记没有 `code_op` 解锁入口：会话名被死单占住时，人只能等 24h TTL 或手改 `marks.json`；`MARK_NAME_TAKEN` 的文案却让人「unmark 后再绑」，那个动作用户做不到。**#151 已修**：新增 `code_op op=unmark`（**必须** `id` 声明归属，`sessionId`/`name` 只能作额外目标键），文案改成指向它。
 10. `lib/index-child-end.js:63` `bounceToImplementer`：`markChild` 抛 `MARK_NAME_TAKEN` 会被外层 catch 吞成「打回失败」，此时子会话已建出但 `trackStudioChild` 被跳过 → 该子会话不在在飞表里（概率极低，不崩）。
 11. `updateMarksFile` 的复核只覆盖本次 `before` 快照：读与写之间别的进程**新写入**的键仍会被整表写覆盖且 `lost` 检出不到。要么写前一刻重读、要么上跨进程文件锁 —— 现在只在 `ponytail:` 注释里声明了这条上限。**#151 已修**：跨进程锁 `marks.json.lock`（`wx` + 50×20ms ≈ 1s 等锁窗口（与 #152 台账锁对齐）+ 60s stale 接管）+ 锁内重读当基准 + 落盘前逐键 CAS（`base` 没有而盘上有也算冲突，`MARKS_WRITE_CONFLICT`）；空锁文件按 mtime 判年龄、不当 stale（否则两进程同时起跑会互抢锁、互覆盖）。**#157 已收敛原语**：`wx` 那套（含 errno 分类与二次确认）整体删掉，标记锁与台账锁共用 `lib/fs-lock.js` 的目录锁（`mkdirSync` + 只认 `EEXIST`）+ `writeFileAtomic`，预算单值 2000ms（`DSH_LOCK_BUDGET_MS` 可覆盖），超龄只按锁自身 mtime 判，旧版 `.lock` 文件仍能按 mtime 超龄自愈。
