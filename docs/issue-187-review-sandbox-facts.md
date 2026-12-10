@@ -60,6 +60,10 @@
   - 正向（`REVIEW_UNBOUND`）→ 结算 reject `REVIEW_WRITE_FAILED`，`reviewUnverified.text` 恰为 `审校完毕，全文见下。\n\nVERDICT: PASS`，`review` 仍为空，`reviewNote`/`progress` 都留痕，会话登记已抹除且不留墓碑；
   - 反向（正常落账）→ 不 reject、`review.verdict==='PASS'`、自动合并钩子照常触发、不写失败留档；
   - 回执文案 → 不再出现「能跑 demo」。
+- `npm test`（本副本 `75619be` 之上、合并前最后一次全量）：**719/719 pass，0 fail**，`self-check-constraints` 也过。
+  - 全量第一轮暴露的口径冲突已收口：新闸要求覆盖率行后，一批只记 `{verdict:'PASS'}` 的夹具、以及一批没记
+    `review.startedAtSha` 的 bounce 夹具（`#201`/`#174`/`#154`）全红 —— 前者按上面那处抉择改成「只对有正文的报告生效」，
+    后者替生产派单补上起点 sha（`test/child-end-bounce.test.mjs` 的 `seedReviewStart`）。
 
 ## 四、没做 / 已知上限
 
