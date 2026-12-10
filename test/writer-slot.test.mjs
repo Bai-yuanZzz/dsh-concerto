@@ -444,3 +444,86 @@ test('#182-10 撤销老写者登记失败也不放行老写者：回执点名人
     }
   }
 });
+
+test('#188-1 起会话真失败 → 回滚后台账与登记对同一写者一致（老写者原样退回、新会话不留痕）', async () => {
+  const dir = await makeRepo('1881');
+  const OLD = 'cs-188-old-1';
+  const issue = await occupy(dir, '1881', OLD);
+  const ex = {
+    kind: 'dsh',
+    liveness: async () => 'dead',   // 判死 → 换绑先把新 childId 落账（正是要退回的那半截）
+    start: async () => { throw new Error('spawn 失败：异常上没带 childId'); },   // 不带 id = 会话确实没建出来
+  };
+  try {
+    const settledBefore = await settledRows(OLD);
+    const out = await startNew({
+      issueId: '1881', wantRole: 'worker', outgoing: '干活', promptPrefix: '', promptAnchor: '',
+      ex, signal: undefined, route: null, dir, issues: [], ledgerRow: {},
+      runCommand, maxGroups: 3, capsWarnings: [], makeWorkspace: async () => ({ ok: true, worktree: issue.worktree }),
+      knowledgeFor: () => '', getInjection: async () => ({ text: '', ids: [] }), noteUsed: () => {},
+    });
+    assert.equal(out.code, 'START_FAILED', JSON.stringify(out));
+    assert.equal(out.rolledBack, true, '会话没建出来 → 这次领取整体退回');
+
+    const row = await getIssue(dir, '1881');
+    assert.equal(row.childId, OLD, '台账退回领取前那个写者（不是新 id、也不是空）');
+    assert.equal(row.status, 'RUNNING', 'status 也按快照退回');
+    assert.equal(row.rebind ?? null, null, '换绑留痕一并退回');
+    assert.ok(markOf(OLD), '老写者的登记还在 —— 台账说它写着，登记也得说它写着');
+    assert.equal(markOf(out.childId), undefined, '没建出来的新会话一行登记都不许留');
+    assert.equal(isTombstoned(OLD), false, '没换绑成功就不许落墓碑（墓碑不可逆）');
+    assert.equal(await settledRows(OLD), settledBefore, '墓碑文件没有新增');
+
+    // 两侧读同一份事实：工具闸里老写者照常能写（台账与登记都没把它撤掉，幽灵登记也没把副本锁死）。
+    let handler;
+    createToolGate({
+      ctx: { on: (name, fn) => { handler = fn; return () => {}; } },
+      listRepos: () => [{ dir }],
+      loadIssues: async () => ({ issues: [{ id: '1881', status: row.status, childId: row.childId, worktree: issue.worktree }] }),
+      repoRoots: () => [tmpdir()],
+    });
+    const mine = await handler(
+      { name: 'write', arguments: { file_path: join(issue.worktree, 'a.txt') }, agent: { session: { header: { id: OLD } } } },
+      () => ({ kind: 'allow' }),
+    ).then((r) => r ?? { kind: 'allow' });
+    assert.notEqual(mine.kind, 'deny', `台账与登记一致时老写者照常能写：${JSON.stringify(mine)}`);
+  } finally {
+    unmarkChild(OLD, { issue: '1881' });
+  }
+});
+
+test('#188-2 从未 submit 的新单首次派单也在起会话前领位：台账与登记同时有这一个人', async () => {
+  // 没有 prepareIssue：台账里根本没这一行（submit 之前就 dispatch 的那种新单）。
+  const dir = await mkdtemp(join(tmpdir(), 'writer-slot-'));
+  const git = (cmd) => runCommand(`git -C "${dir}" ${cmd}`, { timeoutMs: 60000 });
+  await git('init -q');
+  await writeFile(join(dir, 'a.txt'), 'x\n');
+  await git('add .');
+  await git('-c user.name=t -c user.email=t@t commit -q -m base');
+  let atStart = null;
+  const ex = {
+    kind: 'dsh',
+    liveness: async () => 'alive',
+    start: async ({ childId }) => { atStart = markOf(childId); return { childId }; },
+  };
+  const out = await startNew({
+    issueId: '1882', wantRole: 'worker', outgoing: '干活', promptPrefix: '', promptAnchor: '',
+    ex, signal: undefined, route: null, dir, issues: [], ledgerRow: null,
+    runCommand, maxGroups: 3, capsWarnings: [], makeWorkspace: async () => ({ ok: true, worktree: dir }),
+    knowledgeFor: () => '', getInjection: async () => ({ text: '', ids: [] }), noteUsed: () => {},
+  });
+  const childId = String(out.childId ?? '');
+  try {
+    assert.equal(out.code, undefined, JSON.stringify(out));
+    assert.ok(childId, JSON.stringify(out));
+    assert.ok(atStart, '起会话之前这个写者就已经在册（领位是唯一领取点，不因还没记账就跳过）');
+    assert.equal(atStart?.label, 'issue:1882');
+    const row = await getIssue(dir, '1882');
+    assert.ok(row, '没有台账行时领位先立行');
+    assert.equal(row.childId, childId, '台账写者位 = 起会话前登记的那个人');
+    assert.equal(row.status, 'RUNNING');
+    assert.equal(markOf(childId)?.role, 'worker');
+  } finally {
+    unmarkChild(childId, { issue: '1882' });
+  }
+});
