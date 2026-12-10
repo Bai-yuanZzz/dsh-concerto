@@ -173,6 +173,8 @@
 | 副本 npm test 绿 | `TEST_FAILED` | 合并闸在**副本**里跑 `npm test`（副本改写 `scripts.test` 时由闸接管：目标三段原文 + npm 系拒）：非 0 退出拒合并，闸码 + `exitCode` + 输出尾部（截 1500 字符）落台账 `issue.gate`，回执带输出尾部。副本没有 `test` 脚本 → 跳过不拒（回执记 `TEST_SKIPPED`）；超时（上限 10 分钟）或跑不动（spawn 失败）→ `TEST_UNVERIFIED` 拒（判不了≠通过）。真要跳过：`code_merge id=N skipTest=true` 留痕（账本记 `testSkip`） |
 | 主工作树干净 | `USER_DRIFT` | 先提交或确认主目录改动 |
 | 无冲突 | `MERGE_CONFLICT` | 去副本解冲突，`rebased=true` 重试 |
+| 分支确实还没进主干 | `ALREADY_MERGED` | 这不是拒：合并前先 `git merge-base --is-ancestor issue-N HEAD`，祖先命中就直说「`issue-N` 的内容已在主干的 `<sha>` 里，不需要合并」，**不跑测试、不跑 commit、不动工作区**（回执 `ok:true`，台账记 `gate.code=ALREADY_MERGED`、`ranOn:'ancestry'`）。以前这种单会 exit 0 空合并 + `commit` 无东西可提交 exit 1，被报成 `COMMIT_FAILED`「合并树已就绪但提交失败」，把人指去查提交（#210）。判不出祖先关系（分支没了 / git 跑不动）→ `MERGE_BASE_UNKNOWN`，同样不伪装成提交失败 |
+| commit 真失败 | `COMMIT_FAILED` / `MERGE_TREE_NOT_STAGED` | 只在**有 `MERGE_HEAD`** 时才是 `COMMIT_FAILED`（合并态在、提交失败）。`commit --no-edit` 失败但 `git rev-parse -q --verify MERGE_HEAD` 读不出 → `MERGE_TREE_NOT_STAGED`：合并为啥没摆好现场说了才算，回执附 `git status --porcelain` 原文与 commit stderr，且**不 reset --hard**（没有可信的「合入前」参照，硬回退会顺手抹掉别人的手改） |
 
 审计是**可选的人工复核票**，判据闸是**合并闸自己跑的硬闸**（在可写会话里跑，git 一定跑得动）。两者不同源、不能互相顶替：审计票免了，判据照样跑。
 
