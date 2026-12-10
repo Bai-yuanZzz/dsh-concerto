@@ -1,6 +1,6 @@
 # #188 收尾报告：`#182` 审校遗留四条尾巴
 
-> 行号按 **main `9dd8cdc`（merge #233）** 逐处 `git show main:<path>` 重取（2026-12-11；本文件原先按副本 HEAD 取的数已全部对 main 复核），跨 commit 后会漂；#188 当时落地的树是 `0706f22`。
+> 行号按 **main `4aba7a9`（merge #234）** 逐处 `git show main:<path>` 重取（2026-12-11；本文件原先按副本 HEAD 取的数已全部对 main 复核），跨 commit 后会漂；#188 当时落地的树是 `0706f22`。
 > 基线 `486992c merge issue-224`。
 
 ## 结论
