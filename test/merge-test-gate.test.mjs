@@ -498,12 +498,14 @@ test('#146①：真并发 —— 第一路挂在合并树的 npm test、第二�
     assert.equal(mid.gate?.code, undefined, `已落地单不该被写入拒因码：${JSON.stringify(mid.gate)}`);
     assert.equal(mid.gate?.test?.ranOn, 'merge-tree', `gate.test 应记合并树：${JSON.stringify(mid.gate)}`);
 
-    // 落在窗口之后的失败重试：不得把闸码写进已落地的单，回执要同时点明中断窗口与收尾命令。
+    // 落在窗口之后的失败重试：不得把闸码写进已落地的单，回执要同时点明中断窗口。
     const late = await mergeWorkspace({ issue: { ...issue }, dir: repo, runCommand: runFirst });
     assert.equal(late.ok, false);
     assert.equal(late.code, 'ALREADY_MERGED', `已落地应回 ALREADY_MERGED：${late.code}`);
     assert.ok((late.reason ?? '').includes('已落地但未结案'), `回执应明写中断窗口：${late.reason ?? ''}`);
-    assert.ok((late.reason ?? '').includes('code_op set id=69 status=DONE'), `回执应给人收尾命令：${late.reason ?? ''}`);
+    // #210 审校②：闸内部只描述状态 —— 收尾由调用方（工具层的 settleAlreadyMerged）自动做，
+    // 在这里塞「人工收尾命令」会和下一行「台账已按此收尾为 DONE」直接自相矛盾。
+    assert.doesNotMatch(late.reason ?? '', /code_op set id=\d+ status=DONE/, `闸内部不该再给人工命令：${late.reason ?? ''}`);
     const stillClean = await getIssue(repo, '69');
     assert.equal(stillClean.gate?.code, undefined, `已落地单不该被写入闸码：${JSON.stringify(stillClean.gate)}`);
 
@@ -522,7 +524,7 @@ test('#146①：真并发 —— 第一路挂在合并树的 npm test、第二�
   }
 });
 
-test('#146②：mergeCommit 在册但 DONE 未写 → ALREADY_MERGED 并明示人工收尾', async () => {
+test('#146②：mergeCommit 在册但 DONE 未写 → ALREADY_MERGED 并说清中断窗口', async () => {
   const { repo, wt, issue } = await makeRepo('interrupt');
   try {
     await seedIssue(repo, wt, { mergeCommit: 'fedcba654321' });
@@ -535,7 +537,8 @@ test('#146②：mergeCommit 在册但 DONE 未写 → ALREADY_MERGED 并明示�
     assert.equal(res.code, 'ALREADY_MERGED', `中断窗口应回 ALREADY_MERGED：${res.code}`);
     assert.equal(res.mergeCommit, 'fedcba654321', '回执应带台账里的合并提交');
     assert.ok((res.reason ?? '').includes('已落地但未结案'), `回执应说清中断窗口：${res.reason ?? ''}`);
-    assert.ok((res.reason ?? '').includes('code_op set id=69 status=DONE'), `回执应给人工收尾命令：${res.reason ?? ''}`);
+    // #210 审校②：闸内部只述状态（收尾由工具层自动做；命令只留在真没有自动收尾的出口）。
+    assert.doesNotMatch(res.reason ?? '', /code_op set id=\d+ status=DONE/, `闸内部不该再给人工命令：${res.reason ?? ''}`);
     assert.equal(calls.length, 0, '已落地不该跑测试闸');
     const row = await getIssue(repo, '69');
     assert.equal(row.gate, undefined, `不该写入闸码：${JSON.stringify(row.gate)}`);
@@ -855,11 +858,10 @@ test('测试闸⑰（#208）：测试跑动期间出现合并之外的手改 →
   }
 });
 
-// #210（补，#189 遗留缺口）：只回 `ok:true` 不够 —— 内容已在主干里就是合并事实上已完成。
-// 以前台账停在 REVIEW：`pending` 一直列、重试仍 ALREADY_MERGED、DONE 永远补不上（#143/#174 手工收的尾）。
-// 这条测**工具层**（code_merge 的入口），因为收尾写在 lib/tools-merge.js 里，不在合并闸内部。
+// #210⑤：工具层祖先命中 → ok:true 且台账收尾为 DONE（不再停在 REVIEW），不落新提交、不跑 build:web。
 test('#210⑤：工具层祖先命中 → ok:true 且台账收尾为 DONE（不再停在 REVIEW），不落新提交', async () => {
-  const { repo, wt, issue } = await makeRepo('ancestor-tool');
+  // #210 审校①：主干**必须**真有 build:web 脚本，否则「没跑构建」只是「压根没脚本」，证明不了缺陷。
+  const { repo, wt, issue } = await makeRepo('ancestor-tool', { 'build:web': 'node -e ""' });
   try {
     const g = async (cmd) => {
       const r = await rc(`git -C "${repo}" ${cmd}`, { timeoutMs: 60000 });
@@ -879,16 +881,30 @@ test('#210⑤：工具层祖先命中 → ok:true 且台账收尾为 DONE（不�
       write_scope: ['**'], review: issue.review,
     });
 
-    const tool = buildMergeTool({ workDir: () => repo, runCommand: (command, opts) => rc(command, opts) });
+    // 收尾路径上的 build:web 不该被调用：拦下来记账，别真跑（真跑会改 lib/web-dist 再带出一个 chore 提交）。
+    const seen = [];
+    let buildRan = false;
+    const runner = async (command, opts) => {
+      const text = Array.isArray(command) ? command.join(' ') : String(command);
+      seen.push(text);
+      if (text.startsWith('npm run build:web')) { buildRan = true; return { command, code: 0, timedOut: false, stdout: '', stderr: '' }; }
+      return rc(command, opts);
+    };
+    const tool = buildMergeTool({ workDir: () => repo, runCommand: runner });
     const res = await tool.execute({ id: '69', action: 'merge' }, { agent: null });
 
     assert.equal(res.ok, true, `已合过不是失败：${JSON.stringify(res)}`);
     assert.match(String(res.report), /已在主干/, `回执应说清内容已在主干：${res.report}`);
     assert.match(String(res.report), /DONE/, `回执应说清台账已收尾：${res.report}`);
+    assert.doesNotMatch(String(res.report), /code_op set id=\d+ status=DONE/, `已自动收尾就不该再给人工命令：${res.report}`);
     const row = await getIssue(repo, '69');
     assert.equal(row.status, 'DONE', `台账必须收尾为 DONE（否则 pending 一直列）：${JSON.stringify(row)}`);
     assert.equal(row.mergeCommit, headBefore, 'mergeCommit 记那个已在主干上的 sha');
-    assert.equal(row.gate?.code, 'ALREADY_MERGED', `闸码仍要留痕：${JSON.stringify(row.gate)}`);
+    // #210 审校③：闸码要清（归因只读 gate.code，收尾后留着它=把「已合过」记成一次闸拒绝），
+    // 但现场证据留（ranOn 证明这条路径真跑过祖先预判）。
+    assert.equal(row.gate?.code, undefined, `收尾后应清掉闸码：${JSON.stringify(row.gate)}`);
+    assert.equal(row.gate?.ranOn, 'ancestry', `gate.ranOn 应保留：${JSON.stringify(row.gate)}`);
+    assert.equal(buildRan, false, `已合过的单收尾不该在主干跑 build:web：${JSON.stringify(seen)}`);
     // 没有落地任何新提交：HEAD 与提交数都不变。
     assert.equal(String((await g('rev-parse HEAD')).stdout).trim(), headBefore, '不该多出提交');
     assert.equal(String((await g('rev-list --count HEAD')).stdout).trim(), countBefore, '提交数不该变');
@@ -992,6 +1008,9 @@ test('#210⑧：空壳副本（台账无 mergeCommit）经工具层 → ok:false
     const res = await tool.execute({ id: '69', action: 'merge' }, { agent: null });
 
     assert.equal(res.ok, false, `没有合并证据不许说已合：${JSON.stringify(res)}`);
+    // #210 审校⑤：「没有证据」是终态，码必须与可重试的 ALREADY_MERGED 分开 —— 按 code 重试的
+    // 后来者不该把「永久无证据」当成「能再试一次」。
+    assert.equal(res.code, 'ALREADY_MERGED_NO_EVIDENCE', `应是终态码：${res.code}`);
     assert.match(String(res.report), /没有合并证据/, `回执要点明没有证据：${res.report}`);
     assert.match(String(res.report), /台账\*\*没有\*\*转 DONE/, `回执要说清台账没转 DONE：${res.report}`);
     const row = await getIssue(repo, '69');

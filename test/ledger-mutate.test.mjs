@@ -136,7 +136,9 @@ test('④ 「已落地」谓词只剩一份：DONE / mergeCommit / 副本已拆�
     .filter((name) => /function\s+isLanded\s*\(/.test(readFileSync(join(ROOT, 'lib', name), 'utf8')));
   assert.deepEqual(defining, ['studio-store.js'], `isLanded 只许定义一次，实际：${defining.join(',')}`);
 
-  // 副本已拆（空壳）+ 中断窗口（mergeCommit 在册、status 仍 REVIEW）：文案必须给出人工收尾命令。
+  // 副本已拆（空壳）+ 中断窗口（mergeCommit 在册、status 仍 REVIEW）：文案必须说清中断窗口。
+  // #210 审校②：这条回执由工具层接手自动收尾（settleAlreadyMerged），闸内部不许再塞人工命令 ——
+  // 塞了就和下一行「台账已按此收尾为 DONE」自相矛盾。
   const repo = makeRepo('cs-shell152-');
   try {
     const shell = join(repo, '..', `${repo.split(/[\\/]/).pop()}-shell`);
@@ -146,7 +148,7 @@ test('④ 「已落地」谓词只剩一份：DONE / mergeCommit / 副本已拆�
     assert.equal(res.code, 'ALREADY_MERGED');
     assert.match(res.reason, /空壳/);
     assert.match(res.reason, /已落地但未结案/);
-    assert.match(res.reason, /code_op set id=9 status=DONE/);
+    assert.doesNotMatch(res.reason, /code_op set id=9 status=DONE/);
     cleanup(shell);
   } finally { cleanup(repo); }
 });

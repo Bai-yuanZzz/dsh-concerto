@@ -235,7 +235,8 @@ test('⑧ PASS 迁移（#141）的理由进回执与台账：自动路径不再�
 // 单子仍停在 REVIEW（重试还是 ALREADY_MERGED，DONE 永远补不上）。这条钉住「PASS 时分支已是祖先
 // 也照样收尾为 DONE」，走的是与手动 code_merge 同一份 settleAlreadyMerged。
 test('⑨ 审校 PASS 时分支已是主干祖先 → 自动路径也收尾为 DONE（不停在 REVIEW）', async () => {
-  const { repo, wt, g } = await makeRepo('auto-ancestor');
+  // #210 审校④：夹具必须真有 build:web 脚本，否则「没跑构建」只是「压根没脚本」，证明不了缺陷。
+  const { repo, wt, g } = await makeRepo('auto-ancestor', { buildWeb: true });
   try {
     // 真形态：副本分支先合进主干（--no-ff 留合并提交），主干再往前走一步 → 分支是祖先。
     await g('-c user.name=t -c user.email=t@t merge --no-ff -q -m "merge copy" issue-86');
@@ -246,7 +247,16 @@ test('⑨ 审校 PASS 时分支已是主干祖先 → 自动路径也收尾为 D
     assert.equal((await g('merge-base --is-ancestor issue-86 HEAD')).code, 0, '前置：分支应已是祖先');
     await recordReview(repo, '86', { verdict: 'PASS', by: 'reviewer-1', byRole: 'reviewer', report: 'VERDICT: PASS' });
 
-    const res = await autoMergeAfterPass({ dir: repo, issueId: '86', runCommand: rc });
+    // 收尾路径上的 build:web 不该被调用：拦下来记账，别真跑（真跑会改 lib/web-dist 再带出一个 chore 提交）。
+    const seen = [];
+    let buildRan = false;
+    const runner = async (command, opts) => {
+      const text = Array.isArray(command) ? command.join(' ') : String(command);
+      seen.push(text);
+      if (text.startsWith('npm run build:web')) { buildRan = true; return { command, code: 0, timedOut: false, stdout: '', stderr: '' }; }
+      return rc(command, opts);
+    };
+    const res = await autoMergeAfterPass({ dir: repo, issueId: '86', runCommand: runner });
     assert.equal(res.ok, true, `已合过不是失败：${JSON.stringify(res)}`);
     assert.equal(res.code, 'ALREADY_MERGED', JSON.stringify(res));
     const row = await getIssue(repo, '86');
@@ -254,6 +264,7 @@ test('⑨ 审校 PASS 时分支已是主干祖先 → 自动路径也收尾为 D
     assert.equal(row.mergeCommit, headSha, 'mergeCommit 记那个已在主干上的 sha');
     assert.match(String(row.progress?.at(-1)?.text ?? ''), /已在主干里/, '进度说清已在主干');
     assert.equal(existsSync(wt), false, '落地序列照常拆副本');
+    assert.equal(buildRan, false, `已合过的单收尾不该在主干跑 build:web：${JSON.stringify(seen)}`);
     assert.equal(String((await g('rev-parse HEAD')).stdout ?? '').trim(), headSha, '不该多出提交');
   } finally {
     cleanup(repo);
