@@ -60,9 +60,9 @@
 「`rules.json` 只有一个写入口 `writeRulesDoc`」这条规矩的字面范围**没有收口到全部 `.coordinate/**` JSON**（#188），仍各自直写、互不串行：
 
 - `lib/studio-projects.js:53`（`projects.json`，整表覆盖）
-- `lib/studio-memory-events.js:77`（事件热层 `.jsonl`，追加写）
+- `lib/studio-memory-events.js:97`（事件热层 `.jsonl`，追加写；同文件 `:213`、`:225` 也是追加，`:77` 的压缩重写走上表的原子原语）
 - `lib/open-items-store.js:125`（`open.json`，按 key 归并）
-- `lib/studio-store.js:694` / `lib/studio-store.js:704`（台账实体 / `issues` meta，经同文件的 `writeAtomic` `lib/studio-store.js:107`）
+- `lib/studio-store.js:704` / `lib/studio-store.js:714`（台账实体 / `issues` meta，经同文件的 `writeAtomic` `lib/studio-store.js:107`）
 - `lib/studio-live.js:114`（`live.json`）
 
 它们都已走原子原语（见上表），缺的是「同一份文件只有一个写入口 + 跨写点串行」，不是原子性。**本次不动**：每处都有自己的属主与事务边界（追加日志、按 key 归并、发现结果快照），硬并进一个写入口会把语义一起改掉；要做得单独立单，按文件逐个收口并各补并发用例。

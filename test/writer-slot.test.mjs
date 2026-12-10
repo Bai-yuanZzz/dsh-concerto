@@ -528,3 +528,59 @@ test('#188-2 从未 submit 的新单首次派单也在起会话前领位：台�
     unmarkChild(childId, { issue: '1882' });
   }
 });
+
+test('#228-4 并发首派的后到者不打回先到者的 RUNNING：先读后建，不立行也就不删行', async () => {
+  // 调用方（ledgerRow:null）读到「还没这行」，但先到者在这之后已经立行并领成 RUNNING+childId。
+  // 旧行为：无条件 upsert({status:'READY'}) 把它覆盖回 READY 还返回 ok —— 台账就变成「READY + childId」。
+  const dir = await makeRepo('2281');
+  const OLD = 'cs-228-owner-1';
+  const before = await occupy(dir, '2281', OLD);
+  let started = false;
+  const ex = {
+    kind: 'dsh',
+    liveness: async () => 'alive',
+    start: async () => { started = true; throw new Error('写者位被占时不许起会话'); },
+  };
+  try {
+    const out = await startNew({
+      issueId: '2281', wantRole: 'worker', outgoing: '干活', promptPrefix: '', promptAnchor: '',
+      ex, signal: undefined, route: null, dir, issues: [], ledgerRow: null,
+      runCommand, maxGroups: 3, capsWarnings: [], makeWorkspace: async () => ({ ok: true, worktree: before.worktree }),
+      knowledgeFor: () => '', getInjection: async () => ({ text: '', ids: [] }), noteUsed: () => {},
+    });
+    assert.equal(out.code, 'CHILD_CONFLICT', JSON.stringify(out));
+    assert.equal(started, false, '领不到位子不许起会话');
+    const row = await getIssue(dir, '2281');
+    assert.ok(row, '先到者立起的那行必须还在 —— 后到者没建它，就没资格删它');
+    assert.equal(row.status, 'RUNNING', 'RUNNING 不许被后到者的 READY 覆盖（#228 单调性守卫）');
+    assert.equal(row.childId, OLD, '写者位仍是先到者');
+    assert.doesNotMatch(String(out.reason ?? ''), /READY 行已删除/, '别人的行不许被当幻影删掉');
+  } finally {
+    unmarkChild(OLD, { issue: '2281' });
+  }
+});
+
+test('#228-5 首次派单起会话真失败 → 本轮立起的 READY 行一起删掉（不留幻影行）', async () => {
+  // 没有 prepareIssue：台账里根本没这一行，行是本轮 startNew 自己立起来的。
+  const dir = await mkdtemp(join(tmpdir(), 'writer-slot-'));
+  const gitEnv = { cwd: dir, timeoutMs: 60000 };
+  await runCommand('git init -q', gitEnv);
+  await writeFile(join(dir, 'a.txt'), 'x\n');
+  await runCommand('git add .', gitEnv);
+  await runCommand('git -c user.name=t -c user.email=t@t commit -q -m base', gitEnv);
+  const ex = {
+    kind: 'dsh',
+    liveness: async () => 'alive',
+    start: async () => { throw new Error('spawn 失败：异常上没带 childId'); },
+  };
+  const out = await startNew({
+    issueId: '2285', wantRole: 'worker', outgoing: '干活', promptPrefix: '', promptAnchor: '',
+    ex, signal: undefined, route: null, dir, issues: [], ledgerRow: null,
+    runCommand, maxGroups: 3, capsWarnings: [], makeWorkspace: async () => ({ ok: true, worktree: dir }),
+    knowledgeFor: () => '', getInjection: async () => ({ text: '', ids: [] }), noteUsed: () => {},
+  });
+  assert.equal(out.code, 'START_FAILED', JSON.stringify(out));
+  assert.equal(out.rolledBack, true, '会话没建出来 → 这次领取整体退回');
+  assert.equal(await getIssue(dir, '2285'), undefined, '会话没起来就不是真单：空 READY 行不许留在待开工区');
+  assert.match(String(out.reason ?? ''), /READY 行已删除/, '回执要说清幻影行怎么处理了');
+});
