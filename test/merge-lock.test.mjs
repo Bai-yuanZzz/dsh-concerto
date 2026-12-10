@@ -2,7 +2,7 @@
  * #137：手动 code_merge 与自动合并必须共用同一把进程内锁，且台账快照在锁内读。
  *
  * 根因现场：自动合并走 withMergeLock，手动 code_merge 完全没拿锁 —— 一条在拆副本、
- * 一条还在同一棵副本里跑 npm test。以及 mergeWorkspace 进来时读一次台账、之后跑 60s
+ * 一条还在主工作树的合并树上跑 npm test（#189 前是副本里）。以及 mergeWorkspace 进来时读一次台账、之后跑 60s
  * 量级闸，期间并发落地已把 mergeCommit/DONE 写进台账。
  *
  * 这里真建仓、真合并，不 mock git；锁的行为用「排队期间改台账」来观测。

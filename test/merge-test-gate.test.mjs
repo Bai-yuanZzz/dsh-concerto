@@ -276,7 +276,12 @@ test('测试闸⑨：目标与副本脚本相同 → 仍走 npm test（不回归
     });
     assert.equal(calls.length, 1, 'npm test 被跑了一次');
     assert.equal(calls[0].command, 'npm test', `脚本相同时不该改跑原文：${calls[0].command}`);
-    assert.equal(calls[0].opts.env, undefined, 'npm test 路径不注 env（保留 npm 生命周期环境）');
+    // #208：npm test 路径现在也注 env —— 但只为把 homedir() 的落点挪进一次性目录（#147 会写生产状态）。
+    const home = calls[0].opts.env ?? {};
+    assert.ok(home.HOME && home.USERPROFILE, `npm test 路径应隔离 HOME/USERPROFILE：${JSON.stringify(home)}`);
+    assert.equal(home.HOME, home.USERPROFILE, 'HOME 与 USERPROFILE 指向同一个一次性目录');
+    assert.notEqual(home.HOME, process.env.HOME ?? process.env.USERPROFILE, '不能是开发者的真实 home');
+    assert.equal(Object.keys(home).length, 2, `npm test 路径不注别的 env（保留 npm 生命周期环境）：${JSON.stringify(home)}`);
     assert.equal(res.ok, true, `应合并成功：${JSON.stringify(res)}`);
     assert.ok((res.note ?? '').includes('npm test 通过'), `回执应带通过注记：${res.note ?? ''}`);
   } finally {
@@ -656,6 +661,92 @@ test('测试闸⑯（#189）：两侧各自绿、合并后红 → 合并树上�
     assert.equal(row.gate?.ranOn, 'merge-tree', `拒因应记合并树：${JSON.stringify(row.gate)}`);
     assert.ok((row.gate?.cases ?? []).some((c) => c.includes('两侧各留一份')), `失败的用例名应落账：${JSON.stringify(row.gate?.cases)}`);
     assert.ok(row.gate?.mergeHead, 'mergeHead 应落账（否则不知道测的是谁）');
+  } finally {
+    cleanup(repo);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// #208：#189 把测试闸搬到**主工作树**之后，失败路径的兜底 `reset --hard HEAD` 会抹掉开发者在这
+// 几分钟里的手改。两条都断言**盘上真实状态**（文件内容 + git status），不看回执说法。
+// ---------------------------------------------------------------------------
+
+/** 主工作树里，被合并之外的文件 + 一条必然红的测试。 */
+async function makeHandEditCase(label) {
+  const { repo, wt, issue } = await makeRepo(label);
+  writeFileSync(join(repo, 'notes.txt'), 'ORIGINAL\n');
+  const c = await rc(`git -C "${repo}" add -A && git -C "${repo}" -c user.name=t -c user.email=t@t commit -q -m notes`, { timeoutMs: 60000 });
+  if (c.code !== 0) throw new Error(`commit notes => ${c.code} ${c.stderr}`);
+  writeFileSync(join(wt, 'package.json'), JSON.stringify({ name: 'x', scripts: { test: 'node -e ""' } }));
+  await commitCopy(wt);
+  return { repo, wt, issue };
+}
+
+/** 主工作树的未提交改动（台账目录不算）。 */
+async function strayStatus(repo) {
+  const res = await rc(`git -C "${repo}" status --porcelain`, { timeoutMs: 30000 });
+  return String(res.stdout ?? '').split('\n').map((l) => l.trim()).filter(Boolean).filter((l) => !l.includes('.coordinate'));
+}
+
+test('测试闸⑰（#208）：测试跑动期间出现合并之外的手改 → 不 reset --hard，手改留在盘上', async () => {
+  const { repo, issue } = await makeHandEditCase('keep-hand');
+  try {
+    // 合并只触及 src.txt / package.json；notes.txt 不在里 —— 它在这时候的改动就是开发者的手改。
+    // 模拟：测试还在跑的时候编辑器把 notes.txt 写了，随后测试红、闸要 abort。
+    const run = async (command, opts) => {
+      if (isConstraintCli(command)) return rc(command, opts);
+      if (String(command).startsWith('npm test')) {
+        writeFileSync(join(repo, 'notes.txt'), 'HAND EDIT\n');
+        return { code: 1, timedOut: false, stdout: 'not ok 1 - merged\n', stderr: '' };
+      }
+      return rc(command, opts);
+    };
+    const res = await mergeWorkspace({ issue, dir: repo, runCommand: run });
+    assert.equal(res.ok, false, '测试红着不该合并');
+    assert.equal(res.code, 'TEST_FAILED', `错误码应为 TEST_FAILED：${res.code}`);
+    // 盘上真实状态：手改还在，且 git 看得见它（undo 掉就成了「抹掉开发者改动」）。
+    assert.equal(readFileSync(join(repo, 'notes.txt'), 'utf8'), 'HAND EDIT\n', '手改被 reset --hard 抹掉了');
+    assert.ok((await strayStatus(repo)).some((l) => l.includes('notes.txt')), '手改应仍是主树上的未提交改动');
+    // 回执要说清没回退、点名路径、给人工处置命令 —— 否则人以为现场已经干净了。
+    assert.ok((res.reason ?? '').includes('未硬回退'), `回执应说明未硬回退：${res.reason ?? ''}`);
+    assert.ok((res.reason ?? '').includes('notes.txt'), `回执应点名保留的路径：${res.reason ?? ''}`);
+    assert.ok((res.reason ?? '').includes('git -C'), `回执应给可照抄的处置命令：${res.reason ?? ''}`);
+    // 未落地：没有合并提交、合并带来的文件也没进来。
+    const log = await rc(`git -C "${repo}" log --oneline`, { timeoutMs: 30000 });
+    assert.equal(String(log.stdout).split('\n').filter((l) => l.includes('merge issue-69')).length, 0, '合并树红不该留下合并提交');
+    assert.ok(!existsInRepo(repo, 'src.txt'), '副本的文件不该被合进来');
+    // 现场也落账（不是只在回执里）。
+    const row = await getIssue(repo, '69');
+    assert.equal(row.gate?.code, 'TEST_FAILED', `闸码应落账：${JSON.stringify(row.gate)}`);
+    assert.ok(String(row.gate?.scene ?? '').includes('未硬回退'), `gate.scene 应记未硬回退：${JSON.stringify(row.gate?.scene)}`);
+  } finally {
+    cleanup(repo);
+  }
+});
+
+test('测试闸⑱（#208）：脏文件全属本次合并 → 正常回退，主树干净', async () => {
+  const { repo, issue } = await makeHandEditCase('reset-merge');
+  try {
+    // 测试自己写脏一个**本次合并带来的**文件：它在合并触及集合里，撤掉它不需要动任何手改。
+    const run = async (command, opts) => {
+      if (isConstraintCli(command)) return rc(command, opts);
+      if (String(command).startsWith('npm test')) {
+        writeFileSync(join(repo, 'src.txt'), 'TEST SIDE WRITE\n');
+        return { code: 1, timedOut: false, stdout: 'not ok 1 - merged\n', stderr: '' };
+      }
+      return rc(command, opts);
+    };
+    const res = await mergeWorkspace({ issue, dir: repo, runCommand: run });
+    assert.equal(res.ok, false);
+    assert.equal(res.code, 'TEST_FAILED', `错误码应为 TEST_FAILED：${res.code}`);
+    // 盘上真实状态：合并现场撤净（工作区干净、MERGE_HEAD 不在、没留下合并提交）。
+    assert.deepEqual(await strayStatus(repo), [], '脏文件全属合并时兜底回退应把工作区带回干净');
+    const mergeHead = await rc(`git -C "${repo}" rev-parse --verify -q MERGE_HEAD`, { timeoutMs: 30000 });
+    assert.notEqual(mergeHead.code, 0, 'MERGE_HEAD 应已消失');
+    const log = await rc(`git -C "${repo}" log --oneline`, { timeoutMs: 30000 });
+    assert.equal(String(log.stdout).split('\n').filter((l) => l.includes('merge issue-69')).length, 0, '不该留下合并提交');
+    assert.ok(!existsInRepo(repo, 'src.txt'), '合并带来的文件应被撤掉');
+    assert.ok(!(res.reason ?? '').includes('未硬回退'), `这条路径不该报未硬回退：${res.reason ?? ''}`);
   } finally {
     cleanup(repo);
   }
