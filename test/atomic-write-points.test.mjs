@@ -34,6 +34,8 @@ import { writeOpen, openPath } from '../lib/open-items-store.js';
 import { writeRulesDoc, rulesPath } from '../lib/studio-rules.js';
 import { resolveGithubAuthRoot } from '../lib/web-server-targeting.js';
 import { saveGithubTo, GITHUB_FILE } from '../lib/studio-github-config.js';
+import { authorizeWorkspace, workspaceKey, workspacesFile } from '../lib/studio-workspaces.js';
+import { materializeKnowledge } from '../lib/studio-knowledge-base.js';
 import { writeFileAtomicAsync } from '../lib/fs-lock.js';
 
 const HOLD_MS = 150;
@@ -145,10 +147,11 @@ test('⑦ live.json 被读句柄持有 → 仍写入（不再降级成非原子�
 });
 
 // ---------------------------------------------------------------------------
-// #204：下面 8 个写点从「tmp + 裸 rename + unlink」换成同一个原语。
+// #204：下面 10 个写点（⑧–⑯ + ⑱）从「tmp + 裸 rename + unlink」换成同一个原语。
 // 用例形状与 ①–⑦ 一致：拿真句柄，不打桩 rename。
-// （第 9 个 `authorizeWorkspace` 没在这里测：它写的是全局 `~/.dsh/coordinate/workspaces.json`，
-//  没有 env 覆盖入口，测试进程不该碰用户真实文件 —— 补上 env 入口后再加用例。）
+// #206：补上 ⑲ `authorizeWorkspace` —— 它写全局 `~/.dsh/coordinate/workspaces.json`，
+// 但 `workspacesFile()` 每次调用都走 `homedir()`，覆写 USERPROFILE/HOME 就能把落点挪进
+// 临时目录（`lib/studio-workspaces.js` 的 demo 本来就靠这条），不必碰用户真实文件。
 // ---------------------------------------------------------------------------
 
 /** 在 root 下按文件名递归找落点（theme 的路径常量没导出，别为测试加导出面）。 */
@@ -301,6 +304,61 @@ test('⑱ github.json（saveGithubTo）被读句柄持有 → 仍写入', async 
     const written = JSON.parse(readFileSync(file, 'utf8'));
     assert.equal(written.repo, 'a/b', '旧字段不许丢');
     assert.equal(written.autoMerge, true, '新字段必须落盘');
+  } finally { cleanup(root); }
+});
+
+/**
+ * ⑲ 授权清单落在 `homedir()` 下：覆写 HOME/USERPROFILE 把落点挪进临时目录后，
+ * 同样拿真句柄压一次。（不覆写就会写用户真实的 `~/.dsh/coordinate/workspaces.json`。）
+ */
+test('⑲ 授权清单 workspaces.json 被读句柄持有 → 仍写入（HOME 覆写隔离）', async (t) => {
+  const root = makeRoot();
+  const home = join(root, 'home');
+  fs.mkdirSync(home, { recursive: true });
+  const real = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+  t.after(() => {
+    for (const key of ['HOME', 'USERPROFILE']) {
+      if (real[key] === undefined) delete process.env[key];
+      else process.env[key] = real[key];
+    }
+    cleanup(root);
+  });
+  process.env.HOME = home;
+  process.env.USERPROFILE = home; // win32 上 homedir() 读 USERPROFILE，POSIX 读 HOME
+  // 隔离断言放在**第一次写盘之前**：homedir() 哪天不再读 env，这条先红，
+  // 而不是等 authorizeWorkspace 写完开发者真实的 ~/.dsh/coordinate/workspaces.json 才红（#207）。
+  const file = join(home, '.dsh', 'coordinate', 'workspaces.json');
+  assert.equal(workspacesFile(), file, '落点必须在覆写后的 home 下（没碰真实用户目录）');
+  const wsA = join(root, 'ws-a');
+  const wsB = join(root, 'ws-b');
+  fs.mkdirSync(wsA, { recursive: true });
+  fs.mkdirSync(wsB, { recursive: true });
+  assert.equal((await authorizeWorkspace(wsA)).ok, true);
+  assert.ok(fs.existsSync(file), '授权清单应落在覆写后的 home 下');
+  const held = holdOpen(file);
+  assert.equal((await authorizeWorkspace(wsB)).ok, true);
+  await held;
+  const written = JSON.parse(readFileSync(file, 'utf8'));
+  assert.deepEqual(written.map(workspaceKey), [workspaceKey(wsA), workspaceKey(wsB)]);
+});
+
+/**
+ * ⑳ 知识包（#207）：`materializeKnowledge` 把记忆 + 规则写进副本的两处覆盖写同样走原语。
+ * 这里压 memory.md —— 同一个函数的下一行就是 rules.md，同一路径。
+ */
+test('⑳ 知识包 memory.md 被读句柄持有 → 仍写入（走原语）', async () => {
+  const root = makeRoot();
+  try {
+    const wt = join(root, 'wt');
+    fs.mkdirSync(join(root, '.coordinate', 'memory'), { recursive: true });
+    writeFileSync(join(root, '.coordinate', 'memory', 'workspace.md'), '构建：pnpm build\n', 'utf8');
+    assert.equal((await materializeKnowledge({ worktree: wt, repoRoot: root })).ok, true);
+    const file = join(wt, '.coordinate', 'knowledge', 'memory.md');
+    const held = holdOpen(file);
+    const second = await materializeKnowledge({ worktree: wt, repoRoot: root });
+    await held;
+    assert.equal(second.ok, true);
+    assert.match(readFileSync(file, 'utf8'), /pnpm build/, '覆盖写后内容必须是新的');
   } finally { cleanup(root); }
 });
 
