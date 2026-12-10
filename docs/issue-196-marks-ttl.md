@@ -128,7 +128,7 @@ A 行就是事故本体：一次**与本键毫无关系**的写盘把 25h 前的
 
 | # | 位置 | 原句 | 新句 |
 |---|------|------|------|
-| 1 | `lib/session-roles.js`（`MARK_OWNERSHIP_UNKNOWN` 回执） | `老登记等 24h TTL 自动过期，或人工核对后再删（不要手改 marks.json）。` | 过期不等于可回收：sweepSettledMarks 只清「既过期、又有结算墓碑」的键，判不出死活的一律留，没有「等 24h 自动消失」这回事。这类登记没有归属，`unmarkOne` / `unmarkChildren`（带不带 repo）三个入口都被同一条闸拒、盘上原样不动 —— 唯一出口是人工核对后 `code_op op=unmark id=<任一单号> sessionId=<键> adopt=true`（#218）：只放行自身判不出归属的键，回执写「已接管无主登记」、`runtime/adopted-*.jsonl` + 台账 `unmarkAdopted` 留痕。**不要手改 marks.json。** |
+| 1 | `lib/session-roles.js:919-924`（`MARK_OWNERSHIP_UNKNOWN` 回执） | `老登记等 24h TTL 自动过期，或人工核对后再删（不要手改 marks.json）。` | 过期不等于可回收：sweepSettledMarks 只清「既过期、又有结算墓碑」的键，判不出死活的一律留，没有「等 24h 自动消失」这回事。这类登记没有归属，`unmarkOne` / `unmarkChildren`（带不带 repo）三个入口都被同一条闸拒、盘上原样不动 —— 唯一出口是人工核对后 `code_op op=unmark id=<任一单号> sessionId=<键> adopt=true`（#218）：只放行自身判不出归属的键，回执写「已接管无主登记」、`runtime/adopted-*.jsonl` + 台账 `unmarkAdopted` 留痕。**不要手改 marks.json。** |
 | 2 | `lib/session-roles.js:930-933`（`MARK_OWNERSHIP_MISMATCH` 回执） | `换 issue 号重试，或确认该登记确实是过期残留（24h TTL 也会清）。` | `换 issue 号重试。过期不会自动消失：只有 sweepSettledMarks 在「过期 且 有结算墓碑」双条件下才清，否则人工 code_op op=unmark。` |
 | 3 | `lib/session-roles.js:557`（`persistMark` 函数头注释） | `把一条登记写进落盘副本（只动这一个键，顺带清掉过期残留）。` | `把一条登记写进落盘副本（只动这一个键；判死/清理不在这条路径上，见 sweepSettledMarks）。` |
 | 4 | `changelog.d/196.md:6` | `test/marks-ttl-boundary.test.mjs 五条用例` | `六条用例`（`Select-String '^test\('` 实测 6 条：A/B/C/D/E/F，行号 34/49/60/70/86/96；原文 D/E 也只写了 5 条里的 3 条，已补 F） |
