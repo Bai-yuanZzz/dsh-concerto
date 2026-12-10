@@ -23,9 +23,9 @@
 | 沙箱结论来源 | `lib/studio-gates-merge.js:826` | `sandboxFact = {mode, spawnBlocked, source:'tier-lookup'}` —— 明说这是**查档位表**的结论（该档必然拦 named pipes），不是运行时观测；判不出时 `source:'unknown'`。 |
 | 覆盖率硬要求 | `lib/studio-gates-merge.js:39` `TEST_COVERAGE_SINCE`、`:885` `hasBody`、`:886` 判定、`:888` 记判据、`:890` 拒 | `review.at >= TEST_COVERAGE_SINCE` 且报告**有正文**，却没有 `TEST-COVERAGE:` 行 → `REVIEW_NO_COVERAGE` 拒，reason 里带 at、分界时刻、以及两条出口（派 reviewer / `skipReview=true`）。更早的报告与没有正文的结论仍走 legacy，但 note 里写明它的 at 和分界。 |
 | 归因表 | `lib/studio-knowledge-blame.js:49`、`:86` | 新码归 `constraint` 类、`implementer/test` 桶（与 `REVIEW_PARTIAL` 同桶）。加码不算回归，#209 的反向闸不受影响。 |
-| 结算失败可见 | `lib/index-child-end.js:182`（`settleError`）、`:198`（`writeFailed` 对象）、`:208` `:212`（写进 `reviewWriteFailed`）、`:278`（`return Promise.reject(settleError)`） | `!rec.ok` 时把 `trimReport(outcome.report ?? report)` 存进**新字段** `reviewWriteFailed{at,reason,text}`，并把这一轮判成 `REVIEW_WRITE_FAILED`。不塞进 `reviewUnverified`：那个字段是幽灵 sha 的字符串数组，面板按数组展开（`web/src/App.jsx:1002`），塞对象会让它 TypeError（`docs/collaboration.md:206`）。 |
+| 结算失败可见 | `lib/index-child-end.js:182`（`settleError`）、`:198`（`writeFailed` 对象）、`:208` `:212`（写进 `reviewWriteFailed`）、`:278`（`return Promise.reject(settleError)`） | `!rec.ok` 时把 `trimReport(outcome.report ?? report)` 存进**新字段** `reviewWriteFailed{at,reason,text}`，并把这一轮判成 `REVIEW_WRITE_FAILED`。不塞进 `reviewUnverified`：那个字段是幽灵 sha 的字符串数组，面板按数组展开（`web/src/App.jsx:1002`），塞对象会让它 TypeError（`docs/collaboration.md:221`）。 |
 | 派单回执不再吹 | `lib/tools-studio-dispatch.js:213` | 删掉「可写、能跑 demo」，改说 workspace-write 下走管道的子进程会被内核拦（`node --test` 之类 EPERM），没跑成的验证由合并闸测试闸在主工作树补。 |
-| 文档 | `docs/collaboration.md:189`、`:190` | `REVIEW_PARTIAL` 行补上三态与 `TEST_COVERAGE_SINCE`；新增 `REVIEW_NO_COVERAGE` 一行。 |
+| 文档 | `docs/collaboration.md:204`、`:205` | `REVIEW_PARTIAL` 行补上三态与 `TEST_COVERAGE_SINCE`；新增 `REVIEW_NO_COVERAGE` 一行。 |
 
 ### 与上一轮 `881073b`（被审校判 FAIL）的差异
 
@@ -103,6 +103,6 @@
   单里追记过这条，`lead` 当时的决定是「只写进文档，不追机器判据」（CLI 执行器那侧观察不到，写了也是假闸）。
   所以这条仍只在文档里可见，别当成已经有闸。
 - **「审校自己跑 `npm test`」已从设计上划掉。** 证据只来自合并闸在主工作树那次真跑；报告里写 `TEST-COVERAGE` 时
-  `n=0` 一律被 `REVIEW_PARTIAL` 拒，所以「沙箱起不了子进程却说跑过测试」在闸上过不去（`docs/collaboration.md:189`）。
+  `n=0` 一律被 `REVIEW_PARTIAL` 拒，所以「沙箱起不了子进程却说跑过测试」在闸上过不去（`docs/collaboration.md:204`）。
 - **`recordReview` 成功时也会写 `reviewUnverified: []`**（`unverifiedShas` 为空也写）。这是既有行为，本单没动，
   只在测试里区分「空数组 = 核对过没发现」与「`reviewWriteFailed` 存在 = 真没落账」。
