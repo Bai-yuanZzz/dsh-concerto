@@ -315,14 +315,23 @@ test('⑲ 授权清单 workspaces.json 被读句柄持有 → 仍写入（HOME �
   const root = makeRoot();
   const home = join(root, 'home');
   fs.mkdirSync(home, { recursive: true });
-  const real = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+  const real = {
+    HOME: process.env.HOME,
+    USERPROFILE: process.env.USERPROFILE,
+    DSH_COORDINATE_DIR: process.env.DSH_COORDINATE_DIR,
+    DSH_HOME: process.env.DSH_HOME,
+  };
   t.after(() => {
-    for (const key of ['HOME', 'USERPROFILE']) {
+    for (const key of ['HOME', 'USERPROFILE', 'DSH_COORDINATE_DIR', 'DSH_HOME']) {
       if (real[key] === undefined) delete process.env[key];
       else process.env[key] = real[key];
     }
     cleanup(root);
   });
+  // #233：解析优先级是 DSH_COORDINATE_DIR > DSH_HOME > HOME。本用例测的是 HOME 覆写，
+  // 前两个必须让开，否则断言量到的还是宿主的真实落点。
+  delete process.env.DSH_COORDINATE_DIR;
+  delete process.env.DSH_HOME;
   process.env.HOME = home;
   process.env.USERPROFILE = home; // win32 上 homedir() 读 USERPROFILE，POSIX 读 HOME
   // 隔离断言放在**第一次写盘之前**：homedir() 哪天不再读 env，这条先红，

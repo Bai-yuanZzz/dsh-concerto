@@ -1,9 +1,10 @@
 /**
  * #147 `npm test` 不得写生产 `~/.dsh/coordinate/marks.json`。
  * #151 起 `clearMarks()` 对生产路径**无条件**拒绝（不再依赖测试上下文标志）。
+ * #233 起路径每次调用求值（`lib/coordinate-home.js`），下面的子进程仍然照旧跑：
+ * 判据是「解析出的目录对不对」，与解析发生在哪一刻无关。
  *
- * 三条判据都在**子进程**里跑：`MARKS_FILE` 是模块加载时算的，改 env 再 import 同一个
- * 模块实例不会生效。子进程用 `USERPROFILE`/`HOME` 指向临时目录模拟「生产路径」，
+ * 子进程用 `USERPROFILE`/`HOME` 指向临时目录模拟「生产路径」，
  * 于是本用例既不读也不写真实的 `~/.dsh`。
  */
 import test from 'node:test';
@@ -24,11 +25,11 @@ const roles = await import(process.env.CS_MARKS_MODULE);
 const mode = process.env.CS_MARKS_MODE;
 if (mode === 'temp') {
   roles.clearMarks();
-  console.log(roles.COORDINATE_DIR);
+  console.log(roles.coordinateHome());
 } else {
   // #151：清空整表是破坏性操作，不在测试上下文时也必须拒写生产路径；
   // 普通登记不受影响（生产进程本来就要写这张表），测试上下文里它仍会被硬闸拒。
-  console.log(roles.COORDINATE_DIR);
+  console.log(roles.coordinateHome());
   try {
     roles.clearMarks();
     console.log('NO_THROW');
@@ -57,7 +58,8 @@ function runChild(tempHome, mode, extraEnv = {}) {
     CS_MARKS_MODE: mode,
     ...extraEnv,
   };
-  for (const key of ['DSH_COORDINATE_DIR', 'DSH_TEST_GUARD', 'NODE_TEST_CONTEXT']) {
+  // #233：`DSH_HOME` 也参与解析（`$DSH_HOME/coordinate`），要一起让开，HOME 覆写才生效。
+  for (const key of ['DSH_COORDINATE_DIR', 'DSH_TEST_GUARD', 'NODE_TEST_CONTEXT', 'DSH_HOME']) {
     if (!(key in extraEnv)) delete env[key];
   }
   return spawnSync(process.execPath, ['--input-type=module', '-e', CHILD], {

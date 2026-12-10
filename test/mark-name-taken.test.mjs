@@ -17,7 +17,7 @@ import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { COORDINATE_DIR } from './helpers/coordinate-home.mjs';
+import { COORDINATE_DIR, childEnv } from './helpers/coordinate-home.mjs';
 
 const { clearMarks, markChild, markOf, unmarkChild, markNameTaken } = await import('../lib/session-roles.js');
 const { createToolGate } = await import('../lib/studio-tool-gate.js');
@@ -219,7 +219,7 @@ const readDiskMarks = () => JSON.parse(readFileSync(MARKS_FILE, 'utf8'));
 function markInOtherProcess(key, issue) {
   const code = `import(${JSON.stringify(SESSION_ROLES_URL)}).then((m) => {`
     + `m.markChild(${JSON.stringify(key)}, { role: 'worker', label: 'issue:${issue}' }); });`;
-  execFileSync(process.execPath, ['-e', code], { env: process.env, stdio: 'pipe' });
+  execFileSync(process.execPath, ['-e', code], { env: childEnv(), stdio: 'pipe' });
 }
 
 test('进程 A 登记 ka、进程 B 登记 kb → 盘上两个键都在（读合并写，不是整表覆写）', () => {
