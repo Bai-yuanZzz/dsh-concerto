@@ -6,7 +6,7 @@
 // 合并树红时 abort 且工作区复核干净。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -848,6 +848,53 @@ test('#210⑥：已祖先 + 副本没有 package.json → 仍回 ALREADY_MERGED�
     const res = await mergeWorkspace({ issue, dir: repo, runCommand: gate(() => ({ code: 0, stdout: '', stderr: '' }), calls) });
     assert.equal(res.code, 'ALREADY_MERGED', `已祖先就不该走测试计划：${JSON.stringify(res)}`);
     assert.deepEqual(calls, [], '这条路径不该执行任何 npm 命令');
+  } finally {
+    cleanup(repo);
+  }
+});
+
+// #210⑦（#210 审校 #6/#7）：三次往返的最后一跳 —— 对**已 DONE**的单再 `code_merge`。
+// 这条路径只回 mergeCommit（不带给 ancestry/head），旧实现把它当「拿不到 mergeCommit」，
+// 往 progress 写假证据，还白跑一遍拆副本 + 主干 `npm run build:web`。
+test('#210⑦：已 DONE 的单再 code_merge → 只回执：不调 landMerge（不拆副本 / 不跑 build:web / 不写假证据）', async () => {
+  const { repo, wt, issue } = await makeRepo('done-replay');
+  try {
+    const g = async (cmd) => {
+      const r = await rc(`git -C "${repo}" ${cmd}`, { timeoutMs: 60000 });
+      if (r.code !== 0) throw new Error(`git ${cmd} => ${r.code} ${r.stderr}`);
+      return r;
+    };
+    // 主干必须真有 build:web 脚本，否则「没跑构建」是因为压根没脚本，证明不了这条缺陷。
+    writeFileSync(join(repo, 'package.json'), JSON.stringify({ name: 'x', scripts: { 'build:web': 'node -e ""' } }));
+    await g('add -A');
+    await g('-c user.name=t -c user.email=t@t commit -q -m add-build');
+    await g('-c user.name=t -c user.email=t@t merge --no-ff -q -m "merge copy" issue-69');
+    const headSha = String((await g('rev-parse HEAD')).stdout).trim();
+    await upsertIssue(repo, {
+      id: '69', title: 'done-replay', status: 'DONE', worktree: wt, mergeCommit: headSha,
+      mergedAt: new Date().toISOString(), write_scope: ['**'], review: issue.review,
+    });
+
+    const seen = [];
+    const runner = async (command, opts) => {
+      const text = Array.isArray(command) ? command.join(' ') : String(command);
+      seen.push(text);
+      if (text.startsWith('npm run build:web')) return { command, code: 0, timedOut: false, stdout: '', stderr: '' };
+      return rc(command, opts);
+    };
+    const tool = buildMergeTool({ workDir: () => repo, runCommand: runner });
+    const res = await tool.execute({ id: '69', action: 'merge' }, { agent: null });
+
+    assert.equal(res.ok, true, `已合过不是失败：${JSON.stringify(res)}`);
+    assert.match(String(res.report), /不需要再合/, `回执应说清不需要再合：${res.report}`);
+    const row = await getIssue(repo, '69');
+    assert.equal(row.status, 'DONE', '台账状态不该被改写');
+    assert.equal(row.mergeCommit, headSha, 'mergeCommit 不该被改写');
+    const progress = (Array.isArray(row.progress) ? row.progress : []).map((p) => String(p?.text ?? '')).join('\n');
+    assert.ok(!progress.includes('拿不到 mergeCommit'), `不许往 progress 写假证据：${progress}`);
+    assert.deepEqual(seen.filter((c) => c.includes('build:web')), [], `不该在主干跑 build:web：${JSON.stringify(seen)}`);
+    assert.deepEqual(seen.filter((c) => /worktree (remove|prune)/.test(c)), [], `不该拆副本：${JSON.stringify(seen)}`);
+    assert.ok(existsSync(wt), '副本不该被动过');
   } finally {
     cleanup(repo);
   }
