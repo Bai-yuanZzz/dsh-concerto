@@ -85,8 +85,8 @@
 
 | 项 | 结论 |
 |---|---|
-| 1 `docs/memory-architecture.md:88-89,168` 指错文件 | **已不成立（内容早被后续单修正）**，文件在、18.5KB。逐条核过：`:88` 的 `settleIssue` 确在 `lib/studio-dispatch-land.js:232`、`sessionMemorySectionText` 在 `lib/studio-memory.js:139`；`:89` 的结算钩子同为该函数；`:168` 提到的 `lib/index-child-end.js` 存在，`harvestAndStore` 的五个生产调用点正是 `lib/studio-dispatch-land.js:316`、`lib/index-child-end.js:268/325/428`、`lib/tools-studio-set.js:116`，与文档「三处（按模块）」一致。**无需修**，结案。（另：`docs/` 全量扫 `lib/*.js` 引用，唯一不存在的是 `forms-comparison.md:81` 的 `lib/studio-form.js`，原文已标「提议；未实现」。） |
-| 2 `test/self-check-demos.test.mjs` 平台跳过前移到 assert 之前 | 已由 **#136** 一起改完（该文件 `:39-43`），并入 `9b14a63`。 |
+| 1 `docs/memory-architecture.md:88-89,168` 指错文件 | **已不成立（内容早被后续单修正）**，文件在、18.5KB。逐条核过：`:88` 的 `settleIssue` 确在 `lib/studio-dispatch-land.js:232`、`sessionMemorySectionText` 在 `lib/studio-memory.js:139`；`:89` 的结算钩子同为该函数；`:168` 提到的 `lib/index-child-end.js` 存在，`harvestAndStore` 的五个生产调用点正是 `lib/studio-dispatch-land.js:316`、`lib/index-child-end.js:272/329/431-432`、`lib/tools-studio-set.js:121`（行号按 main `aa3f28b` 取：未 rebase 的副本里 grep 到的是副本行号，合并后落地以 main 为准），与文档「三处（按模块）」一致。**无需修**，结案。（另：`docs/` 全量扫 `lib/*.js` 引用，唯一不存在的是 `forms-comparison.md:81` 的 `lib/studio-form.js`，原文已标「提议；未实现」。） |
+| 2 `test/self-check-demos.test.mjs` 平台跳过前移到 assert 之前 | 已由 **#136** 一起改完（该文件 `:48-50`，平台跳过在 spawn/assert 之前，按 main `aa3f28b` 取），并入 `9b14a63`。 |
 | 3 `mergeWorkspace` 不回 `mergedTree` | 已开 **#135**，**已合并 `0d3da45`**（两次判据闸/冲突返工后落地）。 |
 | 4 win32 下 `demo()` 路径大小写失败 | 已开 **#136**，已合并 `9b14a63`；`node lib/web-server.js` 在本机 Win32 exit 0。 |
 | 5 CHANGELOG 同处追加必冲突 | 证据见本文 §二。碎片方案属机制变更，**待批**，已记进待办 `changelog-fragment-scheme`(#2)，未开单。 |
