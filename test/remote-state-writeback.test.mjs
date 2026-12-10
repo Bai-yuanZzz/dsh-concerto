@@ -8,6 +8,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { upsertIssue, getIssue, deleteBareIssue } from '../lib/studio-store.js';
+import { startNew } from '../lib/studio-dispatch-send.js';
+import { runCommand } from '../lib/runner.js';
 import { markChild } from '../lib/session-roles.js';
 import { remoteWriteback } from '../lib/watcher.js';
 import { applyRemoteActions, remoteWritebackLogPath } from '../lib/watcher-remote.js';
@@ -208,18 +210,42 @@ test('#228-3 deleteBareIssue 只删「本轮立起、还没人认领」的裸行
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
-// #228 审校必改三：别人在同一窗口把行改写过后，指纹不符就不许删 —— 这是「还是本轮建的那行」的判据。
-test('#228-3b 行被别人改写过（指纹不符）→ 不删，reason=changed', async () => {
+// #228 审校必改三（lead 裁决：指纹链删掉，窄窗由裸行判据自己堵）。断言放在生产调用点上：
+// 走真 startNew（只 stub 执行器），两条 —— ① 首派失败后幻影行真没了；② 同一窗口里行已被写进
+// title，不许当幻影删掉，回执写明没删。
+// 反证：注掉 lib/studio-store.js deleteBareIssue 的裸行判据（bare 恒 true）→ ② 红；
+// 让裸行判据不看 title/body/tags → ② 也红；把 dropPhantomRow 的 rowCreated 条件去掉 → ① 会删别人的行（#228-4 红）。
+async function dispatchFailed(dir, issueId, ex) {
+  return startNew({
+    issueId, wantRole: 'worker', outgoing: '干活', promptPrefix: '', promptAnchor: '',
+    ex, signal: undefined, route: null, dir, issues: [], ledgerRow: null,
+    runCommand, maxGroups: 3, capsWarnings: [], makeWorkspace: async () => ({ ok: true, worktree: dir }),
+    knowledgeFor: () => '', getInjection: async () => ({ text: '', ids: [] }), noteUsed: () => {},
+  });
+}
+
+test('#228-3b 首派失败的幻影行收回走生产调用点：裸行删掉，被写进内容的行不删', async () => {
   const dir = await gitRoot();
   try {
-    const created = await upsertIssue(dir, { id: '9', status: 'READY' });
-    await upsertIssue(dir, { id: '9', write_scope: ['lib/**'] });   // 别人写进来的字段（仍是裸状态）
-    const out = await deleteBareIssue(dir, '9', created);
-    assert.deepEqual(out, { deleted: false, reason: 'changed' }, '别人改过的行不许被当幻影删掉');
-    assert.ok(await getIssue(dir, '9'), '行必须还在');
-    // 别人写进 title 的更窄窗：裸判据也要挡住（指纹 + 内容双保险）
-    const bare = await upsertIssue(dir, { id: '10', status: 'READY' });
-    await upsertIssue(dir, { id: '10', title: '真单来了' });
-    assert.equal((await deleteBareIssue(dir, '10', bare)).deleted, false);
+    // ① 台账里本来没这行，startNew 自己立起 READY → 会话起不来 → 行必须一起没
+    const out1 = await dispatchFailed(dir, '11', {
+      kind: 'dsh', liveness: async () => 'alive',
+      start: async () => { throw new Error('spawn 失败'); },
+    });
+    assert.equal(out1.code, 'START_FAILED', JSON.stringify(out1));
+    assert.equal(await getIssue(dir, '11'), undefined, '首派失败后幻影行必须删掉');
+    assert.match(String(out1.reason ?? ''), /READY 行已删除/);
+
+    // ② 同一窗口里别人把 title 写进了这行 → 不是裸行，不删，回执写明
+    const out2 = await dispatchFailed(dir, '12', {
+      kind: 'dsh', liveness: async () => 'alive',
+      start: async () => {
+        await upsertIssue(dir, { id: '12', title: '同一窗口里 submit 写进来的真单' });
+        throw new Error('spawn 失败');
+      },
+    });
+    assert.equal(out2.code, 'START_FAILED', JSON.stringify(out2));
+    assert.ok(await getIssue(dir, '12'), '已被写进内容的行不许被当幻影删掉');
+    assert.match(String(out2.reason ?? ''), /没删（这行已被别人写进内容或领走）/, String(out2.reason));
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
