@@ -1,6 +1,6 @@
 # #187 审校沙箱事实没落账 + 覆盖率判据补齐
 
-> 行号按 **main `9dd8cdc`** 取，2026-12-11 逐处 `git show 9dd8cdc:<path>` 重取（本文件原先按副本 `issue-187` 工作区 `b6e3779` 取；副本未 rebase，`grep -n` 得到的是副本行号，合并后落地的是 main 行号）。
+> 行号按 **main `4aba7a9`** 取，2026-12-11 逐处 `git show 4aba7a9:<path>` 重取（本文件原先按副本 `issue-187` 工作区 `b6e3779` 取；副本未 rebase，`grep -n` 得到的是副本行号，合并后落地的是 main 行号）。
 > 跨 commit 后会漂，引用前先重 grep。
 
 ## 一、问题（现场是什么样）
@@ -71,7 +71,7 @@
   （`:363` 是**施工单写下时主干**的行号，本单改完后这段已不在该行，引用前重新 grep）。
 - **实际做法**：判据拆出两个放行口 —— `review.at` 缺失/解析不出 → legacy；`review.at >= TEST_COVERAGE_SINCE`
   但报告没有正文 → 也 legacy。只有「有正文 + 新代际 + 缺行」才 `REVIEW_NO_COVERAGE`
-  （`lib/studio-gates-merge.js:908` 取 at、`:913` 判定、`:915` 记判据、`:917` 拒；行号按 main `9dd8cdc` 取）。
+  （`lib/studio-gates-merge.js:908` 取 at、`:913` 判定、`:915` 记判据、`:917` 拒；行号按 main `4aba7a9` 取）。
 - **为什么**：正文缺席正是**失败路径**（`reviewGaps[]` 那套：会话崩了 / 没写 VERDICT / 解析不出），
   不是「新报告」的特征 —— 拿 `review.at` 一刀切会把它们一起判成漏写。对一条没有正文的结论硬要覆盖率行，
   实际是逼每个手工盖章补一行没人跑过的假覆盖率，比放行更糟。全仓 53 处只记 `{verdict:'PASS'}` 的
