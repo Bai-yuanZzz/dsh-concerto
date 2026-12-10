@@ -83,7 +83,9 @@ UNKNOWN 是一等公民，下游固定三拒且调用方无权覆盖：不复用
   `probeWriterSlots()`（`lib/studio-dispatch-decide.js`）逐单 `classify()`：LIVE 计 1、DEAD 计 0、
   UNKNOWN **计 1**（缺失不是死亡证据，#174 的规矩压过本条原先的 `count(==LIVE)` 写法：判不出来就少派）。
   DEAD 只在计数里释放名额，**不改 status**、不自动 rebind（那是结算/人工的事）；
-  `runningCount()` 退回「台账视图」（RUNNING 行数，面板/回执用），闸不再用它。
+  `runningCount()` 退回「台账视图」（RUNNING 行数，面板/回执用）；派单闸与仓库串行闸不再用它。
+  **已知例外**：备单闸 `prepareIssue`（`lib/studio-dispatch-bind.js:243`）仍按 `runningCount()` 判 `REPO_QUEUED` ——
+  这条路径拿不到执行器，`classify()` 只会全 UNKNOWN，硬接会退化成「一律占用」，故留下一单 #222 处理。
 
 ## 7. API 面
 
