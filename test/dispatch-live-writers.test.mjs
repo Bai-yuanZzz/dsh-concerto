@@ -4,16 +4,20 @@
 // 按 status 数等于让两句尸体永久占住 maxGroups 名额 —— 15:49 重派 #219 被
 // `TOO_MANY_GROUPS（在飞的单已有 2 个：#219、#220）` 拒，只能人工 rebind 腾位。
 //
-// 判活只问 classify()（唯一入口）。三态 → 名额：LIVE 1 / DEAD 0 / UNKNOWN 1（缺失不能当死）。
+// 判活只问 classify()（唯一入口）。四态（#224）→ 名额：LIVE 1 / RESUMABLE 1 / DEAD 0 / UNKNOWN 1（缺失不能当死）。
+// #224：DSH 的 DEAD 还要「有结算式结束记录」才成立 —— 尸体夹具必须带真会话日志（`withSettledSession`）。
 // 反证：把 startNew 的名额计数改回「数 status 字符串」（= rows.length）→ 本文件第一条用例必须红。
 import './helpers/coordinate-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { zstdCompressSync } from 'node:zlib';
 import { startNew } from '../lib/studio-dispatch-send.js';
 import { MAX_GROUPS, probeWriterSlots } from '../lib/studio-dispatch-decide.js';
+import { DSH_SESSION_FILE } from '../lib/session-classify.js';
 import { prepareIssue } from '../lib/studio-dispatch.js';
 import { getIssue, saveQueue, upsertIssue } from '../lib/studio-store.js';
 import { markChild, unmarkChild } from '../lib/session-roles.js';
@@ -54,6 +58,30 @@ const exWith = (verdicts) => ({
   start: async ({ childId }) => ({ childId }),
 });
 
+/**
+ * #224：DSH 的 `dead` 只是「没在跑」的主证，DEAD 还要有结算式结束记录才成立 ——
+ * 尸体夹具必须留下真会话日志（`<DSH_HOME>/sessions/<ws>/<sid>/session.v4.jsonl.zstd`），
+ * 否则状态降成 UNKNOWN，占名额但不换绑。
+ */
+async function withSettledSession(sid, fn) {
+  const home = mkdtempSync(join(tmpdir(), 'dsh-home-'));
+  const before = process.env.DSH_HOME;
+  process.env.DSH_HOME = home;
+  const at = join(home, 'sessions', 'ws-1', sid);
+  mkdirSync(at, { recursive: true });
+  const lines = [
+    { seq: 1, type: 'turn/start' },
+    { seq: 2, type: 'turn/end', data: { reason: { kind: 'completed' } } },
+  ];
+  writeFileSync(join(at, DSH_SESSION_FILE), zstdCompressSync(Buffer.from(lines.map((item) => JSON.stringify(item)).join('\n') + '\n')));
+  try {
+    return await fn();
+  } finally {
+    if (before === undefined) delete process.env.DSH_HOME; else process.env.DSH_HOME = before;
+    rmSync(home, { recursive: true, force: true });
+  }
+}
+
 /** 派第三单（create 分支），走到哪一步由用例断言。 */
 async function dispatchThird({ dir, issues, ex, issueId }) {
   return startNew({
@@ -73,15 +101,17 @@ test('#221 两单在飞：LIVE + DEAD → 第三单必须派得出去（DEAD 不
   const live = await inFlight(dir, '901', 'cs-221-live-1', { minutes: 2 });
   const dead = await inFlight(dir, '902', 'cs-221-dead-1', { minutes: 21 });
   try {
-    const issues = await snapshot(dir, ['901', '902']);
-    const out = await dispatchThird({ dir, issues, ex: exWith({ [live]: 'alive', [dead]: 'dead' }), issueId: '903' });
+    await withSettledSession(dead, async () => {
+      const issues = await snapshot(dir, ['901', '902']);
+      const out = await dispatchThird({ dir, issues, ex: exWith({ [live]: 'alive', [dead]: 'dead' }), issueId: '903' });
 
-    assert.notEqual(out.ok, false, `DEAD 不该占名额：${JSON.stringify(out)}`);
-    assert.ok(out.childId, JSON.stringify(out));
-    // 放行路径也要说清：那句尸体不占名额了，但台账状态没被动过（结算/人工的事）。
-    assert.match(String(out.writerNote ?? ''), /未计入在飞/, '回执要明说死写者没计入在飞');
-    assert.match(String(out.writerNote ?? ''), /#902 DEAD\(21m/, '死写者要逐单带三态与年龄');
-    assert.equal((await getIssue(dir, '902')).status, 'RUNNING', '计数不许悄悄改台账 status');
+      assert.notEqual(out.ok, false, `DEAD 不该占名额：${JSON.stringify(out)}`);
+      assert.ok(out.childId, JSON.stringify(out));
+      // 放行路径也要说清：那句尸体不占名额了，但台账状态没被动过（结算/人工的事）。
+      assert.match(String(out.writerNote ?? ''), /未计入在飞/, '回执要明说死写者没计入在飞');
+      assert.match(String(out.writerNote ?? ''), /#902 DEAD\(21m/, '死写者要逐单带三态与年龄');
+      assert.equal((await getIssue(dir, '902')).status, 'RUNNING', '计数不许悄悄改台账 status');
+    });
   } finally {
     unmarkChild(live, { issue: '901' });
     unmarkChild(dead, { issue: '902' });
@@ -168,13 +198,15 @@ test('#222 队列仓库：一具可证 DEAD 的尸体不挡备单（旧实现数
   const dir = await queuedRepo(['961', '962']);
   const dead = await inFlight(dir, '961', 'cs-222-dead-1', { minutes: 21 });
   try {
-    const out = await prepareNew(dir, '962', { ex: exWith({ [dead]: 'dead' }), parentId: 'lead-222' });
+    await withSettledSession(dead, async () => {
+      const out = await prepareNew(dir, '962', { ex: exWith({ [dead]: 'dead' }), parentId: 'lead-222' });
 
-    assert.equal(out.ok, true, `DEAD 不该挡备单：${JSON.stringify(out)}`);
-    // 放行也要说清：尸体没计入在飞、但台账状态没被动过。
-    assert.match(String(out.writerNote ?? ''), /未计入在飞/, '回执要明说死写者没计入在飞');
-    assert.match(String(out.writerNote ?? ''), /#961 DEAD\(21m/, '死写者要逐单带三态与年龄');
-    assert.equal((await getIssue(dir, '961')).status, 'RUNNING', '备单不许顺手改尸体 status');
+      assert.equal(out.ok, true, `DEAD 不该挡备单：${JSON.stringify(out)}`);
+      // 放行也要说清：尸体没计入在飞、但台账状态没被动过。
+      assert.match(String(out.writerNote ?? ''), /未计入在飞/, '回执要明说死写者没计入在飞');
+      assert.match(String(out.writerNote ?? ''), /#961 DEAD\(21m/, '死写者要逐单带三态与年龄');
+      assert.equal((await getIssue(dir, '961')).status, 'RUNNING', '备单不许顺手改尸体 status');
+    });
   } finally {
     unmarkChild(dead, { issue: '961' });
     await saveQueue(dir, false);

@@ -24,34 +24,51 @@
 - **唯一入口**：所有判活调用方只准问 `classify(sid)`，散落的「看运行集/看 marks/看 childId」全部收编。
 - **执行器中立**：E1 统一定义为「该会话此刻能否接消息」；两个执行器各报原始集合，聚合在 classify 内。同名两义取消。
 - **不缓存**，但**必须记录**：每次结论连证据快照（时间、依据层、输入集合、结论）写观测日志——事后能区分「判错」与「当时证据不足」。
-- 返回：`LIVE(asof T)` / `DEAD` / `UNKNOWN(缺哪条证据)`。UNKNOWN 理由必须具体：E1 查了什么、E2 归属在哪断的；不许只回一个码。
+- 返回：`LIVE(asof T)` / `RESUMABLE` / `DEAD` / `UNKNOWN(缺哪条证据)`。UNKNOWN 理由必须具体：E1 查了什么、E2 归属在哪断的；不许只回一个码。
 
-## 3. 判活三态与未知处置
+## 3. 判活四态与未知处置
 
 ```
-sid ∈ live ∧ 新鲜                 ⇒ LIVE(asof T)
-sid ∈ gone                       ⇒ DEAD
-其余（既不在 live 新鲜集，也不在 gone）⇒ UNKNOWN → QUARANTINED
+sid ∈ live ∧ 新鲜                          ⇒ LIVE(asof T)
+执行器亲见进程退出（CLI gone：sid ∈ gone）  ⇒ DEAD
+执行器说没在跑 ∧ 会话日志最后一次 turn/end 正常收尾 ⇒ DEAD（结算式结束）
+执行器说没在跑 ∧ 最后一轮 turn/start 没收尾 / turn/end 非正常收尾 ⇒ RESUMABLE（被中断，能续跑）
+其余（既不在 live 新鲜集，也没有结束记录）  ⇒ UNKNOWN → QUARANTINED
 ```
 
-**判定顺序固定，不许重排。** 反例：会话进程崩了、没来得及写 gone ⇒ 它落进第三行，是**隔离**不是判死，自动路径不许回收。
+**判定顺序固定，不许重排。** 反例：会话进程崩了、没来得及写 gone ⇒ 它落进最后一行，是**隔离**不是判死，自动路径不许回收。
 理由：gone 由写入者明确声明，是**观测**；「live 里没有」只是**缺失**，缺失不能当死亡证据（E4 那条不变量管的就是这个）。
+
+**RESUMABLE（#224，第四态）**：DSH 执行器的 `dead` 只证明「没在跑 ∧ 在它自己的父目录里找得到」，它不区分
+「结算式结束」与「被宿主重启杀掉的中断式结束」—— 两者在目录里长得一模一样。#187 现场就是这样：会话可续跑，
+却被当尸体换绑，白扔一个还在的会话。所以 DSH 的死证要再读一次**会话日志自己的结束记录**（真字段，不是推断）：
+
+- 落点 `<DSH_HOME|~/.dsh>/sessions/<workspace>/<sid|session-<sid>>/session.v4.jsonl.zstd`，多帧 zstd，帧按 JSONL 行边界追加；
+- 每行 `{seq, type, data}`：`turn/start` 开一轮、`turn/end` 收一轮，`turn/end.data.reason.kind` 说明为什么停；
+- 最后一次 `turn/end` 落在最后一次 `turn/start` 之后 ∧ 它的 `reason.kind` 属「正常收尾」（唯一出处：
+  `lib/dispatch.js` 的 `stopReasonText`：`completed`/`end_turn`/缺省）= 结算式 ⇒ DEAD；
+- 有 `turn/start` 没收尾，或 `turn/end` 是 `error`/`aborted`/`interrupted` 一类 = 中断式 ⇒ **RESUMABLE**；
+- 日志找不到 / 解压失败 / 没有 `turn/start` = 判不出 ⇒ **UNKNOWN**（缺失不得当死亡证据）。
+
+CLI 的 gone 仍是写入者亲见进程退出，语义不变、直通 DEAD —— 第四态只为 DSH 那条推断式死证而存在。
 
 UNKNOWN 是一等公民，下游固定三拒且调用方无权覆盖：不复用、不换绑、不释放写权。
 集合/日志溢出（如 CLI gone > 1024）⇒ UNKNOWN，不许「读到哪算哪」。
 
-- 对外判定仍是三态；UNKNOWN 的**落地形态**名为 `QUARANTINED`（隔离区），不是第四种判定。
+- 对外判定是**四态**（#224 加了 RESUMABLE）；UNKNOWN 的**落地形态**名为 `QUARANTINED`（隔离区），不是第五种判定。
+- RESUMABLE 与 UNKNOWN 不同：前者有证据（打断）且可续跑，后者没证据（判不了）。两者都占名额、都不许换绑 —— 但 RESUMABLE 该被唤醒，UNKNOWN 只能等人工。
 - 理由：撞车（两会话写同一副本）= 不可逆数据丢失；锁死（副本暂不可用）= 可逆可用性损失。故 UNKNOWN 一律取「保留 + 人工出口」，**「判死并回收」这条边在自动路径上不存在**。
 
 ## 4. 写权层与复用语义（「追回」退役）
 
 - 不变量：一个副本同一时刻至多一个 `WRITING`。
-- 复用三态表：
+- 复用四态表：
 
 | classify | 处置 |
 |---|---|
 | LIVE | 允许复用（= 给活会话发消息） |
-| DEAD | 禁止静默复用；走新会话 + `rebind:true`，**DEAD 必须有 gone 记录**（`sid ∈ gone`），无 gone 一律 UNKNOWN → QUARANTINED |
+| RESUMABLE | 允许复用（= 唤醒原会话续跑，不是「还活着」）；换绑拒 `CHILD_RESUMABLE`（#224：没结算的会话不许被新会话顶掉） |
+| DEAD | 禁止静默复用；走新会话 + `rebind:true`，**DEAD 必须有结束记录**（CLI = `sid ∈ gone` 亲见退出；DSH = 会话日志最后一轮正常收尾的 `turn/end`），无结束记录一律 UNKNOWN → QUARANTINED |
 | UNKNOWN | 拒绝，理由写明缺哪条证据 |
 
 - 墓碑命中（E3′）⇒ 无论上表说什么，拒绝。
