@@ -44,7 +44,12 @@ function makeDeps(liveness) {
   };
 }
 
+// #191：set 只接受能解析出登记的 childId（外部会话走 adopt=true）。本文件测换绑/三态，
+// 不是登记本身 —— 夹具按「宿主（dispatch）已经见过的会话」补一条 host 登记。
+// host 才判得出 LIVE：adopt 的 typed 登记会被 classify 压成 UNKNOWN（换绑必须人工 rebind）。
 function set(dir, deps, id, extra = {}) {
+  const key = String(extra.childId ?? '').trim();
+  if (key && !markOf(key)) markChild(key, { role: 'worker', issue: String(id), repo: dir });
   return setAction({ deps, args: { id, ...extra }, exec: EXEC, dir });
 }
 
@@ -60,13 +65,15 @@ test('老会话还活着 → CHILD_CONFLICT，childId 与副本都不动', async
     assert.equal(conflict.ok, false, JSON.stringify(conflict));
     assert.equal(conflict.code, 'CHILD_CONFLICT');
     assert.match(conflict.report, /cs-164-alive-1/);
-    assert.match(conflict.report, /只能有一个写者/);
+    // #174：活着的会话走「复用」出口，回执点名它活着（E1 命中），不再只说「只能有一个写者」。
+    assert.match(conflict.report, /仍活着（E1 命中）/);
 
     const after = await getIssue(dir, '960');
     assert.equal(after.childId, 'cs-164-alive-1');
     assert.equal(after.worktree, before.worktree);
     assert.equal(after.rebind, undefined);
-    assert.equal(markOf('cs-164-alive-2'), undefined);
+    // #191：set 不再自己造登记，被拒时也不许动夹具那条（身份不由 set 改写）。
+    assert.equal(markOf('cs-164-alive-2')?.issue, '960', '被拒的 set 不许改写会话登记');
   } finally {
     unmarkChild('cs-164-alive-1', { issue: '960' });
   }
@@ -98,15 +105,19 @@ test('老会话已死 → 放行，台账记 rebind.from', async () => {
   }
 });
 
-test('rebind=true → 强制放行，留痕 rebind.forced，回执点名老会话死活未知', async () => {
+test('rebind=true → 强制放行，留痕 rebind.forced，回执点名接管人', async () => {
   const dir = await makeRepo('962');
   const deps = makeDeps('alive');
   try {
     await set(dir, deps, '962', { childId: 'cs-164-force-1' });
-    const forced = await set(dir, deps, '962', { childId: 'cs-164-force-2', rebind: true });
+    // #174：强制接管必须点名 operator（问责三要素之一），不传就拒。
+    const noOperator = await set(dir, deps, '962', { childId: 'cs-164-force-2', rebind: true });
+    assert.equal(noOperator.code, 'REBIND_OPERATOR_REQUIRED', JSON.stringify(noOperator));
+    assert.equal((await getIssue(dir, '962')).childId, 'cs-164-force-1', '没接管人就不许换绑');
+
+    const forced = await set(dir, deps, '962', { childId: 'cs-164-force-2', rebind: true, operator: 'ops-zhang' });
     assert.equal(forced.ok, undefined, JSON.stringify(forced));
-    assert.match(forced.report, /已强制换绑/);
-    assert.match(forced.report, /cs-164-force-1 死活未知/);
+    assert.match(forced.report, /已强制接管（ops-zhang 换下原会话 cs-164-force-1/);
     // 强换同样要撤老登记：白名单只剩一个写者。
     assert.equal(markOf('cs-164-force-1'), undefined);
     assert.notEqual(markOf('cs-164-force-2'), undefined);
@@ -115,6 +126,7 @@ test('rebind=true → 强制放行，留痕 rebind.forced，回执点名老会�
     assert.equal(after.childId, 'cs-164-force-2');
     assert.equal(after.rebind?.from, 'cs-164-force-1');
     assert.equal(after.rebind?.forced, true);
+    assert.equal(after.rebind?.operator, 'ops-zhang', '接管人要进台账');
   } finally {
     unmarkChild('cs-164-force-1', { issue: '962' });
     unmarkChild('cs-164-force-2', { issue: '962' });
@@ -128,7 +140,10 @@ test('判不出老会话死活（拿不到执行器）→ 保守拒 CHILD_LIVENE
     const unknown = await set(dir, makeDeps(null), '963', { childId: 'cs-164-unk-2' });
     assert.equal(unknown.ok, false, JSON.stringify(unknown));
     assert.equal(unknown.code, 'CHILD_LIVENESS_UNKNOWN');
-    assert.match(unknown.report, /判不了/);
+    // #174：拒绝理由必须点出缺哪条证据，只说「判不了」等于让运维无从下手。
+    assert.match(unknown.report, /判不出死活/);
+    assert.match(unknown.report, /缺 E1/);
+    assert.match(unknown.report, /缺 E2/);
     assert.equal((await getIssue(dir, '963')).childId, 'cs-164-unk-1');
   } finally {
     unmarkChild('cs-164-unk-1', { issue: '963' });
@@ -143,8 +158,8 @@ test('判不出死活的两条路都拒：执行器没实现 liveness / 目录�
       const unknown = await set(dir, makeDeps(mode), '964', { childId: `cs-169-unk-${mode}` });
       assert.equal(unknown.ok, false, `${mode}: ${JSON.stringify(unknown)}`);
       assert.equal(unknown.code, 'CHILD_LIVENESS_UNKNOWN', mode);
-      assert.match(unknown.report, /判不了就不放行/, mode);
-      assert.equal(markOf(`cs-169-unk-${mode}`), undefined, `${mode}: 判不了不许登记`);
+      assert.match(unknown.report, /缺失不能当死亡证据/, mode);
+      assert.equal(markOf(`cs-169-unk-${mode}`)?.issue, '964', `${mode}: 判不了只拒台账，不碰登记`);
     }
     assert.equal((await getIssue(dir, '964')).childId, 'cs-169-unk-1');
   } finally {
@@ -173,7 +188,7 @@ test('childId 被拒，同批 report/tags 照常落盘并点名', async () => {
     assert.deepEqual(after.tags, ['batch', 'child-conflict']);
     assert.equal(after.childId, 'cs-169-batch-1', '被拒的是 childId，不是同批字段');
     assert.equal(after.rebind, undefined, '没换绑就没有 rebind 留痕');
-    assert.equal(markOf('cs-169-batch-2'), undefined);
+    assert.equal(markOf('cs-169-batch-2')?.issue, '965', '被拒只拒 childId，不碰登记');
   } finally {
     unmarkChild('cs-169-batch-1', { issue: '965' });
   }
@@ -225,7 +240,7 @@ test('老登记已不在时，回执只说「没有可撤销的登记」，不�
   try {
     await set(dir, deps, '968', { childId: 'cs-169-gone-1' });
     unmarkChild('cs-169-gone-1', { issue: '968' });
-    const forced = await set(dir, deps, '968', { childId: 'cs-169-gone-2', rebind: true });
+    const forced = await set(dir, deps, '968', { childId: 'cs-169-gone-2', rebind: true, operator: 'ops-li' });
     assert.equal(forced.ok, undefined, JSON.stringify(forced));
     assert.match(forced.report, /老会话 cs-169-gone-1 没有可撤销的登记/);
     assert.doesNotMatch(forced.report, /已撤销/);

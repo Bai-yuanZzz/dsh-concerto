@@ -48,11 +48,14 @@ test('① 抛一次 EPERM → 退避后重试成功，无 recovery 文件', asyn
   assert.deepEqual(recoveryFiles(root), [], '成功路径不留 recovery 文件');
 });
 
-test('② 抛两次 EPERM → 抛 LEDGER_WRITE_FAILED，recovery 文件可解析且含待写 id', async (t) => {
+test('② 共享冲突整段预算不散 → 抛 LEDGER_WRITE_FAILED，recovery 文件可解析且含待写 id', async (t) => {
   const root = makeRoot(t);
   fs.mkdirSync(join(root, '.coordinate'), { recursive: true });
-  stubRename(t, [eperm, eperm]);
-  const error = await upsertIssue(root, { id: '8', title: '撞两次 EPERM' }).then(
+  // #203：撞两次 EPERM 不再等于放弃 —— 原语会让出事件循环、在预算内一直重试（那正是 #199/#203 的修复）。
+  // 「写不进去」只剩一种形状：整段预算都解不开。所以这里让 rename 从头到尾抛 EPERM。
+  fs.renameSync = eperm;
+  t.after(() => { fs.renameSync = origRename; });
+  const error = await upsertIssue(root, { id: '8', title: '共享冲突一直不散' }).then(
     () => { throw new Error('应当失败，却当成成功返回了'); },
     (e) => e,
   );

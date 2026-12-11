@@ -136,17 +136,31 @@ test('④ 「已落地」谓词只剩一份：DONE / mergeCommit / 副本已拆�
     .filter((name) => /function\s+isLanded\s*\(/.test(readFileSync(join(ROOT, 'lib', name), 'utf8')));
   assert.deepEqual(defining, ['studio-store.js'], `isLanded 只许定义一次，实际：${defining.join(',')}`);
 
-  // 副本已拆（空壳）+ 中断窗口（mergeCommit 在册、status 仍 REVIEW）：文案必须给出人工收尾命令。
+  // 副本已拆（空壳）+ 中断窗口（mergeCommit 在册、status 仍 REVIEW）：文案必须说清中断窗口。
+  // #210 审校②：这条回执由工具层接手自动收尾（settleAlreadyMerged），闸内部不许再塞人工命令 ——
+  // 塞了就和下一行「台账已按此收尾为 DONE」自相矛盾。
   const repo = makeRepo('cs-shell152-');
   try {
     const shell = join(repo, '..', `${repo.split(/[\\/]/).pop()}-shell`);
     fs.mkdirSync(shell, { recursive: true });
     await upsertIssue(repo, { id: '9', status: 'REVIEW', worktree: shell, mergeCommit: 'deadbeefcafe' });
-    const res = await mergeWorkspace({ issue: await getIssue(repo, '9'), dir: repo, runCommand: async () => ({ code: 0, stdout: '', stderr: '' }) });
+    // #214：空壳判定（lib/studio-gates-merge.js:167）排在漂移/判据/测试**任何**闸之前，这条路径
+    // 一条 git 都不该发 —— 替身按「收到命令就算用例失败」作答。老写法 `async () => ({ code: 0 })`
+    // 不问命令就回成功，等于给「闸门口就收手」这件事配了个永远不被调用的证词（实测它一次都没被调）。
+    const seen = [];
+    const res = await mergeWorkspace({
+      issue: await getIssue(repo, '9'),
+      dir: repo,
+      runCommand: async (command) => {
+        seen.push(Array.isArray(command) ? command.join(' ') : String(command));
+        assert.fail(`空壳副本在闸门口就该收手，不该发命令：${seen.join(' | ')}`);
+      },
+    });
+    assert.equal(seen.length, 0, `空壳路径不发命令，实际：${seen.join(' | ')}`);
     assert.equal(res.code, 'ALREADY_MERGED');
     assert.match(res.reason, /空壳/);
     assert.match(res.reason, /已落地但未结案/);
-    assert.match(res.reason, /code_op set id=9 status=DONE/);
+    assert.doesNotMatch(res.reason, /code_op set id=9 status=DONE/);
     cleanup(shell);
   } finally { cleanup(repo); }
 });
@@ -157,6 +171,12 @@ test('⑤ settleIssue 第二次写失败：回执说清「已结案、标记没�
   try {
     const git = spawnSync('git', ['-C', repo, 'init', '-q', '-b', 'main'], { encoding: 'utf8' });
     assert.equal(git.status, 0, `git init 失败：${git.stderr}`);
+    // #227：结算现在硬验报告里的提交号 —— 这个夹具必须给一个**真能解析**的 sha，
+    // 否则它会先被 REPORT_SHA_UNVERIFIED 拒掉，压根走不到「第二次写失败」这一段。
+    const seed = spawnSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'init'], { encoding: 'utf8' });
+    assert.equal(seed.status, 0, `git commit 失败：${seed.stderr}`);
+    const sha = spawnSync('git', ['-C', repo, 'rev-parse', '--short', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
+    assert.match(sha, /^[0-9a-f]{7,40}$/);
     await upsertIssue(repo, { id: '7', status: 'RUNNING' });
     await appendProgress(repo, '7', 'before');
     // 按**内容**判定是哪一段写，不数 rename 次数（#163 一审：计数会随落盘次数变化静默漂移）；
@@ -173,7 +193,7 @@ test('⑤ settleIssue 第二次写失败：回执说清「已结案、标记没�
       }
       return realRename(from, to, ...rest);
     };
-    const res = await settleIssue(repo, '7', { ok: true, merged: true, report: '改了一个不存在的提交 abcdef0' });
+    const res = await settleIssue(repo, '7', { ok: true, merged: true, report: `改完，提交 ${sha}（测试全绿）` });
     fs.renameSync = realRename;
     // 拦住的只可能是那一个实体文件（writeAtomic 会重试一次，所以是 1~2 次），且都指向 7.json。
     assert.ok(blocked.length >= 1, '必须真的拦住第二次写');

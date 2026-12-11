@@ -2,7 +2,7 @@
  * #137：手动 code_merge 与自动合并必须共用同一把进程内锁，且台账快照在锁内读。
  *
  * 根因现场：自动合并走 withMergeLock，手动 code_merge 完全没拿锁 —— 一条在拆副本、
- * 一条还在同一棵副本里跑 npm test。以及 mergeWorkspace 进来时读一次台账、之后跑 60s
+ * 一条还在主工作树的合并树上跑 npm test（#189 前是副本里）。以及 mergeWorkspace 进来时读一次台账、之后跑 60s
  * 量级闸，期间并发落地已把 mergeCommit/DONE 写进台账。
  *
  * 这里真建仓、真合并，不 mock git；锁的行为用「排队期间改台账」来观测。
@@ -13,7 +13,8 @@ import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runCommand } from '../lib/runner.js';
-import { prepareIssue, commitWorktreePending, recordReview } from '../lib/studio-dispatch.js';
+import { prepareIssue, commitWorktreePending } from '../lib/studio-dispatch.js';
+import { recordReview, stampReviewStart } from '../lib/studio-review-record.js';
 import { getIssue, upsertIssue } from '../lib/studio-store.js';
 import { buildMergeTool } from '../lib/tools-merge.js';
 import { withMergeLock } from '../lib/studio-merge-lock.js';
@@ -44,6 +45,7 @@ async function preparedIssue(dir, id) {
   mkdirSync(join(prepared.worktree, 'src'), { recursive: true });
   writeFileSync(join(prepared.worktree, 'src', 'a.txt'), `CHANGED-${id}\n`);
   assert.equal((await commitWorktreePending(prepared.worktree, id, runCommand)).ok, true);
+  await stampReviewStart(dir, id); // 夹具没有真派单，起点按副本现 HEAD 手记
   assert.equal((await recordReview(dir, id, { verdict: 'PASS', by: 'rv-137', byRole: 'reviewer' })).ok, true);
   return prepared;
 }

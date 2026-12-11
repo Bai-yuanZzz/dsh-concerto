@@ -8,7 +8,8 @@ import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runCommand } from '../lib/runner.js';
-import { prepareIssue, commitWorktreePending, recordReview, mergeWorkspace, landMerge } from '../lib/studio-dispatch.js';
+import { prepareIssue, commitWorktreePending, mergeWorkspace, landMerge } from '../lib/studio-dispatch.js';
+import { recordReview, stampReviewStart } from '../lib/studio-review-record.js';
 import { getIssue, upsertIssue } from '../lib/studio-store.js';
 
 const ID = '9001';
@@ -41,6 +42,7 @@ test('已 DONE 的单再合：ALREADY_MERGED、mergeCommit 不变、不产生第
     mkdirSync(join(prepared.worktree, 'src'), { recursive: true });
     writeFileSync(join(prepared.worktree, 'src', 'a.txt'), 'CHANGED\n');
     assert.equal((await commitWorktreePending(prepared.worktree, ID, runCommand)).ok, true);
+    await stampReviewStart(dir, ID); // 夹具没有真派单，起点按副本现 HEAD 手记
     assert.equal((await recordReview(dir, ID, { verdict: 'PASS', by: 'rv-129', byRole: 'reviewer' })).ok, true);
 
     const first = await mergeWorkspace({ issue: await getIssue(dir, ID), dir, runCommand });

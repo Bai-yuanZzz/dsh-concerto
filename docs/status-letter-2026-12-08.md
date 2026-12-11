@@ -22,7 +22,7 @@
 
 ## 三、`dispatch` 建出会话后记账失败 → 无主会话
 
-**现象**：`lib/tools-studio-dispatch.js:162-173`，`markChild` 抛 `MARKS_PERSIST_FAILED` 时 `:173` 的 `trackStudioChild` 不再执行。子会话已经存在，台账没 `childId`、在飞表无记录，它结算时报告无处回写，单永久 RUNNING。（行号按 main 98bbedeec580 取）
+**现象**（#179 复审按合并 main 后的树重取）：`lib/tools-studio-dispatch.js:187` 的 `markChild` 现在不再抛存储失败，改由 `:189` 的 `registrationCaveat` 折算成 `registration:"incomplete"` 回执（#175）；旧版这里是 throw，`:203` 的 `trackStudioChild` 就不再执行——子会话已经存在，台账没 `childId`、在飞表无记录，它结算时报告无处回写，单永久 RUNNING。（行号按 #179 合并后的树取）
 
 **处理**：会话是外部资源，一旦建出来就必须被登记；登记失败也不能留下无人认领的会话——回 `{ok:false, report:'子会话 <id> 已起，登记没落盘'}` 并补登或立即终止，二者选一但必须说清。
 
@@ -38,7 +38,7 @@
 
 **根源**：锁内 catch 只放行 `PRODUCTION_WRITE_REFUSED`，其余一律「告警后返回成功」→ ENOSPC/EBUSY 时 `set childId` 回「已登记」，但键只活在内存。
 
-**修法（按提交点分类，不按 errno 猜）**：未提交失败重试一次、仍失败抛 `MARKS_PERSIST_FAILED`；字节不等仍判冲突；rename 已成功但读回校验抛错 → **#179 定稿：抛 `MARKS_CONFIRM_UNKNOWN`（写口已提交、不重放，读一次盘复核）**，本行原提议的 `{persisted:true,verified:false}` 软成功未采用（`docs/state-machine-design.md` §5 是现行口径）。
+**修法（按提交点分类，不按 errno 猜）**：未提交失败重试一次、仍失败抛 `MARKS_PERSIST_FAILED`；字节不等仍判冲突；rename 已成功但读回校验抛错 → **#179 定稿（二审后改判）**：不另造错误码，走 main 已有的软成功 `{persisted:true, verified:false}`，由 `registrationCaveat` 折算成 `unverified` 回执（「已提交、没复核，别重放、别换新 childId」）；`docs/state-machine-design.md` §5 是现行口径。
 
 ## 六、判活只认两种证据（#169 已修，二审中）
 

@@ -1,10 +1,10 @@
-// #179：读回「没确认」是两件不同的事，不许压成一个码。
+// #179（二审后口径）：读回「没确认」是两件不同的事，不许压成一个判据。
 //
-//   字节不等（盘上是别人的字节）  → MARKS_WRITE_CONFLICT：并发写，重放会再撞；
-//   读回自己抛错（rename 已成功）  → MARKS_CONFIRM_UNKNOWN：盘上大概率就是本次字节，
-//                                  **别重放写口**，读一次盘复核。Win32 上 EPERM/EBUSY 是常态，
-//                                   压进冲突码等于把常态误报成「改动被人覆盖了」。
-//   未提交的写失败（write/rename）  → 重试一次，仍败才是 MARKS_PERSIST_FAILED。
+//   读回字节不等（盘上是别人的字节）  → MARKS_WRITE_CONFLICT：真并发写，重放会再撞；
+//   读回自己抛错（rename 已成功）      → 软成功 `{persisted:true, verified:false}`：盘上大概率就是本次字节，
+//                                       **别重放写口**，上游用 `registrationCaveat` 折成 `unverified` 回执。
+//                                       Win32 上 EPERM/EBUSY 是常态，压进冲突码等于把常态误报成「改动被人覆盖了」。
+//   未提交的写失败（write/rename）      → 重试一次，仍败才是 MARKS_PERSIST_FAILED。
 //
 // 用替身注入 `fs.readFileSync`/`fs.writeFileSync`，不依赖真实 Win32 抢占；
 // 判据是结构化标记（readbackMismatch / committed），不是 errno 文本。
@@ -16,8 +16,8 @@ import { join } from 'node:path';
 
 import { COORDINATE_DIR } from './helpers/coordinate-home.mjs';
 
-const { clearMarks, confirmUnknownNote, incompleteRegistrationNote, markChild, markOf } = await import('../lib/session-roles.js');
-const { updateMarksFile } = await import('../lib/session-roles.js');
+const { clearMarks, incompleteRegistrationNote, markChild, markOf, registrationCaveat, updateMarksFile } =
+  await import('../lib/session-roles.js');
 
 const MARKS_FILE = join(COORDINATE_DIR, 'marks.json');
 const real = { renameSync: fs.renameSync, readFileSync: fs.readFileSync, writeFileSync: fs.writeFileSync };
@@ -55,27 +55,26 @@ test('#179 读回字节不等 → MARKS_WRITE_CONFLICT（真并发写；删掉 r
   });
 });
 
-test('#179 读回自己抛错（已提交）→ MARKS_CONFIRM_UNKNOWN，且不许说成「重放可纠正」', () => {
+test('#179 读回自己抛错（已提交）→ 软成功 verified:false，既不抛也不许说成冲突', () => {
   fakeReadback('throw');
-  assert.throws(() => updateMarksFile(writeMine), (error) => {
-    assert.equal(error.code, 'MARKS_CONFIRM_UNKNOWN');
-    assert.notEqual(error.code, 'MARKS_WRITE_CONFLICT');   // 这就是本单的核心：不许再误报成冲突
-    assert.equal(error.committed, true);
-    assert.match(error.message, /不要重放/);
-    assert.doesNotMatch(error.message, /重跑写口可纠正/);
-    return true;
-  });
+  const write = updateMarksFile(writeMine);
+  assert.equal(write.persisted, true);
+  assert.equal(write.verified, false);
+  // 只有一套「已提交未复核」语义：不新造错误码，走 main 已有的 {persisted, verified}。
+  assert.equal(write.code, undefined);
 });
 
-test('#179 markChild：提交未确认 → registration:"unconfirmed"，进程内完整登记不动', () => {
+test('#179 markChild：已提交未复核 → registrationCaveat 折成 unverified，进程内完整登记不动', () => {
   fakeReadback('throw');
-  const receipt = markChild('child-179-unconfirmed', { role: 'worker', issue: '179' });
-  assert.equal(receipt.registration, 'unconfirmed');
-  assert.equal(receipt.registrationError, 'MARKS_CONFIRM_UNKNOWN');
+  const receipt = markChild('child-179-unverified', { role: 'worker', issue: '179' });
+  assert.equal(receipt.verified, false);
+  const caveat = registrationCaveat(receipt);
+  assert.equal(caveat.registration, 'unverified');
   // 两个文案必须互斥：说成「未落盘」会让人换新 childId 重登记，等于把这次好登记作废。
-  assert.match(confirmUnknownNote(receipt), /复核/);
+  assert.match(caveat.note, /别重放/);
+  assert.doesNotMatch(caveat.note, /换新 childId 重登记/);
   assert.equal(incompleteRegistrationNote(receipt), '');
-  assert.notEqual(markOf('child-179-unconfirmed')?.registration, 'incomplete');
+  assert.notEqual(markOf('child-179-unverified')?.registration, 'incomplete');
 });
 
 test('#179 未提交的写失败 → 重试一次 → 仍败才 MARKS_PERSIST_FAILED', () => {
