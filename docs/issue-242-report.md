@@ -1,6 +1,8 @@
 # #242 行号类教训落成机器闸：`doc-line-ref-targets`
 
 > 行号按 564995e51cf4d70eff0e094f948f3a9330ebe416 取（本单提交，正文的 lib 坐标按这棵树取）
+>
+> 后续位移（本报告坐标仍按上面这棵树，按它读是对的）：`#250` 在 `lib/constraint-doc-line-ref.js` 里加了 banner 文首区域判定（+14 行），HEAD 上同一批符号是 `countLines` 94→108、`lineRefs` 160→174、`checkDocLineRefTargets` 194→208、区间判定 255→269；`#250` 还让 `lib/constraint-defs-docs.js` 多一行，判据 id `doc-line-ref-targets` 195→196。`docBlobReader:73` 未动。
 
 ## 一、问题
 
