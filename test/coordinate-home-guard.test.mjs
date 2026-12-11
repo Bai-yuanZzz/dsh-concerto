@@ -11,11 +11,15 @@
  * 反证（本轮实测）：把 `isBlockedProductionWrite` 末行改成 `return false` → 「真实家目录判生产」
  * 与「直接调 assertNotTestProductionWrite」两条立刻红；把 ③ 的 `--test*` 信号删掉 →
  * `--test-isolation=none` 那条立刻红。
+ *
+ * #239 反证（本轮实测）：把 `isBlockedProductionWrite` 里的 `file` 判断去掉（退回只按
+ * `coordinateHome()` 判）→ 「临时文件放行」那条红；把 `makeFakeHome` 改回 `dirname(tmpdir())` →
+ * 「假 home 落在 tmpdir 内」那条红（且受限沙箱里整个文件以环境 Error 红）。
  */
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir, userInfo } from 'node:os';
-import { dirname, join } from 'node:path';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import test from 'node:test';
 
 import {
@@ -50,14 +54,14 @@ async function withEnv(patch, fn) {
   }
 }
 
-/** 「像生产、其实不是」的假 home：**不在 `os.tmpdir()` 下**（tmp 下的假 home 太容易被特判蒙对）。 */
+/**
+ * 「像生产、其实不是」的假 home：`os.userInfo()` 的基准不跟 `HOME` 走（#236），所以
+ * 建在 `os.tmpdir()` 之下判别力一样；早先那版故意放 `dirname(tmpdir())` 是怕被「tmp 特判」
+ * 蒙对，那个特判已在 #236 删掉，构造留在 tmp 之外只会让受限沙箱（mkdtempSync EPERM）里
+ * 整个文件以「环境 Error」红掉（#239）。
+ */
 function makeFakeHome() {
-  for (const base of [dirname(tmpdir()), dirname(dirname(tmpdir()))]) {
-    try {
-      return mkdtempSync(join(base, 'cs-236-fakehome-'));
-    } catch { /* 换下一个 */ }
-  }
-  throw new Error('找不到可写的非 tmp 目录来放假 home');
+  return mkdtempSync(join(tmpdir(), 'cs-236-fakehome-'));
 }
 
 /** 隔离形态：本机真 home 之外的新落点，且在测试进程里。 */
@@ -148,6 +152,47 @@ test('#236 显式 DSH_COORDINATE_DIR 是隔离开关：放行并落临时目录'
     });
   } finally {
     for (const dir of [temp, workspace]) rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('#239 显式目标文件按实际落点判：临时文件在测试进程 + 真实 HOME 下放行', async () => {
+  const temp = mkdtempSync(join(tmpdir(), 'cs-239-temp-'));
+  const workspace = mkdtempSync(join(tmpdir(), 'cs-239-ws-'));
+  const file = join(temp, 'projects.json');
+  try {
+    await withEnv({ ...ISOLATED_ENV, HOME: REAL_HOME, USERPROFILE: REAL_HOME }, async () => {
+      assert.equal(isBlockedProductionWrite(), true, '不传目标文件时落盘根仍是生产（口径没被放宽）');
+      await upsertProject({ path: workspace }, file);
+      assert.equal(existsSync(file), true, '显式传入的临时文件必须能写（#236 曾按 coordinateHome 误拒）');
+    });
+  } finally {
+    for (const dir of [temp, workspace]) rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('#239 同一函数写到生产根下仍拒，文案点名真被拒的文件', async () => {
+  const workspace = mkdtempSync(join(tmpdir(), 'cs-239-ws-'));
+  const file = join(realUserCoordinateDir(), 'projects.json');
+  try {
+    await withEnv({ ...ISOLATED_ENV, HOME: REAL_HOME, USERPROFILE: REAL_HOME }, async () => {
+      await assert.rejects(upsertProject({ path: workspace }, file), (err) => {
+        assert.equal(err.code, 'PRODUCTION_WRITE_REFUSED');
+        assert.ok(err.message.includes(file), `文案必须点名被拒的那个文件：${err.message}`);
+        return true;
+      });
+    });
+  } finally {
+    rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
+test('#239 makeFakeHome 建在 tmpdir 之下（受限沙箱也能起，判别力不靠非 tmp 目录）', () => {
+  const dir = makeFakeHome();
+  try {
+    const rel = relative(resolve(tmpdir()), resolve(dir));
+    assert.ok(rel && !rel.startsWith('..') && !isAbsolute(rel), `假 home 必须落在 tmpdir 内：${dir}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 
