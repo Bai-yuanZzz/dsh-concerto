@@ -148,6 +148,28 @@ test('DONE 单不被重做入口放行：markRunning 保留原状态', async () 
   });
 });
 
+// #258 七审：`reopen` 只是调用方的请求，不是权限。调用方拿快照算 reopen（读快照 → gitGate/ensureWorktree
+// 子进程 → 才落锁），快照说 FAILED/中止、锁内已被合并写成 DONE+mergeCommit 时，旧写法单凭布尔放行：
+// 状态翻回 READY、关单理由被清，还留下 READY + mergeCommit（本地 reopen 不摘合并证据），此后一直判「已结束」。
+// 修法在锁内判权限（studio-store.js 的 mayReopen）：把 mayReopen 改回 opts.reopen === true，本用例必须红。
+test('锁内 prev 已是 DONE+merged：调用方仍传 reopen:true 也被拒，状态与理由一字不动', async () => {
+  await withLedger(async (dir) => {
+    await upsertIssue(dir, { id: '10', status: 'RUNNING', title: '快照与锁内不一致' });
+    await upsertIssue(dir, {
+      id: '10', status: 'DONE', mergeCommit: SHA, closedReason: 'merged', closedReasonBy: 'merge-gate', reason: '已合入',
+    });
+    const res = await upsertIssue(dir, { id: '10', status: 'READY' }, { reopen: true });
+    assert.equal(res.ok, false, `reopen:true 不许越狱：${JSON.stringify(res)}`);
+    assert.equal(res.code, 'ISSUE_ALREADY_CLOSED');
+    assert.equal(res.kept, 'DONE');
+    const row = await getIssue(dir, '10');
+    assert.equal(row.status, 'DONE', '已合单不许被翻回 READY');
+    assert.equal(row.mergeCommit, SHA, '合并证据不许被抹');
+    assert.equal(row.closedReason, 'merged', '关单理由不许被清');
+    assert.equal(row.reason, '已合入');
+  });
+});
+
 // #258 五审：备单（submit）写 status=READY，对 FAILED 单是「重做」—— 必须显式 reopen，
 // 否则 isClosed 守卫整笔拒掉（worktree/write_scope/caps 全不落盘），回执却报「台账 READY」。
 // 下游合并闸读不到 write_scope 就跳过越界检查（空值=放行），等于把一堆越界改动放过去。

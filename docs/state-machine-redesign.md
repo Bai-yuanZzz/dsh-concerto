@@ -4,8 +4,8 @@
 
 > 输入：`docs/issue-255-state-reconciliation.md`（对账报告，245 单全覆盖）+ 主干 `6d8d456` 现场代码。
 > 本文只出方案：**不改代码、不开单、不提交**。落地路径建议 `docs/state-machine-redesign.md`（由实现单复制进去）。
-> **行号口径**：本版把全文 `path:line` 一律按本单提交 `845a67a` 取 —— 引用到的文件在这棵树与合入主干 `3daa312` 后的合并树里内容相同（`lib/studio-gates-merge.js`、`lib/studio-gate-policy.js` 与主干逐字节相同；`lib/studio-store.js`、`lib/studio-dispatch-bind.js` 的改动在本单里；#256/#257/#258 都已落在这棵树上），所以同一组行号在合并树上成立。§0–§6 保留方案写作时（主干 `98394ee`）的**行为描述**作依据 —— `cancel`/`CANCELLED`/`STATUSES` 八状态这些已被 #256 改掉，实际交付看下方「落地情况」表；§7 是 #256 的施工原文，行号同上。某句说「今天」而所指代码已是改后的样子时，认「落地情况」表，不认那句话。
-> #258 之后：`lib/studio-store.js` 新增 `isClosed`/`isRedoable`（`applyIssuePatch` 里的统一重开清理），`isLanded` 与两条守卫整体后移：`ISSUE_ALREADY_CLOSED` 守卫 `:575-576`、`ISSUE_STATUS_REGRESSION` `:583-586`、`isLanded` `:411-415`、`isClosed` `:427-430`、`assertChildIdResolvable` `:480-533`、`opts.reopen` 同笔清理由 `:597-599`。
+> **行号口径**：本版把全文 `path:line` 一律按本单提交 `c86361c` 取（#258 七审返工后的树；末次改动就是本单自己，取值与它同源）—— 引用到的文件在这棵树与合入主干后的合并树里内容相同（`lib/studio-gates-merge.js`、`lib/studio-gate-policy.js` 与主干逐字节相同；`lib/studio-store.js`、`lib/studio-dispatch-bind.js` 的改动在本单里；#256/#257/#258 都已落在这棵树上），所以同一组行号在合并树上成立。改本单代码后必须对改后的树整篇重取（#258 七审给 `applyIssuePatch` 插了 8 行，守卫与表级都在新位置）。§0–§6 保留方案写作时（主干 `98394ee`）的**行为描述**作依据 —— `cancel`/`CANCELLED`/`STATUSES` 八状态这些已被 #256 改掉，实际交付看下方「落地情况」表；§7 是 #256 的施工原文，行号同上。某句说「今天」而所指代码已是改后的样子时，认「落地情况」表，不认那句话。
+> #258 之后：`lib/studio-store.js` 新增 `isClosed`/`isRedoable`（`applyIssuePatch` 里的统一重开清理），`isLanded` 与两条守卫整体后移：`ISSUE_ALREADY_CLOSED` 守卫 `:583-584`（权限判定 `mayReopen` `:580-582`）、`ISSUE_STATUS_REGRESSION` `:591-594`、`isLanded` `:411-415`、`isClosed` `:427-430`、`assertChildIdResolvable` `:480-533`、`opts.reopen` 同笔清理由 `:605-607`。
 
 ## 落地情况（#256，实现单回填）
 
@@ -24,15 +24,15 @@
 | §4 表格 C2：`#50 #52 #53` 标 `closedReason:'merged'` | **没做，且有意不写**（见下） |
 | #257：中止（`DONE + abandoned`）不算「已落地」，且能 `code_op set status=READY` 重开 | `lib/studio-store.js:411` 的 `isLanded` 排除 `abandoned`；`lib/tools-studio-set.js:95-98` 把重开算成 `reopen` 交给台账同笔清 `closedReason/By/At/reason`，回执 `:357` 写「已重开」；出口文案 `lib/studio-dispatch-bind.js:161`（`ISSUE_CLOSED`）与 `lib/runtime.js:170-171`（cancel 回执里的重开提示）；测试 `test/cancel-reopen.test.mjs` |
 | #260：中止单不许被合并闸合进主干 | `lib/studio-gates-merge.js:189-202`（行号按合并树取）：入口判 `closedReason==='abandoned'` 即回 `ISSUE_ABANDONED`，回执给重开口 `code_op set id=N status=READY`。判定只此一处 —— 手动 `code_merge`（`lib/tools-merge.js:128`）与审校 PASS 自动合并（`lib/index.js:86`）都走这个函数；已落地优先（`DONE + mergeCommit` 仍短路 `ALREADY_MERGED`）；测试 `test/merge-abandoned.test.mjs` |
-| #258：把「已落地」拆成两个谓词 —— `isClosed`（写入保护：DONE/FAILED/mergeCommit）与 `isLanded`（语义：进没进主干）；重开统一成 `upsertIssue(..., { reopen: true })` | `lib/studio-store.js:427`（`isClosed`）、`:437`（`isRedoable`）、`:597`（`opts.reopen` 同笔清理由，唯一实现）、`:576`（`ISSUE_ALREADY_CLOSED` 守卫改读 `isClosed`）；结算 `lib/studio-dispatch-land.js:304`（`keep`）、`:299-300`（`reasonLocked` 两条并列：已写过理由的结束单不再改写；已落地但还没写理由的过渡态只许写 `merged`，否则合并窗口里迟到的 `failed` 会把已合的单读成跑挂的）；重做入口 `lib/studio-dispatch-bind.js:129`、`:323`（备单 submit 对 FAILED 行同样显式 `reopen`）、`lib/studio-dispatch-send.js:385`、`lib/tools-studio-set.js:95`/`:442`；文案 `lib/tools-studio-set.js:109`；测试 `test/closed-write-guard.test.mjs`（含合并窗口与反证：改回 `isLanded` 一条用例转红 —— `test/closed-write-guard.test.mjs:77`；备单对 FAILED 不传 `reopen` 则 `:170` 转红） |
+| #258：把「已落地」拆成两个谓词 —— `isClosed`（写入保护：DONE/FAILED/mergeCommit）与 `isLanded`（语义：进没进主干）；重开统一成 `upsertIssue(..., { reopen: true })` | `lib/studio-store.js:427`（`isClosed`）、`:437`（`isRedoable`）、`:605`（`opts.reopen` 同笔清理由，唯一实现）、`:583`（`ISSUE_ALREADY_CLOSED` 守卫改读 `isClosed`，七审起按锁内 `prev` 再判 `mayReopen` `:580-582`）；结算 `lib/studio-dispatch-land.js:304`（`keep`）、`:299-300`（`reasonLocked` 两条并列：已写过理由的结束单不再改写；已落地但还没写理由的过渡态只许写 `merged`，否则合并窗口里迟到的 `failed` 会把已合的单读成跑挂的）；重做入口 `lib/studio-dispatch-bind.js:129`、`:323`（备单 submit 对 FAILED 行同样显式 `reopen`）、`lib/studio-dispatch-send.js:385`、`lib/tools-studio-set.js:95`/`:442`；文案 `lib/tools-studio-set.js:109`；测试 `test/closed-write-guard.test.mjs`（含合并窗口与反证：改回 `isLanded` 一条用例转红 —— `test/closed-write-guard.test.mjs:77`；备单对 FAILED 不传 `reopen` 则 `:170` 转红） |
 
 **两处与方案文档不一致，都按主管口径改了，写在这里免得下一个人照旧文重做：**
 
 1. **`#50 #52 #53` 不回填任何字段。** 它们是 `GAP:FAILED_UNWRITTEN`（FAILED 且 `error` 空，现役代码写不出来），同时是 `GAP:ORPHAN_MERGE`。§4 的 C2 要求给它们标 `closedReason:'merged'`，但那是把「不知道谁写的」写成「已落地」；§7 验收本身也只要求 `DONE_UNEXPLAINED` 与 `FAILED_BORROWED` 为 0，并明确允许这 3 条常驻告警。机器不替人下这个结论。
 2. **web 面板不单独显示关单理由。** 面板按台账 `status` 染色（`web/src/App.jsx:37`/`:423` 的 `CANCELLED`/`BLOCKED` 染色保留，读旧台账仍会遇到）；要看理由走 `code_state`。
 
-GAP **不进任何闸**（§5 红线）：`decideRelease`/`decideReuse`/`isLanded`/`lib/studio-store.js:575-576`/`:583-586` 未动，新增写点为零。
-（#257 之后：`isLanded` 只因「中止 ≠ 落地」收紧了一行，与 GAP 仍无关；同文件经 #257 插入 5 行、#258 再前移，本文引用 `lib/studio-store.js:544`/`:554` 的现值是 `:576`（`ISSUE_ALREADY_CLOSED` 守卫）/`:586`（`ISSUE_STATUS_REGRESSION` 返回）。）
+GAP **不进任何闸**（§5 红线）：`decideRelease`/`decideReuse`/`isLanded`/`lib/studio-store.js:583-584`/`:591-594` 未动，新增写点为零。
+（#257 之后：`isLanded` 只因「中止 ≠ 落地」收紧了一行，与 GAP 仍无关；同文件经 #257 插入 5 行、#258 再前移、#258 七审又插 8 行，本文引用 `lib/studio-store.js:544`/`:554` 的现值是 `:583`（`ISSUE_ALREADY_CLOSED` 守卫）/`:594`（`ISSUE_STATUS_REGRESSION` 返回）。）
 
 ## 0. 现状（实测，非摘抄）
 
@@ -45,7 +45,7 @@ GAP **不进任何闸**（§5 红线）：`decideRelease`/`decideReuse`/`isLande
 | `DONE` 无 `mergeCommit` | 6 条：`#15 #16 #33`（`#128` 前无该字段）、`#143`（EPERM + 人工补）、`#114 #192`（**结论型关单**） | 同报告 §C1 |
 | `FAILED` 借义 | 3 条实为「已落地被打回」（`#50 #52 #53`，sha 在册但已不可达）；2 条实为「人工中止」（`#13 #254`，`error:"人工中止"`） | 同报告 §C2/§C3；本次复读 `error` 字段佐证 |
 | 「放弃」的写点（#256 前） | **#256 前 `code_op cancel` 一定写 `FAILED` + `error:'人工中止'`**，是活代码不是历史；#256 后改为落 `DONE + closedReason:'abandoned'`（见落地情况表） | `lib/runtime.js:114-121`、`lib/watcher-command.js:115-122` |
-| 落盘两道关（不是一道） | 表级 `mutateLedger`（锁 / `revision+1` / 漂移复核）→ 行级 `applyIssuePatch`（身份闸 `:565`、终态闸 `:575-576`、单调性闸 `:583-586`） | `lib/studio-store.js:553-603`（行级）、`:722-789`（表级） |
+| 落盘两道关（不是一道） | 表级 `mutateLedger`（锁 / `revision+1` / 漂移复核）→ 行级 `applyIssuePatch`（身份闸 `:565`、终态闸 `:583-584`（权限判定 `mayReopen` `:580-582`）、单调性闸 `:591-594`） | `lib/studio-store.js:553-611`（行级）、`:730-797`（表级） |
 | 合法跳过行级闸的写点 | **新行导入**：`importedRow()` 直接 `data.issues.push(row)`，不经 `applyIssuePatch`（`lib/remote-store.js:299-301`，行由 `:151` 造、`status:'READY'` 在 `:170`） | 只过表级闸。**这是合法的**：行级三道闸都要跟「前态」比（终态/倒退/身份），新行没有前态，比不了。同函数 `:296` 对**更新**路径就要求守卫通过，否则抛错 —— 两条分支的不对称正是「只对已存在的行加行级闸」的写法，不是漏洞 |
 
 **一条必须先说的发现（它推翻了报告里那条判据的可用形式）**：报告建议「`FAILED` 必须带 `error` 或 `closedReason`」。实测 `#13`、`#254` **都有** `error:"人工中止"` —— 因为 `cancel` 本来就往 `error` 里写这四个字（#256 前的写点；`lib/runtime.js:114-121`，现在是关单写点）。所以「有没有 `error`」不能区分「执行失败」与「人工关单」，判据必须**看值**（§3.3），否则新字段会被同一个习惯绕开，等于没加。
@@ -65,7 +65,7 @@ GAP **不进任何闸**（§5 红线）：`decideRelease`/`decideReuse`/`isLande
 
 1. **issue 号只在仓内唯一**。`#190` 在 A 仓与 B 仓是两个互不相关的东西；`mintLocalId`（`lib/remote-store.js:145-148`）也在各自 `data.seq` 上自增。所以任何汇总视图必须先带仓名，任何迁移脚本必须**以仓库根为参数**（`scripts/backfill-closed-reason.mjs <repoRoot>`，不许向上递归扫父目录）。
 2. **`MAX_GROUPS=2` 是每仓的，不是全局的**。`runningCount(issues)`（`lib/studio-dispatch-decide.js` 附近）只数传进来的那个数组，派单读的是本仓台账 → N 个授权仓最多 2N 个在飞。今天在本仓撞到的 `TOO_MANY_GROUPS` 是**仓内**两个槽被占，不是全机两个槽。若本意是「整机 2 个」，现在没有这个闸；若本意是「每仓 2 个」，那文案「槽是共享的全局 2 个」是错的（§8 记一笔）。
-3. **锁天然分仓**：`mutateLedger` 的锁文件在 `<repo>/.coordinate/issues.json.lock`（`lib/studio-store.js:39`/`:686`），`withMergeLock` 键是 `resolve(lettersRoot(dir)).toLowerCase()` —— 都不跨仓。所以「多仓并行」在文件层本来就安全，不需要全局锁，也不该加（加了就把并行能力废掉）。
+3. **锁天然分仓**：`mutateLedger` 的锁文件在 `<repo>/.coordinate/issues.json.lock`（`lib/studio-store.js:39`/`:694`），`withMergeLock` 键是 `resolve(lettersRoot(dir)).toLowerCase()` —— 都不跨仓。所以「多仓并行」在文件层本来就安全，不需要全局锁，也不该加（加了就把并行能力废掉）。
 4. **跨仓唯一的状态关联是 `marks.json`**：`RUNNING` 的证据（`childId` 能解析出登记）落在用户级单份文件里，登记里带 `repo` —— 这就是为什么换绑/抹除要判归属（`MARK_OWNERSHIP_*`），也是为什么同一 `childId` 不能同时属于两个仓的单。
 
 **对方案的影响**：状态机结构（§1 六状态、§2 合法性表）与仓数无关，**不用改**；要按仓参数化的是三个东西 —— 迁移脚本（§4）、GAP 渲染（`code_state` 只列本仓；面板/信使汇总时必须逐仓显示，不许把 `#12` 的两个仓加成一个数）、验收口径（`GAP:FAILED_BORROWED = 0` 是**逐仓**成立，不是全机求和为 0）。§7 第 7/9 条据此补参数。
@@ -115,7 +115,7 @@ GAP **不进任何闸**（§5 红线）：`decideRelease`/`decideReuse`/`isLande
 | 操作 | 允许的起始状态 | 落到的状态 | 判定所在行（今天） | 不合法时说什么 |
 |---|---|---|---|---|
 | 备单 `submit` | 无行 | `READY` | `lib/studio-store.js:545`（`rowDefaults`）、`:567` | — |
-| 派单 `dispatch`（新建） | `READY`、`REVIEW`（返工重派）；`FAILED` 领取时自动重做，`DONE` 需先重开 | `RUNNING` | `lib/studio-dispatch-bind.js:126`、`lib/studio-dispatch-send.js:434`/`:462` | `ISSUE_ALREADY_CLOSED`（终态单不许回 RUNNING，`lib/studio-store.js:575-576`） |
+| 派单 `dispatch`（新建） | `READY`、`REVIEW`（返工重派）；`FAILED` 领取时自动重做，`DONE` 需先重开 | `RUNNING` | `lib/studio-dispatch-bind.js:126`、`lib/studio-dispatch-send.js:434`/`:462` | `ISSUE_ALREADY_CLOSED`（终态单不许回 RUNNING，`lib/studio-store.js:583-584`） |
 | 派单 `dispatch`（复用） | `RUNNING`（`LIVE`/`RESUMABLE`） | 不变 | `lib/studio-dispatch-decide.js:108-119`、`:186-231` | `CHILD_CONFLICT`/`CHILD_RESUMABLE`/`CHILD_LIVENESS_UNKNOWN`/`CHILD_TOMBSTONED`（`decideReuse` 返回，`lib/studio-dispatch-run.js` 落回执） |
 | 换绑 `set childId` | `READY`/`RUNNING`/`REVIEW`/`FAILED` | `RUNNING`（`keepReview` 时保持 `REVIEW`） | `lib/tools-studio-set.js:298`、`:93-100` | `CHILD_ID_UNRESOLVED`/`CHILD_ID_FOREIGN`（`lib/studio-store.js:480-533`）、`CHILD_LIVENESS_UNKNOWN`（需 `rebind=true+operator`） |
 | 结算 `settle` | `RUNNING`（也接受 `READY`/`FAILED` 的巡检式重写） | `REVIEW`（成功未合）/ `DONE`（已合）/ `FAILED`（执行异常） | `lib/studio-dispatch-land.js:284`；`keep` 守卫 `:304` | 已落地单只更新报告、不改 status（`:304`），回执写明 `keep` |
@@ -124,7 +124,7 @@ GAP **不进任何闸**（§5 红线）：`decideRelease`/`decideReuse`/`isLande
 | 合并 `merge` | `REVIEW`、`APPROVING` | `DONE` | 闸序 `lib/studio-gates-merge.js:713-714`；`APPROVING` 写 `:635`、退回 `:605`（行号按合并树取） | `ISSUE_ABANDONED`（中止单，`:195-202`）、`ALREADY_MERGED`（`:183-187`）、`REVIEW_REQUIRED`/`AUDIT_FAILED`/`CONSTRAINT_*`/`TEST_*`/`USER_DRIFT`/`DIRTY_COPY`/`MERGE_CONFLICT`/`APPROVAL_REQUIRED`（`lib/studio-gate-policy.js:40-153`） |
 | 放行 `approve` | `APPROVING` | `DONE` | `lib/studio-gates-merge.js:590`（取 `decideRelease` 的 decision）、身份只认根会话 | `APPROVAL_IDENTITY_UNKNOWN`；非 `APPROVING` 时 `approve` 无意义（今天不报错，属缺口） |
 | 中止 `cancel` | `READY`/`RUNNING`/`REVIEW`/`APPROVING` | **#256 前落 `FAILED` + `error:'人工中止'`**（现落 `DONE + abandoned`） | `lib/runtime.js:114-121`、`lib/watcher-command.js:115-122` | 终态单会撞 `ISSUE_ALREADY_CLOSED`，回执是「status 未改」而不是「已中止」——新设计里应显式说 `ALREADY_CLOSED` |
-| `reopen` | `DONE`/`FAILED` | `READY` | 中止单（`closedReason=abandoned`）与跑挂单（`FAILED`）：`set` 通道直接放行并同笔清理由（`lib/tools-studio-set.js:98` 把 `{ reopen }` 交给台账，回执 `:357`）；其它终态走运维入口 `upsertIssue(dir, patch, { reopen:true })`（`lib/studio-store.js:597` 同笔清理由，远端另清 `mergeCommit` `:590-593`） | 其它理由的终态单撞 `ISSUE_ALREADY_CLOSED`，回执「status 未改」并点明重开入口（`lib/tools-studio-set.js:109`） |
+| `reopen` | `DONE`/`FAILED` | `READY` | 中止单（`closedReason=abandoned`）与跑挂单（`FAILED`）：`set` 通道直接放行并同笔清理由（`lib/tools-studio-set.js:98` 把 `{ reopen }` 交给台账，回执 `:357`）；其它终态走运维入口 `upsertIssue(dir, patch, { reopen:true })`（`lib/studio-store.js:605-607` 同笔清理由，远端另清 `mergeCommit` `:598-601`） | 其它理由的终态单撞 `ISSUE_ALREADY_CLOSED`，回执「status 未改」并点明重开入口（`lib/tools-studio-set.js:109`） |
 
 **新设计对这张表的改动只有三处，且都是「把已有含义写实」**：
 
@@ -168,7 +168,7 @@ GAP **不进任何闸**（§5 红线）：`decideRelease`/`decideReuse`/`isLande
 | C2 | `#50 #52 #53` | **不动 status**，只标 `closedReason:'merged'`，由 `GAP:ORPHAN_MERGE` 常驻告警 | 提交已被历史重写甩掉，是否「真落地」需人逐个看 hunk；机器不该替人下这个结论 |
 | C3/C4 | `#13 #254` | `closedReason:'abandoned'`，status `FAILED → DONE`（合法：写 `DONE` 不会被 `:575-576` 拦） | `FAILED` 只剩「执行失败」一个含义，这两条必须搬走 |
 
-迁移脚本形态（建议 `scripts/backfill-closed-reason.mjs`）：默认 dry-run 打印 diff；`--apply` 才写；写必须走 `mutateLedger`（不裸写 `.coordinate/issues/*.json`，否则绕开 `revision`/`updatedAt`/drift 复核，`lib/studio-store.js:722-789`）。**断言（验收口径）**：apply 后再跑一次 `code_state`，`GAP:FAILED_BORROWED` 计数为 **0**、`GAP:DONE_UNEXPLAINED` 为 **0**；`GAP:ORPHAN_MERGE` 允许为 **3**（`#50 #52 #53`，人工未决）。
+迁移脚本形态（建议 `scripts/backfill-closed-reason.mjs`）：默认 dry-run 打印 diff；`--apply` 才写；写必须走 `mutateLedger`（不裸写 `.coordinate/issues/*.json`，否则绕开 `revision`/`updatedAt`/drift 复核，`lib/studio-store.js:730-797`）。**断言（验收口径）**：apply 后再跑一次 `code_state`，`GAP:FAILED_BORROWED` 计数为 **0**、`GAP:DONE_UNEXPLAINED` 为 **0**；`GAP:ORPHAN_MERGE` 允许为 **3**（`#50 #52 #53`，人工未决）。
 
 ## 5. 接线边界（「不改闸」的确切含义）
 
@@ -181,7 +181,7 @@ GAP **不进任何闸**（§5 红线）：`decideRelease`/`decideReuse`/`isLande
 | 合并四闸顺序与判定（审校→判据→测试→漂移→合并） | `lib/studio-gates-merge.js:713-714`（合并段闸序）、`:972-975`（`--no-commit` 两步合并，测试闸跑在合并树上）（行号按合并树取） |
 | `isLanded()` 的语义（`DONE` 或 `mergeCommit`；中止不算——#257） | `lib/studio-store.js:411-415` |
 | `isClosed()` 的语义（写入保护：`DONE`/`FAILED`/`mergeCommit`，**不是**合并判据、不进任何闸） | `lib/studio-store.js:427-430` |
-| `ISSUE_ALREADY_CLOSED` / `ISSUE_STATUS_REGRESSION` 两条守卫 | `lib/studio-store.js:576`/`:586` |
+| `ISSUE_ALREADY_CLOSED` / `ISSUE_STATUS_REGRESSION` 两条守卫 | `lib/studio-store.js:583`/`:594` |
 | `assertChildIdResolvable` 身份闸 | `lib/studio-store.js:480-533` |
 | 判活三态与墓碑 | `lib/studio-dispatch-decide.js:128-232` |
 
