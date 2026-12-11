@@ -2,6 +2,7 @@
 
 > 行号按本单提交 `c281958` 取（本报告与全部代码都在该提交里；其后的提交只改本文件的 banner 行，不动被引用的文件）。
 > **落盘说明**：台账 `report` 被两次 `code_op set report=` 覆盖，早先的 §2 偏离表与 §4.1 随旧长报告一起丢了（审校 2026-12-11 第 4 条）。本文件按**分支最终 diff + 提交历史 + 当场复跑**重建，并把第四轮返工（评审 5 条）记在 §4。
+> **后续变更**：#261（2026-12-12）已把 `STATUSES` 还原成原序 8 值 —— 本报告里「删 `PLANNING`/`AUDITING`」是 #256 当时的事实，现值与裁定见 `docs/state-machine-redesign.md` §1.1/§8。
 
 ## 1. 交付范围
 
@@ -18,7 +19,7 @@
 | 改 | `lib/studio-dispatch-land.js` | `settleIssue` 写 `closedReason`；入口 `CLOSED_REASONS` 白名单；已落地单不被迟到结算改写 |
 | 改 | `lib/runtime.js`、`lib/watcher-command.js`、`lib/ops.js`、`lib/tools-studio.js` | `cancel` 落 `DONE + abandoned`（含 by/at/reason），操作表与回执文案同步 |
 | 改 | `lib/remote-sync.js` | 远端 `not_planned` 的 **action 层** 映射 `DONE + abandoned` + demo 断言 |
-| 改 | `lib/studio-store.js` | `STATUSES` 删 `PLANNING`/`AUDITING`（`:58`）+ 同文件注释与 demo 断言（偏离表第 6 条） |
+| 改 | `lib/studio-store.js` | `STATUSES` 删 `PLANNING`/`AUDITING`（`:58`）+ 同文件注释与 demo 断言（偏离表第 6 条）。**#261 已还原 8 值**：两者保留但零写点 |
 | 改 | `lib/tools-basic.js` | `code_state` 每行显示 `｜关单 <理由>` 与 `｜⚠ GAP …` |
 | 改 | `docs/collaboration.md`、`docs/scheduling-architecture.md`、`docs/collaboration-review.md`、`docs/implementation-plan.md`、`changelog.d/256.md` | 承诺面文案 + 收档 |
 
@@ -57,7 +58,7 @@ total 247
 | 4 | 第 2 步 §7 第 2 条（接线点 2） | 方案 §5 的「主管锚点 risk 行加 GAP 计数」**没做** | 锚点是主 Agent 手写的一次性快照，把全表计算塞进去不划算；要看计数直接跑 §5 的探针（`docs/state-machine-redesign.md:21`） |
 | 5 | 第 2 步 §4 C2 | `#50 #52 #53` **不写** `closedReason:'merged'` | 它们是 `FAILED_UNWRITTEN + ORPHAN_MERGE`，写 merged = 把「不知道」写成「已落地」；§7 验收本身允许 3 条常驻告警 |
 | 6 | 第 2 步 方案 §5 面板 | web 面板不单独显示 `closedReason` | 面板按 `status` 染色，看理由走 `code_state`；加渲染要碰 `web/`，超出「不改闸」的收口范围 |
-| 7 | 第 2 步 §7 第 5 条 | `lib/studio-store.js` 不止改 `STATUSES` 一处：`:46-57` 注释与 `:850-852` demo 断言也改了 | 删 `PLANNING`/`AUDITING` 不改这两处会红（demo 断言写着「8 个状态」）；改动已在本表单列，审校可按文件名核 |
+| 7 | 第 2 步 §7 第 5 条 | `lib/studio-store.js` 不止改 `STATUSES` 一处：`:46-57` 注释与 `:850-852` demo 断言也改了 | 删 `PLANNING`/`AUDITING` 不改这两处会红（demo 断言写着「8 个状态」）；改动已在本表单列，审校可按文件名核。**#261 已还原**：三处都改回保护式（保留 8 值） |
 | 8 | 第 3 步 红线 | 未越界：`gapsOf` 未进 `decideRelease`/合并闸，`closedReason` 未进 `isLanded`，无新 status 写点，未自动 `--apply` | — |
 | 9 | 第 4 步 迁移脚本 | 交付 8 单回填 + dry-run；`#50 #52 #53` 在表外但 dry-run 打印「不碰」 | 见 §4.4 |
 | 10 | 第 5 步 | **两轮都在副本跑了全量 `npm test`**（`rework3` 857/857，本轮 858/858）。施工单第 5 步禁止这样做 | 主管本轮收尾明确要求「`npm test` 全量真跑」；按「偏离必须显式写」的纪律补在这里，不当没发生 |
@@ -91,7 +92,7 @@ total 247
 
 ### 4.5 报告与顺手修正
 
-本文件落盘；台账 `report` 改为摘要 + 指向本文件的链接。同片文案三处：`lib/watcher-command.js:97`（「中断失败也把台账标 FAILED」→「按关单落 DONE + abandoned」）、`lib/tools-basic.js:128`（去掉 `PLANNING/AUDITING` 的过时举例）、`test/cancel-cleanup.test.mjs:7`（改「不在 RUNNING；旧账里残留的 PLANNING/AUDITING 也算」）。
+本文件落盘；台账 `report` 改为摘要 + 指向本文件的链接。同片文案三处：`lib/watcher-command.js:97`（「中断失败也把台账标 FAILED」→「按关单落 DONE + abandoned」）、`lib/tools-basic.js:128`（去掉 `PLANNING/AUDITING` 的过时举例）、`test/cancel-cleanup.test.mjs:7`（改「不在 RUNNING；旧账里残留的 PLANNING/AUDITING 也算」）。（#261 后 `PLANNING/AUDITING` 仍是 `STATUSES` 成员、零写点，这两处文案不影响语义。）
 
 ## 5. 验证命令与输出
 

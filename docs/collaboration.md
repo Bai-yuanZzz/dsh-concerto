@@ -83,8 +83,8 @@
 实现：复用现有轮询器（ETag/304，分钟级），扩 `syncGithub` 为一轮对账；幂等，只在真变化时写盘/回写。
 
 **终态与关单理由（#256）**：状态只答「到哪一步」，`closedReason` 答「为什么结束」。
-- 状态集合：`READY / RUNNING / APPROVING / REVIEW / DONE / FAILED`（`lib/studio-store.js` 的 `STATUSES`）。
-  `PLANNING`/`AUDITING` 已删 —— 从来没有写入方，留着只会让人以为流水线里有这两段（旧单里手写的值仍照原样显示）。
+- 状态集合：`READY / RUNNING / PLANNING / AUDITING / APPROVING / REVIEW / DONE / FAILED`（`lib/studio-store.js` 的 `STATUSES`）。
+  `PLANNING`/`AUDITING` 保留但零写点（#261）—— 现状没有任何写入方，词表是给外部写入立据的；零写点 ≠ 该删词表，要收敛就删写点。
 - 关单理由五值：`merged`（合进主干）`/ abandoned`（判了不做、人工叫停）`/ superseded`（被别的单取代）`/
   blocked`（外部阻塞）`/ failed`（跑挂）。写入方只有结算（`lib/studio-dispatch-land.js` 的 `settleIssue`）；
   非 `merged` 的理由同时记 `closedReasonBy` / `closedReasonAt` / `reason`（谁、何时、为什么）。
