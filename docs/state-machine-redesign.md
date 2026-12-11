@@ -4,7 +4,7 @@
 
 > 输入：`docs/issue-255-state-reconciliation.md`（对账报告，245 单全覆盖）+ 主干 `6d8d456` 现场代码。
 > 本文只出方案：**不改代码、不开单、不提交**。落地路径建议 `docs/state-machine-redesign.md`（由实现单复制进去）。
-> **行号口径**：本版把全文 `path:line` 一律按 #258 工作树 `ff0b51d` 现取（#256/#257/#258 都已在这棵树上）。§0–§6 保留方案写作时（主干 `98394ee`）的**行为描述**作依据 —— `cancel`/`CANCELLED`/`STATUSES` 八状态这些已被 #256 改掉，实际交付看下方「落地情况」表；§7 是 #256 的施工原文，行号同按 `ff0b51d`。某句说「今天」而所指代码已是改后的样子时，认「落地情况」表，不认那句话。
+> **行号口径**：本版把全文 `path:line` 一律按本单提交 `845a67a` 取 —— 它就是本次返工的 HEAD，合入后即合并树（`lib/studio-gates-merge.js`、`lib/studio-gate-policy.js` 与主干 `da652f2` 逐字节相同；`lib/studio-store.js`、`lib/studio-dispatch-bind.js` 的改动在本单里；#256/#257/#258 都已落在这棵树上）。§0–§6 保留方案写作时（主干 `98394ee`）的**行为描述**作依据 —— `cancel`/`CANCELLED`/`STATUSES` 八状态这些已被 #256 改掉，实际交付看下方「落地情况」表；§7 是 #256 的施工原文，行号同按当前 HEAD（合并树）。某句说「今天」而所指代码已是改后的样子时，认「落地情况」表，不认那句话。
 > #258 之后：`lib/studio-store.js` 新增 `isClosed`/`isRedoable`（`applyIssuePatch` 里的统一重开清理），`isLanded` 与两条守卫整体后移：`ISSUE_ALREADY_CLOSED` 守卫 `:575-576`、`ISSUE_STATUS_REGRESSION` `:583-586`、`isLanded` `:411-415`、`isClosed` `:427-430`、`assertChildIdResolvable` `:480-533`、`opts.reopen` 同笔清理由 `:597-599`。
 
 ## 落地情况（#256，实现单回填）
@@ -178,7 +178,7 @@ GAP **不进任何闸**（§5 红线）：`decideRelease`/`decideReuse`/`isLande
 |---|---|
 | `decideRelease()` 七条规则与其返回的 `status` | `lib/studio-gate-policy.js:40-154` |
 | `decideReuse()` / `decideDispatch()` / `REUSE_STATES` | `lib/studio-dispatch-decide.js:108-232` |
-| 合并四闸顺序与判定（审校→判据→测试→漂移→合并） | `lib/studio-gates-merge.js:713-714`、`:974`（行号按合并树取） |
+| 合并四闸顺序与判定（审校→判据→测试→漂移→合并） | `lib/studio-gates-merge.js:713-714`（合并段闸序）、`:972-975`（`--no-commit` 两步合并，测试闸跑在合并树上）（行号按合并树取） |
 | `isLanded()` 的语义（`DONE` 或 `mergeCommit`；中止不算——#257） | `lib/studio-store.js:411-415` |
 | `isClosed()` 的语义（写入保护：`DONE`/`FAILED`/`mergeCommit`，**不是**合并判据、不进任何闸） | `lib/studio-store.js:427-430` |
 | `ISSUE_ALREADY_CLOSED` / `ISSUE_STATUS_REGRESSION` 两条守卫 | `lib/studio-store.js:576`/`:586` |

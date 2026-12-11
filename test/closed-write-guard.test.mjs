@@ -159,8 +159,10 @@ async function withRepo(fn) {
     assert.equal(init.code, 0, `git 不可用：${init.stderr}`);
     writeFileSync(join(dir, '.gitignore'), '.coordinate/\n');
     writeFileSync(join(dir, 'README.md'), 'BASE\n');
+    // gate: safe dir 来自本函数 mkdtempSync 的绝对路径，是测试夹具，不含外部输入；双引号包裹
     const add = await runCommand(`git -C "${dir}" add -A`, { cwd: dir, timeoutMs: 60000 });
     assert.equal(add.code, 0, `git add 失败：${add.stderr}`);
+    // gate: safe dir 同上（mkdtemp 夹具绝对路径）；双引号包裹
     const commit = await runCommand(`git -C "${dir}" -c user.name=t -c user.email=t@t commit -q -m base`, { cwd: dir, timeoutMs: 60000 });
     assert.equal(commit.code, 0, `git commit 失败：${commit.stderr}`);
     await fn(dir);
