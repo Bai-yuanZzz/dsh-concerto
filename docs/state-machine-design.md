@@ -63,12 +63,17 @@ UNKNOWN 是一等公民，下游固定三拒且调用方无权覆盖：拒复用
 ## 5. 记账层
 
 - 读完整性：读失败 → `BAD_FILE` → 归档（`marks.json.bad-<ts>`）→ 严格复读 → 仍失败**整笔中止**。没有「当空表继续写」这条边。
-- 写完整性（按提交点三态，无第四种「告警后返回成功」）：
-  未提交 → 重试一次 → 仍败抛 `MARKS_PERSIST_FAILED`；
-  已提交字节不等 → `MARKS_WRITE_CONFLICT`；
-  rename 已过、读回失败 → 成功 + `{persisted:true, verified:false}`。
+- 写完整性（按**提交点**分流，无「告警后返回成功」态）：
+  未提交（write/rename 失败）→ 重试一次 → 仍败抛 `MARKS_PERSIST_FAILED`（真没落盘，重跑写口可纠正）；
+  已提交、**读回字节不等** → `MARKS_WRITE_CONFLICT`（盘上是别人的字节 = 真并发写，重放会再撞，本次不重放）；
+  已提交、**读回自己抛错**（Win32 上 `EPERM`/`EBUSY` 是常态）→ `MARKS_CONFIRM_UNKNOWN`（#179）：盘上大概率就是本次字节，
+  **不重放写口**，读一次 `marks.json` 复核即可。两者判据是物理标记（`readbackMismatch` / `committed`），不做 errno 文本匹配。
+  回执侧：`incomplete` = 没落盘（要换新 childId 重登记，旧键别复用）；`unconfirmed` = 已提交未确认（键照常可用，只需复核）。
 - 落盘先于拒绝：同批字段先原子写完，拒绝只发生在回执层；childId 校验失败不许吞同批其它字段。
-- ORPHAN 补登：`markChild` 任何 `MARKS_*` 失败时照样 `trackStudioChild`，并落最小登记 `{issue, childId, registration:"incomplete"}`；全部 `MARKS_*` 转结构化回执，不许原样 throw。
+- ORPHAN 补登：`markChild` 的 `MARKS_PERSIST_FAILED` / `MARKS_WRITE_CONFLICT` 失败照样 `trackStudioChild`，
+  并落最小登记 `{issue, childId, registration:"incomplete"}`；这两类转结构化回执，不许原样 throw。
+  `MARKS_CONFIRM_UNKNOWN` 是例外（#179）：写的字节大概率已在盘上，不许降级成 `incomplete`（那会诱使换新 childId 重登记，
+  等于把这次好登记作废），改成 `registration:"unconfirmed"` 回执。
 - **墓碑（清账失败必留）**：结算侧 unmark 失败 → 单行 append 追加 `{childId, settled:true}` 到 E3′ 通道；不进整表读改写、不共用目录锁；重复追加幂等。论域：append 通道自身可写的场合；连 append 都失败 = 存储层全局失效，按 `MARKS_PERSIST_FAILED` 上抛（出现于回执与观测日志），不算违反不变量。不存在「尽力留墓碑」。
 - **墓碑压缩（只增不减的口径）**：**压缩不是自动行为**：本节只是手动运维命令的规格，心跳、CI、任何单都不得调用它。压缩判据三条同时成立——该 childId 在 marks 表已确认不存在 ∧ 该 issue 已 DONE ∧ 超过 7 天（常数，不是旋钮）。产物 `settled-<executor>.ckpt` 记录折叠到某 offset 为止，原始行整段删除——**删的是已折叠行，不是墓碑语义**，只增不减在语义上仍成立。压缩者与写者同一身份（执行器心跳），无第二个写者。压缩次序：先写含折叠条目的新 ckpt，再删 offset 前的原始行；两步间崩溃 ⇒ 行被再次折叠，幂等。读取侧合并 ckpt + tail 行。执行入口 `scripts/settled-compact.mjs`，由运维手动跑；**不实现自动压缩器**。理由：压缩对磁盘做有损写、判据断言的是存储层状态，收益（半年几条日志行）远小于风险与桩测试成本。
 - **bootId 身份隔离**：live 文件名编入进程身份：`runtime/live-<executor>-<bootId>.json`，bootId 仅本进程启动时生成并只活在内存。classify 只认与本进程 bootId 匹配的文件 ⇒ 跨进程一律 UNKNOWN（「跨进程永不复用」由构造落实，不靠自觉）。伪造需先知 bootId。判据：**任何读取 `runtime/live-*.json` 却不校验文件名 bootId 的路径 = E4 污染**。DSH 执行器走进程内运行集，无需该文件。
