@@ -146,4 +146,6 @@ APPROVING	5   REVIEW	20   DONE	27   FAILED	10
 
 - 8 个值逐值贴计数，`PLANNING`/`AUDITING` 各贴 **0**（§1）。
 - 每个引用的 `file:line` 都在本单工作树里 `grep -n`/`read` 现取，未按 diff 偏移推算。
-- `npm test`、`code_op` 判据闸结果见结算回执。
+- `code_constraints action=check`（`dir=副本`、`base=main`、`scope=docs/**,changelog.d/**`）：**PASS**（`表源: tree:d799015`）。
+- `npm test`（最终树）：**890 通过 / 0 失败**（`exit 0`）。首次全量跑时有 1 条红 —— `test/doc-line-ref-basis.test.mjs:202`「⑯ 每份带引用的文档 banner 都在文首」判本报告缺基准 banner，属**竞态**（那次运行在我给本报告加 banner 之前启动），加 banner 后单跑该文件 16/16 绿，再全量跑 890/890。
+- 本单只改 `.md`：不动 `lib/`、不动任何闸、不动台账（除本单自己的 status/report/progress）。
