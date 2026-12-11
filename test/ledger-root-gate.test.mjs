@@ -55,7 +55,7 @@ test('① 主工作树放行，副本被拒且回执给出主工作树路径', (
     // 路径来自 `git worktree list`（Windows 上是正斜杠），按分隔符/大小写归一后比。
     const flat = (p) => p.replace(/\\/g, '/').toLowerCase();
     assert.ok(flat(refused.message).includes(flat(`work=${repo.main}`)), `回执应含 work=${repo.main}：${refused.message}`);
-    assert.ok(flat(refused.message).includes(flat(`${repo.main}/.coordinate/issues.json`)), '回执应指出真台账在哪');
+    assert.ok(flat(refused.message).includes(flat(`${repo.main}/.coordinate/issues/`)), '回执应指出真台账在哪');
     assert.match(refused.message, /一个字都没落盘/);
   } finally {
     repo.cleanup();
@@ -70,7 +70,7 @@ test('② 被拒时副本里连 .coordinate 都不出现，主台账照常可写
     // 主工作树一路正常：这才是真正的台账。
     await upsertIssue(repo.main, { id: '166', title: '台账根闸', status: 'REVIEW' });
     assert.equal((await getIssue(repo.main, '166')).status, 'REVIEW');
-    assert.equal(existsSync(join(repo.main, '.coordinate', 'issues.json')), true);
+    assert.equal(existsSync(join(repo.main, '.coordinate', 'issues', '166.json')), true);
     assert.equal(existsSync(join(repo.copy, '.coordinate')), false);
   } finally {
     repo.cleanup();
