@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// #81 判据自检（观测层，不是判据层）：钉住判据自己的三处边界。
+// #81 判据自检（观测层，不是判据层）：钉住判据自己的四处边界。
 //
 //   1. 自指命中：判据源码里不许出现会被自己命中的 sink 模板（#77 踩过：注释里写了真实样例，
 //      判据扫自己就 FAIL，靠人工发现）。做法：把 lib/**/*.js 全量当「新增行」跑一遍
@@ -7,6 +7,10 @@
 //      新增命中 → 失败；白名单条目不再命中 → 也失败（白名单会腐烂，得有人删）。
 //   2. 条数漂移：全仓 .md 与 lib/tools*.js 里的「内置 N 条」必须等于 BUILTIN.length。
 //   3. gate: safe 台账：把生产代码里的 `// gate: safe` 出口全量列出并计数，只统计不判定。
+//   4. 文档行号基准（#235）：在临时仓里对 docs/*.md 真跑一次引擎子进程 —— 加一条判据必须
+//      证明它真被引擎调用过；注册漏接线、run() 被 try 吞掉，都只有这里看得见。
+//      用例覆盖：#237 之后的两种 banner 认法（声明行任意位置 / 文首 12 行裸句）、
+//      正文深处的裸句不算、changelog.d 碎片豁免、banner sha 必须是 head 祖先。
 //
 // 白名单用「路径 + 该行原文」做身份，不用行号：行号会在任何人往上面插一行时全部失效，
 // 那是噪音不是信号；原文变了才是真该重看一遍。line 字段只留给人看，不参与匹配。
@@ -18,7 +22,7 @@
 // 判据引擎崩了、白名单 JSON 坏了、checkDiff 改了签名、临时目录写不了，这些和「环境跑不了 git」
 // 完全是两回事，混进 SKIP 通道就是无声失效（#83）。
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -33,6 +37,8 @@ const ALLOW_PATH = join(HERE, 'constraint-self-allow.json');
 const CONSTRAINT_CLI = join(HERE, '..', 'lib', 'constraint-cli.mjs');
 
 const INJECTION_ID = 'shell-template-injection';
+const DOC_LINE_REF_ID = 'doc-line-ref-basis';
+const DOC_LINE_REF_TARGETS_ID = 'doc-line-ref-targets';
 const COUNT_TEXT = /内置\s*(\d+)\s*条/g;
 // 与 lib/studio-constraints.js 的 GATE_SAFE 同形，但**锚在注释开头**：真豁免是一条只有
 // `// gate: safe <理由>` 的注释；而「文档里提到这个语法」的句子（判据自己的 check/action
@@ -316,6 +322,135 @@ function scanGateSafe() {
 }
 
 /**
+ * 4. 文档行号基准（#235）：几种文档变体各真跑一次引擎子进程。
+ * 加一条判据必须证明它真被引擎调用过 —— 注册漏接线、run() 被 try 吞掉，都只有这里看得见。
+ * banner sha 用现算的 HEAD sha，不写死：写死的 sha 会随本仓历史立刻过期；
+ * 「是 head 的祖先」这个口径下 HEAD 自身恒成立（`merge-base --is-ancestor X X` 退出 0）。
+ * @returns {{skipped:boolean, reason?:string, error?:Error, cases?:Array<{name:string,want:number,got:number}>}}
+ */
+export function scanDocLineRefBasis(exec = execFileSync) {
+  let tmp = null;
+  try {
+    const why = gitUsable(exec);
+    if (why) return { skipped: true, reason: why };
+    tmp = mkdtempSync(join(tmpdir(), 'cs-selfcheck-doc-'));
+    const git = (...args) => exec('git', ['-C', tmp, ...args], { encoding: 'utf8', stdio: EXEC_STDIO });
+    git('init', '-q', '-b', 'main');
+    git('config', 'user.email', 'self-check@local');
+    git('config', 'user.name', 'self-check');
+    // 目标文件必须 commit 进 base：#242 的引用对象要在「banner 声明的那棵树」里读得到，
+    // 只有工作区里有文件不够（banner 树 = base sha，读的是 `git show base:<path>`）。
+    const target = join(tmp, 'lib', 'studio-constraints.js');
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, Array.from({ length: 20 }, (_, i) => `// 第 ${i + 1} 行`).join('\n') + '\n', 'utf8');
+    git('add', 'lib/studio-constraints.js');
+    git('commit', '-q', '-m', 'base');
+    const baseSha = git('rev-parse', 'HEAD').trim();
+    const doc = join(tmp, 'docs', 'demo.md');
+    mkdirSync(dirname(doc), { recursive: true });
+    const refs = '见 `lib/studio-constraints.js:12`。\n';
+    const pushDown = (n) => Array.from({ length: n }, (_, i) => `第 ${i + 1} 段说明。`).join('\n');
+    // 未跟踪文件在 checkDiff 里就是「本次新增」，不污染本仓工作区。
+    const hitsOf = (id, text, path = doc) => {
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, text, 'utf8');
+      return runConstraintCli({ dir: tmp, scope: ['**'] }, exec).hits.filter((h) => h.id === id).length;
+    };
+    const run = (text, path = doc) => hitsOf(DOC_LINE_REF_ID, text, path);
+    const runT = (text, path = doc) => hitsOf(DOC_LINE_REF_TARGETS_ID, text, path);
+    return {
+      skipped: false,
+      cases: [
+        { name: '没有 banner', want: 1, got: run(`# demo\n\n${refs}`) },
+        {
+          name: `banner 是 head 的祖先（引用块 + 反引号 + 加粗，${baseSha.slice(0, 7)}）`,
+          want: 0,
+          got: run(`> 行号按 **main \`${baseSha.slice(0, 7)}\`** 取\n\n${refs}`),
+        },
+        {
+          name: '文首裸句「按 main <sha> 取」算声明',
+          want: 0,
+          got: run(`按 main \`${baseSha.slice(0, 7)}\` 取。\n\n${refs}`),
+        },
+        {
+          name: '第 15 行的裸句不算声明（正文叙述）',
+          want: 1,
+          got: run(`${refs}\n${pushDown(12)}\n说明：这里按 main \`${baseSha.slice(0, 7)}\` 取过旧值。\n`),
+        },
+        { name: 'banner 指向未并入的提交（0000000）', want: 1, got: run(`> 按 main 0000000 取\n\n${refs}`) },
+        {
+          name: 'changelog.d 碎片整类豁免',
+          want: 0,
+          // 先让 docs/ 回到合规状态，否则上一条用例留下的 0000000 banner 会混进计数。
+          got: (run(`> 行号按 main \`${baseSha.slice(0, 7)}\` 取\n\n${refs}`),
+            run(`- 修好了\n\n${refs}`, join(tmp, 'changelog.d', '237.md'))),
+        },
+      ],
+      // #242：引用指向的文件与行号，要在 banner 声明的那棵树里真的存在（tempfile 提交进 base，
+      // 所以「树」上读得到、工作区里改动与树无关，两条路都能被这两种用例区分开）。
+      targetCases: [
+        {
+          name: '引用在 banner 树里解析得到（第 12 行处在 20 行文件内）',
+          want: 0,
+          got: runT(`> 行号按 main \`${baseSha.slice(0, 7)}\` 取\n\n${refs}`),
+        },
+        {
+          name: '行号越界（999 > 20 行）',
+          want: 1,
+          got: runT(`> 行号按 main \`${baseSha.slice(0, 7)}\` 取\n\n见 \`lib/studio-constraints.js:999\`。\n`),
+        },
+        {
+          name: '区间越界（3-999）',
+          want: 1,
+          got: runT(`> 行号按 main \`${baseSha.slice(0, 7)}\` 取\n\n见 \`lib/studio-constraints.js:3-999\`。\n`),
+        },
+        {
+          name: '引用的文件在那棵树里不存在（lib/nodir/nope.js:3）',
+          want: 1,
+          got: runT(`> 行号按 main \`${baseSha.slice(0, 7)}\` 取\n\n见 \`lib/nodir/nope.js:3\`。\n`),
+        },
+        {
+          name: '「按本单提交 <sha> 取」的 banner 也当真树（目标能解析）',
+          want: 0,
+          got: runT(`> 行号按本单提交 \`${baseSha.slice(0, 7)}\` 取\n\n${refs}`),
+        },
+        {
+          name: 'GitHub 形态 path#L99 同样反问行号（越界）',
+          want: 1,
+          got: runT(`> 行号按 main \`${baseSha.slice(0, 7)}\` 取\n\n见 \`lib/studio-constraints.js#L99\`。\n`),
+        },
+        {
+          name: 'URL 里的 #L999 不算本仓引用（前面紧挨 /）',
+          want: 0,
+          got: runT(`> 行号按 main \`${baseSha.slice(0, 7)}\` 取\n\n见 https://github.com/o/r/blob/main/lib/studio-constraints.js#L999。\n`),
+        },
+        {
+          name: '无 banner 时按 head 侧核对目标（越界仍判）',
+          want: 1,
+          got: runT(`# demo\n\n见 \`lib/studio-constraints.js:999\`。\n`),
+        },
+        {
+          name: 'changelog.d 碎片整类豁免（越界引用也不判）',
+          want: 0,
+          got: (runT(`> 行号按 main \`${baseSha.slice(0, 7)}\` 取\n\n${refs}`),
+            runT(`- 修好了\n\n见 \`lib/studio-constraints.js:9999\`。\n`, join(tmp, 'changelog.d', '237.md'))),
+        },
+      ],
+    };
+  } catch (error) {
+    const refused = captureRefused(error);
+    if (refused) return { skipped: true, reason: refused };
+    if (typeof error?.stderr === 'string' && error.stderr.trim()) {
+      const detail = new Error(`${error.message}\n子进程 stderr：${error.stderr.trim().slice(0, 800)}`);
+      return { skipped: false, error: detail };
+    }
+    return { skipped: false, error };
+  } finally {
+    if (tmp) rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+/**
  * 「自检自身出错」唯一通道（#84）：判据引擎崩了、白名单 JSON 坏了、checkDiff 改了签名 ——
  * 这些和「本机没有 git」是两回事，必须同一条文案 + 非 0 退出，混进 SKIP 就是无声失效。
  */
@@ -371,14 +506,43 @@ function main() {
   console.log(`共 ${gates.length} 处`);
   for (const g of gates) console.log(`  ${g.path}:${g.line} — ${g.reason || '（理由为空，判据不认它当出口）'}`);
 
+  console.log('\n== 4. 文档行号基准（改动的 .md：banner sha 必须是 head 的祖先）==');
+  const skipped = self.skipped ? [`第 1 项：${self.reason}`] : [];
+  const docBasis = scanDocLineRefBasis();
+  if (docBasis.error) {
+    problems.push(failSelf(docBasis.error, '第 4 项跑不动'));
+  } else if (docBasis.skipped) {
+    console.log('');
+    console.log('!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!');
+    console.log(`!! SKIP：第 4 项未判定（${docBasis.reason}）`);
+    console.log('!! 文档行号基准这项在本次运行里没有判定力，覆盖缺口见末尾汇总');
+    console.log('!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!');
+    skipped.push(`第 4 项：${docBasis.reason}`);
+  } else {
+    for (const c of docBasis.cases) {
+      console.log(`  ${c.name}：命中 ${c.got} 条（应为 ${c.want}）`);
+      if (c.got !== c.want) {
+        problems.push(`第 4 项用例失效：${c.name} 命中 ${c.got} 条，应为 ${c.want} 条`
+          + ' —— 判据没接上引擎，或 banner 声明/祖先判定被改坏了');
+      }
+    }
+    for (const c of docBasis.targetCases) {
+      console.log(`  [目标] ${c.name}：命中 ${c.got} 条（应为 ${c.want}）`);
+      if (c.got !== c.want) {
+        problems.push(`第 4 项用例失效（目标在不在那棵树里）：${c.name} 命中 ${c.got} 条，应为 ${c.want} 条`
+          + ' —— 新判据没接上引擎，或「按 banner 的树读目标」被改坏了');
+      }
+    }
+  }
+
   if (problems.length) {
     console.log(`\nFAIL（${problems.length} 条）`);
     for (const p of problems) console.log(`- ${p}`);
     return 1;
   }
   // 通过也要把覆盖缺口写在最后一行：SKIP 不是 PASS，别让「全绿」把未判定盖过去。
-  if (self.skipped) {
-    console.log(`\nPASS（注意：第 1 项未判定 —— ${self.reason}）`);
+  if (skipped.length) {
+    console.log(`\nPASS（注意：未判定 —— ${skipped.join('；')}）`);
     return 0;
   }
   console.log('\nPASS');

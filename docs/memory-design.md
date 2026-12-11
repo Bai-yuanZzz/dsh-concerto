@@ -1,5 +1,7 @@
 # 记忆与交班设计
 
+> 行号按 main `98394ee` 取（#250 全篇重取；本文件里的 `path:line` 均按该树）。
+
 一句话：插件服务的是「**一个 Bot = 一个项目主管**」，它的记忆不是知识库，是**作战地图 + 交班卡**；主管换会话时能不能接上，取决于「写」和「换」的先后。
 
 ## 一、拓扑与归属
@@ -78,7 +80,7 @@
 | 就地瘦身（不换） | 压缩当前会话、保住会话 id | `/compact`、`bot-compact <id>`、桥 `botCompact` |
 | 判断时机 | token 估算 + 模型容量 | 桥 `botContext`、`bot-context` CLI |
 
-换会话的实现要点（`packages/core/src/runtime/bot-runtime.ts:5257` `startFreshOrchestrator` → `:5284` `#replaceOrchestrator`）：先 `archiveSession(旧)`，成功才建新的；失败回滚 `unarchiveSession`；进行中返回 `bot-busy`。归档保留 Channel 历史、Memory Repository 与独立子任务（ADR-0024）。
+换会话的实现要点（DSH 主包 `packages/core/src/runtime/bot-runtime.ts` 的 `startFreshOrchestrator` → `#replaceOrchestrator`；那是 DSH 自己的 checkout，本仓没有这两个文件，因此不给 `path:line`）：先 `archiveSession(旧)`，成功才建新的；失败回滚 `unarchiveSession`；进行中返回 `bot-busy`。归档保留 Channel 历史、Memory Repository 与独立子任务（ADR-0024）。
 
 **预算纪律**：往 `MEMORY.md` 加索引行之前先量字符数；会超上限就**不加行**，只落 `tasks/` 文件并在回执里说明「索引行未写」。永不删改它已有的行——只拦增长，缩小永远放行。
 
@@ -114,5 +116,5 @@
 已知边界：
 - `messenger` 的 `work` 是项目查询而不是目录，和其他 op 的 `work` 语义不同（实现里已不使用顶部算出的 `dir`）。
 - 没登记 `directorSessionId` 的项目投不了，只提示改用 `code_letter`（信件不依赖会话在不在）。
-- `live.json` 是派生缓存，读不到就当空现场，台账 `issues.json` 始终是权威。
+- `live.json` 是派生缓存，读不到就当空现场，台账（`issues/<id>.json`）始终是权威。
 

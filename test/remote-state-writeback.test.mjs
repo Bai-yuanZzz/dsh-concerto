@@ -1,13 +1,20 @@
 // #97 行为验收：远端回写经 upsertIssue 的终态守卫，close 不伪造 DONE、reopen 清 merge 证据。
 // 真 git 临时目录，真 upsertIssue 落盘。
+import './helpers/coordinate-home.mjs';   // 必须是第一个 import：写 childId 要查登记，别查生产 ~/.dsh
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { upsertIssue, getIssue } from '../lib/studio-store.js';
+import { upsertIssue, getIssue, deleteBareIssue } from '../lib/studio-store.js';
+import { startNew } from '../lib/studio-dispatch-send.js';
+import { runCommand } from '../lib/runner.js';
+import { markChild } from '../lib/session-roles.js';
 import { remoteWriteback } from '../lib/watcher.js';
+import { applyRemoteActions, remoteWritebackLogPath } from '../lib/watcher-remote.js';
+import { reconcile } from '../lib/remote-sync.js';
+import { readFile } from 'node:fs/promises';
 
 async function gitRoot() {
   const dir = await mkdtemp(join(tmpdir(), 'issue97-writeback-'));
@@ -93,4 +100,152 @@ test('非状态 action 透传：updateSnapshot / markMissing 走原 patch', () =
   assert.equal(miss.patch.remoteMissingStrikes, 3);
   assert.equal(miss.patch.remoteState.availability, 'remote-missing');
   assert.equal(miss.patch.remoteState.updatedAt, 'x', '保留已有 remoteState');
+});
+
+// #228：未落地行的状态单调性。RUNNING 的语义是「有人正在写这个副本」，普通写不许把它打回 READY。
+// 事故形态：并发首派里后到者那条 `upsertIssue({status:'READY'})` 覆盖掉先到者刚领到的 RUNNING
+// （还返回 ok），台账就留下「READY + childId」—— reconcile 看到的是「没人在跑」，于是再派一个写者。
+async function runningRow(dir, id = '5') {
+  const childId = `cs-228-${id}`;
+  markChild(childId, { role: 'worker', label: `issue:${id}`, issue: id, repo: dir });   // #191：写 childId 得有登记
+  await upsertIssue(dir, { id, title: 'x', status: 'READY' });
+  await upsertIssue(dir, { id, status: 'RUNNING', childId });
+}
+
+test('#228-1 RUNNING 被打回 READY：拒 ISSUE_STATUS_REGRESSION，台账一字不动', async () => {
+  const dir = await gitRoot();
+  try {
+    await runningRow(dir);
+    const res = await upsertIssue(dir, { id: '5', status: 'READY' });
+    assert.equal(res.ok, false, JSON.stringify(res));
+    assert.equal(res.code, 'ISSUE_STATUS_REGRESSION');
+    assert.equal(res.kept, 'RUNNING', '回执要说清拒绝时这单实际是什么状态');
+    const row = await getIssue(dir, '5');
+    assert.equal(row.status, 'RUNNING');
+    assert.equal(row.childId, 'cs-228-5', '写者位不许被这条写顺手清掉');
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('#228-2 三个出口照旧放行：reopen / force / origin:"rollback" / source:"remote"', async () => {
+  const escapes = {
+    reopen: { reopen: true },
+    force: { force: true },
+    rollback: { origin: 'rollback' },   // studio-writer.js 的领取失败回滚走这条
+    remote: { source: 'remote' },       // 远端说 PR 关掉未合入 → 重新开跑，是远端权威结论
+  };
+  let n = 0;
+  for (const [name, opts] of Object.entries(escapes)) {
+    const id = `5${n++}`;   // 会话名全局唯一：每个出口给一个新单号
+    const dir = await gitRoot();
+    try {
+      await runningRow(dir, id);
+      const res = await upsertIssue(dir, { id, status: 'READY' }, opts);
+      assert.equal(res.ok !== false, true, `${name} 出口被误拦：${JSON.stringify(res)}`);
+      assert.equal((await getIssue(dir, id)).status, 'READY', name);
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  }
+});
+
+// #228 审校必改一：远端 PR 被关掉未合入 → 「重新开跑」这条写本来能落盘（主干如此），
+// 新守卫必须靠真实生产者把 source:'remote' 传下去，不能只活在注释里。
+// 反证：去掉 lib/watcher-remote.js setStatus 分支的 source:'remote' → 本用例红（applied 空、台账仍 RUNNING）。
+test('#228-6 远端 PR 关掉未合入：reconcile → remoteWriteback → applyRemoteActions 真链把 RUNNING 落成 READY', async () => {
+  const dir = await gitRoot();
+  try {
+    const local = {
+      id: '9', repoId: 101, githubNumber: '12', remoteIssueId: 'I_12',
+      status: 'RUNNING', executionStatus: 'RUNNING', attempt: 1,
+      remoteSnapshot: { title: 'x', body: 'b', labels: [] },
+      remoteState: { state: 'open', stateReason: null, updatedAt: '2026-01-02T00:00:00Z' },
+      remoteStatus: 'remote-ok', remoteMissingStrikes: 0,
+      prNumber: '7', prAttempt: 1,
+    };
+    const remote = {
+      number: 12, node_id: 'I_12', state: 'open', state_reason: null,
+      title: 'x', body: 'b', labels: [], updated_at: '2026-01-02T00:00:00Z',
+    };
+    const pr = { number: 7, state: 'CLOSED', mergedAt: null, mergeCommit: null };
+    await upsertIssue(dir, local);
+    const actions = reconcile(local, remote, pr);
+    assert.deepEqual(actions.map((a) => a.type), ['setStatus'], JSON.stringify(actions));
+    assert.equal(actions[0].status, 'READY');
+
+    const out = await applyRemoteActions(dir, actions);
+    assert.deepEqual(out.applied, ['setStatus'], `远端写被吞了：${JSON.stringify(out)}`);
+    assert.deepEqual(out.rejected, []);
+    assert.equal((await getIssue(dir, '9')).status, 'READY', '台账必须真变 READY（远端权威压过本地 RUNNING）');
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+// #228 审校必改一（后半）：守卫拒绝时回执要有 rejected 条目，运行日志也要有一行 —— 不许静默 continue。
+test('#228-7 守卫拒绝的远端写：回执带 rejected，运行日志留一行', async () => {
+  const dir = await gitRoot();
+  try {
+    await upsertIssue(dir, { id: '10', title: 'x', status: 'DONE', mergeCommit: 'abc123' });
+    const out = await applyRemoteActions(dir, [{ type: 'setStatus', id: '10', status: 'READY' }]);
+    assert.deepEqual(out.applied, []);
+    assert.equal(out.rejected.length, 1, JSON.stringify(out));
+    assert.equal(out.rejected[0].type, 'setStatus');
+    assert.equal(out.rejected[0].id, '10');
+    assert.equal(out.rejected[0].code, 'ISSUE_ALREADY_CLOSED');
+    assert.equal((await getIssue(dir, '10')).status, 'DONE', '拒绝就是没落写');
+    const log = await readFile(remoteWritebackLogPath(), 'utf8');
+    const lines = log.trim().split('\n').map((line) => JSON.parse(line));
+    assert.ok(lines.some((line) => line.id === '10' && line.code === 'ISSUE_ALREADY_CLOSED'), `运行日志没有这次拒绝：${log}`);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+test('#228-3 deleteBareIssue 只删「本轮立起、还没人认领」的裸行', async () => {
+  const dir = await gitRoot();
+  try {
+    await upsertIssue(dir, { id: '6', status: 'READY' });   // 真·裸行：没 title/body/tags
+    await runningRow(dir, '7');
+    markChild('cs-228-8', { role: 'worker', label: 'issue:8', issue: '8', repo: dir });
+    await upsertIssue(dir, { id: '8', title: 'review', status: 'REVIEW', childId: 'cs-228-8' });
+    assert.deepEqual(await deleteBareIssue(dir, '6'), { deleted: true, reason: 'deleted' });
+    assert.equal(await getIssue(dir, '6'), undefined, '删掉后就不在台账里了（不再占待开工区）');
+    assert.equal((await deleteBareIssue(dir, '7')).deleted, false, '领成 RUNNING+childId 的行是别人的现场，不删');
+    assert.equal((await getIssue(dir, '7'))?.childId, 'cs-228-7');
+    assert.equal((await deleteBareIssue(dir, '8')).reason, 'not-bare', '非 READY 的行不删');
+    assert.equal((await deleteBareIssue(dir, '404')).reason, 'missing', '本来就没有的行返回 missing（不是错误）');
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+// #228 审校必改三（lead 裁决：指纹链删掉，窄窗由裸行判据自己堵）。断言放在生产调用点上：
+// 走真 startNew（只 stub 执行器），两条 —— ① 首派失败后幻影行真没了；② 同一窗口里行已被写进
+// title，不许当幻影删掉，回执写明没删。
+// 反证：注掉 lib/studio-store.js deleteBareIssue 的裸行判据（bare 恒 true）→ ② 红；
+// 让裸行判据不看 title/body/tags → ② 也红；把 dropPhantomRow 的 rowCreated 条件去掉 → ① 会删别人的行（#228-4 红）。
+async function dispatchFailed(dir, issueId, ex) {
+  return startNew({
+    issueId, wantRole: 'worker', outgoing: '干活', promptPrefix: '', promptAnchor: '',
+    ex, signal: undefined, route: null, dir, issues: [], ledgerRow: null,
+    runCommand, maxGroups: 3, capsWarnings: [], makeWorkspace: async () => ({ ok: true, worktree: dir }),
+    knowledgeFor: () => '', getInjection: async () => ({ text: '', ids: [] }), noteUsed: () => {},
+  });
+}
+
+test('#228-3b 首派失败的幻影行收回走生产调用点：裸行删掉，被写进内容的行不删', async () => {
+  const dir = await gitRoot();
+  try {
+    // ① 台账里本来没这行，startNew 自己立起 READY → 会话起不来 → 行必须一起没
+    const out1 = await dispatchFailed(dir, '11', {
+      kind: 'dsh', liveness: async () => 'alive',
+      start: async () => { throw new Error('spawn 失败'); },
+    });
+    assert.equal(out1.code, 'START_FAILED', JSON.stringify(out1));
+    assert.equal(await getIssue(dir, '11'), undefined, '首派失败后幻影行必须删掉');
+    assert.match(String(out1.reason ?? ''), /READY 行已删除/);
+
+    // ② 同一窗口里别人把 title 写进了这行 → 不是裸行，不删，回执写明
+    const out2 = await dispatchFailed(dir, '12', {
+      kind: 'dsh', liveness: async () => 'alive',
+      start: async () => {
+        await upsertIssue(dir, { id: '12', title: '同一窗口里 submit 写进来的真单' });
+        throw new Error('spawn 失败');
+      },
+    });
+    assert.equal(out2.code, 'START_FAILED', JSON.stringify(out2));
+    assert.ok(await getIssue(dir, '12'), '已被写进内容的行不许被当幻影删掉');
+    assert.match(String(out2.reason ?? ''), /没删（这行已被别人写进内容或领走）/, String(out2.reason));
+  } finally { await rm(dir, { recursive: true, force: true }); }
 });

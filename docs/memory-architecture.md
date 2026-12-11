@@ -1,5 +1,7 @@
 # 记忆与知识架构（设计稿，未实现）
 
+> 行号按 main `98394ee` 取（#250 全篇重取；本文件里的 `path:line` 均按该树）。
+
 > 状态：设计记录。用户在设计过程中逐步修正，本文件是当前共识，实现前可继续改。
 > 取代：`lib/studio-memory.js` 现有 `appendSessionMemory` / `appendAgentMemory` / `appendWorkspaceMemory` 三函数与 `memory.md` 落盘方式。
 
@@ -42,7 +44,7 @@
 | **主管（director = lead）** | **用，读写** | 用（结单判断的输入） | 是一个**角色**，当前由 DSH 的 root agent（lead）实现，未来可换 Bot/独立 Agent（调度 §6.4）。**读**：事件尾部 3 条、`roles/director/{state.md,decisions.md}`、冷层按需查；**写**：结单复盘 `[经验]`、decisions.md、state.md（心跳）。典型用途=决定下一步派谁、要不要拆分、上单为什么 FAILED |
 | 用户 / 操作者 | 看面板 | 不读 | 只消费主管编译后的状态（心跳报告、项目卡），不直接读原始事件；用户是最初的 A2A 输入源，不是记忆读者 |
 | 实现者（子会话） | **半个** | 用（主要） | 只在「同 repo 同区域有人做过」时有价值；大部分单子独立，注入多即噪音 |
-| reviewer | **不用** | 不用 | 「实现者声称做了什么」台账 `issues.json.report` 已有，二手转述不给 |
+| reviewer | **不用** | 不用 | 「实现者声称做了什么」台账 `issues/<id>.json` 的 `report` 已有，二手转述不给 |
 | 信使 | 不用（只读自己的 `messenger/state.json`） | 不用 | 信件内容不是记忆，不进 events/knowledge |
 
 **结论：砍掉「子会话级」记忆，保留「角色级」记忆。** 一次性子会话结算即死，`agents/*.md` 删除；但主管不是一次性会话——换会话要接得上，所以 `roles/director/*` 必须留，且它是**记忆的主要读写方**，不是旁观者。
@@ -64,7 +66,7 @@
       decisions.md                 拆单判据历史（同类任务不再重想）
     archive/
       workspace-<yyyy-mm>.jsonl    过期归档
-  issues.json                      台账：报告全文留这里（已存在，不重复存）
+  issues/<id>.json                 台账：报告全文留这里（已存在，不重复存）
 ```
 
 `memory.md` 与 `agents/` 一并消失。
@@ -236,8 +238,8 @@ messenger/
 
 | 单 | 范围 | 文件 |
 |---|---|---|
-| **#21 记忆层** | events JSONL 两作用域写入 + 尾部读取 + 过期归档 + 迁移脚本 + 删 memory.md/agents | `lib/studio-memory.js`、`lib/index.js:288-304`、`lib/tools.js:866` |
-| **#22 知识层** | knowledge.json + `[经验]` 提炼去重 + 命中计数 + 相关性注入 + `code_memory` add/search | 新建 `lib/studio-knowledge-store.js`、`lib/studio-dispatch.js:515` 附近、`lib/tools.js` |
+| **#21 记忆层** | events JSONL 两作用域写入 + 尾部读取 + 过期归档 + 迁移脚本 + 删 memory.md/agents | `lib/studio-memory.js`、`lib/studio-memory-events.js`、`lib/index-child-end.js:349-350`（结算钩子）、`lib/tools-memory.js` |
+| **#22 知识层** | knowledge.json + `[经验]` 提炼去重 + 命中计数 + 相关性注入 + `code_memory` add/search | `lib/studio-knowledge-store.js`、`lib/studio-experience.js`（采集去重）、`lib/studio-dispatch-land.js`（settleIssue 接线）、`lib/tools-memory.js` |
 
 #22 依赖 #21 的事件结构但代码不重叠，可并行；#22 先定 schema 供 #21 引用。
 

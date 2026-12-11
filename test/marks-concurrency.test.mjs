@@ -15,7 +15,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { fileURLToPath } from 'node:url';
 
-import { COORDINATE_DIR } from './helpers/coordinate-home.mjs';
+import { COORDINATE_DIR, childEnv } from './helpers/coordinate-home.mjs';
 
 const repoRoot = join(fileURLToPath(new URL('.', import.meta.url)), '..');
 const MODULE_URL = pathToFileURL(join(repoRoot, 'lib', 'session-roles.js')).href;
@@ -23,7 +23,7 @@ const MARKS_FILE = join(COORDINATE_DIR, 'marks.json');
 const LOCK_FILE = `${MARKS_FILE}.lock`;
 
 const { clearMarks, markChild, markOf } = await import('../lib/session-roles.js');
-const { updateMarksFile } = await import('../lib/session-roles.js');
+const { updateMarksFile, incompleteRegistrationPath } = await import('../lib/session-roles.js');
 
 beforeEach(() => { clearMarks(); });
 
@@ -53,15 +53,12 @@ console.log('wrote', count);
 function runChild(prefix, count, barrier) {
   const child = spawn(process.execPath, ['--input-type=module', '-e', CHILD], {
     cwd: repoRoot,
-    env: {
-      ...process.env,
-      DSH_COORDINATE_DIR: COORDINATE_DIR,
-      DSH_TEST_GUARD: '1',
+    env: childEnv({
       CS_MARKS_MODULE: MODULE_URL,
       CS_MARKS_PREFIX: prefix,
       CS_MARKS_COUNT: String(count),
       CS_MARKS_BARRIER: barrier,
-    },
+    }),
   });
   let out = '';
   let err = '';
@@ -103,9 +100,13 @@ test('持锁进程卡住：等锁约 2000ms 后抛 MARKS_LOCK_TIMEOUT，不静�
   closeSync(fd);
   try {
     let error;
-    try { markChild('blocked', { role: 'worker', label: 'issue:1' }); } catch (e) { error = e; }
+    try { updateMarksFile((all) => all); } catch (e) { error = e; }
     assert.equal(error?.code, 'MARKS_LOCK_TIMEOUT');
     assert.match(error.message, /锁抢占超时/);
+    // #175：markChild 不再把 MARKS_* 原样抛给「会话已建」的调用方，而是回执 + 最小登记（见文件尾部用例）。
+    const receipt = markChild('blocked', { role: 'worker', label: 'issue:1' });
+    assert.equal(receipt?.registration, 'incomplete');
+    assert.equal(receipt?.registrationError, 'MARKS_LOCK_TIMEOUT');
   } finally {
     rmSync(LOCK_FILE, { force: true });
   }
@@ -116,7 +117,7 @@ test('空锁文件（对方刚 open 还没写内容）不算 stale：重试到�
   closeSync(openSync(LOCK_FILE, 'wx'));   // 只建文件、不写 {pid, at}
   try {
     let error;
-    try { markChild('blocked-empty', { role: 'worker', label: 'issue:1' }); } catch (e) { error = e; }
+    try { updateMarksFile((all) => all); } catch (e) { error = e; }
     assert.equal(error?.code, 'MARKS_LOCK_TIMEOUT', '空锁被当成 stale 会让两个进程同时写整表（键互相覆盖）');
     assert.equal(existsSync(LOCK_FILE), true, '不是我们的锁，不许删');
   } finally {
@@ -195,18 +196,28 @@ test('#158 读回不符（盘上不是本次写的字节）→ 抛 MARKS_WRITE_C
       : realRead(p, ...rest));
 
     let error;
-    try { markChild('verify-fail', { role: 'worker', label: 'issue:158' }); } catch (e) { error = e; }
+    try { updateMarksFile((all) => all); } catch (e) { error = e; }
     assert.equal(error?.code, 'MARKS_WRITE_CONFLICT', `读回不符必须响，拿到的是「${error?.code ?? '没抛错'}」`);
     assert.match(String(error?.reason ?? ''), /读回校验失败/, `原因要保留原语给的差异文案：${error?.reason}`);
+    // #175：同一物理条件经 markChild 只剩结构化回执（不抛），但必须显式标明「登记未落」。
+    const receipt = markChild('verify-fail', { role: 'worker', label: 'issue:158' });
+    assert.equal(receipt?.registration, 'incomplete');
+    assert.equal(receipt?.registrationError, 'MARKS_WRITE_CONFLICT');
   } finally {
     fs.readFileSync = realRead;
     fs.renameSync = realRename;
   }
 });
 
-// 反向守住 #151 的策略：真写故障（盘满）不是「有人抢写」，不抛错、不挡派单 —— 进程内登记照旧生效，
-// 但自 #162 起默认向 stderr 告警（`CS_MARKS_QUIET=1` 才静音），此处不断言告警文案，只断言不抛。
-test('#158 真写故障（ENOSPC）不抛错 + 进程内登记生效（#151 策略不动；#162 起默认告警）', () => {
+// #170：真写故障（ENOSPC）不再「告警后当成写成功」—— 未提交类失败退避重试一次（共 2 次尝试），
+// 仍失败则**写层**（唯一落盘出口 updateMarksFile）抛 `MARKS_PERSIST_FAILED`，盘上一个字节都不动。
+// 旧行为（本条用例在 #158/#162 时断言的不抛）正是丢键的形状：键只活在进程内存里，下次写的 base
+// 从盘上读，它就永远消失了。
+// #175：同一个失败经 `markChild` 不再原样抛给「会话已建」的调用方 —— 收成 registration='incomplete'
+// 回执（码仍是 MARKS_PERSIST_FAILED），并把孤儿气泡写进 runtime/incomplete-*.jsonl；进程内登记照旧生效。
+test('#170/#175 真写故障（ENOSPC）重试一次后仍失败 → 写层抛 MARKS_PERSIST_FAILED，markChild 回 incomplete 回执，盘上不动', () => {
+  markChild('kept', { role: 'worker', label: 'issue:170' });
+  const before = readFileSync(MARKS_FILE, 'utf8');
   const realWrite = fs.writeFileSync;
   let writes = 0;
   try {
@@ -219,11 +230,32 @@ test('#158 真写故障（ENOSPC）不抛错 + 进程内登记生效（#151 策�
       }
       return realWrite(p, ...rest);
     };
-    assert.doesNotThrow(() => markChild('disk-full', { role: 'worker', label: 'issue:158' }));
-    // 没这条断言，替身若没被调用，这条用例「绿」只证明什么都没发生（#159）。
-    assert.ok(writes >= 1, `替身必须真的被调用过，否则用例无区分力（实际 ${writes} 次）`);
-    assert.ok(markOf('disk-full'), '落盘失败不影响进程内登记');
+    // ① 写层必须抛：落盘失败不许被吞成「写成功」。
+    assert.throws(
+      () => updateMarksFile((all) => all),
+      (error) => {
+        assert.equal(error?.code, 'MARKS_PERSIST_FAILED', `必须抛持久失败，拿到「${error?.code ?? error?.message}」`);
+        assert.match(String(error.message), /ENOSPC/, '原始 errno 要留在文案里，便于归因');
+        return true;
+      },
+    );
+    // 重试有界：一次机会（共 2 次尝试），不是无上限循环。
+    assert.equal(writes, 2, `未提交类失败要重试一次（共 2 次尝试），实际 ${writes} 次`);
+    // ② markChild 把同一个失败收成结构化回执：不静默，也不误报「派单失败」。
+    writes = 0;
+    let receipt;
+    assert.doesNotThrow(() => { receipt = markChild('disk-full', { role: 'worker', label: 'issue:158' }); });
+    assert.equal(writes, 2, `markChild 走同一条链，重试同样只有一次机会，实际 ${writes} 次`);
+    assert.equal(receipt?.registration, 'incomplete', `登记没落盘必须明说：${JSON.stringify(receipt)}`);
+    assert.equal(receipt?.registrationError, 'MARKS_PERSIST_FAILED');
+    assert.ok(markOf('disk-full'), '落盘失败不影响进程内登记（孤儿也要能读出来）');
+    assert.equal(markOf('disk-full').registration, 'incomplete');
+    assert.equal(readFileSync(MARKS_FILE, 'utf8'), before, '两次都失败 → 盘上内容不许变（不许出现半截）');
   } finally {
     fs.writeFileSync = realWrite;
   }
+  const bubble = incompleteRegistrationPath();
+  const lines = readFileSync(bubble, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.ok(lines.some((l) => l.childId === 'disk-full' && l.code === 'MARKS_PERSIST_FAILED'),
+    `孤儿气泡要记下 childId 与失败码，别只留一句日志：${JSON.stringify(lines)}`);
 });

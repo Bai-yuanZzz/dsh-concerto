@@ -12,6 +12,7 @@ import { DEFS_CORE } from '../lib/constraint-defs-core.js';
 import { INJECTION_DEFS } from '../lib/constraint-defs-injection.js';
 import { CHANGELOG_DEFS } from '../lib/constraint-defs-changelog.js';
 import { BLAME_DEFS } from '../lib/constraint-defs-blame.js';
+import { DOCS_DEFS } from '../lib/constraint-defs-docs.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '..');
@@ -52,20 +53,31 @@ test('#98 真仓现状：README / 附录 A / lib 源码注释与 BUILTIN.length 
   }
 });
 
-test('#165 分类条数注释：四个判据模块各自写对「本模块 N 条」', () => {
-  // countDriftIn 只认「内置 N 条」，扫不到「载体类 1 条 / 共 11 条」这类分类口径；
-  // 这里按模块自己的实际条数钉住，加一条判据却没改头部注释就会红。
-  const parts = [
-    ['lib/constraint-defs-core.js', DEFS_CORE],
-    ['lib/constraint-defs-injection.js', INJECTION_DEFS],
-    ['lib/constraint-defs-changelog.js', CHANGELOG_DEFS],
-    ['lib/constraint-defs-blame.js', BLAME_DEFS],
+test('#165 分类条数注释：模块头部与 lib/constraint-defs.js 汇总层都写对「本模块 N 条」', () => {
+  // countDriftIn 只认「内置 N 条」，扫不到「载体类 2 条 / 汇总层分五份」这类分类口径；
+  // 这里按各模块自己的实际条数钉住，加一条判据却没改头部/汇总注释就会红。
+  const modules = [
+    ['constraint-defs-core.js', DEFS_CORE],
+    ['constraint-defs-injection.js', INJECTION_DEFS],
+    ['constraint-defs-changelog.js', CHANGELOG_DEFS],
+    ['constraint-defs-blame.js', BLAME_DEFS],
+    ['constraint-defs-docs.js', DOCS_DEFS],
   ];
-  for (const [path, defs] of parts) {
-    const text = readFileSync(join(ROOT, ...path.split('/')), 'utf8');
+  // 头部自带条数的模块（docs 模块头只写来历，不写条数，只查汇总层）。
+  for (const [file, defs] of modules.slice(0, 4)) {
+    const text = readFileSync(join(ROOT, 'lib', file), 'utf8');
     assert.ok(
       text.includes(`${defs.length} 条`),
-      `${path} 头部应写「${defs.length} 条」（本模块实际 ${defs.length} 条判据）`,
+      `lib/${file} 头部应写「${defs.length} 条」（本模块实际 ${defs.length} 条判据）`,
+    );
+  }
+  // 汇总层：每个模块一行「<文件>（… N 条…）」，数与模块实际条数同源。
+  const summary = readFileSync(join(ROOT, 'lib', 'constraint-defs.js'), 'utf8');
+  for (const [file, defs] of modules) {
+    assert.match(
+      summary,
+      new RegExp(`${file.replace('.', '\\.')}[^）\\n]*?${defs.length} 条`),
+      `lib/constraint-defs.js 汇总层应写「${file} … ${defs.length} 条」（本模块实际 ${defs.length} 条）`,
     );
   }
 });

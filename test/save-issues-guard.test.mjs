@@ -10,7 +10,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const LIB = join(dirname(fileURLToPath(import.meta.url)), '..', 'lib');
-const ALLOWED = new Set(['studio-store.js']); // 唯一写口实现本身：mutateLedger 持锁后的落盘动作。
+const ALLOWED = new Set(); // #163：整表写口已删除，白名单为空 —— lib/** 一处都不许出现这个名字。
 
 /** 去掉块注释与行注释（字符串里出现 `https://` 之类的 `//` 不会制造命中，只会截掉行尾 —— 无碍）。 */
 function stripComments(text) {
@@ -66,7 +66,8 @@ test('守卫的区分力：三种导入/调用形态都必须被扫出来（#102
   }
   // 注释里的提法不算命中（文档性引用不拦）
   assert.deepEqual(scanForSaveIssues('// saveIssues 已私有（#160）', 'c', true), []);
-  // 实现文件自身允许（strip=false 的纯 token 扫描会命中它自己的定义与 mutateLedger 内部调用）
+  // #163：整表写口 saveIssues 已整个删掉（一实体一文件后不存在「整表落盘」这个动作），
+  // 实现文件自身也必须一处都没有 —— 谁要把它加回来，这条先红。
   const store = readFileSync(join(LIB, 'studio-store.js'), 'utf8');
-  assert.ok(scanForSaveIssues(store, 'studio-store.js', true).length >= 2, 'studio-store.js 内部应仍有定义与调用');
+  assert.deepEqual(scanForSaveIssues(store, 'studio-store.js', true), [], 'studio-store.js 不许再有整表写口 saveIssues（#163）');
 });

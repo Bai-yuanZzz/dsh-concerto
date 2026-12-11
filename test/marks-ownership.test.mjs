@@ -13,7 +13,7 @@ import { join } from 'node:path';
 
 import { COORDINATE_DIR } from './helpers/coordinate-home.mjs';
 
-const { clearMarks, markChild, markOf, unmarkChild } = await import('../lib/session-roles.js');
+const { clearMarks, markChild, markOf, unmarkChild, updateMarksFile } = await import('../lib/session-roles.js');
 const { upsertIssue } = await import('../lib/studio-store.js');
 const { buildOpRegistry } = await import('../lib/tools-op.js');
 const { createChildEnd } = await import('../lib/index-child-end.js');
@@ -27,8 +27,13 @@ function tempRepo(t, name) {
 }
 
 function opRegistry() {
+  // #214：unmark 这条链不该发任何 shell 命令 —— 替身按「收到命令就算用例失败」作答。
+  // 老写法 `async () => ({})` 不问命令一律回成功，多跑一条 git 也会静默绿着（#211 审校实测）。
+  const runCommand = async (command) => {
+    assert.fail(`unmark op 不该发命令：${Array.isArray(command) ? command.join(' ') : command}`);
+  };
   return buildOpRegistry({
-    studioTool: {}, mergeTool: {}, cancelIssue: async () => ({}), runCommand: async () => ({}),
+    studioTool: {}, mergeTool: {}, cancelIssue: async () => ({}), runCommand,
   });
 }
 
@@ -93,7 +98,7 @@ test('归属对得上：内存与落盘副本一起删掉', () => {
   assert.equal(JSON.parse(readFileSync(join(COORDINATE_DIR, 'marks.json'), 'utf8')).w, undefined);
 });
 
-test('code_op op=unmark：按账本 childId + 显式会话名抹除登记（机器入口）', async (t) => {
+test('code_op op=unmark：显式会话名只抹点名键，同单 childId 不动（#175 I6）', async (t) => {
   const dir = tempRepo(t, 'unmark-op-repo');
   const worktree = join(dir, '.coordinate', 'worktrees', 'issue-151');
   markChild('cs-151-a', { role: 'worker', label: 'issue:151', worktree });
@@ -102,16 +107,25 @@ test('code_op op=unmark：按账本 childId + 显式会话名抹除登记（机�
 
   const res = await opRegistry().run('unmark', { id: '151', name: 'named-later' }, { dir });
   assert.equal(res.ok, true, res.text);
-  assert.equal(markOf('cs-151-a'), undefined, '账本 childId 被抹掉');
+  assert.ok(markOf('cs-151-a'), '点名之外的键（哪怕账本里记着）一个都不许动');
   assert.equal(markOf('named-later'), undefined, '显式会话键被抹掉');
-  assert.match(res.text, /cs-151-a/);
+  assert.match(res.text, /named-later/);
+
+  // 不给 sessionId/name ⇒ 按单批量：账本上的三个键一起清（unmarkForIssue）
+  const batch = await opRegistry().run('unmark', { id: '151' }, { dir });
+  assert.equal(batch.ok, true, batch.text);
+  assert.equal(markOf('cs-151-a'), undefined, '批量路由才清账本 childId');
 });
 
 test('code_op op=unmark：账本记的 childId 实际属于别的单 → 拒（不误删）', async (t) => {
-  const dirA = tempRepo(t, 'unmark-op-a');
   const dirB = tempRepo(t, 'unmark-op-b');
-  markChild('cs-152', { role: 'worker', label: 'issue:152', worktree: join(dirA, '.coordinate', 'worktrees', 'issue-152') });
+  // #197：这个现场写不进来了（入口闸 CHILD_ID_FOREIGN 拦住「别的单的会话 id 写进本单」），
+  // 只能照它真实的来源造：先按 #151 登记并落账本，再模拟另一进程把同名键登记给 #152 ——
+  // 账本里的值没变，盘上归属变了，正是这道闸要护的场景。
+  markChild('cs-152', { role: 'worker', label: 'issue:151', worktree: join(dirB, '.coordinate', 'worktrees', 'issue-151') });
   await upsertIssue(dirB, { id: '151', title: 't', childId: 'cs-152' });
+  updateMarksFile((all) => ({ ...all, 'cs-152': { ...all['cs-152'], issue: '152', label: 'issue:152' } }));
+  // unmarkChild 的归属校验读的是锁内**盘上现值**（lib/session-roles.js:934-945），盘上改了这现场就成立。
 
   const res = await opRegistry().run('unmark', { id: '151' }, { dir: dirB });
   assert.equal(res.ok, false);
@@ -149,23 +163,16 @@ function settlementFor(dir, logs) {
   return { STUDIO_CHILDREN, handleChildEnd };
 }
 
-async function waitFor(predicate, ms = 5000) {
-  const deadline = Date.now() + ms;
-  while (Date.now() < deadline) {
-    if (predicate()) return true;
-    await new Promise((resolve) => setTimeout(resolve, 25));
-  }
-  return predicate();
-}
-
+// 旁路结算：等 handleChildEnd 交回的 promise，等于等链路真实落定（#198），
+// 不再按墙钟轮询（全量并发下链路没失败，只是被调度拖过固定预算）。
 test('结算抹除带上账本归属：同名键属于别的单 → 结算不误删（生产调用点闭口）', async (t) => {
   const dir = tempRepo(t, 'settle-mismatch');
   markChild('agent-1', { role: 'worker', label: 'issue:999', worktree: join(dir, '.coordinate', 'worktrees', 'issue-999') });
   const logs = [];
   const { STUDIO_CHILDREN, handleChildEnd } = settlementFor(dir, logs);
   STUDIO_CHILDREN.set('agent-1', { issueIds: ['151'], dir });
-  handleChildEnd({ childId: 'agent-1', lastAssistantMessage: 'done' });
-  assert.equal(await waitFor(() => logs.some((line) => line.includes('抹除登记被拒'))), true, '结算必须走到抹除那一步并留下日志');
+  await handleChildEnd({ childId: 'agent-1', lastAssistantMessage: 'done' });
+  assert.ok(logs.some((line) => line.includes('抹除登记被拒')), '结算必须走到抹除那一步并留下日志');
   assert.match(logs.join('\n'), /MARK_OWNERSHIP_MISMATCH/);
   assert.ok(markOf('agent-1'), '属于 issue #999 的登记必须活着');
 });
@@ -176,8 +183,8 @@ test('结算抹除带上账本归属：归属对上 → 登记被删', async (t)
   const logs = [];
   const { STUDIO_CHILDREN, handleChildEnd } = settlementFor(dir, logs);
   STUDIO_CHILDREN.set('agent-2', { issueIds: ['151'], dir });
-  handleChildEnd({ childId: 'agent-2', lastAssistantMessage: 'done' });
-  assert.equal(await waitFor(() => markOf('agent-2') === undefined), true, '归属对上时结算必须把登记抹掉');
+  await handleChildEnd({ childId: 'agent-2', lastAssistantMessage: 'done' });
+  assert.equal(markOf('agent-2'), undefined, '归属对上时结算必须把登记抹掉');
 });
 
 test('code_op op=unmark：只给 sessionId、不给 id → 拒绝（无从来校验归属）', async (t) => {
