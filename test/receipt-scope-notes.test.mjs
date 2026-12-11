@@ -123,10 +123,10 @@ test('#132 set 写 write_scope 到不存在的 id：回执点名「新建了行�
     assert.match(String(res.report ?? ''), /已更新 issue #13299/, JSON.stringify(res));
     assert.match(res.report, /新建了行/);
     assert.match(res.report, /status=READY/, '幽灵行的 status 必须在回执里现形');
-    // 现场确实是新建行：write_scope 落了、无 title/status
+    // 现场确实是新建行：write_scope 落了、无 title，status 由写入侧补默认值（#166：不再靠读侧猜）
     const row = await getIssue(dir, '13299');
     assert.deepEqual(row.write_scope, ['lib/x.js']);
-    assert.equal(row.status, undefined);
+    assert.equal(row.status, 'READY');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

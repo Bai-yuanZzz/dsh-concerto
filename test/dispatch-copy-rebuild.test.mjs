@@ -106,7 +106,7 @@ test('#220 ② 目录与分支都被删且无痕迹 → 从 base 重建（不静
     await git(dir, `branch -D "issue-${id}"`);
     // 台账里没有任何「干过活」的痕迹（无 progress/report/review/audit）：不触发 #88 的拒建闸
     const before = await getIssue(dir, id);
-    assert.equal(before.progress, undefined);
+    assert.equal((before.progress ?? []).length, 0);
 
     const { ex } = fakeExec('alive');
     const r = await dispatch(dir, id, ex);
