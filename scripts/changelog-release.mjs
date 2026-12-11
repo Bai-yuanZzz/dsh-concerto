@@ -14,7 +14,8 @@
  *   --root     仓库根目录（默认本脚本所在仓库）
  *
  * 退出码：拼装成功 0；无碎片 1（打印「无碎片，未改动」——no-op 不是成功，免得
- * 谁看到 0 就以为 CHANGELOG 多了段）；参数/IO 出错 2。
+ * 谁看到 0 就以为 CHANGELOG 多了段）；碎片名不合约定（含非 `<单号>.md` 的 *.md）1
+ * （列出全部坏名，写完 CHANGELOG 之前就报，一份不动）；参数/IO 出错 2。
  */
 import {
   existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync,
@@ -35,11 +36,16 @@ export function defaultRoot() {
  * 读碎片。只认 `<数字>.md`：README.md、`.released/` 及其它文件都不是碎片。
  * 返回按单号数值升序的 [{ id, file, bullets }]（行尾空白剥掉，缩进保留，
  * 因为 CHANGELOG 里的二级 bullet 靠缩进挂在父条下面）。
+ *
+ * 名字按 readdirSync 给的真实名判，**不做 toLowerCase 归一**：Windows/macOS 上
+ * `CHANGELOG.D/` 与 `changelog.d/` 会被文件系统当成同一个目录（checkout 时合并），
+ * Linux 上是两个；归一化只会让同一条碎片在不同平台得出相反结论（#259）。
  */
 export function collectFragments(root) {
   const dir = join(root, FRAGMENT_DIR);
   if (!existsSync(dir)) return [];
   const out = [];
+  const badNames = [];
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     if (!entry.isFile()) continue;
     // 前导零直接拒：`007.md` 与 `7.md` 是同一单，收下来会在 .released/ 里撞名、
@@ -52,12 +58,27 @@ export function collectFragments(root) {
       throw error;
     }
     const m = /^(\d+)\.md$/.exec(entry.name);
-    if (!m) continue;
+    if (!m) {
+      // 不是碎片名的 *.md 一律硬错（#259）：以前静默 continue，作者以为条目会进 CHANGELOG，
+      // 实际脚本侧和判据侧都不出声地丢掉。README.md 是文档，`.` 开头的是隐藏草稿，都不算碎片。
+      if (entry.name.endsWith('.md') && entry.name !== 'README.md' && !entry.name.startsWith('.')) {
+        badNames.push(entry.name);
+      }
+      continue;
+    }
     const bullets = readFileSync(join(dir, entry.name), 'utf8')
       .split(/\r?\n/)
       .filter((line) => /^\s*- \S/.test(line))
       .map((line) => line.replace(/\s+$/, ''));
     out.push({ id: Number(m[1]), file: entry.name, bullets });
+  }
+  // 坏名一次全列出来（不只第一个），且发生在写 CHANGELOG 之前：出错就一份不动。
+  if (badNames.length) {
+    const error = new Error(
+      `碎片文件名不合约定（应为 <单号>.md，纯数字）：${badNames.sort().join('、')}`,
+    );
+    error.code = 'FRAGMENT_NAME_BAD';
+    throw error;
   }
   // 单号数值升序：`10` 排在 `9` 后面，不按字符串比。
   return out.sort((a, b) => a.id - b.id);
@@ -146,7 +167,7 @@ function main() {
     console.error(`changelog-release: ${error?.message ?? error}`);
     // 碎片名不合约定是作者要改的东西（exit 1，与「无碎片」同一档：跑完但没发版）；
     // 其余（读/写/移动失败）是环境问题，exit 2 —— 头注释承诺的就是这个码。
-    process.exitCode = error?.code === 'FRAGMENT_NAME' ? 1 : 2;
+    process.exitCode = /^FRAGMENT_NAME/.test(error?.code ?? '') ? 1 : 2;
   }
 }
 
