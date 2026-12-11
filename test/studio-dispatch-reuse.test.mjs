@@ -22,6 +22,7 @@ import { setAction } from '../lib/tools-studio-set.js';
 import { buildMergeTool } from '../lib/tools-merge.js';
 import { needsChildRegistration } from '../lib/studio-dispatch-decide.js';
 import { dispatchSubmitAction } from '../lib/tools-studio-dispatch.js';
+import { createRuntime } from '../lib/runtime.js';
 
 const EXEC = { agent: { id: 'root-1' } };
 
@@ -98,6 +99,9 @@ test('#174 判死 → 不投消息给老会话，改开新会话并换绑（oper
     assert.equal(row.childId, r.childId);
     assert.equal(row.rebind?.from, old);
     assert.equal(row.rebind?.operator, 'auto:dead', '自动路径的接管人固定写 auto:dead');
+    // #186：换绑 = 写权交接，老会话手里的登记必须一起撤销（否则老会话被唤醒仍能写同一副本）。
+    assert.equal(markOf(old), undefined, '换绑后老会话的登记必须撤掉');
+    assert.match(r.rebindNote ?? '', /已撤销老会话/, '回执要点名撤销结果');
   } finally {
     clearMarks();
     rmSync(dir, { recursive: true, force: true });
@@ -140,6 +144,8 @@ test('#174 判不出死活 → 拒，理由点出缺 E1/缺 E2，一个字都没
     assert.equal(r.code, 'CHILD_LIVENESS_UNKNOWN');
     assert.match(r.reason, /缺 E1/);
     assert.match(r.reason, /缺 E2/);
+    // #186：出口必须点名真能跑的那条命令 —— dispatch 没有 rebind 参数，人工出口是 set。
+    assert.match(r.reason, /code_op set id=17412 childId=<新会话> rebind=true operator=<谁>/, r.reason);
     assert.equal(calls.send, 0, '判不出不许投');
     assert.equal(calls.start, 0, '判不出也不许换绑');
     assert.equal((await getIssue(dir, '17412')).childId, old, '副本写权仍归老会话');
@@ -290,6 +296,33 @@ test('#174 整改：无标记 + 判死 → 换绑，并给老 childId 落结算�
     assert.equal(row.childId, r.childId);
     assert.equal(row.rebind?.from, old);
     assert.equal(row.rebind?.operator, 'auto:dead');
+  } finally {
+    clearMarks();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('#186 cancel 解除写权：清 childId + 落结算墓碑，再派单不撞 CHILD_LIVENESS_UNKNOWN', async () => {
+  const dir = await makeRepo('cancelrelease');
+  try {
+    const old = 'cs-186-cancel-1';
+    await seed(dir, '17421', old);
+    const runtime = createRuntime({ ctx: { get: () => null }, config: {} });
+
+    const cancelled = await runtime.cancelIssue(dir, '17421', null, { runCommand });
+    assert.equal(cancelled.ok, true, JSON.stringify(cancelled));
+    assert.match(cancelled.text, /已解除写权/);
+    assert.equal((await getIssue(dir, '17421')).childId, '', 'childId 清空（字段保留）');
+    assert.equal(isTombstoned(old), true, '被中止的会话必须落结算墓碑');
+
+    // 反证在 runtime.js 的 upsertIssue：不清 childId 时这里会拿老会话再判一次死活，
+    // 执行器说 unknown ⇒ CHILD_LIVENESS_UNKNOWN，单子从此派不动。
+    const { ex, calls } = fakeExec('unknown');
+    const r = await dispatch(dir, '17421', ex);
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.notEqual(r.code, 'CHILD_LIVENESS_UNKNOWN');
+    assert.notEqual(r.childId, old, '被中止的会话不许复用');
+    assert.equal(calls.start, 1, '应当开新会话');
   } finally {
     clearMarks();
     rmSync(dir, { recursive: true, force: true });

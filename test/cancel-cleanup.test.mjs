@@ -6,6 +6,8 @@
  * messenger：sessionId=issue:<id> 时按台账把单翻成 childId 投 —— childId 为空或
  * 单不在飞（不在 RUNNING/PLANNING/AUDITING）都要拒（NO_CHILD），不能静默丢消息。
  */
+// #186 起 cancel 会落结算墓碑（写 runtime 目录），这行必须最先求值：否则测试写生产 ~/.dsh。
+import './helpers/coordinate-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync } from 'node:fs';
