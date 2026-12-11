@@ -22,7 +22,7 @@
 
 ## 三、`dispatch` 建出会话后记账失败 → 无主会话
 
-**现象**（#179 复审按合并 main 后的树重取）：`lib/tools-studio-dispatch.js:187` 的 `markChild` 现在不再抛存储失败，改由 `:189` 的 `registrationCaveat` 折算成 `registration:"incomplete"` 回执（#175）；旧版这里是 throw，`:203` 的 `trackStudioChild` 就不再执行——子会话已经存在，台账没 `childId`、在飞表无记录，它结算时报告无处回写，单永久 RUNNING。（行号按 #179 合并后的树取）
+**现象**（#179 复审按合并 main 后的树重取）：`lib/tools-studio-dispatch.js:187` 的 `markChild` 现在不再抛存储失败，改由 `:189` 的 `registrationCaveat` 折算成 `registration:"incomplete"` 回执（#175）；旧版这里是 throw，`:203` 的 `trackStudioChild` 就不再执行——子会话已经存在，台账没 `childId`、在飞表无记录，它结算时报告无处回写，单永久 RUNNING。（行号按 main `c444553` 取）
 
 **处理**：会话是外部资源，一旦建出来就必须被登记；登记失败也不能留下无人认领的会话——回 `{ok:false, report:'子会话 <id> 已起，登记没落盘'}` 并补登或立即终止，二者选一但必须说清。
 

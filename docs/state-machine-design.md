@@ -108,11 +108,11 @@ UNKNOWN 是一等公民，下游固定三拒且调用方无权覆盖：不复用
   UNKNOWN **计 1**（缺失不是死亡证据，#174 的规矩压过本条原先的 `count(==LIVE)` 写法：判不出来就少派）。
   DEAD 只在计数里释放名额，**不改 status**、不自动 rebind（那是结算/人工的事）；
   `runningCount()` 退回「台账视图」（RUNNING 行数，面板/回执用）；三处闸都不再用它。
-  #222 收口了最后一处例外：备单闸 `prepareIssue`（`lib/studio-dispatch-bind.js:252`）同样改走
-  `probeWriterSlots()`（`lib/studio-dispatch-bind.js:253`），放行时把尸体的 DEAD 结论写进回执
-  （`deadWriterNote`）；判活装置由调用方注入 —— `code_op submit` 传 `ex: executorFor(parent)` 与
-  `parentId`（`lib/tools-studio-dispatch.js:84`，跟派单同一个执行器）。**没传执行器时一律 UNKNOWN ⇒
-  按占用拒**：那是「判不出」，既不是「活着」，也不许退化成「数 status 全放行／全占用」。
+  #222 收口了最后一处例外：备单闸 `prepareIssue`（`lib/studio-dispatch-bind.js:240`）同样改走
+  `probeWriterSlots()`（`lib/studio-dispatch-bind.js:260`），放行时把尸体的 DEAD 结论写进回执
+  （`deadWriterNote`，`lib/studio-dispatch-bind.js:271`）；判活装置由调用方注入 —— `code_op submit` 传
+  `ex: executorFor(parent)` 与 `parentId`（`lib/tools-studio-dispatch.js:94`，跟派单同一个执行器）。**没传执行器时一律 UNKNOWN ⇒
+  按占用拒**：那是「判不出」，既不是「活着」，也不许退化成「数 status 全放行／全占用」。（行号按 main `c444553` 取，#179 复审重取）
 
 ## 7. API 面
 
