@@ -120,7 +120,7 @@ GAP **不进任何闸**（§5 红线）：`decideRelease`/`decideReuse`/`isLande
 | 写审校 `set review` | 任意（证据写入，不动 status） | 不变 | `lib/tools-studio-set.js:133+`（身份自判）、`lib/studio-review-record.js` | 身份不认 → 不写；副本脏 → `REVIEW_DIRTY_COPY`（`lib/studio-review-record.js:233`） |
 | 写审计 `set audit` | 任意 | 不变 | `lib/tools-studio-set.js`（同 review 通道） | 身份不认 → 不写 |
 | 合并 `merge` | `REVIEW`、`APPROVING` | `DONE` | 闸序 `lib/studio-gates-merge.js:713-714`；`APPROVING` 写 `:635`、退回 `:605`（#260 之后重取） | `ISSUE_ABANDONED`（中止单，`:195-202`）、`ALREADY_MERGED`（`:183-187`）、`REVIEW_REQUIRED`/`AUDIT_FAILED`/`CONSTRAINT_*`/`TEST_*`/`USER_DRIFT`/`DIRTY_COPY`/`MERGE_CONFLICT`/`APPROVAL_REQUIRED`（`lib/studio-gate-policy.js:40-153`） |
-| 放行 `approve` | `APPROVING` | `DONE` | `lib/studio-gates-merge.js:576`（取 `decideRelease` 的 decision）、身份只认根会话 | `APPROVAL_IDENTITY_UNKNOWN`；非 `APPROVING` 时 `approve` 无意义（今天不报错，属缺口） |
+| 放行 `approve` | `APPROVING` | `DONE` | `lib/studio-gates-merge.js:590`（取 `decideRelease` 的 decision）、身份只认根会话 | `APPROVAL_IDENTITY_UNKNOWN`；非 `APPROVING` 时 `approve` 无意义（今天不报错，属缺口） |
 | 中止 `cancel` | `READY`/`RUNNING`/`REVIEW`/`APPROVING` | **今天落 `FAILED` + `error:'人工中止'`** | `lib/runtime.js:102`、`lib/watcher-command.js:105` | 终态单会撞 `ISSUE_ALREADY_CLOSED`，回执是「status 未改」而不是「已中止」——新设计里应显式说 `ALREADY_CLOSED` |
 | `reopen` | `DONE`/`FAILED` | `READY` | 中止单（`closedReason=abandoned`）：`set` 通道直接放行并同笔清理由（`lib/tools-studio-set.js:91-94`，回执 `:354`）；其它终态走运维入口 `upsertIssue(dir, patch, { reopen:true })`（`lib/studio-store.js:549`） | 其它理由的终态单撞 `ISSUE_ALREADY_CLOSED`，回执「status 未改」并点明重开入口（`lib/tools-studio-set.js:106`） |
 

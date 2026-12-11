@@ -2,6 +2,7 @@
 // 真合进主干 —— isLanded 收窄后它既不算已落地、也没有 mergeCommit，闸序一道道走完就落地了。
 // 这里钉三条：中止单拒合（ISSUE_ABANDONED，副本与台账都不动）、重开后能正常合、真合过的照旧 ALREADY_MERGED。
 // 真建仓、真合并、真拆副本，不 mock git。
+import './helpers/coordinate-home.mjs'; // 必须最先 import：把 marks 落点挪出生产目录
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
