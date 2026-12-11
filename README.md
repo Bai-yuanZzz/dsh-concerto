@@ -246,6 +246,8 @@ skills/agent-team-autonomy/ SKILL.md（操作手册，bundled 扫描自动进技
 
 回归网是 `npm test`（`test/*.test.mjs`，含真 git 全生命周期 `test/e2e-lifecycle.test.mjs`）。直接 `node lib/studio-*.js` 跑 demo 只对**仍带 `demo()` 的模块**成立（如 `lib/studio-factory-rules.js`）；`studio-dispatch` 的 demo 自检已由 `test/e2e-lifecycle.test.mjs` 承接（#91；#89 曾外迁的 `scripts/demo-dispatch.mjs` 已删）。
 
+跑测试的落盘隔离：`npm test` 按文件隔离进程，每个文件经 `test/helpers/coordinate-home.mjs` 拿到自己的 `mkdtempSync` 落盘根。**只有需要同进程语义时**才用 `node --test-isolation=none --test "test/*.test.mjs"`：该模式全仓共用一个进程、一份落盘根，夹具要造「`marks.json` 是目录」这类坏落点，必须自带 `mkdtempSync` 目录并把 `DSH_COORDINATE_DIR` 临时指过去（范例 `test/marks-warn-dropped.test.mjs`），不许占共享根上的 `marks.json` —— 否则之后每个读它的用例都是 `EISDIR`。helper 启动时会把共享根的这个位置占成空表文件，并对继承来的、已被污染的根直接报 `测试污染`（#246）。模块级状态也会跨文件保留（`warnDropped` 去重表、清理节流窗口），夹具别假设自己是进程里第一个。
+
 ### 操作表（`lib/ops.js`）
 
 派单、合并、中止这些能力只在一处定义，工具层与 HTTP 层都是它的薄适配器：
