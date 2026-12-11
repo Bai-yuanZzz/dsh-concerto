@@ -35,7 +35,7 @@
 
 另一半由 `lib/session-roles.js` 的 `unmarkForIssue` 收敛：把登记表自身能判出归属的键（`identityOf`：`issue === issueId` 且 repo 一致）补进待抹集合。**读、锁、删三者同源**：`unmarkChildren` 新增 `expand(all)`，`all` 就是 `updateMarksFile` 在 `withFileLock` 里用 `readMarksFileStrict` 读出的那一份基准表；扫表不再放到锁外用宽松的 `readMarksFile()`。
 
-- 判不了 ≠ 空表：`expand` 路径给严格读带 `failOnArchive`，半截 JSON 在留档前抛 `MARKS_READ_FAILED`（message 点名 `marks.json` 路径），`lib/tools-op.js` 的 `unmarkOp` 把它变成 `ok:false` + 错误码，不报「已抹除」、也不留档覆盖坏文件，人修好文件再重试。宽松读仍只服务只读查询，写路径的既有留档行为（`test/marks-read-failure.test.mjs` 钉住）不变。
+- 判不了 ≠ 空表：`expand` 路径给严格读带 `failOnArchive`，半截 JSON 在留档前抛 `MARKS_READ_FAILED`（message 点名 `marks.json` 路径），`lib/tools-op.js` 的 `unmarkOp` 把它变成 `ok:false` + 错误码，不报「已抹除」、也不留档覆盖坏文件，人修好文件再重试。宽松读仍只服务只读查询；写路径的留档行为已由 #171 改准——复制 `marks.json.bad-<ts>`、原文件留原位、随后整笔中止（`test/marks-read-failure.test.mjs` 钉住「抛错 + 活表字节不变」），不再有「留档后按空表继续写」。
 - 爆炸半径：`expand` 只收登记自身归到本单的**实现者**键，`role` 为 `reviewer`/`auditor` 的键不进扫描（`docs/status-letter-2026-12-08.md` 记过同类事故）；台账 `reviewerChildId`/`auditorChildId` 是显式点名，照旧按原合同一起抹。`adopt=true` 仍是**人工**接管判不出归属的键（`onAdopted` 留痕、`unmarkAdopted` 记账），扫表不会自动 adopt。
 - 跨仓同号、登记自身没有 repo 的老登记按 `sameIssue` 既有口径「判不出就不拦」纳入扫描，仓库一致时要求相等。
 

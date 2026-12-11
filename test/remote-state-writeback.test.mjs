@@ -177,6 +177,38 @@ test('#228-6 远端 PR 关掉未合入：reconcile → remoteWriteback → apply
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
+// #258：本地 FAILED（没落地）的单遇到「PR 关掉未合入 → 重新开跑」，远端写必须带 reopen ——
+// 否则终态守卫按 ISSUE_ALREADY_CLOSED 拒掉，行永远停在 FAILED。已落地的单不带（reopen 会抹掉合并证据）。
+test('#258 远端重开打到本地 FAILED 单：带 reopen 放行，落 READY 且失败理由清掉', async () => {
+  const dir = await gitRoot();
+  try {
+    const local = {
+      id: '13', repoId: 101, githubNumber: '12', remoteIssueId: 'I_12',
+      status: 'FAILED', executionStatus: 'FAILED', attempt: 1, closedReason: 'failed', reason: '测试没跑过',
+      remoteSnapshot: { title: 'x', body: 'b', labels: [] },
+      remoteState: { state: 'open', stateReason: null, updatedAt: '2026-01-02T00:00:00Z' },
+      remoteStatus: 'remote-ok', remoteMissingStrikes: 0,
+      prNumber: '7', prAttempt: 1,
+    };
+    const remote = {
+      number: 12, node_id: 'I_12', state: 'open', state_reason: null,
+      title: 'x', body: 'b', labels: [], updated_at: '2026-01-02T00:00:00Z',
+    };
+    const pr = { number: 7, state: 'CLOSED', mergedAt: null, mergeCommit: null };
+    await upsertIssue(dir, local);
+    const actions = reconcile(local, remote, pr);
+    assert.deepEqual(actions.map((a) => a.type), ['setStatus'], JSON.stringify(actions));
+    const out = await applyRemoteActions(dir, actions);
+    assert.deepEqual(out.applied, ['setStatus'], `远端重开被吞了：${JSON.stringify(out)}`);
+    const row = await getIssue(dir, '13');
+    assert.equal(row.status, 'READY');
+    assert.equal(row.closedReason, '', '重开要清掉 failed 理由，不留 READY+failed');
+    // 已落地（mergeCommit 在册）的单不带 reopen：远端 open 不许抹掉本地合并证据。
+    const landed = remoteWriteback({ type: 'setStatus', id: '14', status: 'READY' }, { status: 'DONE', mergeCommit: 'abc', closedReason: 'merged' });
+    assert.deepEqual(landed.opts, { source: 'remote' });
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
 // #228 审校必改一（后半）：守卫拒绝时回执要有 rejected 条目，运行日志也要有一行 —— 不许静默 continue。
 test('#228-7 守卫拒绝的远端写：回执带 rejected，运行日志留一行', async () => {
   const dir = await gitRoot();
