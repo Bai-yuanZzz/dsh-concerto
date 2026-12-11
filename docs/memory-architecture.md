@@ -1,5 +1,7 @@
 # 记忆与知识架构（设计稿，未实现）
 
+> 行号按 main `98394ee` 取（#250 全篇重取；本文件里的 `path:line` 均按该树）。
+
 > 状态：设计记录。用户在设计过程中逐步修正，本文件是当前共识，实现前可继续改。
 > 取代：`lib/studio-memory.js` 现有 `appendSessionMemory` / `appendAgentMemory` / `appendWorkspaceMemory` 三函数与 `memory.md` 落盘方式。
 

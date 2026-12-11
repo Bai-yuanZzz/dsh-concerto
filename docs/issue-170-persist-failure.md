@@ -1,5 +1,7 @@
 # #170 marks.json 落盘失败：不再「告警后当成功」
 
+> 行号按 main `98394ee` 取（#250 全篇重取；本文件里的 `path:line` 均按该树）。
+
 回归自 #167 满载挖出的第二条丢键路径。参见 `docs/issue-158-verify-conflict.md`（读回不符 → 冲突）、`docs/handoff-triage.md` 第 171 条（#150 读合并写 + 落盘复核）。
 
 ## 问题

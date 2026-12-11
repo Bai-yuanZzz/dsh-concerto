@@ -2,7 +2,7 @@
 // 且 banner 的 sha 必须是本条 head（或基线分支 tip）的祖先（不是「等于 merge-base」：#235 合入
 // 主干后 merge-base 会变成副本自己的合并提交，合法 banner 每合一次被咬一次，#229 已白跑一轮）。
 // ① 引用块 banner（反引号 + 加粗、短 sha）→ 不命中（#229 的真实写法）
-// ② banner 写在正文中段（引用块 / 带「行号」，首处引用之前没有）→ 不命中
+// ② banner 写在正文中段（引用块 / 带「行号」，第 30 行之后）→ 命中：正文不是整篇基准（#250）
 // ③ 无 banner → 命中，点名首处引用行
 // ④ 文首 12 行内的**裸句**「按 main <sha> 取」算声明（现行打回文案教的写法）
 // ⑤ 引用块外、且在第 15 行之后的裸句 → 不算声明，命中
@@ -15,10 +15,12 @@
 // ⑫ 没有 path:line 引用的 md 不判（时间 `12:30` 不是引用）
 // ⑬ 取不到 merge-base → 整轮 UNKNOWN 而不是 PASS（判不了 ≠ 通过）
 // ⑭ 反证：sha 尾段不容忍反引号后，① 的用例必须变红
+// ⑮ H1 在 12 行之后（带前置元信息）时，H1 下方的 banner 仍算文首区域
+// ⑯ 全仓 docs 扫一遍：带引用的文档 banner 必须在文首（存量文档也判，#250）
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -66,11 +68,13 @@ test('① 引用块 banner（反引号 + 加粗、短 sha）→ 不命中', (t) 
   assert.deepEqual(basisHits(dir), []);
 });
 
-test('② banner 在正文中段（引用块）→ 不命中，不看位置', (t) => {
+test('② banner 在正文中段（引用块）→ 命中：正文里的声明句不是整篇基准', (t) => {
   const dir = makeRepo(t);
   const head = sh(dir, 'rev-parse', 'HEAD').trim();
   put(dir, 'docs/late.md', `${DOC}\n${pushDown(30)}\n> 行号按 main \`${head.slice(0, 7)}\` 取\n`);
-  assert.deepEqual(basisHits(dir), []);
+  const hits = basisHits(dir);
+  assert.equal(hits.length, 1, `正文中段的 banner 不该被认：${JSON.stringify(hits)}`);
+  assert.match(hits[0].evidence, /没有基准 banner/);
 });
 
 test('③ 无 banner → 命中并点名首处引用行', (t) => {
@@ -185,6 +189,23 @@ test('⑬ 取不到 merge-base → 整轮 UNKNOWN，而不是 PASS', (t) => {
   const res = checkDiff(dir, { base: 'orphan', scope: ['**'], constraints: BUILTIN });
   assert.equal(res.verdict, 'UNKNOWN', `判不了不许静默放行：${JSON.stringify(res.hits)}`);
   assert.match(String(res.reason), new RegExp(ID), `理由要点名判据：${res.reason}`);
+});
+
+test('⑮ H1 在 12 行之后（前置元信息）时，H1 下方的 banner 仍算文首区域', (t) => {
+  const dir = makeRepo(t);
+  const head = sh(dir, 'rev-parse', 'HEAD').trim();
+  const meta = Array.from({ length: 15 }, (_, i) => `元信息 ${i + 1}: x`).join('\n');
+  put(dir, 'docs/h1-late.md', `${meta}\n# 标题\n\n> 行号按 main \`${head.slice(0, 7)}\` 取\n\n${DOC}`);
+  assert.deepEqual(basisHits(dir), [], 'H1 之后 6 行内的 banner 要认（否则带元信息的文档永远写不出合法 banner）');
+});
+
+test('⑯ 本仓每份带引用的文档，banner 都在文首区域（存量文档也得有，不只被改动的）', () => {
+  const docsDir = fileURLToPath(new URL('../docs', import.meta.url));
+  const files = readdirSync(docsDir)
+    .filter((f) => f.endsWith('.md'))
+    .map((f) => ({ path: `docs/${f}`, text: readFileSync(join(docsDir, f), 'utf8') }));
+  const bad = checkDocLineRefBasis({ files }).verdicts.filter((v) => !v.ok);
+  assert.deepEqual(bad, [], `这些文档没有文首 banner：#250 的 16 份无基准就是这么攒出来的${JSON.stringify(bad)}`);
 });
 
 test('⑭ 反证：sha 尾段不容忍反引号后，① 的用例必须变红', async (t) => {

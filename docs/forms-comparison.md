@@ -116,4 +116,4 @@ export function decideForm(issue) {
 
 - DSH `teamRun` 在我们的部署下是否真的可跑（要有 Agent Teams 服务）；没服务时 `task_board_create` 会被拒。
 - `parallel` 形态的父子汇总：现在台账没有 `parentId`，要加字段还是用 `tags` 挂关系。
-- BotHarness 侧若要驱动它的 Assignment，必须走 `send_assignment_request` + `report_to_orchestrator`，不要用 `ctx.subagents.sendMessage()`（`bot-runtime-architecture.md:116-144`）。
+- BotHarness 侧若要驱动它的 Assignment，必须走 `send_assignment_request` + `report_to_orchestrator`，不要用 `ctx.subagents.sendMessage()`（BotHarness 仓库的 `bot-runtime-architecture.md` 第 116-144 行；那是外部仓库，本仓未收该文件，故不给 `path:line`）。

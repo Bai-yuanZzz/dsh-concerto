@@ -1,6 +1,8 @@
 # #224 派单判死：区分「结算式结束」与「中断式结束」（RESUMABLE）
 
-- 行号口径：全部按本副本工作区（`.coordinate/worktrees/issue-224`）当前树现取，`grep -n` 现场值，不按 diff 偏移推算。
+> 行号按 main `98394ee` 取（#250 全篇重取；本文件里的 `path:line` 均按该树）。
+
+- 行号口径：全部按 main `98394ee` 现取（#250 重取了一遍；本文件写作时用的是副本树，合并后整体位移）。
 - 测试：`npm test` → **725 pass / 0 fail**（`duration_ms: 147848.98`）；`test/studio-dispatch-reuse.test.mjs` 单文件 18/18。
 - 跑测试前备份 `~/.dsh/coordinate/marks.json`（SHA256 `5734A9B6…AF07`），跑后哈希一致，未污染生产台账。
 
@@ -87,6 +89,6 @@ node --import ./test/helpers/coordinate-home.mjs --test test/studio-dispatch-reu
 
 ## 6. 已知上限（有意留的）
 
-- 正常收尾集直接复用 `lib/dispatch.js` 的 `stopReasonText`（`session-classify.js:48` import）。上限：那段真源将来搬家/改名时这个 import 会立刻断（加载期就红），比复制白名单静默漂移好，但也就意味着那一层不能反向 import 本层。
+- 正常收尾集直接复用 `lib/dispatch.js` 的 `stopReasonText`（`lib/session-classify.js:48` import）。上限：那段真源将来搬家/改名时这个 import 会立刻断（加载期就红），比复制白名单静默漂移好，但也就意味着那一层不能反向 import 本层。
 - 只读 DSH 执行器的日志；CLI 执行器没有等价日志，仍靠 gone 墓碑判死（本来就区分不了中断，本单不放宽）。
 - 日志读的是「已落盘的完整帧」：尾帧写坏时丢掉它、按完整帧判（用例 ②）；最后一轮正写一半会被读成「开轮没收尾」→ RESUMABLE（保守，宁可续跑也不误杀）。
