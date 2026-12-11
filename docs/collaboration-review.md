@@ -14,7 +14,7 @@
 - **修法**：拆 `remoteState` 与本地 `executionStatus`，按**状态变化事件**迁移：
   - open 且本地 RUNNING/REVIEW/FAILED/DONE：不动。
   - PR MERGED：当前 attempt DONE，存 mergedAt/mergeCommit。
-  - 远程 closed：`state_reason=completed`→DONE；`not_planned`→CANCELLED；旧数据 null 固定按 DONE。
+  - 远程 closed：`state_reason=completed`→DONE；`not_planned`→DONE + `closedReason=abandoned`（#256 起不再用 `CANCELLED`）；旧数据 null 固定按 DONE。
   - 已观察到的 closed→open：同一本地单 attempt+1、READY，保留旧 PR/报告/副本历史。
   - PR CLOSED 且 mergedAt=null 且 issue 仍 open：才回 READY。
   - merged 与自动关单同轮到达必须幂等，不能发两次完成评论。
