@@ -389,4 +389,4 @@ C1c 是本报告里唯一**今天仍然成立**的语义缺口：任何「调研
 
 - [经验] 对账/体检类只读单的正确产出是「分类 + 每类的写点代码 + 是否仍在发生」，不是「列一张差异清单」——差异条数会变，分类与写点才会长期指导决策；把「`DONE`/`FAILED` 各承担两种语义」写成一类，比逐条罗列 10 条有用得多。@nongate:判据引擎只看 diff 的写域/行号/迁移模式，无法判断「一份对账报告的分类是否抓住了真正的成因」；本单用「每类都指到写 status 的代码行 + 用 CREATE_TIME 区分历史/活跃」当机器可核的东西，但没有判据 id 能挂。@blame:planner/plan 「台账 status 无唯一出处」是设计期就留下的洞（状态集合按流程阶段设计，却被当关单用），单条修复补不上。
 
-收尾核对：台账目录聚合 sha256 = `4779ec19eb03549384d263a9bed8e807d87026b0eb5f949e682eac879c8e0dea`（246 文件；与开工时的 `a64547f2…` 不同，差集是 5 个由其它会话写的文件，见「验证」）；`code_constraints check`（dir=副本，scope=docs/**）= `VERDICT: PASS`（表源 `tree:f95ed58…`，即与主干 `6d8d456` 逐字节相同的树）；`git status --porcelain` = 仅 `?? docs/issue-255-state-reconciliation.md`。
+收尾核对：台账目录聚合 sha256 = `4779ec19eb03549384d263a9bed8e807d87026b0eb5f949e682eac879c8e0dea`（246 文件；与开工时的 `a64547f2…` 不同，差集是 5 个由其它会话写的文件，见「验证」）；`code_constraints check`（dir=副本，scope=docs/**）= `VERDICT: PASS`（表源 `tree:f95ed58…`，即与主干 `6d8d456` 逐字节相同的树）；`git status --porcelain`（副本，提交后）= 干净；本单只新增 `docs/issue-255-state-reconciliation.md` 一个文件，提交 `1a1395e`。长期引用请引合并后的主干 merge commit（本行提交号仅供定位副本现场）。
