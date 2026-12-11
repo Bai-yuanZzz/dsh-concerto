@@ -1,10 +1,10 @@
 # #242 行号类教训落成机器闸：`doc-line-ref-targets`
 
-> 行号按本单提交 564995e51cf4d70eff0e094f948f3a9330ebe416 取
+> 行号按 564995e51cf4d70eff0e094f948f3a9330ebe416 取（本单提交，正文的 lib 坐标按这棵树取）
 
 ## 一、问题
 
-近 5 次合并 FAIL 全是同一类：文档里写着 `lib/xxx.js:242-246` 这种坐标，但坐标指向的函数不在那儿 —— 有的指到别的函数，有的越过文件末尾（#239 的现场：`:164-172` 指向一个只有 171 行的文件）。
+近 5 次合并 FAIL 全是同一类：文档里写着 `lib/xxx.js` 第 242-246 行这种坐标（`path:line` 形态），但坐标指向的函数不在那儿 —— 有的指到别的函数，有的越过文件末尾（#239 的现场：`:164-172` 指向一个只有 171 行的文件）。
 
 #235 的 `doc-line-ref-basis` 只解决了「有没有写基准树」，没解决「写了基准树，但行号在那棵树里根本不成立」。本单补第二句：**坐标必须能在 banner 声明的树里解析，且不越界。**
 
@@ -25,7 +25,7 @@
 
 ### 3. 其它同步
 
-- `lib/constraint-defs.js:20`、`lib/studio-constraints.js:5`、`lib/tools-introspect.js:121` 的「内置 21 条」→「22 条」。
+- `lib/constraint-defs.js:20`、`lib/studio-constraints.js:5`、`lib/tools-introspect.js:121` 的「内置 N 条」文案从 21 改成 22（条数以 `BUILTIN.length` 为准）。
 - `scripts/self-check-constraints.mjs:41` 加 `DOC_LINE_REF_TARGETS_ID`，自检里新增 9 条目标用例（含「banner 树指向祖先但没有该文件」「行号越界」「#LNNN 形态」「存档文档跳过」等）。
 - `test/doc-line-ref-targets.test.mjs` 新增 10 条真 git 用例（`makeRepo` 在 base 里提交一个 50 行的 `lib/session-roles.js`；用例⑤把它在 head 长到 200 行，证明「按本单提交 / 按本单改动后的树」按 head 侧解析、而「按 main」在那条引用上判越界）。
 - 文档：`docs/scheduling-architecture.md` 判据表补一行并改 basis 的行动说明；`docs/constraints.template.md`、`README.md`、`ARCHITECTURE.md` 的条数/清单同步；`changelog.d/242.md` 碎片一张（不追加 CHANGELOG.md）。
@@ -35,7 +35,8 @@
 - `node scripts/self-check-constraints.mjs` → PASS：`BUILTIN.length = 22`，条数漂移 0，15 条文档判据用例（6 basis + 9 target）逐条符合预期。
 - `node --test test/doc-line-ref-targets.test.mjs test/doc-line-ref-basis.test.mjs` → 24/24 通过。
 - `npm test`（`DSH_COORDINATE_DIR` 指向临时目录）→ **804 pass / 0 fail**。
-- `code_constraints check dir=<副本> scope=<本单写域>` → `VERDICT: PASS`。
+- `code_constraints check dir=<副本>` → `VERDICT: PASS`。这条跑的是**主干已装的旧口径**：旧 `doc-line-ref-basis` 只认 `按 [main] <sha> 取`，所以 banner 写成 `按 564995e 取`（新旧正则都认）；新判据另用纯函数实测，改动的 6 份 .md 全部 `ok`。
+- 报告落地后按「报告落地后的树」重跑一遍：`node scripts/self-check-constraints.mjs` → PASS；`node --test test/doc-line-ref-targets.test.mjs test/doc-line-ref-basis.test.mjs` → 24/24；`npm test` → **804 pass / 0 fail**（含本轮返工）。首版交付时这些证据是在报告落地**之前**跑的，漏掉了「报告自己被新闸判 unresolvable / 撞条数漂移」—— 审校指出，本轮已按落地后的树重跑。
 
 ## 四、偏离施工单（显式声明）
 
@@ -59,3 +60,13 @@
 - 只扫**本次 diff 改动的 .md**：存量漂移（全仓 500+ 处）不点灯，否则闸变噪音。
 - `.js` 注释里的 `path:line` 引用不归本判据管（只做 markdown）。
 - 目标路径是目录或二进制时行数无意义（会按文本行数判，可能假红/漏判）。
+- **示例占位路径**（不存在的文件名 + `:行号`，本单首版报告正是这样被自己挡住的）会被当成真引用判 unresolvable —— 口径选择是「不为示例开口子」（示例豁免等于给假引用发通行证）：写示例用 `path:NNN` 这种不带扩展名的占位即可，它不命中引用正则。这条口径记在 `docs/scheduling-architecture.md` 附录 A 该行的「已知上限」里。
+
+## 六、审校返工（第一轮 FAIL 后）
+
+按审校四条逐条修，改动只在文档，`lib/` 未动（所以 banner 树 `564995e` 仍成立）：
+
+1. `docs/issue-242-report.md` 首行 banner：`按本单提交 <sha> 取` → `按 <sha> 取` —— 主干已装的旧正则只认 `按 [main] <sha> 取`，旧口径读不懂新措辞会判「没有 banner」。
+2. 同报告第 7 行的示例占位 `lib/xxx.js` 第 242-246 行改成不带坐标的写法 —— 占位路径在 banner 树里不存在，会被新判据判 unresolvable。
+3. 同报告里引用旧条数的句子（`内置` + 21 + `条` 那种写法）改成「从 21 改成 22」—— 自检第 2 项扫全仓 .md 的同形状文案，报告自己撞漂移。
+4. `docs/scheduling-architecture.md` 附录 A 的 `doc-line-ref-targets` 行从 6 个单元格改回 4 列（已知上限/来历并进判据格，动作格补回真实动作），并写明示例占位口径。
