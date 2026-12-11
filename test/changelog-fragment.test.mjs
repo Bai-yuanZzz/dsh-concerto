@@ -10,12 +10,13 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import {
   existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { checkDiff } from '../lib/constraint-engine.js';
 import { BUILTIN } from '../lib/constraint-defs.js';
 import { CHANGELOG_DEFS } from '../lib/constraint-defs-changelog.js';
@@ -235,4 +236,73 @@ test('⑨ 碎片文件名带前导零 → 直接拒（报文件名，不靠重�
   // 拒了就一条都没动
   assert.ok(existsSync(join(dir, 'changelog.d', '7.md')));
   assert.ok(!existsSync(join(dir, 'changelog.d', '.released')));
+});
+
+// #259：脚本以前对 `162-fix.md` 这种名字静默 continue —— 既不收进 CHANGELOG，也不出声。
+// 现在硬错 FRAGMENT_NAME_BAD、一次列出全部坏名，且发生在写 CHANGELOG 之前；README/隐藏文件不算坏名。
+test('⑫ 坏名碎片 → FRAGMENT_NAME_BAD 列出全部坏名；README/隐藏文件放过', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'changelog-bad-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  put(dir, 'CHANGELOG.md', '# Changelog\n\n## [Unreleased]\n');
+  put(dir, 'changelog.d/259.md', '- #259：正常碎片\n');
+  put(dir, 'changelog.d/README.md', '# 约定\n');
+  put(dir, 'changelog.d/.draft.md', '- 草稿，不是碎片\n');
+  put(dir, 'changelog.d/162-fix.md', '- #162：坏名\n');
+  put(dir, 'changelog.d/259-tweak.md', '- #259：坏名\n');
+
+  assert.throws(
+    () => collectFragments(dir),
+    (error) => error.code === 'FRAGMENT_NAME_BAD'
+      && /162-fix\.md/.test(error.message)
+      && /259-tweak\.md/.test(error.message),
+    '应把两个坏名一起列出',
+  );
+  assert.throws(() => release({ root: dir, date: '2026-12-07' }), /162-fix\.md/);
+  // 拒了就一份都没动（CHANGELOG 没写、碎片没移）
+  assert.equal(readFileSync(join(dir, 'CHANGELOG.md'), 'utf8'), '# Changelog\n\n## [Unreleased]\n');
+  assert.equal(existsSync(join(dir, 'changelog.d', '.released')), false);
+  assert.ok(existsSync(join(dir, 'changelog.d', '259.md')));
+
+  // 只有 README 与隐藏文件时不是坏名（它们不是碎片，鉴权交给数字名）
+  rmSync(join(dir, 'changelog.d', '162-fix.md'));
+  rmSync(join(dir, 'changelog.d', '259-tweak.md'));
+  assert.deepEqual(collectFragments(dir).map((f) => f.file), ['259.md']);
+});
+
+// 验收里点名要走真实执行边界：CLI 自己退出 1，而不是只在进程内 assert.throws。
+test('⑬ CLI --dry-run 遇到坏名 → exit 1、stderr 列出坏名、不落盘', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'changelog-bad-cli-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const original = '# Changelog\n\n## [Unreleased]\n';
+  put(dir, 'CHANGELOG.md', original);
+  put(dir, 'changelog.d/259.md', '- #259：正常碎片\n');
+  put(dir, 'changelog.d/162-fix.md', '- #162：坏名\n');
+
+  const script = fileURLToPath(new URL('../scripts/changelog-release.mjs', import.meta.url));
+  const run = spawnSync(process.execPath, [script, '--dry-run', '--root', dir], { encoding: 'utf8' });
+  assert.equal(run.status, 1, `应为 exit 1：${run.stderr}`);
+  assert.match(run.stderr, /162-fix\.md/);
+  assert.equal(readFileSync(join(dir, 'CHANGELOG.md'), 'utf8'), original);
+});
+
+// #259：判据侧提前说清「脚本会拒」，不让作者到发版那天才发现条目被丢。
+test('⑭ 新增坏名碎片 → changelog-fragment-name WARN；README/隐藏文件不 WARN', (t) => {
+  const dir = makeRepo(t);
+  const NAME = 'changelog-fragment-name';
+  const nameHits = (result) => result.hits.filter((h) => h.id === NAME);
+
+  put(dir, 'changelog.d/162-fix.md', '- #162：坏名\n');
+  commit(dir, 'fix(#162): 坏名碎片');
+  const bad = nameHits(check(dir));
+  assert.equal(bad.length, 1, `应命中一条：${JSON.stringify(check(dir).hits)}`);
+  assert.equal(bad[0].path, 'changelog.d/162-fix.md');
+  assert.equal(bad[0].level, 'WARN');
+  assert.match(bad[0].evidence, /FRAGMENT_NAME_BAD/);
+
+  // README 与 `.` 开头的草稿不是碎片名，名字判据不表态
+  rmSync(join(dir, 'changelog.d', '162-fix.md'));
+  put(dir, 'changelog.d/README.md', '# 约定\n');
+  put(dir, 'changelog.d/.draft.md', '- 草稿\n');
+  commit(dir, 'chore: 文档与草稿');
+  assert.deepEqual(nameHits(check(dir)), []);
 });
