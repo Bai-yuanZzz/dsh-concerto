@@ -70,7 +70,7 @@ test('中止单拒合：ISSUE_ABANDONED，不落地、不拆副本、台账不�
     const before = await count();
     const res = await mergeWorkspace({ issue: row, dir, runCommand });
     assert.equal(res.code, 'ISSUE_ABANDONED', JSON.stringify(res));
-    assert.match(String(res.reason ?? ''), new RegExp(`code_op set id=${ID} status=READY`), '回执要给重开口');
+    assert.ok(String(res.reason ?? '').includes(`code_op set id=${ID} status=READY`), '回执要给重开口');
     assert.equal(await count(), before, '没有产生合并提交');
     assert.equal((await getIssue(dir, ID)).closedReason, 'abandoned', '台账理由不许被合并路径改写成 merged');
     assert.ok(prepared.worktree, '副本留着当现场');
