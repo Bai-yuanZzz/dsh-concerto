@@ -22,7 +22,7 @@ AssertionError [ERR_ASSERTION]: 刚被释放时立刻重抢，不该先睡一轮
 
 1. `lib/fs-lock.js:200` —— 异步抢锁路径的退避改成可注入：
    `const backoff = typeof opts.sleep === 'function' ? opts.sleep : sleep;`，
-   `lib/fs-lock.js:208` 用 `await backoff(RETRY_MS)`。RETRY 分支（EEXIST 后 stat 空窗、对方已释放）本来就不睡，这正是要钉住的行为。`withFileLock` 的 opts 文档在 `lib/fs-lock.js:221` 写明 `sleep` 只作用于异步路径。
+   `lib/fs-lock.js:208` 用 `await backoff(RETRY_MS)`。RETRY 分支（EEXIST 后 stat 空窗、对方已释放）本来就不睡，这正是要钉住的行为。`withFileLock` 的 opts 文档在 `lib/fs-lock.js:223` 写明 `sleep` 只作用于异步路径。
 2. `lib/studio-store.js:656` —— `withLedgerLock(repoRoot, fn, lockOpts = {})` 把 `lockOpts` 展开进 `withFileLock` 的 opts；`lib/studio-store.js:751` 由 `mutateLedger` 把 `opts.sleep` 透传下去。生产调用不传 `sleep` → 默认仍是模块内的 `sleep`，行为不变。
 3. `test/ledger-mutate.test.mjs:282` —— ⑦b 改调 `mutateLedger` 并在 `test/ledger-mutate.test.mjs:316` 注入计数退避；断言改成 `test/ledger-mutate.test.mjs:317` 的 `backoffs.length === 0`，删掉原来的 `Date.now() - started < 500`。其余断言全部保留（`mkdir` 只再抢一把 `test/ledger-mutate.test.mjs:319`、`status`、`revision`、锁已删），替身仍只拦锁路径（`endsWith(LEDGER_LOCK_FILE)`），其他 fs 调用走真实现。
 

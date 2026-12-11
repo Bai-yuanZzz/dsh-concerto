@@ -18,6 +18,7 @@ import { COORDINATE_DIR } from './helpers/coordinate-home.mjs';
 
 const { clearMarks, incompleteRegistrationNote, markChild, markOf, registrationCaveat, updateMarksFile } =
   await import('../lib/session-roles.js');
+const { writeFileAtomic } = await import('../lib/fs-lock.js');
 
 const MARKS_FILE = join(COORDINATE_DIR, 'marks.json');
 const real = { renameSync: fs.renameSync, readFileSync: fs.readFileSync, writeFileSync: fs.writeFileSync };
@@ -26,14 +27,14 @@ beforeEach(() => { clearMarks(); });
 afterEach(() => { Object.assign(fs, real); });
 
 /** 「提交点之后读回会出事」的替身：`mode='mismatch'` 返回别人的字节，`'throw'` 抛 EPERM。 */
-function fakeReadback(mode) {
+function fakeReadback(mode, target = MARKS_FILE) {
   let committed = false;
   fs.renameSync = (from, to) => {
     real.renameSync(from, to);
-    if (to === MARKS_FILE) committed = true;
+    if (to === target) committed = true;
   };
   fs.readFileSync = (path, ...rest) => {
-    if (committed && path === MARKS_FILE) {
+    if (committed && path === target) {
       if (mode === 'mismatch') return '{"someone-else":{"role":"worker"}}';
       const error = new Error('EPERM: operation not permitted, open marks.json');
       error.code = 'EPERM';
@@ -62,6 +63,18 @@ test('#179 读回自己抛错（已提交）→ 软成功 verified:false，既�
   assert.equal(write.verified, false);
   // 只有一套「已提交未复核」语义：不新造错误码，走 main 已有的 {persisted, verified}。
   assert.equal(write.code, undefined);
+});
+
+test('#179 writeFileAtomic 读回抛错 → error.committed=true（删 failed.committed = true 这行会红）', () => {
+  // 直调契约：marks 侧分诊读的是 verifyFailed，committed 没有任何生产消费者，只靠这条断言钉住。
+  const target = join(COORDINATE_DIR, 'atomic-probe.json');
+  fakeReadback('throw', target);
+  assert.throws(() => writeFileAtomic(target, '{"mine":true}'), (error) => {
+    assert.equal(error.verifyFailed, true);       // 已提交但没复核
+    assert.equal(error.committed, true);          // 提交点（rename）确实过了
+    assert.equal(error.readbackMismatch, undefined); // 不是「盘上是别人的字节」
+    return true;
+  });
 });
 
 test('#179 markChild：已提交未复核 → registrationCaveat 折成 unverified，进程内完整登记不动', () => {
