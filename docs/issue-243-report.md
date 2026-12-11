@@ -1,0 +1,84 @@
+# #243 报告：`--test-isolation=none` 下整表写回抹掉真实 `~/.dsh/coordinate/marks.json`
+
+> 行号按本副本工作树取（HEAD `f20ec7e` 与 `main` 同点，本单改动尚未提交）；未改动的文件取到的值与 `main` 一致。
+
+## 症状
+
+`npm test`（无任何 `DSH_COORDINATE_DIR`）之后，生产 `~/.dsh/coordinate/marks.json` 的会话登记整表消失。生产表里残留的 `prod-1` 键就是 `test/marks-path-guard.test.mjs` 用例形状的探针键 —— 说明历史上确有测试进程写过真实生产表，不是「理论上可能」。
+
+## 根源：同一个判据被写了两份
+
+测试进程的判据本来只有一份，在 `lib/coordinate-home.js:65` `isTestProcess({argv, execArgv, env})`，三条信号：
+
+1. `env.NODE_TEST_CONTEXT`（Node 默认隔离会设）
+2. `env.DSH_TEST_GUARD === '1'`
+3. `env.TEST_RUNNER_FLAG` 匹配 `/^--test($|-)/`，命中 `argv` **或** `execArgv` 任一
+
+但写路径上的守卫自己另写了一份，只有前两条（改前 `lib/session-roles.js:280`）：
+
+```js
+const testing = Boolean(process.env.NODE_TEST_CONTEXT) || process.env.DSH_TEST_GUARD === '1';
+```
+
+`node --test-isolation=none --test x.mjs` 下这两条都不设，`--test` 只出现在 `execArgv` —— 第三条信号被漏掉，于是 `testing=false`，守卫放行。`DSH_TEST_GUARD` 只在 `test/helpers/coordinate-home.mjs` 之类的入口注入，裸跑一个测试文件时没有。
+
+写出口本身没有问题，所以洞不在出口：`lib/session-roles.js:518` `updateMarksFile` 是唯一整表落盘出口（目录锁 + `readMarksFileStrict()` 严格重读 + 逐键 CAS + `writeMarksFileWithRetry`），`writeMarksFile`（`:318`）只给它用，没有第二个写盘点。
+
+## 复现（真实生产，已备份并原样恢复）
+
+探针 `probe-243.mjs`：import lib 后打印五个信号，再 `updateMarksFile(() => ({}))`（整表抹成空）。命令 `node --test-isolation=none --test probe-243.mjs`，HOME 为真实家目录：
+
+```
+NODE_TEST_CONTEXT=undefined
+DSH_TEST_GUARD=undefined
+DSH_COORDINATE_DIR=undefined
+execArgv=["--test-isolation=none","--test"]
+isTestProcess=true                 ← 共享判据认得出
+isBlockedProductionWrite=true      ← 共享判据认得出
+coordinateHome=C:\Users\White\.dsh\coordinate
+WROTE {"persisted":true,"verified":true}
+```
+
+生产 `marks.json` 被抹成 `{}`：
+
+- before `sha256 7BA597D15D81DE151B3D51C80B49F1B5789A1FCF29F7CF9AC4C02E1A772C484A`，5 个键（`prod-1`、`cs-241-mxiaw91r-28`、`cs-239-mxiawhs1-29`、`cs-243-mxicff3k-2i`、`cs-242-mxicma7d-2j`）
+- after `sha256 44136FA355B3678A1146AD16F7E8649E94FB4FC21FE77E8310C060F61CAAFF8A`（内容 `{}`），0 个键
+- 已从备份 `Copy-Item` 恢复，恢复后哈希回到 `7BA5…C484A`；后续所有实验的假 HOME 都落在 tempdir，生产文件前后哈希一致。
+
+## 改动
+
+1. `lib/session-roles.js:39` import 补 `isTestProcess`。
+2. `lib/session-roles.js:286` `assertNotProductionWrite()` 里 `:287` 改成 `const testing = isTestProcess();` —— 不再有第二份判据，注释写明 #243 的实测。`isProductionCoordinateDir()` 那半边不动（`test/marks-path-guard.test.mjs` 用假 HOME 模拟生产，需要它可测）；`assertNotProductionPath()`（`:307`，`clearMarks` 用的无条件闸）不动。
+
+未采用 `isBlockedProductionWrite()`：它按 `os.userInfo()` 认真实家目录，假 HOME 不算生产，会把现有 #147 用例打红，而且只在真家目录上可测。
+
+3. 新增用例（`test/marks-path-guard.test.mjs` 末尾）：把探针写进 tempdir，用假 HOME + 删掉 `DSH_COORDINATE_DIR/DSH_TEST_GUARD/NODE_TEST_CONTEXT/DSH_HOME` 起子进程，走 `--test-isolation=none --test`，断言被拒且假生产文件逐字节不变。用例名 `#243 只剩 --test 信号（--test-isolation=none）也认成测试进程：整表写回生产被拒`。
+
+## 验证
+
+- 修复后同一命令、真实 HOME：`REFUSED PRODUCTION_WRITE_REFUSED 拒绝写生产路径：C:\Users\White\.dsh\coordinate\marks.json…`，生产哈希前后同为 `7BA5…C484A`。
+- `test/marks-path-guard.test.mjs` 4/4 pass。
+- **反证**：把守卫临时改回两条环境变量口径（行尾留 `// TEMP-反证`），新用例如期变红 —— `AssertionError: 整表写回没被硬闸挡住（守卫又只看环境变量了？），输出：WROTE {"persisted":true,"verified":true}`；改回后恢复绿。
+- 全量 `npm test`：见 changelog 同单记录（修复前 794 tests pass，修复后含新用例同样全绿）。
+
+## 同族写点（已核，防「只修一处」）
+
+用户级 `~/.dsh/coordinate` 的写入：
+
+| 文件 | 写点 | 闸 |
+| --- | --- | --- |
+| `marks.json` | `lib/session-roles.js:518` `updateMarksFile` | 本单修复的 `assertNotProductionWrite` |
+| `runtime/settled-*.jsonl`、`incomplete-*.jsonl`、`adopted-*.jsonl` | `lib/session-roles.js:144` `appendRuntimeLine` | `assertNotTestProductionWrite`（#236） |
+| `workspaces.json` | `lib/studio-workspaces.js:129` | 同上 |
+| `projects.json` | `lib/studio-projects.js:53` | 同上 |
+| `bindings.json` | `lib/studio-director.js:28` 仅 `loadBindings` | lib 内无写盘路径，无需闸 |
+| 面板状态 / watcher | `lib/web-server-targeting.js:114`、`:142`、`lib/watcher-remote.js:17` | 共享判据（#236） |
+
+仓库级 `<repo>/.coordinate` 不属于用户家目录风险类，且各有自己的根闸：`live.json` 心跳 `lib/executor.js:336`（`session-classify.js:66` `LIVE_DIR = '.coordinate/runtime'`）、issues 台账 `lib/studio-store.js:29` `assertLedgerAtRoot`、`tool-gate.log` `lib/studio-tool-gate.js:348`、`bindings.json` `lib/remote-store.js:52`（`repoRoot`）。
+
+结论：`marks.json` 是唯一自带第二份测试进程判据的写点，其余要么已走共享判据，要么不落用户家目录。
+
+## 遗留
+
+- 同族闸是「按文件路径」写的，不是按「所有用户级写点」统一收口：将来新增 `~/.dsh/coordinate` 下的文件时，仍要记得调 `assertNotTestProductionWrite`。彻底的做法是把写盘入口统一到一个带闸的 writer 里 —— 那是结构改动，本单不做（`AssertNotProductionWrite` 的调用点只有 4 处，成本还低于抽象成本）。
+- `npm test` 会写生产 marks 的旧路径（#147 的默认隔离已修）与本单修的「裸 `--test-isolation=none`」是两条独立路径，都靠判据覆盖；判据本身仍依赖「测试进程一定带 `--test` 或 `NODE_TEST_CONTEXT`」这个前提，用别的跑法（如 `node --import` 直接 import 测试文件）依旧不认。这是判据上限，已在注释声明。
