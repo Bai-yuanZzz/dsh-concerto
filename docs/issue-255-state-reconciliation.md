@@ -1,0 +1,392 @@
+#255 台账状态对账报告：status 与「其它事实推出的状态」差在哪 · docs
+
+> 行号按 main 6d8d4562424d274f2fed7d5e001bf408b5a28e75 取（该提交与本单分支 f95ed58 在被引用的这批 `lib/*.js` 上逐字节相同，`git diff --stat HEAD main -- <各文件>` 全为空）。
+> 全文只在报告里引用行号，不改任何被引用的文件。
+
+## 问题
+
+台账里的 `status` 没有唯一出处：`DONE` 既可能是「已合进主干」，也可能是「结论是不做」；`FAILED` 既可能是「子会话异常结束」，也可能是「人工放弃/被挡住」。这类「一个状态两个含义」的地方，人脑记不住，靠人复核才发现对不上。本单只回答一件事：**拿台账里其它事实反推 status，偏了多少、偏在哪几类、由哪段代码的隐含规则造成。**
+
+## 前提修正（施工单写的现场与仓库现状不符，按实测口径改）
+
+施工单写「读 `.coordinate/issues.json`（229 条左右）」，实测三处不符，已按现场改：
+
+| 施工单的说法 | 现场 | 依据 |
+|---|---|---|
+| 台账是单文件 `.coordinate/issues.json` | 已拆成一实体一文件：`.coordinate/issues/<id>.json` + `_meta.json`，`issues.json.migrated-*` 是迁移前存档 | `#163`（台账一实体一文件）；`.coordinate/issues/` 实测 246 个文件 = 245 单 + `_meta.json` |
+| 约 229 条 | 245 条（全部 JSON.parse 成功，0 条坏文件） | 见下方「验证」的第一个统计 |
+| sha256(`issues.json`) 前后一致证明只读 | 该文件不存在，改用**目录聚合哈希**：对 `.coordinate/issues/*` 逐文件 sha256、按文件名排序后拼接再 sha256 | 见「验证」 |
+
+除这三处口径外，做法与验收都按施工单执行，未偏离其它步骤。
+
+## 做法
+
+只读对账：本单**没有**向 `.coordinate` 或 `lib/` 写过一个字节（本单全程只写了两个地方 —— `docs/` 里这份报告、以及仓库外的临时分析脚本目录），未新增模块或判据。（台账聚合哈希在本次运行期间确实变了，但那不是本单写的：见「验证」里逐文件说明。）
+
+1. 读 `.coordinate/issues/*.json` 全部 245 条（`JSON.parse` 后按字段判，不做字符串 grep）。
+2. 按施工单的事实表算出「期望 status」，与 `status` 逐条比较（判定顺序即下表行序，先命中先返回）。
+3. 产出本文件（`docs/issue-255-state-reconciliation.md`）。
+
+事实表（照施工单，只补了「判定顺序」与「报告里没写中止字样就不猜」）：
+
+| 事实 | 期望 status |
+|---|---|
+| `audit.verdict === 'FAIL'` | `REVIEW`（否决） |
+| 有 `mergeCommit`（或 `mergedAt` / `mergeCommitSha`） | `DONE` |
+| `review.verdict === 'PASS'` 且无 `mergeCommit` | `REVIEW`（等合并） |
+| `review.verdict === 'FAIL'` | `REVIEW`（等返工） |
+| 有 `report` 且非空、无 `review.verdict` | `REVIEW`（等合并） |
+| `childId` 非空且无 `report` | `RUNNING` |
+| `childId` 为空且无 `report`、台账不是 `FAILED` | `READY` |
+| 台账 `status === 'FAILED'` | 读 `report` 里有无「人工中止/用户中止/主管中止/手动中止/人工叫停」；没有就标「无法判定」 |
+
+## 总表（245 条全覆盖）
+
+统计口径：**一致 234 条 / 不一致 10 条 / 按上表推不出（无法判定）1 条**；10 + 1 每组见「差异归类」。
+类列：`merged` 有 mergeCommit、`await-merge` 审校 PASS 等合并、`rework` 审校 FAIL 待返工、`report` 有报告无审校结论、`inflight` 在飞、`ready` 待开工、`aborted` 中止、`C1a`/`C1b`/`C1c`/`C2`/`C3`/`C4` 见下一节。`—` = 按事实表推不出。
+
+| # | 台账 | 期望 | 类 |
+|---|---|---|---|
+| 2 | DONE | DONE | merged |
+| 3 | DONE | DONE | merged |
+| 4 | DONE | DONE | merged |
+| 5 | DONE | DONE | merged |
+| 6 | DONE | DONE | merged |
+| 7 | DONE | DONE | merged |
+| 8 | DONE | DONE | merged |
+| 9 | DONE | DONE | merged |
+| 10 | DONE | DONE | merged |
+| 11 | DONE | DONE | merged |
+| 12 | DONE | DONE | merged |
+| 13 | FAILED | REVIEW | C3 |
+| 14 | DONE | DONE | merged |
+| 15 | DONE | REVIEW | C1a |
+| 16 | DONE | REVIEW | C1a |
+| 18 | DONE | DONE | merged |
+| 19 | DONE | DONE | merged |
+| 21 | DONE | DONE | merged |
+| 22 | DONE | DONE | merged |
+| 23 | DONE | DONE | merged |
+| 24 | DONE | DONE | merged |
+| 25 | DONE | DONE | merged |
+| 26 | DONE | DONE | merged |
+| 27 | DONE | DONE | merged |
+| 28 | DONE | DONE | merged |
+| 29 | DONE | DONE | merged |
+| 30 | DONE | DONE | merged |
+| 31 | DONE | DONE | merged |
+| 32 | DONE | DONE | merged |
+| 33 | DONE | REVIEW | C1a |
+| 34 | DONE | DONE | merged |
+| 35 | DONE | DONE | merged |
+| 36 | DONE | DONE | merged |
+| 37 | DONE | DONE | merged |
+| 38 | DONE | DONE | merged |
+| 39 | DONE | DONE | merged |
+| 40 | DONE | DONE | merged |
+| 41 | DONE | DONE | merged |
+| 42 | DONE | DONE | merged |
+| 43 | DONE | DONE | merged |
+| 44 | DONE | DONE | merged |
+| 45 | DONE | DONE | merged |
+| 46 | DONE | DONE | merged |
+| 47 | DONE | DONE | merged |
+| 48 | DONE | DONE | merged |
+| 49 | DONE | DONE | merged |
+| 50 | FAILED | DONE | C2 |
+| 51 | DONE | DONE | merged |
+| 52 | FAILED | DONE | C2 |
+| 53 | FAILED | DONE | C2 |
+| 54 | DONE | DONE | merged |
+| 55 | DONE | DONE | merged |
+| 56 | DONE | DONE | merged |
+| 57 | DONE | DONE | merged |
+| 58 | DONE | DONE | merged |
+| 59 | DONE | DONE | merged |
+| 60 | DONE | DONE | merged |
+| 61 | DONE | DONE | merged |
+| 62 | DONE | DONE | merged |
+| 63 | DONE | DONE | merged |
+| 64 | DONE | DONE | merged |
+| 65 | DONE | DONE | merged |
+| 66 | DONE | DONE | merged |
+| 67 | DONE | DONE | merged |
+| 68 | DONE | DONE | merged |
+| 69 | DONE | DONE | merged |
+| 70 | DONE | DONE | merged |
+| 71 | DONE | DONE | merged |
+| 72 | DONE | DONE | merged |
+| 73 | DONE | DONE | merged |
+| 74 | DONE | DONE | merged |
+| 75 | DONE | DONE | merged |
+| 76 | DONE | DONE | merged |
+| 77 | DONE | DONE | merged |
+| 78 | DONE | DONE | merged |
+| 79 | DONE | DONE | merged |
+| 80 | DONE | DONE | merged |
+| 81 | DONE | DONE | merged |
+| 82 | DONE | DONE | merged |
+| 83 | DONE | DONE | merged |
+| 84 | DONE | DONE | merged |
+| 85 | DONE | DONE | merged |
+| 86 | DONE | DONE | merged |
+| 87 | DONE | DONE | merged |
+| 88 | DONE | DONE | merged |
+| 89 | DONE | DONE | merged |
+| 90 | DONE | DONE | merged |
+| 91 | DONE | DONE | merged |
+| 92 | DONE | DONE | merged |
+| 93 | DONE | DONE | merged |
+| 94 | DONE | DONE | merged |
+| 95 | DONE | DONE | merged |
+| 96 | DONE | DONE | merged |
+| 97 | DONE | DONE | merged |
+| 98 | DONE | DONE | merged |
+| 99 | DONE | DONE | merged |
+| 100 | DONE | DONE | merged |
+| 101 | DONE | DONE | merged |
+| 102 | DONE | DONE | merged |
+| 103 | DONE | DONE | merged |
+| 104 | DONE | DONE | merged |
+| 105 | DONE | DONE | merged |
+| 106 | DONE | DONE | merged |
+| 107 | DONE | DONE | merged |
+| 108 | DONE | DONE | merged |
+| 109 | DONE | DONE | merged |
+| 110 | DONE | DONE | merged |
+| 111 | DONE | DONE | merged |
+| 112 | DONE | DONE | merged |
+| 113 | DONE | DONE | merged |
+| 114 | DONE | REVIEW | C1c |
+| 115 | DONE | DONE | merged |
+| 116 | DONE | DONE | merged |
+| 117 | DONE | DONE | merged |
+| 118 | DONE | DONE | merged |
+| 120 | DONE | DONE | merged |
+| 121 | DONE | DONE | merged |
+| 122 | DONE | DONE | merged |
+| 123 | DONE | DONE | merged |
+| 124 | DONE | DONE | merged |
+| 125 | DONE | DONE | merged |
+| 126 | DONE | DONE | merged |
+| 127 | DONE | DONE | merged |
+| 128 | DONE | DONE | merged |
+| 129 | DONE | DONE | merged |
+| 130 | DONE | DONE | merged |
+| 131 | DONE | DONE | merged |
+| 132 | DONE | DONE | merged |
+| 133 | DONE | DONE | merged |
+| 134 | DONE | DONE | merged |
+| 135 | DONE | DONE | merged |
+| 136 | DONE | DONE | merged |
+| 137 | DONE | DONE | merged |
+| 138 | DONE | DONE | merged |
+| 139 | DONE | DONE | merged |
+| 140 | DONE | DONE | merged |
+| 141 | DONE | DONE | merged |
+| 142 | DONE | DONE | merged |
+| 143 | DONE | REVIEW | C1b |
+| 144 | DONE | DONE | merged |
+| 145 | DONE | DONE | merged |
+| 146 | DONE | DONE | merged |
+| 147 | DONE | DONE | merged |
+| 148 | DONE | DONE | merged |
+| 149 | DONE | DONE | merged |
+| 150 | DONE | DONE | merged |
+| 151 | DONE | DONE | merged |
+| 152 | DONE | DONE | merged |
+| 153 | DONE | DONE | merged |
+| 154 | DONE | DONE | merged |
+| 155 | DONE | DONE | merged |
+| 156 | DONE | DONE | merged |
+| 157 | DONE | DONE | merged |
+| 158 | DONE | DONE | merged |
+| 159 | DONE | DONE | merged |
+| 160 | DONE | DONE | merged |
+| 161 | DONE | DONE | merged |
+| 162 | DONE | DONE | merged |
+| 163 | DONE | DONE | merged |
+| 164 | DONE | DONE | merged |
+| 165 | READY | READY | ready |
+| 166 | DONE | DONE | merged |
+| 167 | DONE | DONE | merged |
+| 168 | DONE | DONE | merged |
+| 169 | DONE | DONE | merged |
+| 170 | DONE | DONE | merged |
+| 171 | READY | READY | ready |
+| 172 | DONE | DONE | merged |
+| 173 | DONE | DONE | merged |
+| 174 | DONE | DONE | merged |
+| 175 | DONE | DONE | merged |
+| 176 | DONE | DONE | merged |
+| 177 | DONE | DONE | merged |
+| 178 | DONE | DONE | merged |
+| 179 | DONE | DONE | merged |
+| 180 | DONE | DONE | merged |
+| 181 | DONE | DONE | merged |
+| 182 | DONE | DONE | merged |
+| 183 | DONE | DONE | merged |
+| 184 | DONE | DONE | merged |
+| 185 | DONE | DONE | merged |
+| 186 | READY | READY | ready |
+| 187 | DONE | DONE | merged |
+| 188 | DONE | DONE | merged |
+| 189 | DONE | DONE | merged |
+| 190 | DONE | DONE | merged |
+| 191 | DONE | DONE | merged |
+| 192 | DONE | REVIEW | C1c |
+| 193 | DONE | DONE | merged |
+| 194 | DONE | DONE | merged |
+| 195 | DONE | DONE | merged |
+| 196 | DONE | DONE | merged |
+| 197 | DONE | DONE | merged |
+| 198 | DONE | DONE | merged |
+| 199 | DONE | DONE | merged |
+| 200 | DONE | DONE | merged |
+| 201 | DONE | DONE | merged |
+| 203 | DONE | DONE | merged |
+| 204 | DONE | DONE | merged |
+| 205 | DONE | DONE | merged |
+| 206 | DONE | DONE | merged |
+| 207 | DONE | DONE | merged |
+| 208 | DONE | DONE | merged |
+| 209 | DONE | DONE | merged |
+| 210 | DONE | DONE | merged |
+| 211 | DONE | DONE | merged |
+| 212 | DONE | DONE | merged |
+| 213 | DONE | DONE | merged |
+| 214 | DONE | DONE | merged |
+| 215 | DONE | DONE | merged |
+| 217 | DONE | DONE | merged |
+| 218 | DONE | DONE | merged |
+| 219 | DONE | DONE | merged |
+| 220 | DONE | DONE | merged |
+| 221 | DONE | DONE | merged |
+| 222 | DONE | DONE | merged |
+| 223 | DONE | DONE | merged |
+| 224 | DONE | DONE | merged |
+| 225 | DONE | DONE | merged |
+| 226 | DONE | DONE | merged |
+| 227 | DONE | DONE | merged |
+| 228 | DONE | DONE | merged |
+| 229 | DONE | DONE | merged |
+| 233 | DONE | DONE | merged |
+| 234 | DONE | DONE | merged |
+| 235 | DONE | DONE | merged |
+| 236 | DONE | DONE | merged |
+| 237 | DONE | DONE | merged |
+| 238 | DONE | DONE | merged |
+| 239 | DONE | DONE | merged |
+| 240 | DONE | DONE | merged |
+| 241 | DONE | DONE | merged |
+| 242 | DONE | DONE | merged |
+| 243 | DONE | DONE | merged |
+| 244 | DONE | DONE | merged |
+| 245 | DONE | DONE | merged |
+| 246 | DONE | DONE | merged |
+| 247 | DONE | DONE | merged |
+| 248 | DONE | DONE | merged |
+| 250 | READY | READY | ready |
+| 251 | REVIEW | REVIEW | rework |
+| 252 | DONE | DONE | merged |
+| 253 | REVIEW | REVIEW | report |
+| 254 | FAILED | — | C4 |
+| 255 | RUNNING | RUNNING | inflight |
+
+## 差异归类（按「造成它的隐含规则」聚）
+
+10 条不一致 + 1 条无法判定，收成 4 类。**每一类的共同点是：`status` 的取值集合是按「流程阶段」设计的，但实际被当成「关单/收摊」用** —— 于是 `DONE` 与 `FAILED` 各自承担了两种语义，而台账没有字段区分这两种语义。
+
+### C1：台账写 `DONE`，但没有 `mergeCommit` 字段（6 条）
+
+`DONE` 在这里有两种含义：**已落地** 与 **结论型关单**。三个子成因：
+
+| 子类 | 单号 | 成因 | 写 status 的那几行 |
+|---|---|---|---|
+| C1a | #15 #16 #33 | `mergeCommit` 字段是后加的；这三条合并得早，git 里有 `merge issue-15/16/33` 提交且都是主干的祖先，只是台账没记这个字段 | 现在写 `mergeCommit` 的是 `lib/studio-dispatch-land.js:54`（先写 sha）→ `:63`（settleIssue 写 `DONE`）；`#128` 之前这一步不存在 |
+| C1b | #143 | git 侧确实落了（主干 `7196524`），但台账写回撞 Windows 瞬时 `EPERM`，之后由人工补 `status=DONE`、没补 `mergeCommit` | 人工补写走 `lib/tools-studio-set.js` 的 status 通道（守卫见 `lib/studio-store.js:544`）；台账写盘的瞬时失败由 `#203`/`#204` 修（`writeFileAtomicAsync` 全量替换裸 `rename`） |
+| C1c | #114 #192 | **关单不等于合并**：#114 的结论是「这个文件不能拆」，#192 的结论是「本单已被 #182 吸收，未独立施工」——两条都没打算产生合并提交，台账却只能用 `DONE` 表示「收摊了」 | 没有代码路径写它们，是人工/结算把 status 置 `DONE`；`isLanded()` 只看「`DONE` 或 `mergeCommit`」（`lib/studio-store.js:408-410`），于是这类关单在机器眼里等同「已落地」 |
+
+C1c 是本报告里唯一**今天仍然成立**的语义缺口：任何「调研后结论是不做」「被别的单吸收」的单子，都只能借用 `DONE`，而 `DONE` 会被 `isLanded()` 当成「有合并提交可追溯」，`ALREADY_MERGED` 的文案也照这个前提去问 `mergeCommit`（`lib/studio-gates-merge.js:196`：`DONE，mergeCommit 缺失——旧台账遗留`）。
+
+### C2：台账写 `FAILED`，但 `mergeCommit` 在册、且那个提交不在主干历史里（3 条：#50 #52 #53）
+
+实测：三条的 `mergeCommit`（`c5f0761` / `5df34f0` / `e48dcb0`）都存在于对象库、`git log -1` 能读到 `merge issue-50/52/53`，但**任何 ref 都到达不了它们**（`git branch -a --contains` 为空），且 #52/#53 合并提交的第一父提交也不在主干历史里。也就是说：合并当时记的「主干 HEAD」后来被主干历史重写甩掉了，而那些提交成了孤儿。
+
+为什么台账会记下它：`mergeCommit` 取自合并完成后的 `git rev-parse HEAD`（`lib/studio-gates-merge.js:1180-1188`）并立即落账（`:1195`）——它记的是「当时主干 HEAD 的快照」，不校验这个提交以后还在不在主干。
+
+为什么 status 是 `FAILED`：这三条都落在 `#94` 之前。`settleIssue` 把子会话结局翻成 status（`lib/studio-dispatch-land.js:269`：`outcome.ok ? (merged ? 'DONE' : 'REVIEW') : 'FAILED'`），当时**没有**「已落地就不许再改 status」的守卫；`#94` 之后才加上 `lib/studio-dispatch-land.js:276` 的 `keep`（`isLanded(before) && status !== 'DONE'` 时不写 status）与 `lib/studio-store.js:544` 的 `ISSUE_ALREADY_CLOSED`。所以这 3 条是「合并成功 → 子会话收尾又把 status 写成 FAILED」的历史残留，与本仓 `#92`/`#94` 记录的同一个 bug 同族（那两条记的是打回 `REVIEW`，这里是打回 `FAILED`）。
+
+### C3：台账写 `FAILED`，其实是「放弃」而不是「子会话挂了」（1 条：#13；同成因的另一条 #254 见 C4）
+
+排重口径：#13 与 #254 是同一个成因（`FAILED` 被借去表示「关单」），但 #13 的期望值按事实表还能推出 `REVIEW`（算不一致），#254 按事实表推不出（算无法判定），所以总分表里它们分居 C3/C4 两行。本节把两条放在一起讲成因，计数只算 #13。
+
+- #13（只读沙箱实测）：审校判 FAIL 之后这单被放弃，没有返工。按事实表「`review.verdict==='FAIL'` → `REVIEW`（等返工）」推出来的期望是 `REVIEW`，但那不是事实 —— 事实是「不做了」。
+- #254（状态机第一步）：`triage` 被置 `blocked`（`{"decision":"blocked","by":"cs-16ql9mb","at":"2026-12-11T14:22:29.636Z"}`）挡住误派，`report` 为空、`childId` 为空，台账却是 `FAILED`。
+
+两条都不是「失败」，而是「关单」。加上 C1c，`:269` 那个三元表达式给出的三个状态（`REVIEW`/`DONE`/`FAILED`）在台账里普遍不够用。
+
+### C4：按事实表推不出（1 条：#254）
+
+就是 C3 里的 #254：`FAILED` + `report` 空 + 无中止字样，按施工单要求「判不出来标无法判定而不是猜」。它的真实语义由 `triage.decision==='blocked'` 才看得见 —— 而 `triage` 不在事实表里。**这条本身就是结论**：这类单的状态只活在人的记忆里。
+
+## 写 status 的位置清单
+
+全仓 `grep -n "status: '" lib/*.js` 结果里，真正会落台账的只有下面这些（其余全是 demo/自检夹具）。**唯一合法的落盘漏斗是 `lib/studio-store.js:524` 的 `applyIssuePatch`**（它前面挂着 `assertChildIdResolvable` 身份闸 `:536`、`ISSUE_ALREADY_CLOSED` 终态闸 `:544`、`ISSUE_STATUS_REGRESSION` 单调性闸 `:552`）。
+
+唯一合法写点（全部经 `applyIssuePatch` → `mutateLedger`）：
+
+| 写点 | 何时写 | 写什么 |
+|---|---|---|
+| `lib/studio-store.js:516`（`rowDefaults`，被 `:538` 用） | 新建行 | `READY` |
+| `lib/studio-dispatch-bind.js:126` → `:304`（`nextStatus` 在 `:293`） | 备单/绑定副本 | `RUNNING`（已有 `RUNNING`/`REVIEW` 则保持原状） |
+| `lib/studio-dispatch-send.js:387` / `:438` | 派单成功 | `RUNNING`（`keepReview` 时不改） |
+| `lib/studio-dispatch-send.js:215` | `reopen` 重开成新尝试 | `READY` |
+| `lib/tools-studio-set.js:415` | `set childId=` 且非 `keepReview` | `RUNNING` |
+| `lib/studio-dispatch-land.js:269` | 子会话结算 | `REVIEW`（成功未合）/ `DONE`（`merged:true`）/ `FAILED`（结局异常） |
+| `lib/studio-dispatch-land.js:54` → `:63` | 合并落地 | 先写 `mergeCommit`，再经 `settleIssue` 写 `DONE` |
+| `lib/studio-gates-merge.js:619-621` | 判定需人确认 | `APPROVING` |
+| `lib/studio-gates-merge.js:591` | 在 `APPROVING` 上被拒 | 退回 `REVIEW` |
+| `lib/index-child-end.js:276` / `:334` | 子会话非正常结束/审校写回失败兜底 | `REVIEW` |
+| `lib/tools-studio-regress.js:38` / `:82` | 开回归单 | `READY` |
+| `lib/remote-store.js:209` / `:279`（+ `lib/watcher-remote.js:68`） | 远端权威回放 | 远端结论；`reopen` 且 `source:'remote'` 时顺带作废旧 `mergeCommit`（`lib/studio-store.js:559`） |
+
+补丁式补写（绕过 `applyIssuePatch` 的全部守卫，属已知例外）：
+
+- `lib/studio-reconcile.js:35`：进程重启收敛，直接 `issue.status = 'READY'` 改内存对象（`revive()` 内，`RUNNING` 且会话不活的才动），随后由 `mutateLedger` 统一落盘。它不走 `applyIssuePatch`，所以 `ISSUE_STATUS_REGRESSION` 那道「`RUNNING` 不许回 `READY`」的闸在它这里是绕开的 —— 这是有意的（收敛本来就是把 `RUNNING` 收回 `READY`），但形态上就是补丁。
+- 人工 `code_op set status=...`：台账错位的常规修补手段，走 `:415` 那条通道 + `lib/tools-studio-set.js:93-98` 的拒写文案。
+
+`decideRelease()`（`lib/studio-gate-policy.js:126`/`:139`/`:149`）**只返回** status、不自己写盘；真正的写是调用方 `lib/studio-gates-merge.js:576` 拿到 `decision` 之后落账。这一点容易看错：把 `studio-gate-policy.js` 当成第三个权威写点会数错。
+
+## 结论
+
+**这 10 条差异里，9 条是一次性历史残留，2 类（C1c、C3/C4）是现在仍在发生的规则冲突。**
+
+- **历史残留（9 条，不会再新增）**：C1a 3 条（`#128` 前后口径差，git 里都有合并提交，只是台账没记字段）、C1b 1 条（台账写盘瞬时失败 + 人工补写）、C2 3 条（`#94` 之前收尾写入能把 `DONE` 打回 `FAILED`，且主干历史在 12-04 之后被重写过，那批合并提交成了孤儿）、C3 里的 #13（审校 FAIL 后放弃，一次性）。
+- **仍在发生的规则冲突（语义缺口，可复发）**：
+  - **C1c（`DONE` 承担「结论型关单」）**：#114、#192 都是这种。任何「调研后不做」「被别的单吸收」的单子今天还会走同一条路；而 `isLanded()`（`lib/studio-store.js:408`）会把它们当成「已落地」，`ALREADY_MERGED` 文案会去找一个不存在的 `mergeCommit`（`lib/studio-gates-merge.js:196`）。
+  - **C3/C4（`FAILED` 承担「放弃/被挡住」）**：#254 是**今天 14:32 刚写下的**，不是历史。`:269` 的三元表达式没有「关单」这个出口。
+
+**「建 / 不建状态机」的一句话判据**：这 10 条差异里没有一条是「同一批复写逻辑来回打架」造成的持续漂移（那才需要状态机把「谁压谁」收成一张表）；它们缺的是**两个字段级语义**（`DONE` 是否真落地、`FAILED` 是否真失败），不是**一根状态轴**。所以：**只要出现「`DONE` 无 `mergeCommit` 且无落地说明」或「`FAILED` 无 `error` 且无 `report`」的单子继续新增，就说明这种借用还在发生 —— 此时值得做的也是加一个 `closedReason` 枚举字段 + 一条机器判据（`DONE` 必须带 `mergeCommit` 或 `closedReason`；`FAILED` 必须带 `error` 或 `closedReason`），仍不需要状态机。若这两类不再新增，则连字段都不必加。** 本单只量差异，不补这根轴（用户已否）。
+
+## 验证
+
+- 对账脚本（只读，`JSON.parse` 后按字段判）：`245` 条全部解析成功、`bad=0`；`match=234`、`mismatch=10`、`undecidable=1`；聚类 `DONE→REVIEW 6`、`FAILED→DONE 3`、`FAILED→REVIEW 1`。
+- 台账只读证明（施工单要求的「前后 sha256 一致」）：`.coordinate/issues/*` 目录聚合 sha256 在本次运行期间**确实变了**，前 `a64547f2…fe97e`（246 文件）→ 后 `4779ec19…e0dea`（246 文件，文件数不变）。逐文件查 mtime 定位到 5 个被改文件，**全部不是本单写的**：`195.json`（22:34:37）、`255.json` + `_meta.json`（22:45:40）、`253.json`（22:30:47）、`254.json`（22:32:19）—— 都是其它单/主管在同一时段落账（`255.json` 被插件重写后内容仍是 `status=READY`、`childId` 空、无 progress，即本单自己的行）。本单自己的写入只有 `docs/issue-255-state-reconciliation.md` 与仓库外临时脚本，所以「只读」这一条对本单成立，但**聚合哈希不能当作单会话只读的证明**：多会话共用一个 `.coordinate` 时它必然漂移。要真正证明只读，应该用 `git -C <副本> status --porcelain` 的写域（本单唯一新增文件就是 `docs/` 下那份报告）。
+- 每条差异都做了 git 侧核实：`git cat-file -t` + `git merge-base --is-ancestor <sha> HEAD` + `git branch -a --contains <sha>` + 锚定 grep `^merge issue-<id>$`（不锚定会撞 `#6`/`#60-69` 一族）。
+- 全部 `lib/*.js:行号` 当场 `grep -n`/窗口读取核对过，未按 diff 偏移推算。
+- `npm test`：未执行（本单只加一份 docs 文件，不触代码路径；合并闸会在合并树自跑）。
+- `code_constraints check`：见下方「收尾核对」。
+
+## 遗留
+
+- 本报告只量差异，**没有修任何错状态**（施工单明确要求另开单、单条批）。若要收，C1c/C3 是按「加字段 + 机器判据」收，不是按「改台账值」收。
+- C2 那 3 条孤儿提交的**内容是否以别的形式落进主干**，本次没有逐 hunk 比对（规则要求按 hunk 对主干，成本高且不影响本单结论：无论落没落，台账的 `mergeCommit` 都已不可追溯）。
+- `triage` 不参与状态推导（C4 的成因）。要不要把 `triage.decision==='blocked'` 纳入事实表，属于「状态机口径」决策，本单不碰。
+- 已知上限：事实表是施工单给的，不是从代码里推出来的；`REVIEW` 的两种含义（等合并 / 等返工）在表里被压成同一个值，因此「审校 FAIL 却标 READY」这类差异本表查不出来（实测没有这类）。
+
+<!--FOOTER-->
+
+- [经验] 对账/体检类只读单的正确产出是「分类 + 每类的写点代码 + 是否仍在发生」，不是「列一张差异清单」——差异条数会变，分类与写点才会长期指导决策；把「`DONE`/`FAILED` 各承担两种语义」写成一类，比逐条罗列 10 条有用得多。@nongate:判据引擎只看 diff 的写域/行号/迁移模式，无法判断「一份对账报告的分类是否抓住了真正的成因」；本单用「每类都指到写 status 的代码行 + 用 CREATE_TIME 区分历史/活跃」当机器可核的东西，但没有判据 id 能挂。@blame:planner/plan 「台账 status 无唯一出处」是设计期就留下的洞（状态集合按流程阶段设计，却被当关单用），单条修复补不上。
+
+收尾核对：台账目录聚合 sha256 = `4779ec19eb03549384d263a9bed8e807d87026b0eb5f949e682eac879c8e0dea`（246 文件；与开工时的 `a64547f2…` 不同，差集是 5 个由其它会话写的文件，见「验证」）；`code_constraints check`（dir=副本，scope=docs/**）= `VERDICT: PASS`（表源 `tree:f95ed58…`，即与主干 `6d8d456` 逐字节相同的树）；`git status --porcelain` = 仅 `?? docs/issue-255-state-reconciliation.md`。
