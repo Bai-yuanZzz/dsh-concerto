@@ -1,5 +1,7 @@
 # #180 规则注入预算：从「先写再裁」改成「写入期拒绝 + 超额回填销账」
 
+> 行号按 main `98394ee` 取（#250 全篇重取；本文件里的 `path:line` 均按该树）。
+
 日期：2026-12-10 · 副本 `issue-180` · 改动文件：`lib/studio-rules.js`、`lib/studio-experience.js`、`lib/open-items-store.js`、`lib/tools-studio.js`、`test/lesson-gate.test.mjs`、新增 `test/rules-budget.test.mjs`
 
 ## 问题：教训写进了规则层，却永远进不了系统提示词
@@ -18,7 +20,7 @@
 1. **判据前移到写入期**：`AUTO_BUDGET_CHARS = Math.floor(SECTION_MAX_CHARS / 3)`（`lib/studio-rules.js:47`，=666）。
    `autoBudgetRefusal(rules, candidate)`（`lib/studio-rules.js:101`）两条判据任一命中就拒：
    自动规则合计超 1/3（`reason:'auto-share'`）、或注入块整块溢出 `SECTION_MAX_CHARS`（`reason:'block-overflow'`）。
-   `addRule` 在 `doc.rules.push(rule)` 之前调它（`lib/studio-rules.js:285-289`）——**不写进 rules.json**，不是写进去再指望读取期裁。
+   `addRule` 在 `doc.rules.push(rule)` 之前调它（`lib/studio-rules.js:301-305`）——**不写进 rules.json**，不是写进去再指望读取期裁。
    手工规则（`source` 不是 `lesson:`）不受 1/3 限额约束：人写的规则不许被机器的配额挤掉，超了只如实告警。
 2. **拒绝要说清四件事**：回执带 `error:'RULES_BUDGET_EXCEEDED'`、`message`（自动字符 X/666、注入块 X/2000、现有自动规则逐条 id+首 20 字+年龄+字数、建议删哪条 + `code_op rule remove <id>` 现成命令）、`budget`（结构化同一份数字，便于测试与面板）。
    `lib/tools-studio.js:103` 现在把 `message` 回给调用方，不再只丢一个错误码。
@@ -43,7 +45,7 @@
 
 ## 已知后果：预算满时轮转不可达，预算有余量时轮转照旧生效
 
-- `AUTO_RULES_MAX = 5`（`lib/studio-rules.js:53`）的轮转逻辑仍在 `addRule` 里（`lib/studio-rules.js:295-297`），但排在写入期闸（`lib/studio-rules.js:285-289`）**之后**：**预算已满**（自动规则合计超 1/3）时先被拒（`RULES_BUDGET_EXCEEDED`），根本走不到轮转；**预算还有余量**时轮转仍会把最老的一条滚进 `rules.archive.json`。
+- `AUTO_RULES_MAX = 5`（`lib/studio-rules.js:53`）的轮转逻辑仍在 `addRule` 里（`lib/studio-rules.js:311-313`），但排在写入期闸（`lib/studio-rules.js:301-305`）**之后**：**预算已满**（自动规则合计超 1/3）时先被拒（`RULES_BUDGET_EXCEEDED`），根本走不到轮转；**预算还有余量**时轮转仍会把最老的一条滚进 `rules.archive.json`。
   最小夹具（2026-12-10 实测，临时工作区只调 `addRule`，每条 5 字）：连加 6 条自动规则 → 前 5 条 `ok:true, rotated:0`，第 6 条 `ok:true, rotated:1`，全程无 `RULES_BUDGET_EXCEEDED`，收尾 `rules.json` 5 条、`rules.archive.json` 1 条。旧行为「滚掉最老的、写进新的」只在预算满时不可达，不是整个机制已静止。
 - 现场取数（主仓 `rules.json`，`updatedAt=2026-12-10T08:09:12Z`；2026-12-10 18:52 +08:00 只读实测）。两个口径算法不同，别当成同一个数：
   - 注入块口径 `rulesBlockChars(autos.map(ruleLineOf))` = **734 / 666**（5 条自动规则按注入顺序拼起来的字符数）；

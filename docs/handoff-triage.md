@@ -66,8 +66,8 @@
 2. 同一 `landMerge` 序列里的 `cleanupWorkspace` 报「⚠ 副本清理失败（UNKNOWN）…有进程占用或句柄未释放」，
    副本开始被按文件删除。
 3. 16:37:13 手动 `code_merge id=136` 复核 → 在半删的树上跑测试闸：
-   `test/constraints-injection.test.mjs:632 ENOENT …issue-136\lib\studio-gates-merge.js`、
-   `test/self-check-demos.test.mjs:37 Cannot find module …issue-136\lib\web-server.js`
+   `test/constraints-injection.test.mjs` 第 632 行 `ENOENT …issue-136\lib\studio-gates-merge.js`、
+   `test/self-check-demos.test.mjs` 第 37 行 `Cannot find module …issue-136\lib\web-server.js`
    → 318 tests / 316 pass / 2 fail → `TEST_FAILED` 拒合并，并把 `gate.code=TEST_FAILED` 写进台账。
 4. 主干本身是好的：`9b14a63` 上 `npm test` **318 pass / 0 fail**（后台任务实测）。
 
@@ -85,7 +85,7 @@
 
 | 项 | 结论 |
 |---|---|
-| 1 `docs/memory-architecture.md:88-89,168` 指错文件 | **已不成立（内容早被后续单修正）**，文件在、18.5KB。逐条核过：`:88` 的 `settleIssue` 确在 `lib/studio-dispatch-land.js:232`、`sessionMemorySectionText` 在 `lib/studio-memory.js:139`；`:89` 的结算钩子同为该函数；`:168` 提到的 `lib/index-child-end.js` 存在，`harvestAndStore` 的五个生产调用点正是 `lib/studio-dispatch-land.js:316`、`lib/index-child-end.js:272/329/431-432`、`lib/tools-studio-set.js:121`（行号按 main `4aba7a9` 取：未 rebase 的副本里 grep 到的是副本行号，合并后落地以 main 为准），与文档「三处（按模块）」一致。**无需修**，结案。（另：`docs/` 全量扫 `lib/*.js` 引用，唯一不存在的是 `forms-comparison.md:81` 的 `lib/studio-form.js`，原文已标「提议；未实现」。） |
+| 1 `docs/memory-architecture.md:88-89,168` 指错文件 | **已不成立（内容早被后续单修正）**，文件在、18.5KB。逐条核过：`:88` 的 `settleIssue` 确在 `lib/studio-dispatch-land.js:232`、`sessionMemorySectionText` 在 `lib/studio-memory.js:139`；`:89` 的结算钩子同为该函数；`:168` 提到的 `lib/index-child-end.js` 存在，`harvestAndStore` 的五个生产调用点正是 `lib/studio-dispatch-land.js:316`、`lib/index-child-end.js:272/329/431-432`、`lib/tools-studio-set.js:121`（行号按 main `4aba7a9` 取：未 rebase 的副本里 grep 到的是副本行号，合并后落地以 main 为准），与文档「三处（按模块）」一致。**无需修**，结案。（另：`docs/` 全量扫 `lib/*.js` 引用，唯一不存在的是 `docs/forms-comparison.md:81` 的 `lib/studio-form.js`，原文已标「提议；未实现」。） |
 | 2 `test/self-check-demos.test.mjs` 平台跳过前移到 assert 之前 | 已由 **#136** 一起改完（该文件 `:48-50`，平台跳过在 spawn/assert 之前，按 main `4aba7a9` 取），并入 `9b14a63`。 |
 | 3 `mergeWorkspace` 不回 `mergedTree` | 已开 **#135**，**已合并 `0d3da45`**（两次判据闸/冲突返工后落地）。 |
 | 4 win32 下 `demo()` 路径大小写失败 | 已开 **#136**，已合并 `9b14a63`；`node lib/web-server.js` 在本机 Win32 exit 0。 |
@@ -198,7 +198,7 @@
 3. `lib/studio-store.js:104` 的 `fs.mkdirSync` 在 try 之外：它抛 `EPERM` 时既不重试也不落 recovery，`landMerge` 只认 `code==='LEDGER_WRITE_FAILED'`，于是又回到「失败无补偿」。
 4. `recordGate` 的 `getIssue` → `upsertIssue` 仍是读改写：另一路恰在毫秒间隙落地，闸码仍会写进已落地单（窗口从 60 秒缩到毫秒，机制未除）。
 5. `landMerge` 里 `settleIssue` 之后的第二次 `upsertIssue(reportUnverified)`（`lib/studio-dispatch-land.js:147-149`）失败会被报成「整单未落地」，实际 DONE 已写。
-6. `isShellWorkspace` 分支（`lib/studio-gates-merge.js:142`）回 `ALREADY_MERGED` 时不拼「已落地但未结案」文案，不给人工收尾命令。
+6. `isShellWorkspace` 分支（`lib/studio-gates-merge.js:209-216`）回 `ALREADY_MERGED` 时不拼「已落地但未结案」文案，不给人工收尾命令。
 7. 审校沙箱跑不了 `npm test`（`spawn EPERM`）：审校员的「测试未执行」目前只能靠合并闸兜底，而合并闸自己会超时。需要一个「审校阶段可跑测试」的通道，否则 `#146`/#149 这类单的测试证据永远依赖实现者自述。
 
 ### #150 落地后新增的待开单缺口（四审/五审逐条实证）

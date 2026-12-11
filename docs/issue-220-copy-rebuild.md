@@ -1,6 +1,7 @@
 # #220 副本被拆后 dispatch 起死会话、失败清理连分支一起删
 
-> 行号一律按**写这份文档时的副本 HEAD**（`issue-220` 副本）取的 `grep -n` 现场值；跨 commit 后会漂，重取范围是整篇。
+> 行号按 main `98394ee` 取（#250 全篇重取；本文件里的 `path:line` 均按该树）。测试文件路径原样保留当时的
+> Windows 写法，但分隔符改成 `/`，否则按 `path:line` 解析不到文件。
 
 ## 现象
 
@@ -46,13 +47,13 @@
 ✖ #220 ① 目录被拆、分支还在 → 重建副本，回执 COPY_REBUILT
   AssertionError [ERR_ASSERTION]: 回执必须带原因码：{...}
     actual: undefined, expected: 'COPY_REBUILT'
-test at test\dispatch-copy-rebuild.test.mjs:88:12
+test at test/dispatch-copy-rebuild.test.mjs:88:12
 
 ✖ #220 ④ 副本目录在、但挂在别的分支上 → 仍判不可用并重建
   AssertionError [ERR_ASSERTION]: 挂在别的分支上的副本不算可用：
     {"ok":true,"mode":"reuse","childId":"cs-220-a4","worktree":"...\\issue-22005",...}
     actual: undefined, expected: 'COPY_REBUILT'
-test at test\dispatch-copy-rebuild.test.mjs:175:12
+test at test/dispatch-copy-rebuild.test.mjs:175:12
 ```
 
 ④ 的红不只是「少了原因码」：回执里 `worktree` 真的是 `issue-22005`（别的单的活副本），也就是老代码会把本单派进别人的副本里 —— 这正是死会话与串单的来源。
@@ -63,7 +64,7 @@ test at test\dispatch-copy-rebuild.test.mjs:175:12
 ✖ #220 ③ spawn 必失败（会话没建出来）→ 目录拆掉、分支保留、台账指针置空
   AssertionError [ERR_ASSERTION]: 分支必须保留（下次重建的依据）
     actual: '', expected: /issue-22003/
-test at test\dispatch-copy-rebuild.test.mjs:149:12
+test at test/dispatch-copy-rebuild.test.mjs:149:12
 ```
 
 反证已还原（现在源码里分别是正常 `probeCopy` 与 `keepBranch: true`），还原后全量重跑 696/696 绿。

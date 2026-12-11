@@ -1,5 +1,7 @@
 # 三种形态：单 Bot / DSH Agent Teams / BotHarness Team mode
 
+> 行号按 main `98394ee` 取（#250 全篇重取；本文件里的 `path:line` 均按该树）。
+
 写这份文档的原因：我们要决定「什么任务给一个主管单干，什么任务升级成 Team」。三个东西常被混着叫「Team」，但它们的边界完全不同——判据也就完全不同。
 
 - **A 单 Bot**：一条控制面会话（主管）+ N 条子任务会话（worker）。BotHarness 的 Orchestrator/Assignment 就是它最成熟的实现；我们的 issue 台账 + worktree 副本 + worker/reviewer 是同一形态的另一种切法。
@@ -116,4 +118,4 @@ export function decideForm(issue) {
 
 - DSH `teamRun` 在我们的部署下是否真的可跑（要有 Agent Teams 服务）；没服务时 `task_board_create` 会被拒。
 - `parallel` 形态的父子汇总：现在台账没有 `parentId`，要加字段还是用 `tags` 挂关系。
-- BotHarness 侧若要驱动它的 Assignment，必须走 `send_assignment_request` + `report_to_orchestrator`，不要用 `ctx.subagents.sendMessage()`（`bot-runtime-architecture.md:116-144`）。
+- BotHarness 侧若要驱动它的 Assignment，必须走 `send_assignment_request` + `report_to_orchestrator`，不要用 `ctx.subagents.sendMessage()`（BotHarness 仓库的 `bot-runtime-architecture.md` 第 116-144 行；那是外部仓库，本仓未收该文件，故不给 `path:line`）。

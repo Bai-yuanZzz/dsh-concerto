@@ -1,20 +1,22 @@
 # #196 现场实测：`marks.json` 的 24h TTL 曾经会删活写者
 
+> 行号按 main `98394ee` 取（#250 全篇重取；本文件里的 `path:line` 均按该树）。事故当时的主干 `ac591bae` 的行号一律改写成「第 N 行」，不再用 `path:line`。
+
 本文件是 #196 的现场报告（issue 第 1 步要求先落盘再改）。所有行号当场用 `grep -n` / `Select-String`
-取；取不到的写「未定位」。基准：主干 tip `ac591bae743b8a2e6be6c36c78921a549311d953`（= 本副本
-`git merge-base HEAD main`，两者同一个 commit）。
+取；取不到的写「未定位」。#250 把整篇重取到 main `98394ee`：下面是当前树的行号，`ac591bae` 只作为
+「修复前」的事实来源、按「第 N 行」标注。
 
 ## 1. 事故因果链
 
 | # | 环节 | 修复前（`ac591bae`） | 修复后（本副本） |
 |---|------|----------------------|------------------|
-| 1 | 写盘路径拿 `at` 判死 | `lib/session-roles.js:482`（**base 版行号**，不是本副本）`if (isExpiredMark(value)) delete next[key];` —— 任何一次 `updateMarksFile` 都会顺手删掉全表里所有过期键 | `updateMarksFile` 体（`lib/session-roles.js:505-536`）内 **零** `Date.now` / `isExpiredMark` / `MARK_TTL_MS`（扫 505-570 行，无命中）；体尾 `lib/session-roles.js:534` 只剩 `return writeMarksFileWithRetry(next);` |
+| 1 | 写盘路径拿 `at` 判死 | base `ac591bae` 第 482 行 `if (isExpiredMark(value)) delete next[key];`（base 版行号，在 main 上解析不到） —— 任何一次 `updateMarksFile` 都会顺手删掉全表里所有过期键 | `updateMarksFile` 体（`lib/session-roles.js:543-572`）内 **零** `Date.now` / `isExpiredMark` / `MARK_TTL_MS`（扫 543-580 行，无命中）；体尾 `lib/session-roles.js:572` 只剩 `return writeMarksFileWithRetry(next);` |
 | 2 | 「过期」被当成「没有归属」 | base 版 `:940` / `:946` / `:977` / `:981` 四处 `if (!isExpiredMark(raw)) assertMarkOwnership(...)` —— 过期就跳过归属校验，别单能抹掉别人的登记 | 四条旁路全删；`assertMarkOwnership`（`lib/session-roles.js:911`）无条件由 `unmarkChild`（`:968`）/ `unmarkChildren`（`:1007`）调用 |
 | 3 | 长跑会话没有续期路径 | 会话登记一次写盘后再不重写，25h 前登记、此刻仍在跑的写者被判过期（`MARK_TTL_MS = 24h`，base `lib/session-roles.js:343`） | 同上：过期不再影响写盘与可解析性 |
 | 4 | #191 的闸读 `markOf` | `markOf` 仍在（base `lib/session-roles.js:1058`），但登记已被第 1 环节删掉 → 闸读不到 → 从「少一条记录」升级成**功能失败** | `markOf` 在过期登记上照常解析（实测见 §2 A 行） |
 | 5 | 唯一保留的判死处 | 无 | `sweepSettledMarks()`（`lib/session-roles.js:1118`）：双条件「过期 且 有结算墓碑」，见 §3 |
 
-判死证据只有一种：结算墓碑（`lib/session-roles.js:149` 写、`:223` 读）。判不出死活 = 留。
+判死证据只有一种：结算墓碑（`lib/session-roles.js:156` 写、`:195` 读）。判不出死活 = 留。
 
 ## 2. A/B/C 实测（临时 `DSH_COORDINATE_DIR`，不碰生产 `~/.dsh/coordinate/marks.json`）
 
@@ -39,7 +41,7 @@ A 行就是事故本体：一次**与本键毫无关系**的写盘把 25h 前的
 ## 3. sweep 双条件留痕样例
 
 清理不是在进程里悄悄发生：每次清完往 `runtime/marks-sweep-<executor>.jsonl` 追一行（`marksSweepLogPath`，
-`lib/session-roles.js:1158`；只在真的删了键时写，`lib/session-roles.js:1144-1153`）。§2 那次 C 在临时目录里
+`lib/session-roles.js:1256`；只在真的删了键时写，`lib/session-roles.js:1242-1251`）。§2 那次 C 在临时目录里
 留下的原文：
 
 ```json
@@ -79,7 +81,7 @@ A 行就是事故本体：一次**与本键毫无关系**的写盘把 25h 前的
   `marks.json` 10 键、超 24h 的 0 条、`runtime/settled-dsh.jsonl` 22 行（写本节时是 11 键，注释 `:1110`
   记的是当时的数）；
 - **运维出口只有一条，且只对有归属的登记有效**：人工核对归属后 `code_op op=unmark id=<issue>`
-  （`lib/session-roles.js:1109`；#196 的纪律段在 `docs/collaboration.md:28-36`）。回执也照这句写：
+  （`lib/session-roles.js:1087-1108` 的 `unmarkChildren` 先全量校验归属；#196 的纪律段在 `docs/collaboration.md:28-36`）。回执也照这句写：
   判不出归属时不再承诺「等 24h 自动过期」（见 §7 第 1/2 行）；
 - **判不出归属的登记只能人工接管**（#218 落地后的口径，本节旧文那句「没有任何 op 能删」已过期）：`unmark` 的
   `id` 必填，而这类登记自身没有 `issue` 字段，`unmarkOne` / `unmarkChildren`（带不带 repo）三个入口都被同一条闸拒
