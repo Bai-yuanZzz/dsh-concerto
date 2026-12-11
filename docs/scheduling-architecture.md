@@ -126,7 +126,8 @@ flowchart TD
 ### L4 实现者 implementer
 - 单副本、写域互斥、落 REVIEW 前必须 commit（现有规则）。
 - **干净 ≠ 可拆**（#88）：副本没未提交改动（`git status` 干净）不代表没有成果——成果在 `issue-<id>` 分支的提交上。所以拆副本前先数 `git rev-list --count main..issue-<id>`：
-  - `>0` 且没给 `force`：`cleanupWorkspace` 返 `WORKTREE_UNMERGED`，**目录与分支都不动**（成果是唯一副本，拆掉就成孤儿提交，重派还会静默开一个空副本，审校审空 diff 也能给 PASS）；显式丢弃才走 `force:true`（`code_op cancel removeCopy=true`）。
+  - `>0`：`cleanupWorkspace` 返 `WORKTREE_UNMERGED`，**目录与分支都不动**（成果是唯一副本，拆掉就成孤儿提交，重派还会静默开一个空副本，审校审空 diff 也能给 PASS），回执点名未合并的 sha 与条数；保留成果走 `code_op merge`，确认不要了先人工 `git branch -D issue-<id>` 再拆。
+  - **`force` 不豁免这条**（#241）：`code_op cancel removeCopy=true` 是真正的删除点，force 只丢弃**未提交改动**（先把 porcelain 摘要记进回执）；分支上还有未合并提交时拒拆。判不出（git 跑不动 / 找不到 `main`、`master`）时删除路径也拒（`WORKTREE_UNMERGED_UNKNOWN`）——判不了不等于没成果，非删除路径保持旧行为。
   - `removeWorktree` 自己再兜一层：删分支前重数一遍，还有未合并提交就只拆目录、保留分支并回报 `branchKept`。
   - 「分支曾经存在」只认盘上证据（#238）：`logs/refs/heads/issue-<id>` 里还有行（`branch -D` 会连 log 一起删，手工删 ref 不会），或 `.coordinate/worktrees/issue-<id>` 目录还残留。**台账里有 progress/report/review 不算**——那只是「登记过」，分支可能从没建过（#188/#192 就是被这条误拒成 `WORKTREE_BRANCH_GONE`，只能人工 `git branch` 才过得去）。有证据才拒 `WORKTREE_BRANCH_GONE`，并把读到的 reflog 行/目录路径原样回执；没有证据就按新单建，回执写清 `branchBase`（派单时的 HEAD）与判定依据 `no-evidence`。
   - 已经丢了（reflog 行里还有 sha）：`git fsck --lost-found` → `git branch issue-<id> <要接上的提交>`；插件不替你猜哪条是该留的成果。

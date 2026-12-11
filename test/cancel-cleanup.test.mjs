@@ -171,6 +171,31 @@ test('messenger issue:<id> 按项目名投：台账根走 workDir，不是 args.
   }
 });
 
+test('cancel removeCopy=true 遇到未合并提交 → 拒拆，回执点名 sha，副本与分支都还在', async () => {
+  const { dir, wt } = makeRepo('cs-cancel-unmerged-');
+  try {
+    // 副本里已提交的成果（不是未提交改动）：拆了就成孤儿提交，盘上不留痕迹（#241）。
+    git(['add', '-A'], wt);
+    commit(['commit', '-q', '-m', 'the work'], wt);
+    const sha = git(['rev-parse', 'issue-77'], dir).trim();
+    await seedWriter(dir, { id: '77', title: 'x', childId: 'c-unmerged', status: 'RUNNING', worktree: wt });
+    const { opRegistry } = makeHarness(dir);
+    const res = await opRegistry.run('cancel', { work: dir, id: '77', removeCopy: true }, { dir, agent: null });
+    const text = res.text ?? res.report;
+    assert.match(text, /副本没拆/, text);
+    assert.ok(text.includes(sha), '回执点名将被丢弃的提交');
+    assert.match(text, /1 个提交/);
+    assert.equal(res.data?.code, 'WORKTREE_UNMERGED', '机器码带回调用方');
+    assert.ok(existsSync(wt), '副本不动');
+    assert.match(git(['branch', '--list', 'issue-77'], dir), /issue-77/, '分支不动');
+    const { getIssue } = await import('../lib/studio-store.js');
+    assert.equal((await getIssue(dir, '77'))?.worktree, wt, '台账指针不清（现场还在）');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(wt, { recursive: true, force: true });
+  }
+});
+
 test('cancel removeCopy=true：副本目录被手删、分支还在，也要把分支清掉', async () => {
   const { dir, wt } = makeRepo('cs-cancel-gone-');
   try {

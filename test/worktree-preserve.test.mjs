@@ -64,16 +64,53 @@ test('① 干净副本 + 分支上有未合并提交 → WORKTREE_UNMERGED，目
   }
 });
 
-test('② force:true 是人工确认丢弃：副本与分支都拆掉', async () => {
+test('② force:true（cancel removeCopy=true）不再丢弃已提交成果：拒拆，回执点名 sha 与条数', async () => {
   const { dir, wt } = makeRepo('cs-unmerged-force-', '91');
   try {
     await upsertIssue(dir, { id: '91', title: 'x', worktree: wt });
+    const sha = git(['rev-parse', 'issue-91'], dir).trim();
     const res = await cleanupWorkspace({ issue: { id: '91', worktree: wt }, dir, runCommand: rc, force: true });
-    assert.equal(res.ok, true, JSON.stringify(res));
-    assert.ok(!existsSync(wt), '副本拆掉');
-    assert.equal(git(['branch', '--list', 'issue-91'], dir).trim(), '', '分支删掉');
+    assert.equal(res.ok, false, JSON.stringify(res));
+    assert.equal(res.code, 'WORKTREE_UNMERGED');
+    assert.equal(res.unmerged, 1, '条数');
+    assert.deepEqual(res.commits, [sha], '回执带 sha');
+    assert.match(res.reason, /1 个提交/);
+    assert.ok(res.reason.includes(sha), '回执点名将被丢弃的提交');
+    assert.ok(existsSync(wt), '副本还在');
+    assert.match(git(['branch', '--list', 'issue-91'], dir), /issue-91/, '分支还在');
   } finally {
     rmSync(dir, { recursive: true, force: true });
+    rmSync(wt, { recursive: true, force: true });
+  }
+});
+
+test('②b 分支已全部并入 main → force 允许拆（成功路径不回归）', async () => {
+  const { dir, wt } = makeRepo('cs-merged-', '98');
+  try {
+    git(['merge', '--ff-only', 'issue-98'], dir);
+    const res = await cleanupWorkspace({ issue: { id: '98', worktree: wt }, dir, runCommand: rc, force: true });
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.ok(!existsSync(wt), '副本拆掉');
+    assert.equal(git(['branch', '--list', 'issue-98'], dir).trim(), '', '分支删掉');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(wt, { recursive: true, force: true });
+  }
+});
+
+test('②c force + 判不出（git 跑不动）→ 拒拆，不静默强删', async () => {
+  // 真「跑不动」＝git 起不来（抛出），不是退出码 1：退出码 1 在 rev-parse --verify 里是「分支不存在」，
+  // 那是有答案的 0 个提交，不能当成判不了。
+  const fake = async () => { throw new Error('spawn git ENOENT'); };
+  const wt = join(tmpdir(), 'cs-unknown-99');
+  mkdirSync(wt, { recursive: true });
+  try {
+    const res = await cleanupWorkspace({ issue: { id: '99', worktree: wt }, dir: '/repo-nowhere', runCommand: fake, force: true });
+    assert.equal(res.ok, false, JSON.stringify(res));
+    assert.equal(res.code, 'WORKTREE_UNMERGED_UNKNOWN');
+    assert.match(res.reason, /判不出/);
+    assert.ok(existsSync(wt), '判不了不等于没成果：目录不动');
+  } finally {
     rmSync(wt, { recursive: true, force: true });
   }
 });
