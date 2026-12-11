@@ -3,7 +3,7 @@ import './helpers/coordinate-home.mjs';
 // 现场反例：`.coordinate/issues/188.json` 只有 id/title/body/folders/write_scope/createdAt/updatedAt/progress，
 // **没有 status**（读侧默认成 READY 才没炸），说明建条目/改条目的路径不写默认值。
 // 三条：① 新条目落盘带全默认字段；② 老行（缺 status）被改一次就补齐；③ 默认值不是「读侧兜出来的」——
-// 直接读盘上的 JSON 断，读侧怎么归一不影响结论。
+// 直接读盘上的 JSON 断，读侧怎么归一不影响结论。④（#240）默认值的内层数组每行独立。
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -61,4 +61,22 @@ test('③ 显式给的值不被默认值盖掉', async () => {
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+// #240：默认值的内层数组以前是模块级常量里**同一个实例**（`Object.freeze` 只冻外层）。
+// 谁写 `row.progress.push(...)` 就串到所有缺省行。判据：两条缺省行的数组互不共享。
+test('④ 两条缺省行的 tags/folders/progress 各自独立（不共享同一实例）', async () => {
+  const { applyIssuePatch } = await import('../lib/studio-store.js');
+  const data = { issues: [] };
+  applyIssuePatch(data, { id: 'a' });
+  applyIssuePatch(data, { id: 'b' });
+  const [a, b] = data.issues;
+  assert.notEqual(a.progress, b.progress, 'progress 数组不能是同一个实例');
+  assert.notEqual(a.tags, b.tags, 'tags 数组不能是同一个实例');
+  assert.notEqual(a.folders, b.folders, 'folders 数组不能是同一个实例');
+  // 就地写一行（历史/未来的写法）不该污染另一行。
+  a.progress.push({ at: 't', text: 'x' });
+  a.tags.push('lib');
+  assert.equal(b.progress.length, 0, `串到别的行了：${JSON.stringify(b.progress)}`);
+  assert.equal(b.tags.length, 0, `串到别的行了：${JSON.stringify(b.tags)}`);
 });
