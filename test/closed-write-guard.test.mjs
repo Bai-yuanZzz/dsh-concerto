@@ -10,13 +10,13 @@
 import './helpers/coordinate-home.mjs'; // 必须先 import：把 marks 落点挪出生产目录
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { settleIssue } from '../lib/studio-dispatch-land.js';
 import { getIssue, isClosed, isLanded, isRedoable, upsertIssue } from '../lib/studio-store.js';
-import { markRunning } from '../lib/studio-dispatch-bind.js';
+import { markRunning, prepareIssue } from '../lib/studio-dispatch-bind.js';
 import { setAction } from '../lib/tools-studio-set.js';
 import { runCommand } from '../lib/runner.js';
 
@@ -145,5 +145,47 @@ test('DONE 单不被重做入口放行：markRunning 保留原状态', async () 
     const marked = await markRunning(dir, '6', {});
     assert.equal(marked.status, 'kept', `DONE 不许被重派翻回 RUNNING：${JSON.stringify(marked)}`);
     assert.equal((await getIssue(dir, '6')).status, 'DONE');
+  });
+});
+
+// #258 五审：备单（submit）写 status=READY，对 FAILED 单是「重做」—— 必须显式 reopen，
+// 否则 isClosed 守卫整笔拒掉（worktree/write_scope/caps 全不落盘），回执却报「台账 READY」。
+// 下游合并闸读不到 write_scope 就跳过越界检查（空值=放行），等于把一堆越界改动放过去。
+async function withRepo(fn) {
+  const dir = mkdtempSync(join(tmpdir(), 'cs-submit-'));
+  try {
+    // gate: safe dir 由上一行 mkdtempSync 现建，命令是本文件写死的字面量
+    const init = await runCommand(`git init -q -b main "${dir}"`, { cwd: tmpdir(), timeoutMs: 60000 });
+    assert.equal(init.code, 0, `git 不可用：${init.stderr}`);
+    writeFileSync(join(dir, '.gitignore'), '.coordinate/\n');
+    writeFileSync(join(dir, 'README.md'), 'BASE\n');
+    const add = await runCommand(`git -C "${dir}" add -A`, { cwd: dir, timeoutMs: 60000 });
+    assert.equal(add.code, 0, `git add 失败：${add.stderr}`);
+    const commit = await runCommand(`git -C "${dir}" -c user.name=t -c user.email=t@t commit -q -m base`, { cwd: dir, timeoutMs: 60000 });
+    assert.equal(commit.code, 0, `git commit 失败：${commit.stderr}`);
+    await fn(dir);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+
+test('备单把 FAILED 单放回 READY 且 worktree/write_scope/caps 真落盘；DONE 照旧拒并如实回报', async () => {
+  await withRepo(async (dir) => {
+    await upsertIssue(dir, { id: '8', status: 'FAILED', closedReason: 'failed', error: '测试没跑过', title: '跑挂后重备' });
+    const prepared = await prepareIssue({ dir, issue: { id: '8', title: '跑挂后重备', folders: ['src'], caps: ['tools'] }, runCommand });
+    assert.equal(prepared.ok, true, JSON.stringify(prepared));
+    const row = await getIssue(dir, '8');
+    assert.equal(row.status, 'READY', 'FAILED 是重做，备单要把它放回 READY');
+    assert.equal(String(row.closedReason ?? ''), '', '旧 failed 理由同笔清掉');
+    assert.equal(row.worktree, prepared.worktree, 'worktree 真落盘');
+    assert.deepEqual(row.write_scope, ['src/**'], 'write_scope 真落盘（合并闸靠它判越界）');
+    assert.deepEqual(row.caps, ['tools'], 'caps 真落盘');
+
+    // 新行导入不过行级守卫（§0 合法法外路径），用它造一条已合单。
+    await upsertIssue(dir, { id: '9', status: 'DONE', closedReason: 'merged', mergeCommit: SHA, title: '已合' });
+    const refused = await prepareIssue({ dir, issue: { id: '9', title: '已合', folders: ['src'] }, runCommand });
+    assert.equal(refused.ok, false, `DONE 不许被备单静默接受：${JSON.stringify(refused)}`);
+    assert.equal(refused.code, 'ISSUE_ALREADY_CLOSED');
+    const kept = await getIssue(dir, '9');
+    assert.equal(kept.status, 'DONE', 'DONE 不许被备单重开');
+    assert.equal(kept.write_scope, undefined, '被拒的那笔不许写 write_scope（空值=合并闸放行）');
   });
 });
