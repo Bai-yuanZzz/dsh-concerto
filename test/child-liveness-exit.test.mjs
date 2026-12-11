@@ -13,6 +13,8 @@
 //   #244-5 真入口 dispatchIssue：登记不在 → decidePlan 里的 orphan 换绑（不是只修 claimWriter）
 //   #244-6 真回执 dispatchSubmitAction：仍拒 UNKNOWN 时给的两条命令能照做，且真能收敛
 //   #244-7 坏表：unmark fail closed（错误码 + 点名文件 + 残留仍在），修好后恢复；元角色键不连坐
+//   #251-1 同族码 CHILD_TOMBSTONED：派单回执给的出口（清台账指针 → 再 dispatch）照做真能起会话
+//   #251-2 set 撞墓碑：hint 给的「rebind=true + operator」照做真能换绑
 import './helpers/coordinate-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -23,6 +25,7 @@ import { join } from 'node:path';
 import { claimWriter } from '../lib/studio-writer.js';
 import { dispatchIssue, prepareIssue } from '../lib/studio-dispatch.js';
 import { dispatchSubmitAction } from '../lib/tools-studio-dispatch.js';
+import { setAction } from '../lib/tools-studio-set.js';
 import { getIssue, upsertIssue } from '../lib/studio-store.js';
 import {
   appendSettledTombstone, clearMarks, isTombstoned, markChild, markOf, unmarkChild,
@@ -269,6 +272,80 @@ test('#244-7 坏表：unmark fail closed + 元角色键不连坐，修好后能�
     assert.equal(healed.ok, true, healed.text);
     assert.equal(markOf(key), undefined, '归到本单的残留键被真正抹掉');
     assert.equal(markOf(reviewer)?.role, 'reviewer', '在飞的审校登记不许被批量 unmark 一起抹掉');
+  } finally {
+    clearMarks();
+  }
+});
+
+test('#251-1 墓碑拒单的回执出口：清掉台账指针后 dispatch 真能起会话', async () => {
+  const dir = await makeRepo(['2510']);
+  const dead = 'cs-2510-tombstone';
+  try {
+    await pointAt(dir, '2510', dead);
+    appendSettledTombstone(dead, { issue: '2510' });
+    await upsertIssue(dir, { id: '2510', body: '## 怎么做\n1. 改 lib/x.js。\n2. 只改这一个文件。' });
+    const { ex, calls } = fakeExec('unknown');
+
+    const refused = await dispatchTool(dir, '2510', ex);
+    assert.equal(refused.ok, false, JSON.stringify(refused));
+    assert.equal(refused.code, 'CHILD_TOMBSTONED');
+    assert.equal(calls.start, 0, '被拒就没起会话');
+    assert.match(refused.report, /出口：/, '同族码也要给出口');
+    assert.match(refused.report, /code_op op=set id=2510 childId=''/, '出口必须是真能照做的那条');
+    assert.doesNotMatch(refused.report, /op=cancel|code_op cancel/,
+      'cancel 只打断会话、不清写者位：照它做回来还是同一个墓碑拒绝');
+
+    // 照回执做：墓碑只禁「复用那个已结算的会话」，不封锁这张单 —— 清指针即可继续。
+    const cleared = await setAction({
+      deps: {
+        runCommand, resolveIssueDir: () => dir, trackStudioChild: () => {},
+        executorFor: () => ({ liveness: async () => 'unknown' }),
+      },
+      args: { id: '2510', childId: '' }, exec: { agent: { id: 'lead' } }, dir,
+    });
+    assert.equal(cleared.ok, undefined, JSON.stringify(cleared));
+    assert.equal((await getIssue(dir, '2510')).childId, '', '指针必须真被清掉');
+
+    // 第二条照做：指针不指向写者 → 按新建派单，会话真的起来。
+    const sent = await dispatchTool(dir, '2510', ex);
+    assert.equal(sent.ok, undefined, `派单应成功：${JSON.stringify(sent)}`);
+    assert.equal(calls.start, 1, '出口要能真起会话，不是「应该可以」');
+    assert.ok((await getIssue(dir, '2510')).childId, '台账记下新写者');
+  } finally {
+    clearMarks();
+  }
+});
+
+test('#251-2 set 撞墓碑：hint 里的「rebind=true + operator」照做真能换绑', async () => {
+  const dir = await makeRepo(['2511']);
+  const dead = 'cs-2511-old';
+  const fresh = 'cs-2511-fresh';
+  const deps = {
+    runCommand, resolveIssueDir: () => dir, trackStudioChild: () => {},
+    executorFor: () => ({ liveness: async () => 'unknown' }),
+  };
+  try {
+    await pointAt(dir, '2511', dead);
+    appendSettledTombstone(dead, { issue: '2511' });
+    markChild(fresh, { role: 'worker', label: 'issue:2511', issue: '2511', repo: dir });
+
+    const refused = await setAction({ deps, args: { id: '2511', childId: fresh }, exec: { agent: { id: 'lead' } }, dir });
+    assert.equal(refused.ok, false, JSON.stringify(refused));
+    assert.equal(refused.code, 'CHILD_TOMBSTONED');
+    assert.match(refused.report, /rebind=true \+ operator/, 'hint 要给出能换人的那条');
+    assert.doesNotMatch(refused.report, /code_op cancel/, '同一份回执里不许再把人指到 cancel');
+    assert.equal((await getIssue(dir, '2511')).childId, dead, '被拒不许动写者位');
+
+    // 照 hint 做：强制接管换新写者（墓碑只禁老键复用，不封锁这张单）。
+    const forced = await setAction({
+      deps, args: { id: '2511', childId: fresh, rebind: true, operator: 'tester' },
+      exec: { agent: { id: 'lead' } }, dir,
+    });
+    assert.equal(forced.ok, undefined, JSON.stringify(forced));
+    const row = await getIssue(dir, '2511');
+    assert.equal(row.childId, fresh);
+    assert.equal(row.rebind?.forced, true, '强制接管要留痕');
+    assert.equal(markOf(fresh)?.issue, '2511', '新写者已登记');
   } finally {
     clearMarks();
   }

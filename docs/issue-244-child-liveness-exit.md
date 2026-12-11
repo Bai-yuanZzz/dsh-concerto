@@ -41,6 +41,8 @@
 
 回执同步收口：`lib/tools-studio-set.js` 的 `setAction` hint 不再写「先 cancel」，只列真出口；`lib/tools-studio-dispatch.js` 的失败回执补上 **dispatch 侧能照做的两条命令**（`code_op op=unmark id=<N>` → `code_op op=dispatch id=<N>`），并把 `decideReuse` 的 UNKNOWN 理由里那句 `rebind=true` 明说是 `code_op op=set` 的参数（dispatch 收不到这个入参）。原先只重复判词、把人指到不存在的出口，等于没给出口。
 
+`#251` 补同族码：`CHILD_TOMBSTONED` 过去只在 `lib/studio-dispatch-decide.js` 的 `decideReuse` 里拒，派单回执与 `set` 的 hint 都没有这个码的出口。现在两处各补一句，给的都是**清掉台账指针**（`code_op op=set id=<N> childId=''` → 再 `dispatch`）或**强制换新写者**（`rebind=true + operator`）—— 墓碑只禁「复用那个已结算的会话」，不封锁这张单（`docs/collaboration.md` 的墓碑段）；`unmark` 不是出口，它不动台账指针，重试会撞同一个墓碑。`lib/studio-dispatch-send.js` 里那句「等它结算，或先 `code_op cancel` 再派」一并换成上面的真出口，免得同一份回执一边写 `cancel`、一边写真命令。
+
 ## 今天这次该怎么走通（可执行命令序列）
 
 以 `#179` 那次（半残 A：台账指着老键、marks 无键）为例，`<主仓根>` = 派单时 `work=` 的那个仓库根：
@@ -70,7 +72,8 @@ code_op op=dispatch id=179 work=<主仓根>
 
 ## 验收
 
-- `test/child-liveness-exit.test.mjs` 7 例：#244-1 半残 A 自动换绑并留 `rebind.orphan`/墓碑；#244-2 半残 B `unmark id=N` 抹掉残留键且不需手改文件；#244-3 回执两条出口照做都收敛到可派单（含原回执指向 `cancel` 走不通）；#244-4 红线：E1 存活仍 `CHILD_CONFLICT`、墓碑仍 `CHILD_TOMBSTONED`、#224 中断式仍 `RESUMABLE`；#244-5 真入口 `dispatchIssue` 端到端探针；#244-6 真回执写出出口并照做成功；#244-7 坏表 `MARKS_READ_FAILED` fail-closed、修好后真抹掉残留键且元角色键不动。`test/studio-dispatch-reuse.test.mjs` 旧「标记已抹 + 判不出」用例改为「有登记 + 判不出」，并断言拒绝不许顺手抹掉登记。
+- `test/child-liveness-exit.test.mjs` 7 例：`#244-1` 半残 A 自动换绑并留 `rebind.orphan`/墓碑；`#244-2` 半残 B `unmark id=N` 抹掉残留键且不需手改文件；`#244-3` 两条出口（`unmark` 后重试 / `rebind=true`）照做都收敛到可派单 —— **「照 `cancel` 走不通」这一条没有专门用例**，只在 `lib/tools-studio-set.js` 的 `setAction` hint 与 `lib/studio-dispatch-send.js` 的拒绝话术里写明（`cancel` 只打断会话，不清写者位）；`#244-4` 红线：E1 存活仍 `CHILD_CONFLICT`、墓碑仍 `CHILD_TOMBSTONED` —— **`RESUMABLE` 不在本文件**：派单侧的续跑由 `test/studio-dispatch-reuse.test.mjs` 的两条 #224 用例钉住，`claimWriter` 那条 `CHILD_RESUMABLE` 拒绝本身没有用例；`#244-5` 真入口 `dispatchIssue` 端到端探针；`#244-6` 真回执写出出口并照做成功；`#244-7` 坏表 `MARKS_READ_FAILED` fail-closed、修好后真抹掉残留键且元角色键不动。`test/studio-dispatch-reuse.test.mjs` 旧「标记已抹 + 判不出」用例改为「有登记 + 判不出」，并断言拒绝不许顺手抹掉登记。
+- `#251` 补的两条（同族码 `CHILD_TOMBSTONED` 的回执出口）：`test/child-liveness-exit.test.mjs` 的 `#251-1` 照回执做 `code_op set id=N childId=''` 后 `dispatch` 真起会话（`calls.start===1`），`#251-2` 照 `set` 的 hint 做 `rebind=true + operator` 真换绑；两条都断言回执里不再出现 `op=cancel` 这类照做不通的出口。
 - 反证：把 `decidePlan` 的 `hasMark` 临时钉成 `true` → #244-5/#244-6 两例真红（#244-5 报 `CHILD_LIVENESS_UNKNOWN`、理由点名 dispatch 侧没有 `rebind` 入参），随后还原；首轮改在 `claimWriter` 的写法就是被这条探针判死的。
 - `npm test` 830/830 全绿；`node scripts/self-check-constraints.mjs` PASS；`code_constraints action=check scope=[备单 write_scope] work=<副本>` VERDICT: PASS（表源 `tree:0127d19f…`）。
 - 跑前备份生产 `~/.dsh/coordinate/marks.json`，跑后按 JSON.parse 逐键比对：5 键键名与值全同，sha256 前后同为 `55E66839…F7C`；测试用 `DSH_COORDINATE_DIR` 隔离，未裸跑 `node --test`。
