@@ -4,7 +4,7 @@
 
 > 输入：`docs/issue-255-state-reconciliation.md`（对账报告，245 单全覆盖）+ 主干 `6d8d456` 现场代码。
 > 本文只出方案：**不改代码、不开单、不提交**。落地路径建议 `docs/state-machine-redesign.md`（由实现单复制进去）。
-> **行号口径**：本版把全文 `path:line` 一律按本单提交 `4ff8a87` 取（#258 七审返工后的树；末次改动就是本单自己，取值与它同源）—— 引用到的文件在这棵树与合入主干后的合并树里内容相同（`lib/studio-gates-merge.js`、`lib/studio-gate-policy.js` 与主干逐字节相同；`lib/studio-store.js`、`lib/studio-dispatch-bind.js` 的改动在本单里；#256/#257/#258 都已落在这棵树上），所以同一组行号在合并树上成立。改本单代码后必须对改后的树整篇重取（#258 七审给 `applyIssuePatch` 插了 8 行，守卫与表级都在新位置）。§0–§6 保留方案写作时（主干 `98394ee`）的**行为描述**作依据 —— `cancel`/`CANCELLED`/`STATUSES` 八状态这些已被 #256 改掉，实际交付看下方「落地情况」表；§7 是 #256 的施工原文，行号同上。某句说「今天」而所指代码已是改后的样子时，认「落地情况」表，不认那句话。
+> **行号口径**：本版把全文 `path:line` 一律按本单提交 `4ff8a87` 取（#258 七审返工后的树；末次改动就是本单自己，取值与它同源）—— 引用到的文件在这棵树与合入主干后的合并树里内容相同（`lib/studio-gates-merge.js`、`lib/studio-gate-policy.js` 与主干逐字节相同；`lib/studio-store.js`、`lib/studio-dispatch-bind.js` 的改动在本单里；#256/#257/#258 都已落在这棵树上），所以同一组行号在合并树上成立。**#261 回来后 `lib/studio-store.js:58` 的 `STATUSES` 仍在 `:58`**（注释行数不变，demo 断言 `:899-900`）。改本单代码后必须对改后的树整篇重取（#258 七审给 `applyIssuePatch` 插了 8 行，守卫与表级都在新位置）。§0–§6 保留方案写作时（主干 `98394ee`）的**行为描述**作依据 —— `cancel`/`CANCELLED` 已被 #256 改掉，`STATUSES` 八状态在 #256 被删两个、**#261 已还原**（保留但零写点）；实际交付看下方「落地情况」表；§7 是 #256 的施工原文，行号同上。某句说「今天」而所指代码已是改后的样子时，认「落地情况」表，不认那句话。
 > #258 之后：`lib/studio-store.js` 新增 `isClosed`/`isRedoable`（`applyIssuePatch` 里的统一重开清理），`isLanded` 与两条守卫整体后移：`ISSUE_ALREADY_CLOSED` 守卫 `:583-584`（权限判定 `mayReopen` `:580-582`）、`ISSUE_STATUS_REGRESSION` `:591-594`、`isLanded` `:411-415`、`isClosed` `:427-430`、`assertChildIdResolvable` `:480-533`、`opts.reopen` 同笔清理由 `:605-607`。
 
 ## 落地情况（#256，实现单回填）
@@ -16,7 +16,7 @@
 | `closedReason` 五值 + 结算成为唯一写点（§2.2、§5） | `lib/studio-outcome.js`、`lib/studio-dispatch-land.js` |
 | `cancel` 改落 `DONE + abandoned`，带 `closedReasonBy/At/reason`（§2.1） | `lib/runtime.js`、`lib/watcher-command.js` |
 | 远端 `not_planned` → `DONE + abandoned`（§8 A） | 只在 action 层（`lib/remote-sync.js:174`）；落盘被 `lib/watcher-remote.js:58` 的 `REMOTE_CLOSE_STATUSES` 早返回拦住，`status`/`closedReason` 都不动 |
-| `STATUSES` 删 `PLANNING`/`AUDITING`（§1.1） | `lib/studio-store.js` |
+| `STATUSES` 删 `PLANNING`/`AUDITING`（§1.1） | `lib/studio-store.js`；**#261 已还原成 8 值**（§8 更正裁定：保留，零写点 ≠ 该删词表） |
 | §3.3 **五条** GAP，`FAILED_UNWRITTEN` 与 `FAILED_BORROWED` 两条独立分支、互斥 | `lib/studio-outcome.js` 的 `gapsOf` |
 | `code_state` 每行显示关单理由与 GAP（§5 接线点 1） | `lib/tools-basic.js` |
 | §5 接线点 2（主管锚点 risk 行加 GAP 计数） | **没做**：锚点是主 Agent 手写的一次性快照，塞进一个要跑全表的函数不合适；要看计数直接跑 §7 探针 |
@@ -38,7 +38,7 @@ GAP **不进任何闸**（§5 红线）：`decideRelease`/`decideReuse`/`isLande
 
 | 事实 | 值 | 证据 |
 |---|---|---|
-| 声明状态集合（#256 前） | 8 个：`READY / RUNNING / PLANNING / AUDITING / APPROVING / REVIEW / DONE / FAILED`；#256 删掉 `PLANNING`/`AUDITING`，现 6 个 | `lib/studio-store.js:58` |
+| 声明状态集合 | 8 个：`READY / RUNNING / PLANNING / AUDITING / APPROVING / REVIEW / DONE / FAILED`（#256 曾删 `PLANNING`/`AUDITING`，**#261 已还原**；两者保留但零写点） | `lib/studio-store.js:58` |
 | 实际写点覆盖 | 6 个（`PLANNING`、`AUDITING` **零写点**） | 全仓 `status: '<X>'` 写点清单见 §2 |
 | 第 9 个事实状态（#256 前） | `CANCELLED` 由远端回放写入（GitHub `not_planned`），不在 `STATUSES` 里；#256 后改落 `DONE + abandoned` | `lib/remote-sync.js:172-175`；`lib/client.js:378`/`:454` 已按它染色 |
 | 全量分布（245 单，此刻） | `DONE 233 / FAILED 5 / READY 4 / REVIEW 3 / RUNNING 0` | `.coordinate/issues/*.json` 逐条 `JSON.parse` |
@@ -95,7 +95,7 @@ GAP **不进任何闸**（§5 红线）：`decideRelease`/`decideReuse`/`isLande
 
 ### 1.1 `PLANNING` / `AUDITING` / `CANCELLED` 的处置
 
-- `PLANNING`、`AUDITING`：声明 8 个状态里这 2 个**从未有写点**（`grep` 全仓无 `status: 'PLANNING'` / `'AUDITING'` 落盘路径，只有 `code_state` 的显示兜底 `lib/tools-basic.js:128-133`）。建议**从 `STATUSES` 删掉**，并留一行注释说明「曾计划，未接线，删以免读侧以为存在」。删除而非保留：留下就永远有人问「为什么没单在这个状态」。
+- `PLANNING`、`AUDITING`：声明 8 个状态里这 2 个**从未有写点**（`grep` 全仓无 `status: 'PLANNING'` / `'AUDITING'` 落盘路径，只有 `code_state` 的显示兜底 `lib/tools-basic.js:128-133`）。**结论更正：保留在 `STATUSES` 里**（设计会话 2026-12-12 裁定，#261 已还原 8 值）—— 零写点 ≠ 该删词表，词表是给外部写入立据的；要收敛就删写点，不要删词。
 - `CANCELLED`：远端权威（GitHub `not_planned`）会把本地单写成它（#256 前；`lib/remote-sync.js:172-175`，现在映射成 `DONE + abandoned`），但它**不在** `STATUSES`、也不带 `closedReason`。处置二选一，建议 **A**：
   - **A（建议）**：远端映射改成 `DONE` + `closedReason:'abandoned'`（`not_planned` 就是「上游决定不做」），`CANCELLED` 从本地台账消失。改点：`lib/remote-sync.js:174-175`。
   - B：把 `CANCELLED` 收进 `STATUSES`，并同样要求 `closedReason`。代价：多一个终态，所有 `isLanded`/染色分支都要跟一遍。
@@ -208,7 +208,7 @@ GAP **不进任何闸**（§5 红线）：`decideRelease`/`decideReuse`/`isLande
 | 状态机库（xstate 等）、事件总线 | 状态 6 个、合法边 < 15 条，一张表能穷举；库解决的是「任意状态图 + 并发」，我们是单写入口 + 一把锁 |
 | 拆分 `DONE` 为 `DONE`/`CLOSED` | 见 §1.2：读侧扩散 |
 | 新增中心化 status 写点 | `mutateLedger`（表级锁+`revision`）+ `applyIssuePatch`（行级三闸）已是两道关（#152/#160），再包一层是重复。**注意「唯一漏斗」这个说法要收窄**：行级闸对**新行导入**是法外合法的（`lib/remote-store.js:299-301`，见 §0），别为了让新行也过 `applyIssuePatch` 去造一个空前态 |
-| 给 `PLANNING`/`AUDITING` 补写点 | 零需求；反而建议删（§1.1） |
+| 给 `PLANNING`/`AUDITING` 补写点 | 零需求；词表保留（#261 裁定，§1.1 结论更正） |
 | `closedReason` 允许自定义扩展值 | 五值足够，扩展会立刻长出第六种借义 |
 | 自动迁移存量台账 | 台账是运行时资产；脚本默认 dry-run，逐类人工确认 |
 | 把 GAP 判据挂进合并闸 | 改闸，需另行批准（§5） |
@@ -223,7 +223,7 @@ GAP **不进任何闸**（§5 红线）：`decideRelease`/`decideReuse`/`isLande
 | 2 | `lib/tools-basic.js:125-166`（`code_state` 渲染） | 每条追加关单理由与 GAP 标记 | 现有 `tools-demo` 的 `code_state` 断言（`lib/tools-demo-extra.js:112`）仍绿 |
 | 3 | `lib/studio-dispatch-land.js:280-319` | `FAILED` 同批写 `closedReason:'failed'` | 结算单测：异常结局后 `closedReason==='failed'`；`merged` 结局写 `merged` |
 | 4 | `lib/runtime.js:114-121`、`lib/watcher-command.js:115-122` | `cancel` 改落 `DONE + closedReason:'abandoned'`（含 `closedReasonBy/At/reason`） | `code_op cancel` 后 `status==='DONE'`、`error` 不再被写；`#13`/`#254` 那条借用路径消失 |
-| 5 | `lib/studio-store.js:58` | 从 `STATUSES` 删 `PLANNING`/`AUDITING` | `code_state` 对未知状态仍兜底（`:129`） |
+| 5 | `lib/studio-store.js:58` | ~~从 `STATUSES` 删 `PLANNING`/`AUDITING`~~ —— **#261 已还原 8 值**（保留，§8 更正裁定） | `code_state` 对未知状态仍兜底（`:129`） |
 | 6 | `lib/remote-sync.js:174-175` | `not_planned` → `DONE + closedReason:'abandoned'` | 现有断言 `:223` 从 `CANCELLED` 改 `DONE` |
 | 7 | `scripts/backfill-closed-reason.mjs`（新增） | dry-run/`--apply`，走 `mutateLedger` | apply 两遍幂等：第二遍无 diff |
 | 8 | `test/studio-outcome.test.mjs`（新增） | 五条：GAP×4 + 无 GAP 正例 | `npm test` 内跑；不新建框架 |
@@ -245,5 +245,6 @@ GAP **不进任何闸**（§5 红线）：`decideRelease`/`decideReuse`/`isLande
 | `persistPrIdentity` 写 `status:'REVIEW'`（建 PR 就把单推进待合并区） | **另开一单**（排在 `#244` 之后），不并进 #256 —— 改它等于改一个写点，混进「不加写点」的单里会分不清红线 | 目标：`pr:{number,url,state}` 由 PR 路径维护、`status` 只由 `settle` 推进；验收「建 PR 后 `status` 不变、`pr` 有值」 |
 | `GAP:REVIEW_NOT_FROM_SETTLE` | **暂不做**。若 `persistPrIdentity` 那单落地后 `status` 已不由 PR 路径写，该判据退化为冗余（YAGNI） | 待 `persistPrIdentity` 落地后再评估，不进 #256 |
 | 「唯一漏斗 = `applyIssuePatch`」这个说法 | **收窄为两道关**：表级 `mutateLedger` + 行级 `applyIssuePatch`；新行导入只过表级（`lib/remote-store.js:299-301`），合法 | §0 与 §6 已按此修正 |
+| `PLANNING`/`AUDITING` 的删留 | **保留**（设计会话于 2026-12-12 裁定，实现单 #261）：`STATUSES` 恢复原序 8 值；两者仍是零写点，但词表是给外部写入立据的，零写点 ≠ 该删词表 | §1.1 的「建议删掉」作废；§6 第 211 行、§7 第 5 条、落地情况表同步更正 |
 
 **复核更正记录（同一轮）**：`lib/studio-pr-create.js:39-44` 的定性从「直推」改为「过漏斗但语义错」（走 `upsertIssue`→`applyIssuePatch`，受 `:575-576`/`:583-586` 守卫）；`lib/watcher-remote.js:72` 归「状态判定点」不归「写盘点」（真写是 `:95`/`:106` 的 `upsertIssue`，落地时以 `grep -n "upsertIssue"` 现场为准）。
