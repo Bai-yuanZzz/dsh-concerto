@@ -3,7 +3,7 @@
  * 视图跟人走（root = 调用方会话工作区），回执不报落点，两个工作区就会对「规则层现状」各说各话。
  */
 import assert from 'node:assert/strict';
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
@@ -60,6 +60,63 @@ test('rule list 带 role：同时说清「按角色过滤后 N 条 / 文件共 M
     assert.match(res.report, /按角色过滤后 1 条 \/ 文件共 2 条（role=reviewer）/, `过滤差异必须写清：${res.report}`);
     // 首行就是落点，条目在其后
     assert.ok(res.report.split('\n')[0].startsWith(`root=${resolve(dir)}（${rulesPath(dir)}`), `首行应给出落点：${res.report}`);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('role 视角：注入字符与该角色实际注入块同源，不是文件全量块', async () => {
+  const dir = mkws();
+  try {
+    addRule(dir, { text: '只有实现者看得到', scope: 'implementer' });
+    const studio = makeStudioTool(createTools, dir);
+    const full = rulesSectionText(dir).length;
+    assert.ok(full > 0, '前置：文件全量块非空');
+    const res = await runRule(studio, { action: 'rule', ruleOp: 'list', role: 'reviewer' });
+    // reviewer 一条都看不到 → 该角色视角的注入块是空的；回执若印 full，就是在报一个谁都不用的数
+    assert.equal(rulesSectionText(dir, { role: 'reviewer' }), '', '前置：reviewer 视角注入块为空');
+    assert.ok(res.report.includes('注入 0/'), `注入字符必须是 role 视角的真值：${res.report}`);
+    assert.ok(res.report.includes('（role=reviewer 视角）'), `必须标明这是哪个视角：${res.report}`);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('角色滤空：不再补一句「尚无工作区规则」自打嘴', async () => {
+  const dir = mkws();
+  try {
+    addRule(dir, { text: '只有实现者看得到', scope: 'implementer' });
+    const studio = makeStudioTool(createTools, dir);
+    const res = await runRule(studio, { action: 'rule', ruleOp: 'list', role: 'security' });
+    assert.match(res.report, /按角色过滤后 0 条 \/ 文件共 1 条（role=security）/, `滤空要说清文件里其实有：${res.report}`);
+    assert.ok(!res.report.includes('尚无工作区规则'), `文件里有规则时不能说「尚无」：${res.report}`);
+    // 文件真的空时这句话还得留着
+    const empty = mkws();
+    try {
+      const studio2 = makeStudioTool(createTools, empty);
+      const res2 = await runRule(studio2, { action: 'rule', ruleOp: 'list' });
+      assert.ok(res2.report.includes('尚无工作区规则'), `真空表仍要说「尚无」：${res2.report}`);
+    } finally { rmSync(empty, { recursive: true, force: true }); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('坏数据：scope.kind=roles 却没有 roles（tags 也不是数组）时三个命令都还活着，remove 仍能修剪', async () => {
+  const dir = mkws();
+  try {
+    // 手改/外部写入留下的坏 scope —— #181 之前 rulesSectionText 在这里 join 崩掉，
+    // 连带 add/remove 一起抛，`code_op rule remove` 这个唯一修剪出口就没了。
+    mkdirSync(dirname(rulesPath(dir)), { recursive: true });
+    writeFileSync(rulesPath(dir), JSON.stringify({
+      version: 1,
+      rules: [{ id: 'r-bad', text: '坏范围的老规则', scope: { kind: 'roles' }, tags: 'oops', createdAt: '2026-01-01T00:00:00.000Z' }],
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    }));
+    const studio = makeStudioTool(createTools, dir);
+    const listed = await runRule(studio, { action: 'rule', ruleOp: 'list' });
+    assertNamesTargetFile(listed.report, dir);
+    assert.ok(listed.report.includes('现共 1 条'), `坏数据下 total 仍要报：${listed.report}`);
+    const added = await runRule(studio, { action: 'rule', ruleOp: 'add', text: '坏数据之后仍能加', scope: 'all' });
+    assertNamesTargetFile(added.report, dir);
+    const removed = await runRule(studio, { action: 'rule', ruleOp: 'remove', text: '坏范围的老规则' });
+    assertNamesTargetFile(removed.report, dir);
+    assert.ok(removed.report.includes('已删 1 条规则'), `修剪出口必须还能用：${removed.report}`);
+    assert.equal(loadRules(dir).rules.length, 1, '删掉的是坏规则，只剩新加的那条');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
