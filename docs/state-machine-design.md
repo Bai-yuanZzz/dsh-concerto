@@ -85,14 +85,16 @@ UNKNOWN 是一等公民，下游固定三拒且调用方无权覆盖：不复用
   未提交（write/rename 失败）→ 重试一次 → 仍败抛 `MARKS_PERSIST_FAILED`（真没落盘，重跑写口可纠正）；
   已提交、**读回字节不等** → `MARKS_WRITE_CONFLICT`（盘上是别人的字节 = 真并发写，重放会再撞，本次不重放）；
   已提交、**读回自己抛错**（Win32 上 `EPERM`/`EBUSY` 是常态）→ **软成功** `{persisted:true, verified:false}`（#170/#193）：
-  盘上大概率就是本次字节，只是没法确认。判据是物理标记（`readbackMismatch` / `committed`），不做 errno 文本匹配。
+  盘上大概率就是本次字节，只是没法确认。`marks` 分诊读的是物理标记 `readbackMismatch` / `verifyFailed`，不做 errno 文本匹配；
+  `writeFileAtomic` 另带 `committed:true`（rename 已成功）作为对外分类契约，由 `test/marks-readback-unverified.test.mjs` 直接断言，当前 `marks` 侧不读它。
   这条条件**只有一套语义**（#179 复审裁定）：不另造错误码，`verified:false` 如实透给回执。
   回执侧：`incomplete` = 没落盘（要换新 childId 重登记，旧键别复用）；`unverified` = 已提交未复核（键照常可用，
   **别重放这次派单、别换新 childId**，要复核就重跑同一条登记写口）。
 - 落盘先于拒绝：同批字段先原子写完，拒绝只发生在回执层；childId 校验失败不许吞同批其它字段。
-- ORPHAN 补登：`markChild` 写整表失败（`MARKS_PERSIST_FAILED` / `MARKS_WRITE_CONFLICT`）照样 `trackStudioChild`，
-  并落最小登记 `{issue, childId, registration:"incomplete"}`；这两类转结构化回执，不许原样 throw。
-  覆盖面对齐（#179）：除了「根本不许写」的 `PRODUCTION_WRITE_REFUSED` 照旧上抛，catch 里的一切失败都落 `incomplete`。
+- ORPHAN 补登：`markChild` 写整表失败照样 `trackStudioChild`，并落最小登记 `{issue, childId, registration:"incomplete"}`，
+  转结构化回执、不许原样 throw。覆盖面（#179/#247）：`PRODUCTION_WRITE_REFUSED`（根本不许写）照旧上抛，
+  catch 里其余失败一律落 `incomplete` —— 已确认的码是 `MARKS_PERSIST_FAILED` / `MARKS_WRITE_CONFLICT` / `MARKS_READ_FAILED` / `MARKS_LOCK_TIMEOUT`，
+  外加无 `code` 的未分类异常（回执里 `registrationError` 记它的 `code`）。
   「已提交未复核」**不进 catch**（软成功从返回值走），所以不会被降级成 `incomplete`，也就不会诱使换新 childId 重登记。
 - **墓碑（清账失败必留）**：结算侧 unmark 失败 → 单行 append 追加 `{childId, settled:true}` 到 E3′ 通道；不进整表读改写、不共用目录锁；重复追加幂等。论域：append 通道自身可写的场合；连 append 都失败 = 存储层全局失效，按 `MARKS_PERSIST_FAILED` 上抛（出现于回执与观测日志），不算违反不变量。不存在「尽力留墓碑」。
 - **墓碑压缩（只增不减的口径）**：**压缩不是自动行为**：本节只是手动运维命令的规格，心跳、CI、任何单都不得调用它。压缩判据三条同时成立——该 childId 在 marks 表已确认不存在 ∧ 该 issue 已 DONE ∧ 超过 7 天（常数，不是旋钮）。产物 `settled-<executor>.ckpt` 记录折叠到某 offset 为止，原始行整段删除——**删的是已折叠行，不是墓碑语义**，只增不减在语义上仍成立。压缩者与写者同一身份（执行器心跳），无第二个写者。压缩次序：先写含折叠条目的新 ckpt，再删 offset 前的原始行；两步间崩溃 ⇒ 行被再次折叠，幂等。读取侧合并 ckpt + tail 行。执行入口 `scripts/settled-compact.mjs`，由运维手动跑；**不实现自动压缩器**。理由：压缩对磁盘做有损写、判据断言的是存储层状态，收益（半年几条日志行）远小于风险与桩测试成本。
