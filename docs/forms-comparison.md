@@ -1,7 +1,5 @@
 # 三种形态：单 Bot / DSH Agent Teams / BotHarness Team mode
 
-> 行号按 main `98394ee` 取（#250 全篇重取；本文件里的 `path:line` 均按该树）。
-
 写这份文档的原因：我们要决定「什么任务给一个主管单干，什么任务升级成 Team」。三个东西常被混着叫「Team」，但它们的边界完全不同——判据也就完全不同。
 
 - **A 单 Bot**：一条控制面会话（主管）+ N 条子任务会话（worker）。BotHarness 的 Orchestrator/Assignment 就是它最成熟的实现；我们的 issue 台账 + worktree 副本 + worker/reviewer 是同一形态的另一种切法。

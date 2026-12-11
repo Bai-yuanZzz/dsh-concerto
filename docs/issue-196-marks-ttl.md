@@ -11,10 +11,10 @@
 | # | 环节 | 修复前（`ac591bae`） | 修复后（本副本） |
 |---|------|----------------------|------------------|
 | 1 | 写盘路径拿 `at` 判死 | base `ac591bae` 第 482 行 `if (isExpiredMark(value)) delete next[key];`（base 版行号，在 main 上解析不到） —— 任何一次 `updateMarksFile` 都会顺手删掉全表里所有过期键 | `updateMarksFile` 体（`lib/session-roles.js:543-572`）内 **零** `Date.now` / `isExpiredMark` / `MARK_TTL_MS`（扫 543-580 行，无命中）；体尾 `lib/session-roles.js:572` 只剩 `return writeMarksFileWithRetry(next);` |
-| 2 | 「过期」被当成「没有归属」 | base 版 `:940` / `:946` / `:977` / `:981` 四处 `if (!isExpiredMark(raw)) assertMarkOwnership(...)` —— 过期就跳过归属校验，别单能抹掉别人的登记 | 四条旁路全删；`assertMarkOwnership`（`lib/session-roles.js:911`）无条件由 `unmarkChild`（`:968`）/ `unmarkChildren`（`:1007`）调用 |
+| 2 | 「过期」被当成「没有归属」 | base 版 `:940` / `:946` / `:977` / `:981` 四处 `if (!isExpiredMark(raw)) assertMarkOwnership(...)` —— 过期就跳过归属校验，别单能抹掉别人的登记 | 四条旁路全删；`assertMarkOwnership`（`lib/session-roles.js:988`）无条件由 `unmarkChild`（`:1045`）/ `unmarkChildren`（`:1087`）调用 |
 | 3 | 长跑会话没有续期路径 | 会话登记一次写盘后再不重写，25h 前登记、此刻仍在跑的写者被判过期（`MARK_TTL_MS = 24h`，base `lib/session-roles.js:343`） | 同上：过期不再影响写盘与可解析性 |
 | 4 | #191 的闸读 `markOf` | `markOf` 仍在（base `lib/session-roles.js:1058`），但登记已被第 1 环节删掉 → 闸读不到 → 从「少一条记录」升级成**功能失败** | `markOf` 在过期登记上照常解析（实测见 §2 A 行） |
-| 5 | 唯一保留的判死处 | 无 | `sweepSettledMarks()`（`lib/session-roles.js:1118`）：双条件「过期 且 有结算墓碑」，见 §3 |
+| 5 | 唯一保留的判死处 | 无 | `sweepSettledMarks()`（`lib/session-roles.js:1216`）：双条件「过期 且 有结算墓碑」，见 §3 |
 
 判死证据只有一种：结算墓碑（`lib/session-roles.js:156` 写、`:195` 读）。判不出死活 = 留。
 
@@ -50,10 +50,10 @@ A 行就是事故本体：一次**与本键毫无关系**的写盘把 25h 前的
 
 - `basis` 只在 `lib/session-roles.js:1119` 一处生成，形如 `expired>24h && settled-tombstone`；
 - `kept` 是**给运维看的债**：「这些键过期了，但我判不出死活，故意留着」；
-- 触发点两个：插件启动（`lib/index.js:268` 直接调 `sweepSettledMarks()`，新进程必扫一遍）、结算收尾
-  （`lib/index-child-end.js:429` 调 `sweepSettledMarksIfDue()`，同进程 1 小时内不重复，节流常数
-  `lib/session-roles.js:1163`），结算侧把 `removed`/`kept` 打进日志（`lib/index-child-end.js:430-433`）；
-- 清理失败不占节流窗口：`sweepSettledMarksIfDue` 捕获后回滚 `lastAutoSweep` 再抛（`lib/session-roles.js:1178-1180`）。
+- 触发点两个：插件启动（`lib/index.js:285` 直接调 `sweepSettledMarks()`，新进程必扫一遍）、结算收尾
+  （`lib/index-child-end.js:483` 调 `sweepSettledMarksIfDue()`，同进程 1 小时内不重复，节流常数
+  `lib/session-roles.js:1261`），结算侧把 `removed`/`kept` 打进日志（`lib/index-child-end.js:484-488`）；
+- 清理失败不占节流窗口：`sweepSettledMarksIfDue` 捕获后回滚 `lastAutoSweep` 再抛（`lib/session-roles.js:1275-1278`）。
 
 ## 4. 判据形状与它的已知上限
 
