@@ -1,6 +1,6 @@
 # #243 报告：`--test-isolation=none` 下整表写回抹掉真实 `~/.dsh/coordinate/marks.json`
 
-> 行号按本副本工作树取（HEAD `f20ec7e` 与 `main` 同点，本单改动尚未提交）；未改动的文件取到的值与 `main` 一致。
+> 行号按 `266aa4f` 取（#243 的代码提交）；本次返工只改本文档，`lib/`、`test/` 与 `changelog.d/243.md` 均未动。
 
 ## 症状
 
@@ -74,9 +74,22 @@ WROTE {"persisted":true,"verified":true}
 | `bindings.json` | `lib/studio-director.js:28` 仅 `loadBindings` | lib 内无写盘路径，无需闸 |
 | 面板状态 / watcher | `lib/web-server-targeting.js:114`、`:142`、`lib/watcher-remote.js:17` | 共享判据（#236） |
 
-仓库级 `<repo>/.coordinate` 不属于用户家目录风险类，且各有自己的根闸：`live.json` 心跳 `lib/executor.js:336`（`session-classify.js:66` `LIVE_DIR = '.coordinate/runtime'`）、issues 台账 `lib/studio-store.js:29` `assertLedgerAtRoot`、`tool-gate.log` `lib/studio-tool-gate.js:348`、`bindings.json` `lib/remote-store.js:52`（`repoRoot`）。
+仓库级 `<repo>/.coordinate` 不属于用户家目录风险类，且各有自己的根闸：`live.json` 心跳 `lib/executor.js:336`（`lib/session-classify.js:66` `LIVE_DIR = '.coordinate/runtime'`）、issues 台账 `lib/studio-store.js:29` `assertLedgerAtRoot`、`tool-gate.log` `lib/studio-tool-gate.js:348`、`bindings.json` `lib/remote-store.js:52`（`repoRoot`）。
 
 结论：`marks.json` 是唯一自带第二份测试进程判据的写点，其余要么已走共享判据，要么不落用户家目录。
+
+## 返工记录
+
+合并闸（判据 `doc-line-ref-targets`）判 FAIL 一处：文档第 77 行引用 `lib/session-classify.js` 时漏了前面那截目录（只剩文件名 + 行号 66），闸按仓库根解析不到该文件（`doc-line-ref-unresolvable`）。逐条修复：
+
+| 位置 | 旧值 | 新值 | 原因 |
+| --- | --- | --- | --- |
+| 第 77 行 | 同行引用写作 `session-classify.js` 后接 `:66`（缺 `lib/` 前缀） | `lib/session-classify.js:66` | 缺 `lib/` 前缀，闸解析不到；同句其它引用都带目录前缀 |
+| 文首 banner（第 3 行） | `行号按本副本工作树取（HEAD f20ec7e …）` | `行号按 266aa4f 取` | 原 banner 没写成 `按 <sha> 取` 的机器可读口径，且 `f20ec7e` 的树里没有 #243 的 `lib/` 改动；改指 `266aa4f`（#243 代码提交）后，正文全部行号都在该树上重取 |
+
+全篇 `path:line` 复核结果（按 `266aa4f` 逐条 `git show` 取值，命中行内容与文中描述一致、行号未越界）：`lib/coordinate-home.js:65`（`isTestProcess`）、`lib/session-roles.js:39/280/286/287/307/318/518/144`、`lib/studio-workspaces.js:129`、`lib/studio-projects.js:53`、`lib/studio-director.js:28`、`lib/web-server-targeting.js:114/142`、`lib/watcher-remote.js:17`、`lib/executor.js:336`、`lib/studio-store.js:29`、`lib/studio-tool-gate.js:348`、`lib/remote-store.js:52`、`lib/session-classify.js:66`。除上表两处外无需改动。
+
+本单是文档返工：代码（`lib/`、`test/`）与 `changelog.d/243.md` 未动。
 
 ## 遗留
 
