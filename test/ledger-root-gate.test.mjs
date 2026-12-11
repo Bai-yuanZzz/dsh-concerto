@@ -83,7 +83,7 @@ test('③ 同一道闸覆盖所有写者：appendProgress 走副本同样被拒'
     await upsertIssue(repo.main, { id: '9', status: 'RUNNING' });
     await assert.rejects(() => appendProgress(repo.copy, '9', '在副本里刷进度'), (error) => error.code === 'LEDGER_NOT_AT_ROOT');
     assert.equal(existsSync(join(repo.copy, '.coordinate')), false);
-    assert.equal((await getIssue(repo.main, '9')).progress, undefined);
+    assert.equal((await getIssue(repo.main, '9')).progress.length, 0);
   } finally {
     repo.cleanup();
   }
