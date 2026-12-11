@@ -24,37 +24,55 @@
 - **唯一入口**：所有判活调用方只准问 `classify(sid)`，散落的「看运行集/看 marks/看 childId」全部收编。
 - **执行器中立**：E1 统一定义为「该会话此刻能否接消息」；两个执行器各报原始集合，聚合在 classify 内。同名两义取消。
 - **不缓存**，但**必须记录**：每次结论连证据快照（时间、依据层、输入集合、结论）写观测日志——事后能区分「判错」与「当时证据不足」。
-- 返回：`LIVE(asof T)` / `DEAD` / `UNKNOWN(缺哪条证据)`。UNKNOWN 理由必须具体：E1 查了什么、E2 归属在哪断的；不许只回一个码。
+- 返回：`LIVE(asof T)` / `RESUMABLE` / `DEAD` / `UNKNOWN(缺哪条证据)`。UNKNOWN 理由必须具体：E1 查了什么、E2 归属在哪断的；不许只回一个码。
 
-## 3. 判活三态与未知处置
+## 3. 判活四态与未知处置
 
 ```
-sid ∈ live ∧ 新鲜                 ⇒ LIVE(asof T)
-sid ∈ gone                       ⇒ DEAD
-其余（既不在 live 新鲜集，也不在 gone）⇒ UNKNOWN → QUARANTINED
+sid ∈ live ∧ 新鲜                          ⇒ LIVE(asof T)
+执行器亲见进程退出（CLI gone：sid ∈ gone）  ⇒ DEAD
+执行器说没在跑 ∧ 会话日志最后一次 turn/end 正常收尾 ⇒ DEAD（结算式结束）
+执行器说没在跑 ∧ 最后一轮 turn/start 没收尾 / turn/end 非正常收尾 ⇒ RESUMABLE（被中断，能续跑）
+其余（既不在 live 新鲜集，也没有结束记录）  ⇒ UNKNOWN → QUARANTINED
 ```
 
-**判定顺序固定，不许重排。** 反例：会话进程崩了、没来得及写 gone ⇒ 它落进第三行，是**隔离**不是判死，自动路径不许回收。
+**判定顺序固定，不许重排。** 反例：会话进程崩了、没来得及写 gone ⇒ 它落进最后一行，是**隔离**不是判死，自动路径不许回收。
 理由：gone 由写入者明确声明，是**观测**；「live 里没有」只是**缺失**，缺失不能当死亡证据（E4 那条不变量管的就是这个）。
 
-UNKNOWN 是一等公民，下游固定三拒且调用方无权覆盖：拒复用、拒释放写权、拒追回。
+**RESUMABLE（#224，第四态）**：DSH 执行器的 `dead` 只证明「没在跑 ∧ 在它自己的父目录里找得到」，它不区分
+「结算式结束」与「被宿主重启杀掉的中断式结束」—— 两者在目录里长得一模一样。#187 现场就是这样：会话可续跑，
+却被当尸体换绑，白扔一个还在的会话。所以 DSH 的死证要再读一次**会话日志自己的结束记录**（真字段，不是推断）：
+
+- 落点 `<DSH_HOME|~/.dsh>/sessions/<workspace>/<sid|session-<sid>>/session.v4.jsonl.zstd`，多帧 zstd，帧按 JSONL 行边界追加；
+- 每行 `{seq, type, data}`：`turn/start` 开一轮、`turn/end` 收一轮，`turn/end.data.reason.kind` 说明为什么停；
+- 最后一次 `turn/end` 落在最后一次 `turn/start` 之后 ∧ 它的 `reason.kind` 属「正常收尾」（唯一出处：
+  `lib/dispatch.js` 的 `stopReasonText`：`completed`/`end_turn`/缺省）= 结算式 ⇒ DEAD；
+- 有 `turn/start` 没收尾，或 `turn/end` 是 `error`/`aborted`/`interrupted` 一类 = 中断式 ⇒ **RESUMABLE**；
+- 日志找不到 / 解压失败 / 没有 `turn/start` = 判不出 ⇒ **UNKNOWN**（缺失不得当死亡证据）。
+
+CLI 的 gone 仍是写入者亲见进程退出，语义不变、直通 DEAD —— 第四态只为 DSH 那条推断式死证而存在。
+
+UNKNOWN 是一等公民，下游固定三拒且调用方无权覆盖：不复用、不换绑、不释放写权。
 集合/日志溢出（如 CLI gone > 1024）⇒ UNKNOWN，不许「读到哪算哪」。
 
-- 对外判定仍是三态；UNKNOWN 的**落地形态**名为 `QUARANTINED`（隔离区），不是第四种判定。
+- 对外判定是**四态**（#224 加了 RESUMABLE）；UNKNOWN 的**落地形态**名为 `QUARANTINED`（隔离区），不是第五种判定。
+- RESUMABLE 与 UNKNOWN 不同：前者有证据（打断）且可续跑，后者没证据（判不了）。两者都占名额、都不许换绑 —— 但 RESUMABLE 该被唤醒，UNKNOWN 只能等人工。
 - 理由：撞车（两会话写同一副本）= 不可逆数据丢失；锁死（副本暂不可用）= 可逆可用性损失。故 UNKNOWN 一律取「保留 + 人工出口」，**「判死并回收」这条边在自动路径上不存在**。
 
 ## 4. 写权层与复用语义（「追回」退役）
 
 - 不变量：一个副本同一时刻至多一个 `WRITING`。
-- 复用三态表：
+- 复用四态表：
 
 | classify | 处置 |
 |---|---|
 | LIVE | 允许复用（= 给活会话发消息） |
-| DEAD | 禁止静默复用；走新会话 + `rebind:true`，**DEAD 必须有 gone 记录**（`sid ∈ gone`），无 gone 一律 UNKNOWN → QUARANTINED |
+| RESUMABLE | 允许复用（= 唤醒原会话续跑，不是「还活着」）；换绑拒 `CHILD_RESUMABLE`（#224：没结算的会话不许被新会话顶掉） |
+| DEAD | 禁止静默复用；走新会话 + `rebind:true`，**DEAD 必须有结束记录**（CLI = `sid ∈ gone` 亲见退出；DSH = 会话日志最后一轮正常收尾的 `turn/end`），无结束记录一律 UNKNOWN → QUARANTINED |
 | UNKNOWN | 拒绝，理由写明缺哪条证据 |
 
 - 墓碑命中（E3′）⇒ 无论上表说什么，拒绝。
+- **归属回落（#185）**：E2 探测地址优先取**派单方自己的会话 id**（`lib/studio-dispatch-run.js` 的 `dispatcherId`），会话标记的 `parentId` 只当兜底。标记是生命周期产物，结算时会被抹掉 —— 所以**回落只在标记仍存在时才有值；标记不存在时回落为空 ⇒ 缺 E2 ⇒ UNKNOWN（三拒）**，不许拿别的会话去凑。`parent` 为空的调用在阶段①就回 `NO_PARENT`（不建副本、不起会话、一次判活都不问），根本走不到回落。
 - ORPHAN 两级，均不进自动追回：
   ① 无法独立判死：**隔离（QUARANTINED）**——保留副本、发告警、待合并区标「待接管」；自动路径永不回收。人工出口：`rebind:true` 强制接管（§4 §10.1(c) 三要素）；
   ② 无登记孤儿：E1 里活着但台账/标记找不到归属 —— 心跳对账扫描（E1 全集 ∖ 台账 childId 并集）发现，只报告不处置。
@@ -63,12 +81,21 @@ UNKNOWN 是一等公民，下游固定三拒且调用方无权覆盖：拒复用
 ## 5. 记账层
 
 - 读完整性：读失败 → `BAD_FILE` → 归档（`marks.json.bad-<ts>`）→ 严格复读 → 仍失败**整笔中止**。没有「当空表继续写」这条边。
-- 写完整性（按提交点三态，无第四种「告警后返回成功」）：
-  未提交 → 重试一次 → 仍败抛 `MARKS_PERSIST_FAILED`；
-  已提交字节不等 → `MARKS_WRITE_CONFLICT`；
-  rename 已过、读回失败 → 成功 + `{persisted:true, verified:false}`。
+- 写完整性（按**提交点**分流）：分诊只留一处，在 `writeMarksFileWithRetry`。
+  未提交（write/rename 失败）→ 重试一次 → 仍败抛 `MARKS_PERSIST_FAILED`（真没落盘，重跑写口可纠正）；
+  已提交、**读回字节不等** → `MARKS_WRITE_CONFLICT`（盘上是别人的字节 = 真并发写，重放会再撞，本次不重放）；
+  已提交、**读回自己抛错**（Win32 上 `EPERM`/`EBUSY` 是常态）→ **软成功** `{persisted:true, verified:false}`（#170/#193）：
+  盘上大概率就是本次字节，只是没法确认。`marks` 分诊读的是物理标记 `readbackMismatch` / `verifyFailed`，不做 errno 文本匹配；
+  `writeFileAtomic` 另带 `committed:true`（rename 已成功）作为对外分类契约，由 `test/marks-readback-unverified.test.mjs` 直接断言，当前 `marks` 侧不读它。
+  这条条件**只有一套语义**（#179 复审裁定）：不另造错误码，`verified:false` 如实透给回执。
+  回执侧：`incomplete` = 没落盘（要换新 childId 重登记，旧键别复用）；`unverified` = 已提交未复核（键照常可用，
+  **别重放这次派单、别换新 childId**，要复核就重跑同一条登记写口）。
 - 落盘先于拒绝：同批字段先原子写完，拒绝只发生在回执层；childId 校验失败不许吞同批其它字段。
-- ORPHAN 补登：`markChild` 任何 `MARKS_*` 失败时照样 `trackStudioChild`，并落最小登记 `{issue, childId, registration:"incomplete"}`；全部 `MARKS_*` 转结构化回执，不许原样 throw。
+- ORPHAN 补登：`markChild` 写整表失败照样 `trackStudioChild`，并落最小登记 `{issue, childId, registration:"incomplete"}`，
+  转结构化回执、不许原样 throw。覆盖面（#179/#247）：`PRODUCTION_WRITE_REFUSED`（根本不许写）照旧上抛，
+  catch 里其余失败一律落 `incomplete` —— 已确认的码是 `MARKS_PERSIST_FAILED` / `MARKS_WRITE_CONFLICT` / `MARKS_READ_FAILED` / `MARKS_LOCK_TIMEOUT`，
+  外加无 `code` 的未分类异常（回执里 `registrationError` 记它的 `code`）。
+  「已提交未复核」**不进 catch**（软成功从返回值走），所以不会被降级成 `incomplete`，也就不会诱使换新 childId 重登记。
 - **墓碑（清账失败必留）**：结算侧 unmark 失败 → 单行 append 追加 `{childId, settled:true}` 到 E3′ 通道；不进整表读改写、不共用目录锁；重复追加幂等。论域：append 通道自身可写的场合；连 append 都失败 = 存储层全局失效，按 `MARKS_PERSIST_FAILED` 上抛（出现于回执与观测日志），不算违反不变量。不存在「尽力留墓碑」。
 - **墓碑压缩（只增不减的口径）**：**压缩不是自动行为**：本节只是手动运维命令的规格，心跳、CI、任何单都不得调用它。压缩判据三条同时成立——该 childId 在 marks 表已确认不存在 ∧ 该 issue 已 DONE ∧ 超过 7 天（常数，不是旋钮）。产物 `settled-<executor>.ckpt` 记录折叠到某 offset 为止，原始行整段删除——**删的是已折叠行，不是墓碑语义**，只增不减在语义上仍成立。压缩者与写者同一身份（执行器心跳），无第二个写者。压缩次序：先写含折叠条目的新 ckpt，再删 offset 前的原始行；两步间崩溃 ⇒ 行被再次折叠，幂等。读取侧合并 ckpt + tail 行。执行入口 `scripts/settled-compact.mjs`，由运维手动跑；**不实现自动压缩器**。理由：压缩对磁盘做有损写、判据断言的是存储层状态，收益（半年几条日志行）远小于风险与桩测试成本。
 - **bootId 身份隔离**：live 文件名编入进程身份：`runtime/live-<executor>-<bootId>.json`，bootId 仅本进程启动时生成并只活在内存。classify 只认与本进程 bootId 匹配的文件 ⇒ 跨进程一律 UNKNOWN（「跨进程永不复用」由构造落实，不靠自觉）。伪造需先知 bootId。判据：**任何读取 `runtime/live-*.json` 却不校验文件名 bootId 的路径 = E4 污染**。DSH 执行器走进程内运行集，无需该文件。
@@ -78,7 +105,16 @@ UNKNOWN 是一等公民，下游固定三拒且调用方无权覆盖：拒复用
 
 - stale = **派生标记，不落库**：`status==RUNNING && childId 非空 && classify(childId)!==LIVE`。childId 为空的 RUNNING 不算 stale，进 ORPHAN 侧。
 - stale 不挡重派，但必须出现在待合并区/心跳风险行。
-- 在飞计数派生：`runningCount = count(childId classify==LIVE)`，不再按 status=RUNNING 直数。
+- 在飞计数派生（#221 落地）：并发闸数的是**活写者**，不是 status 字符串 ——
+  `probeWriterSlots()`（`lib/studio-dispatch-decide.js`）逐单 `classify()`：LIVE 计 1、DEAD 计 0、
+  UNKNOWN **计 1**（缺失不是死亡证据，#174 的规矩压过本条原先的 `count(==LIVE)` 写法：判不出来就少派）。
+  DEAD 只在计数里释放名额，**不改 status**、不自动 rebind（那是结算/人工的事）；
+  `runningCount()` 退回「台账视图」（RUNNING 行数，面板/回执用）；三处闸都不再用它。
+  #222 收口了最后一处例外：备单闸 `prepareIssue`（`lib/studio-dispatch-bind.js:240`）同样改走
+  `probeWriterSlots()`（`lib/studio-dispatch-bind.js:260`），放行时把尸体的 DEAD 结论写进回执
+  （`deadWriterNote`，`lib/studio-dispatch-bind.js:271`）；判活装置由调用方注入 —— `code_op submit` 传
+  `ex: executorFor(parent)` 与 `parentId`（`lib/tools-studio-dispatch.js:94`，跟派单同一个执行器）。**没传执行器时一律 UNKNOWN ⇒
+  按占用拒**：那是「判不出」，既不是「活着」，也不许退化成「数 status 全放行／全占用」。（行号按 main `c444553` 取，#179 复审重取）
 
 ## 7. API 面
 

@@ -1,0 +1,145 @@
+/**
+ * #181 规则层回执必须能核对落点：root / file / total / 注入字符，role 过滤要说清「看到 N / 文件 M」。
+ * 视图跟人走（root = 调用方会话工作区），回执不报落点，两个工作区就会对「规则层现状」各说各话。
+ */
+import assert from 'node:assert/strict';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+import { createRuntime } from '../lib/runtime.js';
+import { createTools } from '../lib/tools.js';
+import { addRule, loadRules, rulesPath, rulesSectionText, SECTION_MAX_CHARS } from '../lib/studio-rules.js';
+
+const mkws = () => mkdtempSync(join(tmpdir(), 'cs-rule-receipt-'));
+
+/** createTools + createRuntime 的最小环境；ensureStudio 走空实现（本单不测骨架创建）。 */
+function makeStudioTool(createToolsImpl, dir) {
+  const ctx = { get: () => null };
+  const runtime = createRuntime({ ctx, config: {} });
+  return createToolsImpl({
+    ctx,
+    config: {},
+    cancelIssue: runtime.cancelIssue,
+    workDir: () => dir,
+    ensureStudio: async () => {},
+  }).studioTool;
+}
+
+const runRule = (studio, args) => studio.execute(args, { agent: null });
+
+/** 第 1 条用例的断言本体；反证用例直接复用它，证明删掉 file 字段时这条会红。 */
+function assertNamesTargetFile(report, dir) {
+  assert.ok(report.includes(rulesPath(dir)), `回执必须点名目标文件 ${rulesPath(dir)}：${report}`);
+}
+
+test('rule add 回执带 root/file/total/注入字符，total 与文件里实际条数一致', async () => {
+  const dir = mkws();
+  try {
+    const studio = makeStudioTool(createTools, dir);
+    const res = await runRule(studio, { action: 'rule', ruleOp: 'add', text: '回执必须能核对落点', scope: 'all' });
+    const report = res.report;
+    assertNamesTargetFile(report, dir);
+    assert.ok(report.includes(`root=${resolve(dir)}`), `回执必须报解析后的 root：${report}`);
+    const onDisk = loadRules(dir).rules.length;
+    assert.equal(onDisk, 1, '规则确实写进本工作区');
+    assert.ok(report.includes(`现共 ${onDisk} 条`), `total 必须与文件实际条数一致：${report}`);
+    assert.ok(report.includes(`注入 ${rulesSectionText(dir).length}/${SECTION_MAX_CHARS}`), `注入字符必须是实时值：${report}`);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('rule list 带 role：同时说清「按角色过滤后 N 条 / 文件共 M 条」', async () => {
+  const dir = mkws();
+  try {
+    await addRule(dir, { text: '只有实现者看得到', scope: 'implementer' });
+    await addRule(dir, { text: '全员规则', scope: 'all' });
+    const studio = makeStudioTool(createTools, dir);
+    const res = await runRule(studio, { action: 'rule', ruleOp: 'list', role: 'reviewer' });
+    assert.match(res.report, /按角色过滤后 1 条 \/ 文件共 2 条（role=reviewer）/, `过滤差异必须写清：${res.report}`);
+    // 首行就是落点，条目在其后
+    assert.ok(res.report.split('\n')[0].startsWith(`root=${resolve(dir)}（${rulesPath(dir)}`), `首行应给出落点：${res.report}`);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('role 视角：注入字符与该角色实际注入块同源，不是文件全量块', async () => {
+  const dir = mkws();
+  try {
+    await addRule(dir, { text: '只有实现者看得到', scope: 'implementer' });
+    const studio = makeStudioTool(createTools, dir);
+    const full = rulesSectionText(dir).length;
+    assert.ok(full > 0, '前置：文件全量块非空');
+    const res = await runRule(studio, { action: 'rule', ruleOp: 'list', role: 'reviewer' });
+    // reviewer 一条都看不到 → 该角色视角的注入块是空的；回执若印 full，就是在报一个谁都不用的数
+    assert.equal(rulesSectionText(dir, { role: 'reviewer' }), '', '前置：reviewer 视角注入块为空');
+    assert.ok(res.report.includes('注入 0/'), `注入字符必须是 role 视角的真值：${res.report}`);
+    assert.ok(res.report.includes('（role=reviewer 视角）'), `必须标明这是哪个视角：${res.report}`);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('角色滤空：不再补一句「尚无工作区规则」自打嘴', async () => {
+  const dir = mkws();
+  try {
+    await addRule(dir, { text: '只有实现者看得到', scope: 'implementer' });
+    const studio = makeStudioTool(createTools, dir);
+    const res = await runRule(studio, { action: 'rule', ruleOp: 'list', role: 'security' });
+    assert.match(res.report, /按角色过滤后 0 条 \/ 文件共 1 条（role=security）/, `滤空要说清文件里其实有：${res.report}`);
+    assert.ok(!res.report.includes('尚无工作区规则'), `文件里有规则时不能说「尚无」：${res.report}`);
+    // 文件真的空时这句话还得留着
+    const empty = mkws();
+    try {
+      const studio2 = makeStudioTool(createTools, empty);
+      const res2 = await runRule(studio2, { action: 'rule', ruleOp: 'list' });
+      assert.ok(res2.report.includes('尚无工作区规则'), `真空表仍要说「尚无」：${res2.report}`);
+    } finally { rmSync(empty, { recursive: true, force: true }); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('坏数据：scope.kind=roles 却没有 roles（tags 也不是数组）时三个命令都还活着，remove 仍能修剪', async () => {
+  const dir = mkws();
+  try {
+    // 手改/外部写入留下的坏 scope —— #181 之前 rulesSectionText 在这里 join 崩掉，
+    // 连带 add/remove 一起抛，`code_op rule remove` 这个唯一修剪出口就没了。
+    mkdirSync(dirname(rulesPath(dir)), { recursive: true });
+    writeFileSync(rulesPath(dir), JSON.stringify({
+      version: 1,
+      rules: [{ id: 'r-bad', text: '坏范围的老规则', scope: { kind: 'roles' }, tags: 'oops', createdAt: '2026-01-01T00:00:00.000Z' }],
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    }));
+    const studio = makeStudioTool(createTools, dir);
+    const listed = await runRule(studio, { action: 'rule', ruleOp: 'list' });
+    assertNamesTargetFile(listed.report, dir);
+    assert.ok(listed.report.includes('现共 1 条'), `坏数据下 total 仍要报：${listed.report}`);
+    const added = await runRule(studio, { action: 'rule', ruleOp: 'add', text: '坏数据之后仍能加', scope: 'all' });
+    assertNamesTargetFile(added.report, dir);
+    const removed = await runRule(studio, { action: 'rule', ruleOp: 'remove', text: '坏范围的老规则' });
+    assertNamesTargetFile(removed.report, dir);
+    assert.ok(removed.report.includes('已删 1 条规则'), `修剪出口必须还能用：${removed.report}`);
+    assert.equal(loadRules(dir).rules.length, 1, '删掉的是坏规则，只剩新加的那条');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('反证：回执里没有 file 字段时，第 1 条的「点名目标文件」断言必红（闸不是空转）', async () => {
+  const tmp = mkws();
+  const dir = mkws();
+  try {
+    // 整份 lib 拷到临时目录再打补丁：工具层真实回执由这份副本产生，不在测试里手拼字符串。
+    const libSrc = join(dirname(fileURLToPath(import.meta.url)), '..', 'lib');
+    cpSync(libSrc, join(tmp, 'lib'), { recursive: true });
+    const patchedFile = join(tmp, 'lib', 'studio-rules.js');
+    const before = readFileSync(patchedFile, 'utf8');
+    const after = before.replace(/^[ \t]*file,\r?\n/m, '');
+    assert.equal(before.match(/^[ \t]*file,\r?\n/gm)?.length, 1, '补丁目标必须唯一（rulesReceipt 返回体里的 file 字段）');
+    assert.notEqual(after, before, '补丁必须真的删掉 file 字段，否则反证是空转');
+    writeFileSync(patchedFile, after);
+
+    const patchedTools = await import(pathToFileURL(join(tmp, 'lib', 'tools.js')).href);
+    const studio = makeStudioTool(patchedTools.createTools, dir);
+    const res = await runRule(studio, { action: 'rule', ruleOp: 'add', text: '没有 file 字段的回执', scope: 'all' });
+    assert.throws(() => assertNamesTargetFile(res.report, dir), /必须点名目标文件/, `缺 file 字段时断言必须红：${res.report}`);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

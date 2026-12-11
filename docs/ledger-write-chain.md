@@ -35,10 +35,17 @@
 ## 唯一写出口：`mutateLedger(repoRoot, fn, { ids })`
 
 ```
-拿锁（mkdirSync 建锁目录）→ ensureLayout（锁内迁移，仅首次写）→ loadIssues 得到锁内最新快照 → fn(data) 就地改 →
+台账根闸（#166，`assertLedgerAtRoot`，抢在拿锁之前）→ 拿锁（mkdirSync 建锁目录）→ ensureLayout（锁内迁移，仅首次写）→ loadIssues 得到锁内最新快照 → fn(data) 就地改 →
 与快照比对算出新增/改动/删除的 id 集（没有变化就返回，不落盘、不 bump）→ **只重读被改动的 id + _meta.json** 复核 →
 revision+1 → 每条改动条目原子写一个实体文件 → 删除只删本次差集 → 写 _meta.json → 刷新 live.json → 释放锁
 ```
+
+- 台账只落**主工作树**（#166）：`repoRoot` 落在某个仓库的非主工作树（副本 `.coordinate/worktrees/issue-N`）上时，
+  写之前就抛 `LEDGER_NOT_AT_ROOT`，回执写明主工作树路径与 `work=<主工作树>` 的改法。断言排在**拿锁之前**——
+  拿锁会 `mkdir .coordinate`，排后面就等于在被拒的副本里凭空留下一个空台账目录。`code_op` / `code_studio` /
+  `code_merge` 把这条拒绝转成 `{ok:false, code, report}` 回执（别的错误照旧上抛）。
+  为什么不悄悄改写成主工作树根：调用方以为自己在写副本，实际动了主台账、静默改掉别人看的账，比报错危险。
+  已知上限：只认「`repoRoot` 自己就是副本工作树的根」，`work=<副本>/lib` 这类子目录与非 git 目录都放行（子仓根是合法布局）。
 
 - `ids` = 本次声明要改的条目；声明之外的条目被别路改过 → 抛 `LEDGER_WRITE_CONFLICT`（`error.ids` 列出被动的条目、
   `error.declaredIds` 列出其中与声明相交的部分），**本次不落盘，也不重放 `fn`**（fn 有副作用，重放会重复追加）。

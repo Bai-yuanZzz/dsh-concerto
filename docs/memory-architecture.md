@@ -236,8 +236,8 @@ messenger/
 
 | 单 | 范围 | 文件 |
 |---|---|---|
-| **#21 记忆层** | events JSONL 两作用域写入 + 尾部读取 + 过期归档 + 迁移脚本 + 删 memory.md/agents | `lib/studio-memory.js`、`lib/index.js:288-304`、`lib/tools.js:866` |
-| **#22 知识层** | knowledge.json + `[经验]` 提炼去重 + 命中计数 + 相关性注入 + `code_memory` add/search | 新建 `lib/studio-knowledge-store.js`、`lib/studio-dispatch.js:515` 附近、`lib/tools.js` |
+| **#21 记忆层** | events JSONL 两作用域写入 + 尾部读取 + 过期归档 + 迁移脚本 + 删 memory.md/agents | `lib/studio-memory.js`、`lib/studio-memory-events.js`、`lib/index-child-end.js:349-350`（结算钩子）、`lib/tools-memory.js` |
+| **#22 知识层** | knowledge.json + `[经验]` 提炼去重 + 命中计数 + 相关性注入 + `code_memory` add/search | `lib/studio-knowledge-store.js`、`lib/studio-experience.js`（采集去重）、`lib/studio-dispatch-land.js`（settleIssue 接线）、`lib/tools-memory.js` |
 
 #22 依赖 #21 的事件结构但代码不重叠，可并行；#22 先定 schema 供 #21 引用。
 

@@ -14,15 +14,21 @@ import {
 
 const caseInsensitive = process.platform === 'win32' || process.platform === 'darwin';
 const home = await mkdtemp(join(tmpdir(), 'ws-auth-child-'));
-const saved = { USERPROFILE: process.env.USERPROFILE, HOME: process.env.HOME };
+const saved = { USERPROFILE: process.env.USERPROFILE, HOME: process.env.HOME, DSH_HOME: process.env.DSH_HOME };
 process.env.USERPROFILE = home;
 process.env.HOME = home;
+// #236：`DSH_HOME` 的优先级高于 `HOME`（#234）。宿主 shell 里它通常指向真实 `~/.dsh`，不清掉
+// 上面的 HOME 覆写等于没做 —— 裸 `node --test` 会读到真实授权清单（本环境已复现，主干同样红，
+// 与 #236 的守卫无关）。npm test 的 helper 用 `DSH_COORDINATE_DIR` 隔离，那条优先级更高，不冲突。
+if (!String(process.env.DSH_COORDINATE_DIR ?? '').trim()) delete process.env.DSH_HOME;
 
 // 注意：不能在模块体里 finally 还原环境 —— node:test 的用例在模块体之后才跑，
 // 提前还原会让用例读到真实 ~/.dsh 清单。清理放到 after()。
 after(async () => {
-  process.env.USERPROFILE = saved.USERPROFILE;
-  process.env.HOME = saved.HOME;
+  for (const key of ['USERPROFILE', 'HOME', 'DSH_HOME']) {
+    if (saved[key] === undefined) delete process.env[key];
+    else process.env[key] = saved[key];
+  }
   await rm(home, { recursive: true, force: true });
 });
 
@@ -31,7 +37,7 @@ assert.equal(isAuthorizedWorkspaceOrChild(join(home, 'anything')), true);
 assert.equal(loadWorkspaces().length, 0);
 
 const root = await mkdtemp(join(home, 'repo-'));
-assert.equal(authorizeWorkspace(root).ok, true);
+assert.equal((await authorizeWorkspace(root)).ok, true);
 assert.equal(loadWorkspaces().length, 1);
 
 test('授权根本身 true', () => {

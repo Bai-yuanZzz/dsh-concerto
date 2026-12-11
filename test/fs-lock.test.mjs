@@ -5,7 +5,9 @@
 // ③ 升级兼容：旧版 `openSync('wx')` 留下的普通文件锁 → 超龄才清，未超龄只等；
 // ④ 空锁（目录刚建、owner.json 还没写）按 mtime 判 ≠ stale（.coordinate/memory/rules.json 那条）；
 // ⑤ writeFileAtomic 的读回校验真能发现「rename 回来了但盘上是空的」；
-// ⑥ 同进程两个 async 持锁者串行不死锁（异步路径必须让出事件循环）。
+// ⑥ 同进程两个 async 持锁者串行不死锁（异步路径必须让出事件循环）；
+// ⑨ rename 自身抛 EPERM = 没提交，不许带 verifyFailed（静默降级策略不变）；
+// ⑩⑪ writeFileAtomicAsync 的共享冲突重试：撞两次能救回来；一直不散则预算用尽后照抛、带 cause（#199）。
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -15,7 +17,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { withFileLock, writeFileAtomic } from '../lib/fs-lock.js';
+import { withFileLock, writeFileAtomic, writeFileAtomicAsync } from '../lib/fs-lock.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const LOCK_URL = pathToFileURL(join(ROOT, 'lib', 'fs-lock.js')).href;
@@ -279,6 +281,57 @@ test('⑨ 提交点分类：rename 自身抛 EPERM → 没提交，不带 verify
   }
 });
 
+test('⑩ writeFileAtomicAsync：rename 两次撞共享冲突（EPERM）后成功 → 让出事件循环重试，最终照常落地', async () => {
+  const dir = makeDir();
+  const file = join(dir, 'a.json');
+  const realRename = fs.renameSync;
+  let attempts = 0;
+  try {
+    fs.renameSync = (from, to, ...rest) => {
+      attempts += 1;
+      if (attempts <= 2) {
+        const error = new Error('EPERM: operation not permitted, rename');
+        error.code = 'EPERM';
+        throw error;
+      }
+      return realRename(from, to, ...rest);
+    };
+    await writeFileAtomicAsync(file, '{"a":1}', { budgetMs: 2000, retryMs: 1 });
+    assert.equal(attempts, 3, '共享冲突必须重试，而不是第一次就把「别人还开着句柄」当成写不了盘');
+    assert.equal(readFileSync(file, 'utf8'), '{"a":1}', '重试之后盘上就是本次字节');
+  } finally {
+    fs.renameSync = realRename;
+    cleanup(dir);
+  }
+});
+
+test('⑪ writeFileAtomicAsync：共享冲突一直不散 → 预算用尽后照抛，带 cause 原始 errno，不冒充成功', async () => {
+  const dir = makeDir();
+  const file = join(dir, 'a.json');
+  const realRename = fs.renameSync;
+  try {
+    writeFileAtomic(file, '{"a":1}');
+    fs.renameSync = () => {
+      const error = new Error('EPERM: operation not permitted, rename');
+      error.code = 'EPERM';
+      throw error;
+    };
+    await assert.rejects(
+      () => writeFileAtomicAsync(file, '{"b":2}', { budgetMs: 60, retryMs: 1 }),
+      (error) => {
+        assert.equal(error.code, 'FS_WRITE_FAILED');
+        assert.equal(error.cause?.code, 'EPERM', '原始 errno 留在 cause 上，调用方不用匹配文案');
+        assert.equal(error.verifyFailed, undefined, '没到提交点 = 肯定没写成');
+        return true;
+      },
+    );
+    assert.equal(readFileSync(file, 'utf8'), '{"a":1}', '放弃重试后目标文件必须还是旧内容');
+  } finally {
+    fs.renameSync = realRename;
+    cleanup(dir);
+  }
+});
+
 test('⑥ 同进程两个 async 持锁者：串行执行，不死锁不超时', async () => {
   const dir = makeDir();
   const lock = join(dir, 'seq.lock');
@@ -290,5 +343,20 @@ test('⑥ 同进程两个 async 持锁者：串行执行，不死锁不超时', 
     ]);
     assert.deepEqual(order, ['a1', 'a2', 'b1', 'b2'], `持锁者必须串行：${order.join(',')}`);
     assert.equal(fs.existsSync(lock), false, '两个都释放后锁不该还在');
+  } finally { cleanup(dir); }
+});
+
+test('⑩ 预算双下限：等锁方被调度饿住 300ms（墙钟预算只有 100ms）不算「锁被占」（#198）', async () => {
+  const dir = makeDir();
+  const lock = join(dir, 'starve.lock');
+  try {
+    mkdirSync(lock);
+    writeFileSync(join(lock, 'owner.json'), JSON.stringify({ pid: process.pid, at: new Date().toISOString(), token: 'held' }));
+    // 第一次尝试撞上别人的锁之后，等锁方 300ms 里一次都没被调度（全量跑时 CPU 被 git 子进程吃掉），
+    // 而墙钟预算只有 100ms。只看墙钟的实现会在恢复的第一刻抛 LOCK_TIMEOUT —— #198 全量跑就是这个形状。
+    const waiter = withFileLock(lock, () => 'ok', { budgetMs: 100 });
+    setTimeout(() => rmSync(lock, { recursive: true, force: true }), 330);
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300);
+    assert.equal(await waiter, 'ok', '被饿住的等锁方必须继续等，不许把「我没被调度」判成「锁被占」');
   } finally { cleanup(dir); }
 });
