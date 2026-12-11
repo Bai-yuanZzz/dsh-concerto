@@ -1,8 +1,10 @@
 # 状态层重设计（方案，非实现）
 
+> 方案来源：对账报告 docs/issue-255-state-reconciliation.md（#255）；实现单 #256。
+
 > 输入：`docs/issue-255-state-reconciliation.md`（对账报告，245 单全覆盖）+ 主干 `6d8d456` 现场代码。
 > 本文只出方案：**不改代码、不开单、不提交**。落地路径建议 `docs/state-machine-redesign.md`（由实现单复制进去）。
-> 行号按主干 `98394ee`（即本单的 merge 点）取；文中「现状」一栏说的就是这棵树。注意 `lib/runtime.js`、`lib/watcher-command.js` 在 #256 落地后行号各 **+2**（cancel 分支由一行 `FAILED` 改成两行注释 + `settleIssue(DONE)`：`:102`/`:105` → `:104`/`:107`），引用这两处时以代码为准。
+> 行号按主干 `98394ee`（即本单的 merge 点）取；文中「现状」一栏说的就是这棵树。注意 `lib/runtime.js`、`lib/watcher-command.js` 在 #256 落地后行号各 **+2**（cancel 分支由一行 `FAILED` 改成两行注释 + `settleIssue(DONE)`：`:102`/`:105` → `:104`/`:107`）；`lib/remote-sync.js` 的 `not_planned` 分支落地后从 `:172` 变成 `:172-174`（`:174` 是新增的 `closedReason` 行）。引用这三处时以代码为准。
 
 ## 落地情况（#256，实现单回填）
 
@@ -12,7 +14,7 @@
 |---|---|
 | `closedReason` 五值 + 结算成为唯一写点（§2.2、§5） | `lib/studio-outcome.js`、`lib/studio-dispatch-land.js` |
 | `cancel` 改落 `DONE + abandoned`，带 `closedReasonBy/At/reason`（§2.1） | `lib/runtime.js`、`lib/watcher-command.js` |
-| 远端 `not_planned` → `DONE + abandoned`（§8 A） | `lib/remote-sync.js` |
+| 远端 `not_planned` → `DONE + abandoned`（§8 A） | 只在 action 层（`lib/remote-sync.js:174`）；落盘被 `lib/watcher-remote.js:58` 的 `REMOTE_CLOSE_STATUSES` 早返回拦住，`status`/`closedReason` 都不动 |
 | `STATUSES` 删 `PLANNING`/`AUDITING`（§1.1） | `lib/studio-store.js` |
 | §3.3 **五条** GAP，`FAILED_UNWRITTEN` 与 `FAILED_BORROWED` 两条独立分支、互斥 | `lib/studio-outcome.js` 的 `gapsOf` |
 | `code_state` 每行显示关单理由与 GAP（§5 接线点 1） | `lib/tools-basic.js` |
