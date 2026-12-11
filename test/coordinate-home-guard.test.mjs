@@ -114,7 +114,7 @@ test('#236 真实用户家目录（无 env 覆写）判为生产：抛 PRODUCTIO
   });
 });
 
-test('#236 生产口径不跟 HOME 走：假非 tmp HOME（NODE_TEST_CONTEXT 在）放行', async () => {
+test('#236 生产口径不跟 HOME 走：假 HOME（判别力来自 os.userInfo，不靠非 tmp 目录）放行', async () => {
   const fakeHome = makeFakeHome();
   try {
     await withEnv({ ...ISOLATED_ENV, HOME: fakeHome, USERPROFILE: fakeHome }, () => {
@@ -194,6 +194,25 @@ test('#239 makeFakeHome 建在 tmpdir 之下（受限沙箱也能起，判别力
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('#239 没有「在 tmp 下就放行」的特判：落点在生产根之内照拦（生产根本身在 tmp 下也一样）', async () => {
+  await withEnv({ ...ISOLATED_ENV, HOME: REAL_HOME, USERPROFILE: REAL_HOME }, () => {
+    assert.equal(isBlockedProductionWrite({ file: join(tmpdir(), 'x.json') }), false, 'tmp 下的落点在生产根之外');
+    assert.equal(isBlockedProductionWrite({ file: join(realUserCoordinateDir(), 'x.json') }), true);
+    // 有人把真实家目录设在 tmp 下（注入 realHome 制造这种布局）：生产根本身就在 tmp 里，仍必须拦 ——
+    // 判据按落点，不按「路径里有没有 tmp」。
+    const tmpHome = mkdtempSync(join(tmpdir(), 'cs-239-tmphome-'));
+    try {
+      assert.equal(
+        isBlockedProductionWrite({ file: join(tmpHome, '.dsh', 'coordinate', 'x.json'), realHome: tmpHome }),
+        true,
+        '生产根在 tmp 下也照拦：加回 tmp 特判这条必红',
+      );
+    } finally {
+      rmSync(tmpHome, { recursive: true, force: true });
+    }
+  });
 });
 
 test('#236 非测试进程不拦（生产进程自己用台账是正常的）', () => {
