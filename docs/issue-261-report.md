@@ -8,7 +8,7 @@
 | 文件 | 行 | 改动 |
 |---|---|---|
 | `lib/studio-store.js` | `:58` | `STATUSES` 恢复**原序 8 值**：`READY / RUNNING / PLANNING / AUDITING / APPROVING / REVIEW / DONE / FAILED` |
-| `lib/studio-store.js` | `:46-57` | 注释换成三点：① 现状插件自己只写 READY/RUNNING/REVIEW/DONE/FAILED；② PLANNING/AUDITING/APPROVING 无人写入（#256 核对时为零），保留是纯公告性的 —— `code_state` 只渲染**有单**的状态（`lib/tools-basic.js:133` 的 `if (!group?.length) continue;`），所以保留零写点的值不影响视图，词表给将来外部写入立据；③「无人写」是事实不是禁令，要收敛就删写点、不要删词表 |
+| `lib/studio-store.js` | `:46-57` | 注释换成三点：① 现状插件自己只写 READY/RUNNING/REVIEW/DONE/FAILED；② **PLANNING/AUDITING 无人写入**（#256 核对时为零），**APPROVING 由合并闸在判人工级高危时写入**（`lib/studio-gates-merge.js:635`；`:48` 与 `docs/scheduling-architecture.md:99` 同口径）；保留零写点的值是纯公告性的 —— `code_state` 只渲染**有单**的状态（`lib/tools-basic.js:133` 的 `if (!group?.length) continue;`），不影响视图；③「无人写」是事实不是禁令，要收敛就删写点、不要删词表 |
 | `lib/studio-store.js` | `:899-900` | demo 断言：删掉禁令 `assert(!['PLANNING','AUDITING'].some(...), 'PLANNING/AUDITING 已删，别再回来')`，换成保护式 `assert(['PLANNING','AUDITING','APPROVING'].every((s) => STATUSES.includes(s)), 'need-planning statuses listed')`；`:898` 的注释同步 |
 | `docs/collaboration.md` | `:86-87` | 状态集合写回 8 值；「已删」→「保留但零写点（#261）」 |
 | `docs/implementation-plan.md` | `:79` | 「#256 已把…删掉」→「#256 曾删；#261 已还原为 8 值：保留但零写点，终态原因仍由 `closedReason` 承载」 |
@@ -58,6 +58,13 @@ $ npm test
 | 2 | 把「已删」改回「保留但零写点」 | `docs/issue-256-report.md` 未把「删」改写成「保留」，而是保留原文 + 加「#261 已还原」注 | 它是 #256 的历史实现报告，改事实会让报告失真（与「按哪棵树取」同理）；用「后续变更」banner 指路 |
 | 3 | — | `lib/studio-store.js` 注释控制为原行数（46-57 共 12 行） | 多一行就会让 `STATUSES` 从 `:58` 挪到 `:59`，全仓 5+ 处 `lib/studio-store.js:58` 引用（含本单刚改的 5 份文档）全部失效 |
 | 4 | — | `docs/state-machine-redesign.md` §8 在**表格末尾**追加一行裁定 | 插入点在全文最后表格，其后只有一段不被任何引用点到的复核记录（`:249`→`:250`），前述引用行号全部不变 |
+| 5 | 第 2 步原文：「PLANNING / AUDITING / APPROVING 无人写入（#256 核对时为零）」 | 改成「PLANNING / AUDITING 无人写入；APPROVING 由合并闸判人工级高危时写入（`lib/studio-gates-merge.js:635`）」 | 审校指出工单原文把有现役写点的 `APPROVING` 并进「无人写入」，与同文件 `:48`、同提交的 `docs/scheduling-architecture.md:99` 自相矛盾；按审校意见偏离工单措辞，注释仍保持 3 行（`:58`、`:899-900` 引用不变） |
+
+## 4.1 返工记录（审校 FAIL 后）
+
+- 审校唯一阻塞项：`lib/studio-store.js:51-53` 把 `APPROVING` 并进「无人写入」，与 `:48`、`docs/scheduling-architecture.md:99` 矛盾。
+- 修法：只改这三行注释（`PLANNING/AUDITING 无人写入` + `APPROVING 由合并闸在 lib/studio-gates-merge.js:635 写入`），行数仍为 3，`STATUSES` 仍在 `:58`、demo 断言仍在 `:899-900`。
+- 复核：`git grep -n "status: 'APPROVING'" -- lib/` 命中 `lib/studio-gates-merge.js:635` 与 `lib/studio-gate-policy.js:126`/`:139`；`node lib/studio-store.js` 仍 `demo OK`。
 
 ## 5. 已知遗留
 
