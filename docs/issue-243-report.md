@@ -59,7 +59,32 @@ WROTE {"persisted":true,"verified":true}
 - 修复后同一命令、真实 HOME：`REFUSED PRODUCTION_WRITE_REFUSED 拒绝写生产路径：C:\Users\White\.dsh\coordinate\marks.json…`，生产哈希前后同为 `7BA5…C484A`。
 - `test/marks-path-guard.test.mjs` 4/4 pass。
 - **反证**：把守卫临时改回两条环境变量口径（行尾留 `// TEMP-反证`），新用例如期变红 —— `AssertionError: 整表写回没被硬闸挡住（守卫又只看环境变量了？），输出：WROTE {"persisted":true,"verified":true}`；改回后恢复绿。
-- 全量 `npm test`：见 changelog 同单记录（修复前 794 tests pass，修复后含新用例同样全绿）。
+- 全量 `npm test`（修复后，本次复跑；副本 `issue-243`，代码提交 `266aa4f`）：exit 0，`795 pass / 0 fail`，`duration_ms 350883`。跑前/跑后生产 `~/.dsh/coordinate/marks.json` 的 sha256 同为 `0B62A5F2ACF49F55CFE55D710B89B169D1227E1E839656AD1A1B7D62C0A6DEBD`（跑前已备份、比对一致、未做恢复）。输出尾部：
+
+```
+ℹ tests 795
+ℹ suites 0
+ℹ pass 795
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 350883.2786
+```
+
+- 判据自查 `node scripts/self-check-constraints.mjs`：exit 0，末行 `PASS`（含「文档行号基准」四项夹具全中）。输出尾部：
+
+```
+== 4. 文档行号基准（改动的 .md：banner sha 必须是 head 的祖先）==
+  没有 banner：命中 1 条（应为 1）
+  banner 是 head 的祖先（引用块 + 反引号 + 加粗，123002b）：命中 0 条（应为 0）
+  文首裸句「按 main <sha> 取」算声明：命中 0 条（应为 0）
+  第 15 行的裸句不算声明（正文叙述）：命中 1 条（应为 1）
+  banner 指向未并入的提交（0000000）：命中 1 条（应为 1）
+  changelog.d 碎片整类豁免：命中 0 条（应为 0）
+
+PASS
+```
 
 ## 同族写点（已核，防「只修一处」）
 
@@ -90,6 +115,11 @@ WROTE {"persisted":true,"verified":true}
 全篇 `path:line` 复核结果（按 `266aa4f` 逐条 `git show` 取值，命中行内容与文中描述一致、行号未越界）：`lib/coordinate-home.js:65`（`isTestProcess`）、`lib/session-roles.js:39/280/286/287/307/318/518/144`、`lib/studio-workspaces.js:129`、`lib/studio-projects.js:53`、`lib/studio-director.js:28`、`lib/web-server-targeting.js:114/142`、`lib/watcher-remote.js:17`、`lib/executor.js:336`、`lib/studio-store.js:29`、`lib/studio-tool-gate.js:348`、`lib/remote-store.js:52`、`lib/session-classify.js:66`。除上表两处外无需改动。
 
 本单是文档返工：代码（`lib/`、`test/`）与 `changelog.d/243.md` 未动。
+
+## 偏离施工单（#182 口径：显式声明，不只写在叙述里）
+
+1. **偏离第 1 步**：施工单原文是「备份 `marks.json` 并记 sha256 → 跑一次全量 `npm test` → 把跑前/跑后 diff 写进报告」；实际是在修复前只跑单条裸探针 `node --test-isolation=none --test probe-243.mjs`（内含一次真实 HOME 的 `updateMarksFile(() => ({}))`），未在修复前跑全量 `npm test`。为什么：修复前跑一次全量就是再把生产表抹一次（本单的洞本身），而裸探针走的是同一条信号路径（`--test` 只出现在 `execArgv`），构造出的洞完全等价、只抹一次并立即从备份恢复；全量 `npm test` 改在修复后跑，用来证明「跑完不再抹」与整体仍绿（见「验证」最后两条）。
+2. **偏离第 2 步（行号基准）**：行号基准按施工单写法是 `git show main:<path>`；实际用 `git show 266aa4f:<path>`。为什么：`main` 树里没有 #243 的 `lib/` 改动（`266aa4f` 尚未合入），按 `main` 取会把 `session-roles.js` 取到改动前的版本，`assertNotProductionWrite` 那几行会指向旧内容；`266aa4f` 是本单代码提交、也是 HEAD 的祖先，与「合并后会落地的那棵树」一致。文首 banner 已同步写 `266aa4f`。
 
 ## 遗留
 
