@@ -83,13 +83,16 @@ test('② 声明之外被别路改过 → LEDGER_WRITE_CONFLICT，本次不落�
   try {
     await upsertIssue(repo, { id: 'c1', status: 'RUNNING', report: 'orig' });
     await upsertIssue(repo, { id: 'c2', status: 'RUNNING' });
+    const revBefore = (await loadIssues(repo)).revision;
     await assert.rejects(
       () => mutateLedger(repo, async (data) => {
         data.issues.find((i) => String(i.id) === 'c1').report = 'mine';
-        // 旁路写（#160 后 saveIssues 已私有）：绕过本锁直接整表落盘 issues.json，正是要防的那种插队。
-        const file = join(repo, STUDIO_DIR, 'issues.json');
+        // 旁路写（#163 一实体一文件后没有整表可覆盖了）：绕过本锁直接改 c2 的实体文件，
+        // 正是要防的那种插队 —— drift 靠 stat + 定向重读抓住它。
+        const file = join(repo, STUDIO_DIR, 'issues', 'c2.json');
         const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
-        raw.issues.push({ id: 'c2', status: 'DONE', sneaked: true });
+        raw.status = 'DONE';
+        raw.sneaked = true;
         fs.writeFileSync(file, JSON.stringify(raw, null, 2));
       }, { ids: ['c1'] }),
       (error) => {
@@ -100,7 +103,11 @@ test('② 声明之外被别路改过 → LEDGER_WRITE_CONFLICT，本次不落�
     );
     const after = await getIssue(repo, 'c1');
     assert.equal(after.report, 'orig', '冲突时本次改动不许落盘');
-    assert.equal((await getIssue(repo, 'c2')).sneaked, undefined, '冲突时也不许把 fn 里的旁路内容写进去');
+    // #163：mutate 自己一个字节都没落盘 —— c2 的 sneaked 是旁路写自己留在盘上的（外部写的物理事实），
+    // mutate 要证明的是它没把任何 fn 改动写出去：revision 不动即可。
+    const meta = JSON.parse(fs.readFileSync(join(repo, STUDIO_DIR, 'issues', '_meta.json'), 'utf8'));
+    assert.equal(meta.revision, revBefore, '冲突时 revision 不许 bump');
+    assert.equal(JSON.parse(fs.readFileSync(join(repo, STUDIO_DIR, 'issues', 'c1.json'), 'utf8')).report, 'orig');
   } finally { cleanup(repo); }
 });
 
@@ -129,17 +136,31 @@ test('④ 「已落地」谓词只剩一份：DONE / mergeCommit / 副本已拆�
     .filter((name) => /function\s+isLanded\s*\(/.test(readFileSync(join(ROOT, 'lib', name), 'utf8')));
   assert.deepEqual(defining, ['studio-store.js'], `isLanded 只许定义一次，实际：${defining.join(',')}`);
 
-  // 副本已拆（空壳）+ 中断窗口（mergeCommit 在册、status 仍 REVIEW）：文案必须给出人工收尾命令。
+  // 副本已拆（空壳）+ 中断窗口（mergeCommit 在册、status 仍 REVIEW）：文案必须说清中断窗口。
+  // #210 审校②：这条回执由工具层接手自动收尾（settleAlreadyMerged），闸内部不许再塞人工命令 ——
+  // 塞了就和下一行「台账已按此收尾为 DONE」自相矛盾。
   const repo = makeRepo('cs-shell152-');
   try {
     const shell = join(repo, '..', `${repo.split(/[\\/]/).pop()}-shell`);
     fs.mkdirSync(shell, { recursive: true });
     await upsertIssue(repo, { id: '9', status: 'REVIEW', worktree: shell, mergeCommit: 'deadbeefcafe' });
-    const res = await mergeWorkspace({ issue: await getIssue(repo, '9'), dir: repo, runCommand: async () => ({ code: 0, stdout: '', stderr: '' }) });
+    // #214：空壳判定（lib/studio-gates-merge.js:167）排在漂移/判据/测试**任何**闸之前，这条路径
+    // 一条 git 都不该发 —— 替身按「收到命令就算用例失败」作答。老写法 `async () => ({ code: 0 })`
+    // 不问命令就回成功，等于给「闸门口就收手」这件事配了个永远不被调用的证词（实测它一次都没被调）。
+    const seen = [];
+    const res = await mergeWorkspace({
+      issue: await getIssue(repo, '9'),
+      dir: repo,
+      runCommand: async (command) => {
+        seen.push(Array.isArray(command) ? command.join(' ') : String(command));
+        assert.fail(`空壳副本在闸门口就该收手，不该发命令：${seen.join(' | ')}`);
+      },
+    });
+    assert.equal(seen.length, 0, `空壳路径不发命令，实际：${seen.join(' | ')}`);
     assert.equal(res.code, 'ALREADY_MERGED');
     assert.match(res.reason, /空壳/);
     assert.match(res.reason, /已落地但未结案/);
-    assert.match(res.reason, /code_op set id=9 status=DONE/);
+    assert.doesNotMatch(res.reason, /code_op set id=9 status=DONE/);
     cleanup(shell);
   } finally { cleanup(repo); }
 });
@@ -150,21 +171,33 @@ test('⑤ settleIssue 第二次写失败：回执说清「已结案、标记没�
   try {
     const git = spawnSync('git', ['-C', repo, 'init', '-q', '-b', 'main'], { encoding: 'utf8' });
     assert.equal(git.status, 0, `git init 失败：${git.stderr}`);
+    // #227：结算现在硬验报告里的提交号 —— 这个夹具必须给一个**真能解析**的 sha，
+    // 否则它会先被 REPORT_SHA_UNVERIFIED 拒掉，压根走不到「第二次写失败」这一段。
+    const seed = spawnSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'init'], { encoding: 'utf8' });
+    assert.equal(seed.status, 0, `git commit 失败：${seed.stderr}`);
+    const sha = spawnSync('git', ['-C', repo, 'rev-parse', '--short', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
+    assert.match(sha, /^[0-9a-f]{7,40}$/);
     await upsertIssue(repo, { id: '7', status: 'RUNNING' });
     await appendProgress(repo, '7', 'before');
-    // 第一次落盘成功（rename #1），之后的每次 rename 都失败 → 只有第二次写（reportUnverified）挂。
-    let calls = 0;
-    fs.renameSync = (...args) => {
-      calls += 1;
-      if (calls > 1) {
+    // 按**内容**判定是哪一段写，不数 rename 次数（#163 一审：计数会随落盘次数变化静默漂移）；
+    // 第二次写（写 reportUnverified 那一笔）的实体内容里必然带这个字段名。
+    const blocked = [];
+    fs.renameSync = (from, to, ...rest) => {
+      let text = '';
+      try { text = fs.readFileSync(from, 'utf8'); } catch { /* rename 源读不了就照常放行 */ }
+      if (String(text).includes('reportUnverified')) {
+        blocked.push(String(to));
         const error = new Error('EPERM: injected');
         error.code = 'EPERM';
         throw error;
       }
-      return realRename(...args);
+      return realRename(from, to, ...rest);
     };
-    const res = await settleIssue(repo, '7', { ok: true, merged: true, report: '改了一个不存在的提交 abcdef0' });
+    const res = await settleIssue(repo, '7', { ok: true, merged: true, report: `改完，提交 ${sha}（测试全绿）` });
     fs.renameSync = realRename;
+    // 拦住的只可能是那一个实体文件（writeAtomic 会重试一次，所以是 1~2 次），且都指向 7.json。
+    assert.ok(blocked.length >= 1, '必须真的拦住第二次写');
+    assert.ok(blocked.every((p) => p.endsWith(join('issues', '7.json'))), `只许拦 reportUnverified 那笔写：${JSON.stringify(blocked)}`);
     assert.equal(res.ok, true, `结算本身应成功：${JSON.stringify(res)}`);
     assert.equal(res.status, 'DONE');
     assert.match(String(res.note ?? ''), /已结算为 DONE/, `回执必须说清已结案：${res.note}`);
@@ -200,7 +233,7 @@ test('⑥ 锁建不出来（只读盘/满盘/ACL）→ mkdir 非 EEXIST = 真故
       (error) => {
         assert.equal(error.code, 'LEDGER_WRITE_FAILED', `盘写不了不许伪装成锁超时：${error.code}`);
         assert.match(String(error.reason ?? ''), /EACCES/, `原因里要保留原始 errno：${error.reason}`);
-        assert.match(String(error.reason ?? ''), /issues\.json\.lock/, `原因里要带锁路径：${error.reason}`);
+        assert.match(String(error.reason ?? ''), new RegExp(LEDGER_LOCK_FILE.replaceAll('.', '\\.')), `原因里要带锁路径：${error.reason}`);
         return true;
       },
     );
@@ -234,7 +267,7 @@ test('⑦ 盘写不了（mkdir 报 ENOSPC，非 EEXIST）= 真写故障 → 毫�
       (error) => {
         assert.equal(error.code, 'LEDGER_WRITE_FAILED', `盘写不了不许伪装成锁超时：${error.code}`);
         assert.match(String(error.reason ?? ''), /ENOSPC/, `原因里要保留原始 errno：${error.reason}`);
-        assert.match(String(error.reason ?? ''), /issues\.json\.lock/, `原因里要带路径：${error.reason}`);
+        assert.match(String(error.reason ?? ''), new RegExp(LEDGER_LOCK_FILE.replaceAll('.', '\\.')), `原因里要带路径：${error.reason}`);
         return true;
       },
     );

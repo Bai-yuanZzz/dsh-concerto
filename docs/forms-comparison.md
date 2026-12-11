@@ -16,7 +16,7 @@
 |---|---|---|---|
 | 谁派活 | 主管（人或 Agent）逐单派 | Team Lead 按 subtask 建 teammate | 成员（人）各自对自己的 Bot 提需求 |
 | 会话数 | 1 + 每单 1 条 | 1 + 每 subtask 1 条 | 每成员 × 每 Bot 各 1 条控制面 |
-| 共享状态在哪 | 台账文件（`issues.json`）/ Orchestrator 的 Assignment 表 | `team_task` 板（服务端，带 revision） | 各 Bot 的记忆仓 + Channel |
+| 共享状态在哪 | 台账文件（`.coordinate/issues/`，一实体一文件）/ Orchestrator 的 Assignment 表 | `team_task` 板（服务端，带 revision） | 各 Bot 的记忆仓 + Channel |
 | 隔离靠什么 | git worktree 副本（一人一目录） | 同一工作目录 + `write_scopes` **只是建议，不是锁** | 成员身份/密码/角色 + runnerCommand 包装（M12 起隔离网络与 `/home`） |
 | 并发控制 | 我们的在飞闸（同 issue 不并派） | CAS + `blocked_by` + 「ready 不自动开工，要 `send_message`」 | Bot 内 turn 按 `botSlug` 串行；Assignment 并发上限默认 8，超限**立即失败不排队** |
 | 权限模型 | 派单时 caps + 只读沙箱钉 reviewer | 继承卡片 pin 的 permission，子任务默认继承父 | Access Preset（workspace-write+ask 默认）、工具审批规则表、审批 Reviewer 会话 |

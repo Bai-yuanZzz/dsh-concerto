@@ -1,5 +1,7 @@
 # issue #30 第二轮审校（S7 心跳）
 
+> **存档：以下 `path:line` 是当时那棵工作树上取的值，不保证在今日 main 上复现（本轮修复后行号已整体位移）。要核现状请按符号名 `grep -n`，不要按本文行号。**
+
 审校会话 `cs-30-mx4b032r-11`（只读沙箱，不能落盘，由主 Agent 代记）。
 结论 **VERDICT: FAIL**。第一轮四条已确认修好；本轮是功能面问题。
 
@@ -17,7 +19,7 @@
 ## 需人工确认
 
 - cordis `ctx.effect` 真实语义未读到（`F:\DSH\resources\app.asar` 209MB 单文件，只读沙箱拆不开）。结论由本仓 6 处既有用法反推；若宿主语义相反，问题在全仓 6 处而非本单。
-- 只读沙箱跑不了 demo（`mkdtemp EPERM`），`docs/review-issue-30.md:23` 的「demo OK」审校方未复现。
+- 只读沙箱跑不了 demo（`mkdtemp EPERM`），`docs/review-issue-30.md:25` 的「demo OK」审校方未复现。
 - 第 3 条的运行时重复条数未实测；「两项目心跳各自独立」未起两仓库实测。
 
 ## 处置

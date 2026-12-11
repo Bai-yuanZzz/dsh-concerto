@@ -69,7 +69,7 @@ description: 多子 Agent 团队与多项目并行开工的协调工具（agent-
 ## 多项目（一个主管只管一个仓）
 
 - 记忆按**主管**归（`<repo>/.coordinate/memory/directors/<directorKey>/`），不按会话归——换会话不丢锚点、不丢做了什么。
-- 现场是派生的：`<repo>/.coordinate/memory/live.json` 里 `inFlight` / `awaitingMe` / `stuck` 由台账自动刷，别手改；`issues.json` 永远是权威。
+- 现场是派生的：`<repo>/.coordinate/memory/live.json` 里 `inFlight` / `awaitingMe` / `stuck` 由台账自动刷，别手改；台账（`<repo>/.coordinate/issues/<id>.json`）永远是权威。
 - 抬头看别人：`code_op {op:"messenger"}`（不带 text）汇总所有已登记项目的现场；`{op:"messenger", work:"<项目名>", text:"<话>"}` 投给该项目的主管会话（`queue` 模式，不打断对方）。
 - 登记项目：`{op:"messenger", dir:"<仓库路径>", title:"<项目名>", childId:"<主管会话 id>"}`。没登记主管会话的项目投不进去，只能 `code_letter` 留信。
 

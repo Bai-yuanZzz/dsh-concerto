@@ -39,6 +39,12 @@ test('planSectionOf：缺段/空段/占位话拒，正常段取到下一个 h2 �
   assert.doesNotMatch(fenced.text, /真验收/, '围栏外的 h2 才截止');
   const tilde = planSectionOf('## 怎么做\n1. 第一步。\n\n~~~\n## 验收\n示例\n~~~\n\n## 验收\n真验收');
   assert.doesNotMatch(tilde.text, /真验收/, '~~~ 围栏同样生效');
+  // #223：标题尾巴带一对括注也算计划段（写单的人习惯加副题）；括注以外不放宽。
+  const paren = planSectionOf('## 怎么做（四小块，各自带反证）\n1. 先读文件。\n\n## 验收\nx');
+  assert.equal(paren.ok, true, `带括注的标题应通过：${JSON.stringify(paren)}`);
+  assert.match(paren.text, /先读文件/);
+  assert.equal(planSectionOf('## 怎么做参考\n先读文件再动手，只改一处。').ok, false, '`## 怎么做参考` 仍是别的段');
+  assert.equal(planSectionOf('## 怎么做（参考）\n照上面做。').ok, false, '带括注 + 占位话仍拒');
 });
 
 function makeHarness(dir, extra = {}) {
@@ -148,6 +154,9 @@ test('#123 dispatch 只传 id：台账正文/字段兜底，显式 body 优先�
     caps: {},
     list: async () => ({}),
     isLive: () => false,
+    // #174：老会话「判不出死活」现在一律拒（缺 E1/E2 不当死亡证据）。本用例要验的是
+    // 正文兜底，所以让假执行器明说结束 → DEAD → 走 rebind 开新会话。
+    liveness: async () => 'dead',
     start: async (spec) => { captured.push(String(spec?.prompt ?? '')); return { childId: `fake-w-${captured.length}` }; },
     send: async () => {},
   };

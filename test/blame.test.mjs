@@ -242,7 +242,7 @@ test('promote op：lead 归因 → NOT_CANDIDATE（带原因），不写台账',
 test('合并闸真实形态：issue.gate={code,verdict} → signal → signal 归因落库', async () => {
   const ws = tmpWs();
   try {
-    // 模拟 lib/studio-dispatch.js:1701-1713 的落盘形态。
+    // 模拟 lib/studio-gates-merge.js:323 `recordGate` 的落盘形态。
     const gateIssue = { gate: { at: 'now', code: 'TEST_FAILED', verdict: 'FAIL' } };
     const sig = signalFromIssue(gateIssue);
     assert.deepEqual(sig, { kind: 'test', code: 'TEST_FAILED' });

@@ -51,7 +51,7 @@ code_op { op: "messenger", sessionId: "session-xxxx", text: "结论与证据" }
 | `code_check` | 自动机器门：按给定命令逐条跑，全过才 PASS（主管跑命令的唯一窄通道） |
 | `code_state` | 账本视图：任务按状态分组，看下一步该派谁 |
 | `code_review` | 静态审校扫描：待办标记 / console.log / debugger / any / 空 catch / 超长函数 / 硬编码密钥 |
-| `code_constraints` | 审计判据引擎：三层判据（内置 17 条 + `docs/constraints.md` + `rules.json`）合并；`action=check` 跑 diff 出 `VERDICT: PASS\|FAIL\|WARN\|UNKNOWN`（跑不动/基分支解析不出就是 UNKNOWN，不静默放行）。合并闸**不静态 import 引擎**，每次起 `lib/constraint-cli.mjs` 子进程现读盘上代码（否则引擎改动合进 main 后，运行中的闸仍跑旧模块）。判据规则在合并闸里只从**合并目标**读，副本内改规则只产生 `constraint-rules-modified` 告警 |
+| `code_constraints` | 审计判据引擎：三层判据（内置 21 条 + `docs/constraints.md` + `rules.json`）合并；`action=check` 跑 diff 出 `VERDICT: PASS\|FAIL\|WARN\|UNKNOWN`（跑不动/基分支解析不出就是 UNKNOWN，不静默放行）。合并闸**不静态 import 引擎**，每次起 `lib/constraint-cli.mjs` 子进程现读盘上代码（否则引擎改动合进 main 后，运行中的闸仍跑旧模块）。判据规则在合并闸里只从**合并目标**读，副本内改规则只产生 `constraint-rules-modified` 告警 |
 | `code_map` | 依赖图：扫各包清单建内部依赖有向图、列外部依赖、找循环依赖 |
 | `code_kb` | 代码范例库：按语义（bge-m3 向量，退词法）沉淀/检索「写对了的代码」范例 |
 | `code_studio` | 工作室规格化操作入口：18 个 op（submit/dispatch/pending/merge/mergeStatus/cancel/issues/set/repos/messenger/pr/autoMerge/publish/linkRemote/rule/watch/authorize/unauthorize），备单、合并、台账、监听、授权、传话都在这 |
@@ -69,7 +69,7 @@ code_op { op: "messenger", sessionId: "session-xxxx", text: "结论与证据" }
    —— 轮询器下一轮（默认 60s）把它变成 issue 并派单。写域只认 `folders` 字段（或正文里的 `folders: …` 标记），正文里随手写的路径不算。
 3. **持久子会话按 region 复用**：同一片文件夹的后续 issue 追回同一个子会话串行追加，换片才新建；
    在飞的 region 分组 ≤ 2，子会话不得再派 `tech-lead`。
-4. 子会话结算时，报告回写 `issues.json`（现在统一放在工作区的 `<ws>/.coordinate/issues.json`）。**右侧栏「工作室」页**是三栏：左栏区域目录（点区域即筛下面的 issue 列表）/ 中栏该区域的 issue 列表 / 右栏工作状态图 + 报告，再右边照常是会话区。
+4. 子会话结算时，报告回写台账（一实体一文件：`<ws>/.coordinate/issues/<id>.json`，索引与 revision 在 `<ws>/.coordinate/issues/_meta.json`；#163 之前是单文件 `issues.json`）。**右侧栏「工作室」页**是三栏：左栏区域目录（点区域即筛下面的 issue 列表）/ 中栏该区域的 issue 列表 / 右栏工作状态图 + 报告，再右边照常是会话区。
 
 **打开方式**：点会话右侧栏底部的 `</>` 启动器，打开「工作室」右侧栏页（`sidebar.footer.action` → `sidebarRight.openTab('code-studio')`）。
 中间那块是**工作状态图（节点连线图）**：`工作区 → region → issue` 三层节点用连线连起来，直接看哪个 region / 子 Agent 在跑（RUNNING 的 region 和 issue 会黄色高亮脉冲），点 issue 节点切换右侧报告。点「建 PR」对 `DONE` 的 issue 走 gh 建 PR（见下）。
@@ -88,7 +88,7 @@ code_studio { action: "submit", id: "12", title: "修登录", body: "改 src/aut
 
 插件不带预设、不注册主 Agent——装上就能用，谁当主 Agent（或 Bot）都一样。打开工作室右侧栏页时，面板会让宿主幂等地建一次 `<ws>/.coordinate/` 骨架（`autoCreate` 关了也无副作用）。操作手册以技能形式随包分发：`skills/agent-team-autonomy/SKILL.md`（任何会话按任务自动命中，或 `/code-studio` 手动加载）。
 
-监听配置：`/code-studio-watch on|off|scan|interval <ms>`，或 `code_studio` 的 `watch` action。台账 `issues.json`/`regions.json`、监听配置 `watch.json`、收件目录 `inbox/`、GitHub 绑定 `github.json`/`github-token`、范例库 `kb/` **全部在 `<repo>/.coordinate/`**（旧 `.coordinate/` 里还在用的这几样会一次性搬过来，台账/记忆留作历史）。均为运行产物，建议进 `.gitignore`。
+监听配置：`/code-studio-watch on|off|scan|interval <ms>`，或 `code_studio` 的 `watch` action。台账 `issues/`/`regions.json`、监听配置 `watch.json`、收件目录 `inbox/`、GitHub 绑定 `github.json`/`github-token`、范例库 `kb/` **全部在 `<repo>/.coordinate/`**（旧 `.coordinate/` 里还在用的这几样会一次性搬过来，台账/记忆留作历史）。均为运行产物，建议进 `.gitignore`。
 
 ### 建 PR（走本机 gh CLI，插件不留 key）
 
@@ -111,7 +111,7 @@ code_studio { action: "submit", id: "12", title: "修登录", body: "改 src/aut
 - 也可在「工作室」页顶部的 **GitHub 源** 一栏填 `owner/repo` 点绑定。
 - 拉取规则：只要 `state=open`、排除 PR；region/写域只取正文里的显式 `folders: src/a, src/b` 标记（或 `<!-- folders: … -->`），散文里的路径不抽。
 - 轮询带 ETag（304 不重拉），默认 120s；`/code-studio-watch scan` 立即拉一次。
-- 已派过的 issue 编号记在 `issues.json`，重复拉取不会重派。
+- 已派过的 issue 编号记在台账（`issues/<id>.json`），重复拉取不会重派。
 
 **双向同步**：`source==='github'` 的 issue 结算后会把处理结果作为评论回写原 issue；建 PR 成功后把 PR 链接评论回去。**不自动关单**（要等 PR 合并，由人在 GitHub 上关，避免误关）。
 
@@ -138,12 +138,15 @@ content-type: application/json
 
 ### 工作区状态目录 `.coordinate`（索引 + 记忆 + 规则）
 
-工作区根下的 `.coordinate/` 放**索引 + 记忆 + 规则 + 工作台账**（`issues.json`/`regions.json` 也在这里，一个工作区的状态集中一处，不东一堆西一堆），不放代码。
+工作区根下的 `.coordinate/` 放**索引 + 记忆 + 规则 + 工作台账**（台账 `issues/`、区域表 `regions.json` 也在这里，一个工作区的状态集中一处，不东一堆西一堆），不放代码。
 
 ```
 <工作区根>/.coordinate/
   index.json                     总账：仓库清单 + 各会话绑定
-  issues.json                    所有 issue 的台账（选择区域后按 region 过滤展示）
+  issues/_meta.json              台账索引：version / queue / seq / revision / tombstones
+  issues/<id>.json               每条 issue 一个文件（一实体一文件，改一条只落一条；选择区域后按 region 过滤展示）
+                                 #163 之前是单文件 issues.json —— 老布局第一次写入时自动迁移，原文件改名
+                                 issues.json.migrated-<ts> 留档
   regions.json                   区域台账：每个区域的文件夹 / 子会话 / 工作树 / issue 列表
   sessions/<sid>/session.json    单会话：绑了哪个仓库 / PR 目的地 / 状态目录
   sessions/<sid>/github.json     本会话绑的 GitHub 源（含 prRepo/prHeadOwner）
@@ -160,6 +163,16 @@ content-type: application/json
 ```
 
 > 旧的 `.codewrite/`、`.code-studio/` 已不再兼容：插件只认 `.coordinate/`，历史目录留原地不管。
+
+### 用户级台账 `~/.dsh/coordinate`（`DSH_HOME` 重定位后去哪找）
+
+会话登记 `marks.json`、面板仓库授权 `workspaces.json`、项目表 `projects.json`、Bot 绑定 `bindings.json` 是**用户级**的，不在工作区里。落点只有一处解析（`lib/coordinate-home.js`），优先级 `DSH_COORDINATE_DIR` > `$DSH_HOME/coordinate` > `~/.dsh/coordinate`，每次调用求值。
+
+设了 `DSH_HOME`（且不是默认的 `~/.dsh`）后这四张表**整体搬到** `$DSH_HOME/coordinate`，旧 `~/.dsh/coordinate` 里的数据就成了孤儿。程序**不自动搬迁**（迁移是用户决定）：
+
+- `workspaces.json`：唯一带**只读回退**的表。新位置没有文件、旧位置有时，`loadWorkspaces()` 读旧位置（`loadWorkspacesWithSource()` 报 `source:'legacy'`），面板照旧列出仓库；第一次写授权清单时新旧条目合并落进新位置，旧文件原样留着。`DSH_COORDINATE_DIR`（测试/调试用）设了就不回退，免得测试读到用户真实台账。
+- `marks.json` / `projects.json` / `bindings.json`：不自动回退。要沿用旧数据就把文件手工移到 `$DSH_HOME/coordinate/`。
+- **写永远只写新位置**：回退只发生在读上，不会出现旧位置被继续写、两张表各自为真。
 
 - **记忆按主管归**：除 `memory/workspace.md` 外，记忆都在 `memory/directors/<directorKey>/` 下——键是「这个仓库的主管」（Agent 模式取会话链的根会话 id），不是当前会话 id。所以主管换会话，记忆不断；不同仓库的主管也不会串。子 Agent 的记忆挂在主管名下，随它一起走。
 - **工作区规则**：用户口头提醒主管「以后别这样」时，主管用 `code_studio` 的 `rule` action 记下来，全 Agent / 指定角色 / 本会话 三种适用范围：
@@ -319,7 +332,7 @@ args = ["C:/abs/path/dsh-agent-team-autonomy/lib/mcp.js", "--root", "C:/abs/path
 
 ## 仓库侧状态
 
-跑起来后仓库根会出现 `.coordinate/`：`issues.json`/`regions.json`（台账）、`github.json`/`github-token`（GitHub 绑定）、`watch.json`/`inbox/`（监听来源）、`kb/`（范例库）、`memory/`（主管锚点 + `live.json` 现场）、`directors/<directorKey>/`（记忆）、`sessions/<sid>/`（会话绑定）、`letters/`（信箱）。升级前的老目录（`.coordinate/`、`.code-studio/`）不会再被读或写。都是运行产物，建议进 `.gitignore`（本仓库已默认忽略）。
+跑起来后仓库根会出现 `.coordinate/`：`issues/`（台账，一实体一文件 + `_meta.json`）/`regions.json`、`github.json`/`github-token`（GitHub 绑定）、`watch.json`/`inbox/`（监听来源）、`kb/`（范例库）、`memory/`（主管锚点 + `live.json` 现场）、`directors/<directorKey>/`（记忆）、`sessions/<sid>/`（会话绑定）、`letters/`（信箱）。升级前的老目录（`.coordinate/`、`.code-studio/`）不会再被读或写。都是运行产物，建议进 `.gitignore`（本仓库已默认忽略）。
 
 ## 许可
 
