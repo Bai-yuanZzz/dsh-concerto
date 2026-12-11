@@ -29,7 +29,7 @@
 
 - 现存 77 个历史心跳文件没删（施工单第 6 步明确留给主管）；重启插件后新清理器只清 >7 天的，所以 2026-12-09 那批要到 12-16 之后才自然消失，急的话可手工删 `.coordinate/runtime/live-*.json`。
 - 清理只在**插件加载时**跑一次：常驻宿主不重启就不会触发。
-- `flushBeat()` 写盘要求 `<root>/.coordinate/runtime` 已存在（`writeFileAtomic` 不建父目录，失败被 catch 吞）—— 这是既有行为，本单没改；新克隆的仓里心跳静默不落，属存量天花板。
+- 更正（#253）：曾记「`flushBeat()` 写盘要求 `<root>/.coordinate/runtime` 已存在」，**不成立** —— `writeFileAtomic` 第一步就 `mkdirSync(dirname(file), { recursive: true })`（`lib/fs-lock.js:292`），新克隆的仓里心跳照样落盘；自检里显式 `mkdir` 只是给断言留一个可读目录。真正的落点问题是不传 `cwd`（`livenessRoot(undefined)` → 仓根），已在本单修掉，不存在「存量天花板」。
 - `sweepStaleLiveness` 只按 mtime 判：一台机器长时间挂起（时钟跳变）时可能误删仍然属于活进程的心跳，后果是那头判活退回 UNKNOWN（保守方向），不会假活。
 
 - [经验] 自检/测试里的执行器必须显式给 `heartbeatRoot`（或注入 `spawnFn` 不起心跳），别让它借 `livenessRoot(cwd)` 落盘：`cwd` 为 `undefined` 时 `resolve('')` = `process.cwd()`，自检就写进被检仓库 —— 与 #147/#233/#236 同一机制。 @nongate: 判据引擎只看 diff 文本，判不了「demo 跑起来会不会往真实落点写」这类运行时副作用；要机器挡得住得自建「跑 demo 后快照 cwd 产物」的判据（本单的 `test/executor-liveness.test.mjs:88` 就是它的人工雏形）。

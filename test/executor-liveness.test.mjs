@@ -95,8 +95,8 @@ test('#252：自检式跑法不写 cwd 的 .coordinate/runtime —— 新进程�
   // 子进程也会登记会话 → 台账必须指到临时目录；NODE_TEST_CONTEXT 会被子进程继承，
   // 生产落点会被守卫拒（PRODUCTION_WRITE_REFUSED），与本单无关。
   const coord = await mkdtemp(join(tmpdir(), 'cs-252-coord-'));
-  // 先建出 runtime 目录：不建的话真正的写盘会因 ENOENT 被 flushBeat 静默吞掉，
-  // 修复前的红（有文件）就复现不出来 —— 真仓里这个目录本来就存在。
+  // 预建 runtime 只是给下面的 readdir 一个可读目录；写盘不依赖它 ——
+  // `writeFileAtomic` 自建父目录（lib/fs-lock.js:292），真正的缺陷是不传 cwd。
   await mkdir(join(cwd, '.coordinate', 'runtime'), { recursive: true });
   try {
     const script = join(dirname(fileURLToPath(import.meta.url)), '..', 'lib', 'executor.js');
