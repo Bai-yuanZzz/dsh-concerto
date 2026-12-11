@@ -9,7 +9,8 @@
 import './helpers/coordinate-home.mjs'; // 必须第一行：落盘目录指向本进程独占的临时目录
 import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { COORDINATE_DIR } from './helpers/coordinate-home.mjs';
@@ -77,14 +78,24 @@ test('写路径遇半截 JSON：留档后不丢珍贵条目，不许只剩新键
 });
 
 test('读失败且不是解析错误（marks.json 是目录）→ 抛 MARKS_READ_FAILED，不落盘', () => {
-  rmSync(MARKS_FILE, { force: true });
-  mkdirSync(MARKS_FILE);   // readFileSync → EISDIR，不是 SyntaxError，也不是 ENOENT
-  assert.throws(
-    () => updateMarksFile((all) => ({ ...all, 'x-1': { role: 'worker', at: new Date().toISOString() } })),
-    (error) => error.code === 'MARKS_READ_FAILED',
-  );
-  // 没落盘：marks.json 仍是那个目录，没有被换成一个只含 x-1 的文件
-  assert.equal(readdirSync(MARKS_FILE).length, 0);
-  // 也没被改名留档（改名只对解析失败做）
-  assert.equal(badFiles().length, 0);
+  // #246：目录夹具只在自己的临时落盘根里造，不许占共享 `COORDINATE_DIR` 的 `marks.json`
+  // （`--test-isolation=none` 下全仓共用一个根，占了它后面所有用例都 EISDIR）。
+  const sharedDir = process.env.DSH_COORDINATE_DIR;
+  const dir = mkdtempSync(join(tmpdir(), 'cs-w167-marks-dir-'));
+  const marksAsDir = join(dir, 'marks.json');
+  mkdirSync(marksAsDir);   // readFileSync → EISDIR，不是 SyntaxError，也不是 ENOENT
+  process.env.DSH_COORDINATE_DIR = dir;
+  try {
+    assert.throws(
+      () => updateMarksFile((all) => ({ ...all, 'x-1': { role: 'worker', at: new Date().toISOString() } })),
+      (error) => error.code === 'MARKS_READ_FAILED',
+    );
+    // 没落盘：marks.json 仍是那个目录，没有被换成一个只含 x-1 的文件
+    assert.equal(readdirSync(marksAsDir).length, 0);
+    // 也没被改名留档（改名只对解析失败做）
+    assert.equal(readdirSync(dir).filter((name) => name.startsWith('marks.json.bad-')).length, 0);
+  } finally {
+    process.env.DSH_COORDINATE_DIR = sharedDir;
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

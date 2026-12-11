@@ -9,7 +9,8 @@
 import './helpers/coordinate-home.mjs'; // 必须第一行：#147 落盘目录指向本进程独占的临时目录
 import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync, rmSync, mkdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, rmSync, mkdirSync, mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { COORDINATE_DIR } from './helpers/coordinate-home.mjs';
@@ -95,15 +96,28 @@ test('E 有墓碑但没过宽限期的不清：墓碑只解决「死没死」，
 
 test('F 清理失败不占节流窗口：一次异常不许换一小时静默', () => {
   // 坏 JSON 不算失败（会留档后当空表继续写），所以用「路径被目录占住」造真读失败：EISDIR → 抛。
-  rmSync(MARKS, { force: true });
-  mkdirSync(MARKS);
-  const now = Date.now();
-  const fail = () => {
-    try { sweepSettledMarksIfDue({ now }); return null; } catch (e) { return e; }
-  };
-  const first = fail();
-  const second = fail();
-  assert.ok(first, '前提：读不动台账要让清理抛，而不是悄悄当空表');
-  // 关键字面判据：若失败也把节流窗口推走，第二次会返回 null（「刚清过」）而不是再抛一次。
-  assert.ok(second, '清理失败后下一单结算必须再试一次（lastAutoSweep 回滚），不能等满一小时');
+  //
+  // #246：目录夹具只在自己的临时落盘根里造。在共享 `COORDINATE_DIR` 上把 marks.json 建成目录，
+  // `--test-isolation=none` 下后面每个读它的用例都会 EISDIR（主干 812/812 全红）。
+  const sharedDir = process.env.DSH_COORDINATE_DIR;
+  const dir = mkdtempSync(join(tmpdir(), 'cs-w196-marks-dir-'));
+  try {
+    rmSync(join(dir, 'marks.json'), { force: true });
+    mkdirSync(join(dir, 'marks.json'));
+    process.env.DSH_COORDINATE_DIR = dir;
+    // #246：节流窗口 `lastAutoSweep` 是进程级的，`--test-isolation=none` 下别的文件可能刚扫过。
+    // 把 now 推到 2 小时后（> 1h 窗口）保证这条用例自己「到期」，否则前提断言会先红在节流上。
+    const now = Date.now() + 2 * 60 * 60 * 1000;
+    const fail = () => {
+      try { sweepSettledMarksIfDue({ now }); return null; } catch (e) { return e; }
+    };
+    const first = fail();
+    const second = fail();
+    assert.ok(first, '前提：读不动台账要让清理抛，而不是悄悄当空表');
+    // 关键字面判据：若失败也把节流窗口推走，第二次会返回 null（「刚清过」）而不是再抛一次。
+    assert.ok(second, '清理失败后下一单结算必须再试一次（lastAutoSweep 回滚），不能等满一小时');
+  } finally {
+    process.env.DSH_COORDINATE_DIR = sharedDir;
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
