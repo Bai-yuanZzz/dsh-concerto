@@ -2,12 +2,16 @@
 // 不随引擎条数漂移；README 等描述当前状态的文档仍要扫。钉的是扫描器自己，不是文档。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { HISTORICAL_COUNT_DOCS, countDriftIn } from '../scripts/self-check-constraints.mjs';
 import { BUILTIN } from '../lib/constraint-defs.js';
+import { DEFS_CORE } from '../lib/constraint-defs-core.js';
+import { INJECTION_DEFS } from '../lib/constraint-defs-injection.js';
+import { CHANGELOG_DEFS } from '../lib/constraint-defs-changelog.js';
+import { BLAME_DEFS } from '../lib/constraint-defs-blame.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '..');
@@ -35,12 +39,34 @@ test('#98 当前状态文档：README 条数正确 → 不报', () => {
   assert.equal(countDriftIn('README.md', '本插件内置 14 条判据。', 14).length, 0);
 });
 
-test('#98 真仓现状：README / 附录 A 等当前文档与 BUILTIN.length 一致，零漂移', () => {
+test('#98 真仓现状：README / 附录 A / lib 源码注释与 BUILTIN.length 一致，零漂移', () => {
   // #142：期望值取 BUILTIN.length，不再写死条数 —— 加一条判据不该让这条用例跟着改。
+  // #165：lib/*.js 必须一起扫 —— 文件清单漏了源码，`内置 16 条` 才能在条数改成 17 后继续活在 lib 里。
   const n = BUILTIN.length;
-  for (const path of ['README.md', 'docs/constraints.template.md', 'docs/scheduling-architecture.md', 'ARCHITECTURE.md', 'lib/tools-introspect.js']) {
+  const lib = readdirSync(join(ROOT, 'lib'))
+    .filter((name) => name.endsWith('.js'))
+    .map((name) => `lib/${name}`);
+  for (const path of ['README.md', 'docs/constraints.template.md', 'docs/scheduling-architecture.md', 'ARCHITECTURE.md', ...lib]) {
     const text = readFileSync(join(ROOT, ...path.split('/')), 'utf8');
     assert.deepEqual(countDriftIn(path, text, n), [], `${path} 应与 BUILTIN.length=${n} 一致`);
+  }
+});
+
+test('#165 分类条数注释：四个判据模块各自写对「本模块 N 条」', () => {
+  // countDriftIn 只认「内置 N 条」，扫不到「载体类 1 条 / 共 11 条」这类分类口径；
+  // 这里按模块自己的实际条数钉住，加一条判据却没改头部注释就会红。
+  const parts = [
+    ['lib/constraint-defs-core.js', DEFS_CORE],
+    ['lib/constraint-defs-injection.js', INJECTION_DEFS],
+    ['lib/constraint-defs-changelog.js', CHANGELOG_DEFS],
+    ['lib/constraint-defs-blame.js', BLAME_DEFS],
+  ];
+  for (const [path, defs] of parts) {
+    const text = readFileSync(join(ROOT, ...path.split('/')), 'utf8');
+    assert.ok(
+      text.includes(`${defs.length} 条`),
+      `${path} 头部应写「${defs.length} 条」（本模块实际 ${defs.length} 条判据）`,
+    );
   }
 });
 

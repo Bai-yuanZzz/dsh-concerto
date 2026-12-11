@@ -132,6 +132,19 @@ test('⑩ 新增碎片没有 `- ` bullet → FAIL；补上 bullet → PASS', (t)
   assert.deepEqual(bulletHits(check(dir)), [], '有 bullet 的碎片不该命中');
 });
 
+// #165：判据的 glob 必须与发版脚本同一语义（只认 `/^\d+\.md$/`）。收窄前两头都错：
+//   漏判 —— `changelog.d/162-fix.md` 写了 bullet 也放行，发版脚本 `if (!m) continue` 静默不收；
+//   误报 —— `changelog.d/README.md` 不是碎片（脚本明说），却因没有 bullet 被判 FAIL。
+test('⑪ 非数字名文件不归本条管：999-fix.md（有 bullet）/ README.md（无 bullet）都不命中', (t) => {
+  const dir = makeRepo(t);
+  const BULLET = 'changelog-fragment-bullet';
+  const bulletHits = (result) => result.hits.filter((h) => h.id === BULLET);
+  put(dir, 'changelog.d/999-fix.md', '- #999：非数字名碎片\n');
+  put(dir, 'changelog.d/README.md', '# 约定\n\n碎片文件名只用单号数字。\n');
+  commit(dir, 'chore(#999): 非数字名文件');
+  assert.deepEqual(bulletHits(check(dir)), [], `非数字名不该被本条表态：${JSON.stringify(check(dir).hits)}`);
+});
+
 test('④ 拿不到提交 subject → 降级 WARN 且写进 warnings（不静默放行）', () => {
   const warnings = [];
   const hits = CHANGELOG_DEFS[0].run({
