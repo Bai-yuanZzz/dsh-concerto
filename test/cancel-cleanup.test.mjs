@@ -17,7 +17,7 @@ import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createTools } from '../lib/tools.js';
 import { createRuntime } from '../lib/runtime.js';
-import { upsertIssue } from '../lib/studio-store.js';
+import { upsertIssue, getIssue } from '../lib/studio-store.js';
 import { markChild } from '../lib/session-roles.js';
 
 /**
@@ -234,6 +234,25 @@ test('messenger issue:<id> 拒 NO_CHILD：无台账 / 无 childId / 不在飞', 
     assert.equal(notFlying.code, 'NO_CHILD');
     assert.match(notFlying.report, /REVIEW/, '回执要带当前状态');
     assert.equal(controller.prompts.length, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// #258：cancel 是关单，不是改判。已结束的单（FAILED / DONE / mergeCommit 在册）再 cancel 会落成
+// 「DONE + 旧理由」（实测 FAILED 单变 DONE+failed，合并闸据此判 ALREADY_MERGED）—— 入口直接拒。
+test('cancel 打已结束的单：拒 ISSUE_ALREADY_CLOSED，状态与理由一字不动', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cs-cancel-closed-'));
+  try {
+    await upsertIssue(dir, { id: '78', title: '跑挂了', status: 'FAILED', closedReason: 'failed', reason: '测试没跑过' });
+    const runtime = createRuntime({ ctx: { get: () => null }, config: {} });
+    const res = await runtime.cancelIssue(dir, '78', null);
+    assert.equal(res.ok, false, JSON.stringify(res));
+    assert.equal(res.code, 'ISSUE_ALREADY_CLOSED');
+    assert.match(String(res.text ?? ''), /status=READY/, '回执必须给重开出口');
+    const row = await getIssue(dir, '78');
+    assert.equal(row.status, 'FAILED', '状态不许被翻成 DONE');
+    assert.equal(row.closedReason, 'failed', '旧理由不许被静默替换');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
