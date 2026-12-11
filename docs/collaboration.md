@@ -146,7 +146,7 @@
 
 ## 7. 合并：单人 vs 协作是两种模式，不是并存
 
-**一个副本只有一个写者（#164 / #182）**：写者位只有一个领取点 `claimWriter`，`code_op set childId=<新会话>`
+**一个副本只有一个写者（#164 / #182）**：**派单与换绑**的唯一领取点是 `claimWriter`，`code_op set childId=<新会话>`
 与自动派单走同一份判定（fresh 读台账 → `classify()` 判老写者死活 → 写台账 + 登记 → 会话建出来后
 才撤老登记 + 落墓碑）。活着拒 `CHILD_CONFLICT`（要换人传 `rebind=true` + `operator`，或等它结算；`code_op cancel id=N` 只打断会话、不清写者位，照它做一轮回来还是同一个拒绝）；
 墓碑键拒 `CHILD_TOMBSTONED`（那个会话永久不复用，但这张单没被封锁：`code_op set id=N childId=''` 清掉台账指针后再派，或 `rebind=true` 换新写者）；
@@ -155,7 +155,7 @@
 与派单都按孤儿换绑（`rebind.orphan` + `operator:'auto:orphan'`，旧键照常落墓碑）；`startNew` 仍保留 `auto:unknown` 强制换绑兜底（角色对不上/派元角色那条路不先判活），留 `rebind.forced` + 探活失败原话。
 确实要强换传 `rebind=true`：台账记 `rebind.forced`，且 `code_merge` 合这单时回执会提醒「老会话的改动可能丢在原处」。
 起会话失败且执行器没带回 id → 这次领取按领取前快照整体退回（`childId` / `status` / `rebind` / 新会话登记），
-回执说「可直接重派」；墓碑只在会话真建出来之后才落，一次换绑只落一条（已有墓碑的键不再重复落）。
+回执说「可直接重派」；墓碑只在会话真建出来之后才落，一次换绑只落一条（已有墓碑的键不再重复落）。**bot 绑定（`bindAssignments` → `studio-scheduler.js` 的 `bind` → `bindExisting`）不走 `claimWriter`（#195）**：assignment 的 `sessionId` 是 BotHarness 起的**根**会话（会话日志头 `delegationDepth:0`，没有父会话），而 `classify()` 的 DSH 死证要求「在它自己的父会话目录里列得到」—— 没有父会话就永远只有 `UNKNOWN`，判不出三态，接进来只会把每次重绑都变成 `CHILD_LIVENESS_UNKNOWN`。所以这条路径**不判活、不留 `rebind`**，由 `bindExisting` 的 `CHILD_CONFLICT` 兜底（撞上活写者一样拒）；实测见 `docs/issue-195-bot-bind-claim.md`。
 
 **为什么自动派单判不出死活时敢强换绑、`set` 却拒**（#188 把这条口径写进文档）：自动派单的产物是「起一个会话」，
 判不出就拒等于这张单永久派不出去，而且拒绝并不能救回那个可能已经断掉的会话；强换绑至少留下问责三要素

@@ -65,6 +65,14 @@ test('#170 ③ 已提交但读回没确认 → 返回 persisted:true,verified:fa
     };
     console.warn = (msg) => warns.push(String(msg));
     meta = updateMarksFile((all) => ({ ...all, unverified: { role: 'worker', at: new Date().toISOString() } }));
+    // #246：`warnDropped` 的去重表是模块级的，键 = `what|错误码`，这里是「写盘未校验|FS_WRITE_FAILED」
+    // （包装后的码，各用例共用同一个键）。`--test-isolation=none` 下别的用例可能已把它推到第 2..10 条，
+    // 那一条就被汇总掉、`warns` 抓不到。去重规则是「第 1 条 + 之后每 10 条」，所以再补 9 次同类失败：
+    // 无论起点是几，这 10 次里必有一次落到 `(n-1)%10===0` 上。
+    for (let i = 0; i < 9; i += 1) {
+      renamed = false;   // 让每次重新走一遍「提交 → 读回抛错」
+      updateMarksFile((all) => ({ ...all, [`unverified-${i}`]: { role: 'worker', at: new Date().toISOString() } }));
+    }
   } finally {
     fs.readFileSync = realRead;
     fs.renameSync = realRename;
