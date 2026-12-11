@@ -14,6 +14,7 @@ import { settleIssue } from '../lib/studio-dispatch-land.js';
 import { getIssue, isLanded, upsertIssue } from '../lib/studio-store.js';
 import { setAction } from '../lib/tools-studio-set.js';
 import { runCommand } from '../lib/runner.js';
+import { registerWatchCommand } from '../lib/watcher-command.js';
 
 const SHA = 'c'.repeat(40);
 const deps = {
@@ -77,5 +78,46 @@ test('其它关单理由不许借重开口子：merged / failed / superseded / b
       assert.equal(row.status, 'DONE', `${reason} 的状态不许动`);
       assert.equal(row.closedReason, reason, `${reason} 的理由不许被清`);
     }
+  });
+});
+
+// #258：watcher 的中止（/code-studio-watch cancel）也走 settleIssue —— cancel 入口的直接拒只盖住 code_op cancel。
+// 机制层兜底在这里：理由被锁（已终结且已写理由）时 status 也不许被改，否则同样落成 DONE + 旧理由 failed。
+test('已结束且已写理由的单：迟到的 abandoned 结算不改状态也不改理由', async () => {
+  await withLedger(async (dir) => {
+    await upsertIssue(dir, { id: '6', status: 'FAILED', closedReason: 'failed', reason: '测试没跑过', title: '跑挂了' });
+    await settleIssue(dir, '6', { ok: true, closedReason: 'abandoned', closedBy: 'cs-x', reason: '人工中止' });
+    const row = await getIssue(dir, '6');
+    assert.equal(row.status, 'FAILED', '不许被迟到中止翻成 DONE');
+    assert.equal(row.closedReason, 'failed', '理由被锁，不许替换');
+    assert.equal(row.reason, '测试没跑过', '理由锁也挡着那几个附带字段');
+  });
+});
+
+test('#258 watcher 中止：单已结束就直接回「已结束」+ 重开口，不去结算也不去中断子会话', async () => {
+  await withLedger(async (dir) => {
+    await upsertIssue(dir, {
+      id: '8', status: 'FAILED', closedReason: 'failed', reason: '测试没跑过',
+      title: '跑挂了',
+    });
+    let handler = null;
+    let stopped = 0;
+    registerWatchCommand({
+      ctx: { commands: { register: (def) => { handler = def.handler; return () => {}; } } },
+      config: {},
+      sessionCwd: () => dir,
+      executorFor: () => ({ stop() { stopped += 1; } }),
+      STUDIO_CHILDREN: new Map(),
+    }, {});
+    const r = await handler({ agent: { name: 't' }, rawInput: 'cancel 8' });
+    // 以前这里走 settleIssue：理由被 reasonLocked 保住、状态不动，回执却说「已中止」。
+    assert.equal(r.kind, 'error', `回执必须如实说没中止：${JSON.stringify(r)}`);
+    assert.match(r.text, /issue #8 已结束/);
+    assert.match(r.text, /code_op set id=8 status=READY/, '要给出重开的出口');
+    assert.equal(stopped, 0, '已结束的单没有在跑的子会话需要中断');
+    const row = await getIssue(dir, '8');
+    assert.equal(row.status, 'FAILED', '状态不动');
+    assert.equal(row.closedReason, 'failed', '理由不动');
+    assert.equal(row.reason, '测试没跑过', '理由不动');
   });
 });

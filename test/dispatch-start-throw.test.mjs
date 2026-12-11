@@ -258,6 +258,46 @@ test('#182 高危：判死换绑后 ex.start 抛出且没带回 id → 按领取
   }
 });
 
+test('#258 回滚：重做 FAILED 单（领取时 reopen 清理由）起会话失败 → 关单理由四件套一并还原', async () => {
+  // 现场（四审）：可重做的 FAILED 单被领取时，台账同笔清掉 closedReason/By/At 与 reason（reopen 分支）；
+  // 起会话失败后回滚只还原了 status，单子就停在「FAILED 但没理由」——与结算写入口的举证要求对不上。
+  const dir = await makeRepo('rollback-reason');
+  try {
+    const prepared = await prepareIssue({ dir, issue: { id: '15406', title: 't', folders: ['lib'] }, runCommand });
+    assert.equal(prepared.ok, true, JSON.stringify(prepared));
+    const before = {
+      id: '15406', title: 't', folders: ['lib'], status: 'FAILED', error: '上一轮跑挂',
+      reason: '测试没跑过', closedReason: 'failed', closedReasonBy: 'lead',
+      closedReasonAt: '2026-01-01T00:00:00.000Z', worktree: prepared.worktree,
+    };
+    await upsertIssue(dir, before, { reopen: true });
+
+    const boom = {
+      kind: 'fake', adapter: 'fake', caps: {},
+      list: async () => [], isLive: () => false, liveness: async () => 'dead',
+      send: async () => {},
+      start: async () => { throw new Error('start boom no id'); },
+    };
+    const r = await dispatchIssue({
+      dir, issue: { id: '15406', title: 't', folders: ['lib'] }, prompt: '实现',
+      parent: { id: 'p-15406' }, executor: boom, runCommand, trackStudioChild: () => {},
+    });
+    assert.equal(r.ok, false, JSON.stringify(r));
+    assert.equal(r.code, 'START_FAILED');
+    assert.equal(r.rolledBack, true, `回滚必须干净：${JSON.stringify(r)}`);
+
+    const row = await getIssue(dir, '15406');
+    assert.equal(row.status, 'FAILED', 'status 退回 FAILED');
+    assert.equal(row.reason, before.reason, '关单理由 reason 要还原，不许停在空串');
+    assert.equal(row.closedReason, before.closedReason, 'closedReason 要还原');
+    assert.equal(row.closedReasonBy, before.closedReasonBy, 'closedReasonBy 要还原');
+    assert.equal(row.closedReasonAt, before.closedReasonAt, 'closedReasonAt 要还原');
+  } finally {
+    clearMarks();
+    try { rmSync(dir, { recursive: true, force: true }); } catch { /* Windows 占用清不掉不影响断言 */ }
+  }
+});
+
 test('#191 回滚：前任的登记已解析不到（TTL 清掉 / #191 之前没登记过）也要退得回去', async () => {
   // 回滚退回的是「方才台账里那个值」，不是新身份 —— 入口闸如果只认登记，这条路径整笔不落盘：
   // status / rebind 一起没退回，台账冻在「建不出的新 childId + RUNNING」，正是 #191 要防的形态。
