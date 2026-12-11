@@ -232,17 +232,17 @@ test('#176 recordReview 只从台账搬沙箱事实：调用方传的 sandbox �
   const { recordReview } = await import('../lib/studio-review-record.js');
   const dir = mkdtempSync(join(tmpdir(), 'cs-review-sandbox-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  // 派单那一步落的账（插件写的，唯一合法来源）：sessionLog 的 reviewer 记录 = 本轮派单时间，
-  // reviewSandbox.at 不比它早才算本轮的证词。
+  // 派单那一步落的账（插件写的，唯一合法来源）：sessionLog 的 reviewer 记录 = 本轮派单，
+  // 事实带同一个 sessionId（#183：按会话绑本轮，不再按时间戳挑最近一条）。
   const at = new Date().toISOString();
   await upsertIssue(dir, {
     id: '176g', title: 'x',
-    sessionLog: [{ id: 'r0', role: 'reviewer', mode: 'create', at }],
-    reviewSandbox: { mode: 'workspace-write', spawnBlocked: true, at },
+    sessionLog: [{ id: 'r1', sessionId: 'r1', role: 'reviewer', mode: 'create', at }],
+    reviewSandbox: { mode: 'workspace-write', spawnBlocked: true, sessionId: 'r1', at },
   });
   // 调用方（这里冒充审校会话）另外传一份「不拦子进程」的沙箱，想给自己放宽 —— 必须无效。
   const res = await recordReview(dir, '176g', {
-    verdict: 'PASS', by: 'r1', byRole: 'reviewer', report: 'ok',
+    verdict: 'PASS', by: 'r1', byRole: 'reviewer', sessionId: 'r1', report: 'ok',
     sandbox: { mode: 'danger-full-access', spawnBlocked: false },
   });
   assert.equal(res.ok, true, JSON.stringify(res));
@@ -312,4 +312,112 @@ test('#176 旧证词（at 早于本轮派单）→ recordReview 不采信（写�
   });
   assert.equal(res.ok, true, JSON.stringify(res));
   assert.equal(res.review.sandbox, undefined, '上一轮的证词不得被这一轮的 PASS 继承');
+});
+
+// ---------------------------------------------------------------------------
+// #183：落账失败的那一轮以前什么都不写 → 结算按「最近一条审校流水」取事实，
+// 拿到的是上一轮的 reviewSandbox；钉不住的轮次因此继承 spawnBlocked=true 放行。
+// 现在：失败写 NO_LEDGER 占位 + 读侧按 sessionId 精确绑本轮。
+// ---------------------------------------------------------------------------
+
+test('#183 落账失败的那一轮留占位：结算判「本轮事实不可判」，不继承上一轮钉住的档位', async (t) => {
+  const { upsertIssue, loadIssues } = await import('../lib/studio-store.js');
+  const { recordLedger } = await import('../lib/studio-dispatch-send.js');
+  const { recordReview } = await import('../lib/studio-review-record.js');
+  const dir = mkdtempSync(join(tmpdir(), 'cs-no-ledger-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const wt = join(dir, 'wt');
+  mkdirSync(wt, { recursive: true });
+  writeFileSync(join(wt, 'README.md'), 'x');
+  const flow = (opts) => recordLedger({
+    dir, issueId: '183a', mode: 'create', role: 'reviewer', issue: {}, folders: [], tags: [], worktree: wt, ...opts,
+  });
+  const row = async () => ((await loadIssues(dir)).issues ?? []).find((it) => it.id === '183a');
+
+  // 第 N 轮：钉住了受限沙箱 → 事实落账。
+  await flow({ childId: 'r1', reviewSandbox: { mode: 'workspace-write', spawnBlocked: true }, known: {} });
+  // 第 N+1 轮：台账主写失败（第一次抛），占位写到同一个台账。
+  let calls = 0;
+  const flaky = async (d, payload) => {
+    calls += 1;
+    if (calls === 1) throw new Error('LEDGER_WRITE_FAILED: boom');
+    return upsertIssue(d, payload);
+  };
+  const knownNow = await row();
+  await assert.rejects(
+    () => flow({ childId: 'r2', reviewSandbox: null, known: knownNow, write: flaky }),
+    (e) => {
+      assert.match(String(e.factUnavailable?.reason), /占位已写入/, `回执要说清本轮事实不可判：${e.factUnavailable?.reason}`);
+      return true;
+    },
+  );
+  const after = await row();
+  const slot = [...(after.sessionLog ?? [])].reverse().find((en) => en.sessionId === 'r2');
+  // 去掉占位写入这里必红：失败的那一轮在台账里连一条流水都没有。
+  assert.equal(slot?.noLedger, 'NO_LEDGER:r2', '失败的那一轮必须留痕，否则结算无迹可查');
+  assert.equal(after.reviewSandbox ?? null, null, '失败轮没有可采信的事实');
+
+  // 结算：这一轮的 PASS 拿不到沙箱证词，部分覆盖被合并闸拒（不继承第 N 轮那份）。
+  const res = await recordReview(dir, '183a', {
+    verdict: 'PASS', by: 'r2', byRole: 'reviewer', sessionId: 'r2', report: '一条都没跑\nTEST-COVERAGE: executed=0/5',
+  });
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.equal(res.review.sandbox, undefined, '落账失败轮不得继承上一轮的沙箱证词');
+  assert.match(res.sandboxFact, /NO_LEDGER:r2/, `事实结论要点名失败的那一轮：${res.sandboxFact}`);
+  const merged = await mergeWorkspace({
+    issue: { ...(await row()), review: res.review, write_scope: ['**'], status: 'REVIEW' },
+    dir, runCommand: fakeRun, skipAudit: true,
+  });
+  assert.equal(merged.ok, false, `继承来的证词不得放行：${JSON.stringify(merged)}`);
+  assert.equal(merged.code, 'REVIEW_PARTIAL');
+});
+
+test('#183 占位也写不成：回执明说「本轮事实不可判」，读侧仍按无事实处理', async (t) => {
+  const { recordLedger } = await import('../lib/studio-dispatch-send.js');
+  const { recordReview } = await import('../lib/studio-review-record.js');
+  const dir = mkdtempSync(join(tmpdir(), 'cs-no-ledger-both-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const boom = async () => { throw new Error('LEDGER_WRITE_FAILED: 只读盘'); };
+  await assert.rejects(
+    () => recordLedger({
+      dir, issueId: '183b', known: {}, childId: 'r9', mode: 'create', role: 'reviewer',
+      issue: {}, folders: [], tags: [], worktree: join(dir, 'wt'), reviewSandbox: null, write: boom,
+    }),
+    (e) => {
+      assert.match(String(e.factUnavailable?.reason), /占位也写不进/);
+      assert.match(String(e.factUnavailable?.reason), /不可判/);
+      return true;
+    },
+  );
+  const res = await recordReview(dir, '183b', { verdict: 'PASS', by: 'r9', byRole: 'reviewer', report: 'x' });
+  assert.equal(res.review.sandbox, undefined);
+  assert.match(res.sandboxFact, /^UNKNOWN:/, `判不了就要说判不了：${res.sandboxFact}`);
+});
+
+test('#183 正常两轮各拿自己那份：绑的是 sessionId，不是「最近一条」', async (t) => {
+  const { loadIssues } = await import('../lib/studio-store.js');
+  const { recordLedger } = await import('../lib/studio-dispatch-send.js');
+  const { recordReview } = await import('../lib/studio-review-record.js');
+  const dir = mkdtempSync(join(tmpdir(), 'cs-per-round-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const wt = join(dir, 'wt');
+  mkdirSync(wt, { recursive: true });
+  writeFileSync(join(wt, 'README.md'), 'x');
+  const flow = (opts) => recordLedger({
+    dir, issueId: '183c', mode: 'create', role: 'reviewer', issue: {}, folders: [], tags: [], worktree: wt, ...opts,
+  });
+  const row = async () => ((await loadIssues(dir)).issues ?? []).find((it) => it.id === '183c');
+
+  await flow({ childId: 'r1', reviewSandbox: { mode: 'workspace-write', spawnBlocked: true }, known: {} });
+  const first = await recordReview(dir, '183c', {
+    verdict: 'PASS', by: 'r1', byRole: 'reviewer', sessionId: 'r1', report: 'ok\nTEST-COVERAGE: executed=0/5',
+  });
+  assert.deepEqual(first.review.sandbox, { mode: 'workspace-write', spawnBlocked: true }, first.sandboxFact);
+  assert.match(first.sandboxFact, /^TRUSTED:/);
+
+  await flow({ childId: 'r2', reviewSandbox: { mode: 'read-only', spawnBlocked: true }, known: await row() });
+  const second = await recordReview(dir, '183c', {
+    verdict: 'PASS', by: 'r2', byRole: 'reviewer', sessionId: 'r2', report: 'ok\nTEST-COVERAGE: executed=0/5',
+  });
+  assert.deepEqual(second.review.sandbox, { mode: 'read-only', spawnBlocked: true }, '第二轮拿到的是自己的档位');
 });
