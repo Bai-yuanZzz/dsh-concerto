@@ -1,6 +1,6 @@
 # #241 cancel removeCopy=true 的删除点必须自证：分支上还有未合并提交就拒拆
 
-> 行号按 main `f20ec7e01fe7e3b879590b596cde788c6f8a2cd8`（本单分支起点）取，本单的插入/删除已在同一棵树上复核；跨 commit 后会漂，重取范围是整篇。
+> 行号按本单提交 `0c2a81423119ff4a6d662caa11402365cdb12a73` 取（base 是 main `f20ec7e`）；一份文档只按这一棵树取，跨 commit 后会漂，重取范围是整篇。
 
 ## 问题
 
@@ -77,6 +77,6 @@ node --import ./test/helpers/coordinate-home.mjs --test test/worktree-preserve.t
 
 ## 遗留
 
-- 「判不出」的口径比原来严：仓库默认分支既不叫 `main` 也不叫 `master` 时，`cancel removeCopy=true` 一律拒（先人工确认再删）。这是有意的取舍（`lib/studio-worktree.js:137` 的 `ponytail:` 注释写明了升级路径：把 `git symbolic-ref --short HEAD` 当第三个候选），没在本单做，因为「HEAD 在 develop、成果其实已合进 main」的老单会被新候选误判成未合并，反而卡住清理。
+- 「判不出」的口径比原来严：仓库默认分支既不叫 `main` 也不叫 `master` 时，`cancel removeCopy=true` 一律拒（先人工确认再删）。这是有意的取舍（`lib/studio-worktree.js:134` 的 `ponytail:` 注释写明了升级路径：把 `git symbolic-ref --short HEAD` 当第三个候选），没在本单做，因为「HEAD 在 develop、成果其实已合进 main」的老单会被新候选误判成未合并，反而卡住清理。
 - 派单入口**没有**按 dangling commit 猜：`#238` 已实测这条路会把任何有悬空对象的仓库拦死，施工单也明确不做。
 - `#238` 的现场证据模型（reflog 文件 / 副本目录残留）一字未改；`assertLedgerAtRoot` 未放宽。
