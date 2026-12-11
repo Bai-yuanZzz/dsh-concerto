@@ -91,8 +91,11 @@
 - 人工中止不再借 `FAILED`：`code_op cancel` 与收件箱的 `cancel|stop` 都落 `DONE + closedReason=abandoned`。
 - 远端 `state_reason=not_planned` 同样落 `DONE + abandoned`，本地不再自造 `CANCELLED` 这个第九状态。
 - 读模型在 `lib/studio-outcome.js`（纯函数，不读盘不跑 git）：`code_state` 每行显示 `｜关单 <理由>`，
-  说不通的组合挂 `｜⚠ GAP`（`DONE_UNEXPLAINED` / `FAILED_BORROWED` / `ORPHAN_MERGE` / `MERGED_NO_EVIDENCE`）。
-  判据只喂报告，**不进任何闸**；存量 11 单由 `scripts/backfill-closed-reason.mjs` 回填（默认 dry-run，`--apply` 才写）。
+  说不通的组合挂 `｜⚠ GAP`，五条：`DONE_UNEXPLAINED` / `FAILED_BORROWED` / `FAILED_UNWRITTEN` / `ORPHAN_MERGE` / `MERGED_NO_EVIDENCE`。
+  其中 `FAILED_BORROWED`（FAILED 但 error 写的是「人工中止」）与 `FAILED_UNWRITTEN`（FAILED 但 error 是空的 = 现役代码写不出来）
+  是**两条独立分支、互斥**：前者问「借了 FAILED 的义」，后者问「谁写的都不知道」，严重度后者更高，不许合并成一条。
+  判据只喂报告，**不进任何闸**；存量 8 单由 `scripts/backfill-closed-reason.mjs` 回填（默认 dry-run，`--apply` 才写），
+  查不动的 `#50 #52 #53`（`FAILED_UNWRITTEN` + `ORPHAN_MERGE`）留在表外常驻告警，由人逐个看 hunk —— 机器不替它们编理由。
 
 **不做**：评论→指令同步；本地改动反推远程标题标签；webhook（本地工具轮询即可）。
 

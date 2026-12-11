@@ -2,23 +2,30 @@
 
 > 输入：`docs/issue-255-state-reconciliation.md`（对账报告，245 单全覆盖）+ 主干 `6d8d456` 现场代码。
 > 本文只出方案：**不改代码、不开单、不提交**。落地路径建议 `docs/state-machine-redesign.md`（由实现单复制进去）。
-> 行号按主干 `06e6377` 取（#256 合并之前那一刻的现场代码；与代码冲突时以代码为准）。文中「现状」一栏说的都是这棵树。
+> 行号按主干 `98394ee`（即本单的 merge 点）取；文中「现状」一栏说的就是这棵树。注意 `lib/runtime.js`、`lib/watcher-command.js` 在 #256 落地后行号各 +1（cancel 分支多了一行 `closedReason`），引用这两处时以代码为准。
 
-## 落地情况（#256）
+## 落地情况（#256，实现单回填）
 
-本文的 §0–§6 是**合并前**的现场与方案叙述，保留原样作依据；已按施工单落地的部分：
+§0–§6 保留原样作依据；下表是**实际交付**与方案的差异，逐条点名。
 
 | 方案 | 落地 |
 |---|---|
-| `closedReason` 五值 + 结算成为唯一写点 | `lib/studio-outcome.js`、`lib/studio-dispatch-land.js` |
-| `cancel` 改落 `DONE + abandoned`（含 `closedReasonBy/At/reason`） | `lib/runtime.js`、`lib/watcher-command.js` |
-| 远端 `not_planned` → `DONE + abandoned` | `lib/remote-sync.js` |
-| `STATUSES` 删 `PLANNING`/`AUDITING` | `lib/studio-store.js` |
-| `code_state` 显示关单理由与 GAP | `lib/tools-basic.js` |
-| 存量回填（默认 dry-run） | `scripts/backfill-closed-reason.mjs` |
-| 本文收档 | `docs/collaboration.md` 的「终态与关单理由」 |
+| `closedReason` 五值 + 结算成为唯一写点（§2.2、§5） | `lib/studio-outcome.js`、`lib/studio-dispatch-land.js` |
+| `cancel` 改落 `DONE + abandoned`，带 `closedReasonBy/At/reason`（§2.1） | `lib/runtime.js`、`lib/watcher-command.js` |
+| 远端 `not_planned` → `DONE + abandoned`（§8 A） | `lib/remote-sync.js` |
+| `STATUSES` 删 `PLANNING`/`AUDITING`（§1.1） | `lib/studio-store.js` |
+| §3.3 **五条** GAP，`FAILED_UNWRITTEN` 与 `FAILED_BORROWED` 两条独立分支、互斥 | `lib/studio-outcome.js` 的 `gapsOf` |
+| `code_state` 每行显示关单理由与 GAP（§5 接线点 1） | `lib/tools-basic.js` |
+| §5 接线点 2（主管锚点 risk 行加 GAP 计数） | **没做**：锚点是主 Agent 手写的一次性快照，塞进一个要跑全表的函数不合适；要看计数直接跑 §7 探针 |
+| 存量回填脚本（§4） | `scripts/backfill-closed-reason.mjs` |
+| §4 表格 C2：`#50 #52 #53` 标 `closedReason:'merged'` | **没做，且有意不写**（见下） |
 
-**没做**：web 面板单独显示关单理由（面板按台账 `status` 染色，`closedReason` 不缺也不误就行；`App.jsx` 里 `CANCELLED`/`BLOCKED` 的染色保留，读旧台账仍会遇到）。GAP 也不进任何闸 —— 这是方案第 9 条「不进闸」的口径，判据只喂报告。
+**两处与方案文档不一致，都按主管口径改了，写在这里免得下一个人照旧文重做：**
+
+1. **`#50 #52 #53` 不回填任何字段。** 它们是 `GAP:FAILED_UNWRITTEN`（FAILED 且 `error` 空，现役代码写不出来），同时是 `GAP:ORPHAN_MERGE`。§4 的 C2 要求给它们标 `closedReason:'merged'`，但那是把「不知道谁写的」写成「已落地」；§7 验收本身也只要求 `DONE_UNEXPLAINED` 与 `FAILED_BORROWED` 为 0，并明确允许这 3 条常驻告警。机器不替人下这个结论。
+2. **web 面板不单独显示关单理由。** 面板按台账 `status` 染色（`web/src/App.jsx:37`/`:423` 的 `CANCELLED`/`BLOCKED` 染色保留，读旧台账仍会遇到）；要看理由走 `code_state`。
+
+GAP **不进任何闸**（§5 红线）：`decideRelease`/`decideReuse`/`isLanded`/`lib/studio-store.js:544`/`:552` 未动，新增写点为零。
 
 ## 0. 现状（实测，非摘抄）
 

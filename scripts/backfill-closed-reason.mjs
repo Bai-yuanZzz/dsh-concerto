@@ -11,7 +11,7 @@
  *   node scripts/backfill-closed-reason.mjs <仓库根>            # dry-run（默认）：只打印逐单 diff
  *   node scripts/backfill-closed-reason.mjs <仓库根> --apply    # 真写（幂等：第二次跑无 diff）
  *
- * 边界：只碰下表 11 个编号；写入走 mutateLedger + applyIssuePatch（表级锁 + 行级补丁），
+ * 边界：只碰下表 8 个编号；写入走 mutateLedger + applyIssuePatch（表级锁 + 行级补丁），
  * 不绕过 #228 的状态单调性守卫。仓库根必须显式传，不从 cwd 往上猜（#166 的根闸）。
  */
 import { execFileSync } from 'node:child_process';
@@ -29,10 +29,9 @@ export const BACKFILL_PLAN = Object.freeze([
   { id: '143', mergeCommitFrom: true, closedReason: 'merged' },
   { id: '114', closedReason: 'abandoned', reason: '判定不做（#255 对账确认，存量回填）' },
   { id: '192', closedReason: 'superseded', supersededBy: '182', reason: '被 #182 取代（存量回填）' },
-  // 这三条 mergeCommit 在册（且 #255 核实过可达），只缺理由。
-  { id: '50', closedReason: 'merged' },
-  { id: '52', closedReason: 'merged' },
-  { id: '53', closedReason: 'merged' },
+  // #50 / #52 / #53 故意不在表里：它们是 `GAP:FAILED_UNWRITTEN`（FAILED 且 error 为空，现役代码写不出来），
+  // 也是 `GAP:ORPHAN_MERGE`。给它们编一个 `closedReason:'merged'` 就是把「不知道谁写的」写成「已落地」，
+  // 而 §7 验收明确允许这 3 条常驻告警、由人工逐个看 hunk。机器不替人下这个结论。
   // 这两条是「借 FAILED 当中止」的典型：改判关单。
   { id: '13', closedReason: 'abandoned', promoteToDone: true, reason: '人工中止（存量回填；原为 FAILED + error=人工中止）' },
   { id: '254', closedReason: 'abandoned', promoteToDone: true, reason: '人工中止（存量回填；原为 FAILED + error=人工中止）' },
