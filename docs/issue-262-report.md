@@ -153,7 +153,7 @@ APPROVING	5   REVIEW	20   DONE	27   FAILED	10
 
 1. **报告 banner 行号基准与设计文档不同源**：文首「行号按本单提交 `0542964` 取」→「按本单提交 `86fcb3e` 取（与 `docs/state-machine-redesign.md` 文首 banner 同源）」。验证：`git grep -nE '^> \*\*行号口径\*\*' -- docs/issue-262-report.md` 读出的一行里是 `86fcb3e`；`git merge-base --is-ancestor 86fcb3e HEAD` 退出 0。`0542964` 自本轮起只作为「改前是什么」的叙述值出现在本段与「验证」小节，不再是任何 `path:line` 的取值基准。
 2. **自检命令命中自己**：上一版把 `numstat`、`35 插入` 等被检串原样写进命令，实跑 `exit 0`、命中的正是该命令行。改为只查「文件:行号」形态的带转义模式，实跑 `exit 1`（无命中）—— 命令与结果见下方「验证」第 2 条。
-3. **`doc-line-ref-targets` FAIL（硬拦）**：复述修复时又写出裸 `runtime.js` 的 `:88`、`watcher-remote.js` 的 `:67`，判据把它解析成 `path:line`，在 banner 树里读不到 → 两条 `doc-line-ref-unresolvable`（修复前回执：`表源 tree:80b2a978…`、`VERDICT: FAIL`）。改成「文件与行号分开」的写法后，最终提交的树上重跑 PASS（回执见「验证」末条）。
+3. **`doc-line-ref-targets` FAIL（硬拦）**：复述修复时又写出裸 `runtime.js` 的 `:88`、`watcher-remote.js` 的 `:67`，判据把它解析成 `path:line`，在 banner 树里读不到 → 两条 `doc-line-ref-unresolvable`（修复前回执：`表源 tree:80b2a978…`、`VERDICT: FAIL`）。改成「文件与行号分开」的写法后，在提交 `0dd2e5a` 的树上重跑 PASS（回执见「验证」里的 `code_constraints` 条）。
 4. **注 4 与 §3.1 口径不一**：`docs/state-machine-redesign.md` 注 4 原写 `lib/studio-dispatch-bind.js:302`/`:316`，§3.1 `READY` 行 ① 写 `:302` + `:315-316`。注 4 改为 `:302` 的 `nextStatus` 计算与 `:315-316` 的同笔写入，并写明「不是两个写点」，与 §3.1 统一。
 
 验证：
@@ -166,7 +166,7 @@ APPROVING	5   REVIEW	20   DONE	27   FAILED	10
 - 全文自指数（自指 `path:line`）：`git grep -nE 'docs/state-machine-redesign\.md:[0-9]+|docs/issue-262-report\.md:[0-9]+' -- docs/state-machine-redesign.md docs/issue-262-report.md` → 无命中（`exit 1`）。上一版这条自检把 `numstat`、`35 插入` 等被检串原样写在命令里，实跑必然命中自己；现在模式写成带转义的形式，且只查「文件:行号」形态（§3.3 的位置用锚点 `grep -n '^### 3\.3'` 现取）。
 - 每个引用的 `file:line` 都在本单工作树里 `grep -n`/`read` 现取，未按 diff 偏移推算。
 - 判据闸抓到并已修的一处：`doc-line-ref-targets` 本轮 FAIL 过 —— `DONE` 拆行时写的 `runtime.js` 的 `:88`、`watcher-remote.js` 的 `:67` 漏了 `lib/` 前缀，被判 `doc-line-ref-unresolvable`（裸路径在 banner 声明的树里读不到；判据按 `path:line` 逐处解析，本行引号里的历史写法同样会被解析，故写成「文件与行号分开」的形式）。现已写成带 `lib/` 的完整引用 `lib/runtime.js:88` / `lib/watcher-remote.js:67`，并在副本上重跑判据闸 PASS（回执见下一条）。这条说明第二句闸（目标存在性）是真在跑。
-- `code_constraints action=check`（`dir=副本`、`base=main`、`scope=docs/**,changelog.d/**`）：**PASS**（以回执里的 `表源: tree:<sha>` 为准 —— 本行不钉 sha，否则每次改这份报告就把上一行的 sha 变成过期值；判据闸已在最终提交的树上重跑并 PASS）。唯一提示是「跳过了 1 行压缩产物（`secret-in-code`）」，与文档无关。
+- `code_constraints action=check`（`dir=副本`、`base=main`、`scope=docs/**,changelog.d/**`）在提交 `0dd2e5a`（本轮四条修复后的树）上重跑，回执原文：`表源: tree:0dd2e5a39c0f51401080519a36978f1e74b17bfe` / `VERDICT: PASS`（唯一提示是「跳过了 1 行压缩产物（`secret-in-code`）」，与文档无关）。该回执取自 `0dd2e5a`；它之后只追加了本行与上一条修复叙述里的「回执见…」两处文字（无新增 `path:line`），最终合并树上的判据闸由合并闸自己重跑。
 - `npm test`（最终树）：**890 通过 / 0 失败**（`exit 0`）。本报告 banner 与设计文档 banner 均在提交前写好，不含上周那次 `test/doc-line-ref-basis.test.mjs` 的时序竞态。
 - 收尾纪律：`git add -A && git commit` 后 `git status --porcelain` 为空，才 `code_op set status=REVIEW`（二轮审校实测上一轮工作区是脏的 —— 那次 `M docs/state-machine-redesign.md` 是本会话正在编辑中的中间态，合并只取 commit，本轮已保证提交前清空）。
 - 本单只改 `.md`：不动 `lib/`、不动任何闸、不动台账（除本单自己的 status/report/progress）。
