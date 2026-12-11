@@ -9,22 +9,29 @@
 //
 //   #244-1 台账有指针、登记没了 → 重新领取（换绑 + 落墓碑），台账记 rebind.orphan
 //   #244-2 台账指针已清、登记还在 → `unmark id=N` 靠登记表里「归到本单」的键找回来抹掉
-//   #244-3 回执照做：登记还在但判不出死活时仍拒，照回执的两条出口（unmark 后重试 / rebind=true）都能通
 //   #244-4 红线：登记不在但执行器说它还活着 → 仍 CHILD_CONFLICT；墓碑键仍 CHILD_TOMBSTONED
+//   #244-5 真入口 dispatchIssue：登记不在 → decidePlan 里的 orphan 换绑（不是只修 claimWriter）
+//   #244-6 真回执 dispatchSubmitAction：仍拒 UNKNOWN 时给的两条命令能照做，且真能收敛
+//   #244-7 坏表：unmark fail closed（错误码 + 点名文件 + 残留仍在），修好后恢复；元角色键不连坐
 import './helpers/coordinate-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, writeFile } from 'node:fs/promises';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { claimWriter } from '../lib/studio-writer.js';
-import { prepareIssue } from '../lib/studio-dispatch.js';
+import { dispatchIssue, prepareIssue } from '../lib/studio-dispatch.js';
+import { dispatchSubmitAction } from '../lib/tools-studio-dispatch.js';
 import { getIssue, upsertIssue } from '../lib/studio-store.js';
 import {
-  appendSettledTombstone, isTombstoned, markChild, markOf, unmarkChild,
+  appendSettledTombstone, clearMarks, isTombstoned, markChild, markOf, unmarkChild,
 } from '../lib/session-roles.js';
 import { buildOpRegistry } from '../lib/tools-op.js';
 import { runCommand } from '../lib/runner.js';
+import { COORDINATE_DIR } from './helpers/coordinate-home.mjs';
+
+const MARKS_FILE = join(COORDINATE_DIR, 'marks.json');
 
 async function makeRepo(ids) {
   const dir = await mkdtemp(join(tmpdir(), 'child-liveness-'));
@@ -139,6 +146,131 @@ test('#244-3 回执照做：仍拒 UNKNOWN，但两条出口（unmark 后重试 
     unmarkChild('cs-2442-next', { issue: '2442' });
     unmarkChild('cs-2443-legacy', { issue: '2443' });
     unmarkChild('cs-2443-next', { issue: '2443' });
+  }
+});
+
+/** 真入口的判活桩（照 studio-dispatch-reuse.test.mjs 的 fakeExec 形状，只留必要字段）。 */
+function fakeExec(liveness) {
+  const calls = { start: 0, send: 0 };
+  return {
+    ex: {
+      kind: 'fake', adapter: 'fake', caps: { sandbox: true },
+      list: async () => [], isLive: () => false,
+      liveness: async () => liveness,
+      start: async (spec) => { calls.start += 1; return { childId: spec.childId }; },
+      send: async () => { calls.send += 1; return {}; },
+    },
+    calls,
+  };
+}
+
+function dispatch(dir, id, ex) {
+  return dispatchIssue({
+    dir, issue: { id, title: 't', folders: ['lib'] }, prompt: '接着干',
+    parent: { id: 'p-244' }, executor: ex, runCommand, trackStudioChild: () => {},
+  });
+}
+
+/** 真工具入口（code_op op=dispatch）：任务书要带 `## 怎么做`，否则 BODY_NO_PLAN 先拦。 */
+function dispatchTool(dir, id, ex) {
+  return dispatchSubmitAction({
+    deps: {
+      runCommand, resolveIssueDir: () => dir, makeSemanticRoute: async () => null,
+      ensureStudio: async () => {}, buildIssuePrompt: () => '干活', rulesForRole: () => '',
+      makeMemoryFor: () => async () => '', executorFor: () => ex, trackStudioChild: () => {},
+    },
+    args: { id }, exec: { agent: { id: 'root-1' } }, dir, action: 'dispatch',
+  });
+}
+
+test('#244-5 真入口 dispatchIssue：登记不在 → decidePlan 判 orphan 换绑，不是只修 claimWriter', async () => {
+  const dir = await makeRepo(['2446']);
+  const stale = 'cs-2446-orphan';
+  try {
+    await pointAt(dir, '2446', stale, { orphan: true });
+    const { ex, calls } = fakeExec('unknown');   // 判不出死活：事故当场那台执行器
+
+    const r = await dispatch(dir, '2446', ex);
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(r.mode, 'rebind', JSON.stringify(r));
+    assert.notEqual(r.childId, stale);
+    assert.equal(calls.start, 1, '主路径必须真的走到 startNew 起会话');
+    assert.equal(calls.send, 0, '不许给孤儿会话投消息');
+
+    const row = await getIssue(dir, '2446');
+    assert.equal(row.childId, r.childId);
+    assert.equal(row.rebind?.from, stale);
+    assert.equal(row.rebind?.orphan, true, '台账要说清这次换绑没有死亡证据');
+    assert.equal(row.rebind?.operator, 'auto:orphan');
+    assert.equal(isTombstoned(stale), true, '旧键照样走换绑下线');
+    assert.equal(markOf(r.childId)?.issue, '2446', '新写者已登记');
+  } finally {
+    clearMarks();
+  }
+});
+
+test('#244-6 真回执：仍拒 UNKNOWN 时给的出口命令能照做，做完真能派出去', async () => {
+  const dir = await makeRepo(['2447']);
+  const key = 'cs-2447-legacy';
+  try {
+    // 登记还在、执行器判不出死活 ⇒ 三拒是对的（#191 不放宽；反证：去掉 decideReuse 的
+    // hasMark 分支，#244-5 就会在这条拒绝上挂死，不会走到 startNew）
+    await pointAt(dir, '2447', key);
+    await upsertIssue(dir, { id: '2447', body: '## 怎么做\n1. 改 lib/x.js。\n2. 只改这一个文件。' });
+    const { ex } = fakeExec('unknown');
+
+    const refused = await dispatchTool(dir, '2447', ex);
+    assert.equal(refused.ok, false, JSON.stringify(refused));
+    assert.equal(refused.code, 'CHILD_LIVENESS_UNKNOWN');
+    assert.match(refused.report, /出口：/);
+    assert.match(refused.report, /code_op op=unmark id=2447/, '回执得给 dispatch 侧能照做的命令');
+    assert.match(refused.report, /code_op op=dispatch id=2447/);
+    assert.equal((await getIssue(dir, '2447')).childId, key, '被拒不许动写者位');
+
+    // 照回执第一条做：点名抹登记
+    const cleaned = await ops().run('unmark', { id: '2447' }, { dir, agent: { id: 'lead' } });
+    assert.equal(cleaned.ok, true, cleaned.text);
+    assert.equal(markOf(key), undefined);
+
+    // 照回执第二条做：登记不在 → orphan 换绑，单子重新可派
+    const sent = await dispatchTool(dir, '2447', ex);
+    assert.equal(sent.ok, undefined, `派单应成功：${JSON.stringify(sent)}`);
+    const row = await getIssue(dir, '2447');
+    assert.equal(row.rebind?.orphan, true);
+    assert.equal(row.rebind?.operator, 'auto:orphan');
+    assert.notEqual(row.childId, key);
+  } finally {
+    clearMarks();
+  }
+});
+
+test('#244-7 坏表：unmark fail closed + 元角色键不连坐，修好后能恢复', async () => {
+  const dir = await makeRepo(['2448']);
+  const key = 'cs-2448-residue';
+  const reviewer = 'cs-2448-reviewer';
+  try {
+    await pointAt(dir, '2448', key);
+    markChild(reviewer, { role: 'reviewer', label: 'issue:2448', issue: '2448', repo: dir });
+    await upsertIssue(dir, { id: '2448', childId: '' });
+    const good = readFileSync(MARKS_FILE, 'utf8');
+
+    // 半截 JSON：宽松读当 {}，写路径会留档后当 {} 继续 —— 两种都等于「谎报已抹除」
+    const broken = good.slice(0, good.length - 1);
+    writeFileSync(MARKS_FILE, broken, 'utf8');
+    const res = await ops().run('unmark', { id: '2448' }, { dir, agent: { id: 'lead' } });
+    assert.equal(res.ok, false, `坏表不许报成功：${res.text}`);
+    assert.equal(res.data?.code, 'MARKS_READ_FAILED');
+    assert.match(res.text, /marks\.json/, '回执要点名是哪份文件读不了');
+    assert.equal(readFileSync(MARKS_FILE, 'utf8'), broken, '不留档、不重写：坏文件原样留给人修');
+
+    // 修好文件后：同一条命令真把残留键抹掉，且不连坐点名的 reviewer
+    writeFileSync(MARKS_FILE, good, 'utf8');
+    const healed = await ops().run('unmark', { id: '2448' }, { dir, agent: { id: 'lead' } });
+    assert.equal(healed.ok, true, healed.text);
+    assert.equal(markOf(key), undefined, '归到本单的残留键被真正抹掉');
+    assert.equal(markOf(reviewer)?.role, 'reviewer', '在飞的审校登记不许被批量 unmark 一起抹掉');
+  } finally {
+    clearMarks();
   }
 });
 

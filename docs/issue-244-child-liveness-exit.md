@@ -26,11 +26,20 @@
 
 **写权真相 = 台账 `childId` 指向的键 且 该键有 marks 登记；两个条件同时成立才算「有写者」。** 台账是指针，marks 是身份权威；指针必须跟随登记，登记必须能被单号点名。
 
-按这条定义改一处机制（`lib/studio-writer.js` 的 `claimWriter`，所有 `set childId` / `dispatch` 起会话前都过它）：孤儿指针（台账有键、登记不在）不再给 UNKNOWN，直接按「无写者」走 `claimWriter` 的领取路径——旧键照常走 `finalizeChildSession` 落墓碑，新键 `markChild`，台账 `childId` 与 `rebind` 一次写齐（`rebind.orphan: true`、`operator: 'auto:orphan'`、reason 记 `#244`）。旧键复活仍被 `R0 MARK_SETTLED` 与 `markNameTaken` 挡住（`lib/studio-tool-gate.js` 的 `if (settled)`、墓碑使 `markOf` 返回 undefined），E1 存活与 `typed` 不算证据两条红线原样不动，#224 的结算式/中断式区分不动。
+按这条定义改一处**判据**（`lib/studio-dispatch-decide.js` 的 `decideReuse`）：新增 `hasMark` 入参，UNKNOWN 且该键没有登记、也没有墓碑时判 `rebind` + `orphan:true`，理由写明「E2 只从登记取，这条证据不会再有；台账指针不指向任何写者」。这是唯一判词来源，两条主路都消费它：
 
-另一半由 `lib/session-roles.js` 的 `unmarkForIssue` 收敛：把登记表自身能判出归属的键（`#150` 的 `identityOf`：`issue === issueId` 且 repo 一致）并入待抹集合，与台账字段、调用方显式点名并集去重，再统一走 `assertMarkOwnership` + `removeMark`。台账 childId 空了也能按单号清掉残留键。`adopt=true` 仍是**人工**接管判不出归属的键（`onAdopted` 留痕、`unmarkAdopted` 记账），扫表不会自动 adopt；归属判不出的键照旧拒，不猜不销户。
+- 派单主路 `lib/studio-dispatch-run.js` 的 `decidePlan` 传 `hasMark: Boolean(markOf(own))`，orphan 时把 `plan` 改成 `mode:'create'` 并留 `rebind`（`operator:'auto:orphan'`、`orphan:true`），`recordLedger` 原样落台账。**修在这里才有用**：原先 `decidePlan` 对 UNKNOWN 在 `reuse.action === 'refuse'` 处直接返回，`dispatchIssue` 跟着返回，压根走不到 `startNew` 里的 `claimWriter`。
+- 领取主路 `lib/studio-writer.js` 的 `claimWriter` 传 `hasMark: Boolean(previousMark)`，不再就地改写 `reuse`；换绑时 `finalize` 撤旧登记 + `appendSettledTombstone` 落墓碑，新键 `markChild`，台账 `childId` 与 `rebind` 一次写齐。
 
-回执同步收口（`lib/tools-studio-set.js`）：`CHILD_LIVENESS_UNKNOWN` 与 `CHILD_CONFLICT` 的 hint 不再写「先 cancel」，只列两条真出口——① `rebind=true` + `operator`（人工强换）；② `code_op unmark id=<N> sessionId=<老键>` 抹掉那条登记再重试。两条都在 `lib/tools-op.js` 的 `unmarkOp` 里跑得通；半残 A 现在连这两条都不用，`dispatch` 自己就领位了。
+旧键复活仍被 `lib/studio-tool-gate.js` 的 `if (settled)` 与 `markNameTaken` 挡住；E1 存活（不需要登记）、`typed` 登记不算 E2（#191）、墓碑非 DEAD 一律 `CHILD_TOMBSTONED`、#224 结算式/中断式区分全部不动。真判不出的 UNKNOWN（登记在、缺 E1/E2）照旧三拒。
+
+另一半由 `lib/session-roles.js` 的 `unmarkForIssue` 收敛：把登记表自身能判出归属的键（`identityOf`：`issue === issueId` 且 repo 一致）补进待抹集合。**读、锁、删三者同源**：`unmarkChildren` 新增 `expand(all)`，`all` 就是 `updateMarksFile` 在 `withFileLock` 里用 `readMarksFileStrict` 读出的那一份基准表；扫表不再放到锁外用宽松的 `readMarksFile()`。
+
+- 判不了 ≠ 空表：`expand` 路径给严格读带 `failOnArchive`，半截 JSON 在留档前抛 `MARKS_READ_FAILED`（message 点名 `marks.json` 路径），`lib/tools-op.js` 的 `unmarkOp` 把它变成 `ok:false` + 错误码，不报「已抹除」、也不留档覆盖坏文件，人修好文件再重试。宽松读仍只服务只读查询，写路径的既有留档行为（`test/marks-read-failure.test.mjs` 钉住）不变。
+- 爆炸半径：`expand` 只收登记自身归到本单的**实现者**键，`role` 为 `reviewer`/`auditor` 的键不进扫描（`docs/status-letter-2026-12-08.md` 记过同类事故）；台账 `reviewerChildId`/`auditorChildId` 是显式点名，照旧按原合同一起抹。`adopt=true` 仍是**人工**接管判不出归属的键（`onAdopted` 留痕、`unmarkAdopted` 记账），扫表不会自动 adopt。
+- 跨仓同号、登记自身没有 repo 的老登记按 `sameIssue` 既有口径「判不出就不拦」纳入扫描，仓库一致时要求相等。
+
+回执同步收口：`lib/tools-studio-set.js` 的 `setAction` hint 不再写「先 cancel」，只列真出口；`lib/tools-studio-dispatch.js` 的失败回执补上 **dispatch 侧能照做的两条命令**（`code_op op=unmark id=<N>` → `code_op op=dispatch id=<N>`），并把 `decideReuse` 的 UNKNOWN 理由里那句 `rebind=true` 明说是 `code_op op=set` 的参数（dispatch 收不到这个入参）。原先只重复判词、把人指到不存在的出口，等于没给出口。
 
 ## 今天这次该怎么走通（可执行命令序列）
 
@@ -40,25 +49,36 @@
 code_op op=dispatch id=179 work=<主仓根>
 ```
 
-`claimWriter` 认出孤儿指针 → 旧键落墓碑、新会话领位；不需要 `set childId=''`，不需要 `unmark`，不需要 `cancel`。
+`decidePlan` 从 `markOf(own)` 拿到 `hasMark: false` → `decideReuse` 判 `rebind/orphan` → `plan.mode='create'` → `startNew` → `claimWriter` 正常领位（旧键落墓碑、新键登记、`rebind.orphan` 入台账）；不需要 `set childId=''`，不需要 `unmark`，不需要 `cancel`。
 
-若现场是半残 B（台账已空、marks 残留键，或只想先清场）：
+若现场是半残 B（台账已空、marks 残留键，或仍撞 UNKNOWN 要看回执出口）：
 
 ```
 code_op op=unmark id=179 work=<主仓根>
 code_op op=dispatch id=179 work=<主仓根>
 ```
 
-第一条按登记表归属抹掉残留键（回执给被抹的键名），第二条派单。判不出归属的键才需要人工 `adopt=true`；确实要跳过判活还有 `code_op op=set id=179 childId=<新会话> rebind=true operator=<你>`。
+第一条按登记表归属抹掉残留键（回执给被抹的键名；这两条命令就是 `dispatch` 被拒时回执里写出的出口），第二条派单。判不出归属的键才需要人工 `adopt=true`；确实要跳过判活还有 `code_op op=set id=179 childId=<新会话> rebind=true operator=<你>`。读不出登记表（`MARKS_READ_FAILED`）时 `unmark` 回 ok:false 并给出 `marks.json` 路径，修好文件再重试，不会留档覆盖坏文件。
 
 `cancel` 不在恢复路径里：它落 FAILED、打断会话，但不清写者位；照它做一轮回来还是 UNKNOWN。
 
 ## 偏离施工单
 
-**偏离「要做的（只挑一条主路）」**：两条半残态各需一个收敛口，只做一条另一半仍死锁——用例要求「两种半残状态各跑一遍恢复路径 → 能收敛到可派单状态」，只挑一条无法满足。两条不是两套方案，都是同一条判据（写者 = 台账指针 ∧ 该键有登记）的两半落点：一半落在 `claimWriter`，一半落在 `unmarkForIssue`；`adopt` 仍须人工、#224 区分不动。其余「怎么做」四步按序执行，未偏离。
+**偏离「要做的（只挑一条主路）」**：两条半残态各需一个收敛口，只做一条另一半仍死锁——用例要求「两种半残状态各跑一遍恢复路径 → 能收敛到可派单状态」，只挑一条无法满足。返工后两条主路共用同一条判据（`lib/studio-dispatch-decide.js` 的 `hasMark`），落点分别是 `decidePlan` 与 `claimWriter`，清理口是 `unmarkForIssue`；`adopt` 仍须人工、#224 区分不动。
+
+**偏离「怎么做第 1 步（先读 `lib/studio-dispatch-run.js` 的 `decidePlan`）」**：首轮只读到 `claimWriter` 就动手，把判据写在领取函数里，真实派单入口仍在 `reuse.action === 'refuse'` 处短路，端到端探针必红（审校 FAIL 指出）。返工按第 1 步补读 `decidePlan`/`recordLedger`/`decideReuse`，把唯一判词挪到 `decideReuse` 并由两路传参；这是修第一轮偏离，不是新增偏离。其余「怎么做」四步按序执行，未偏离。
 
 ## 验收
 
-- `test/child-liveness-exit.test.mjs` 4 例：#244-1 半残 A 自动换绑并留 `rebind.orphan`/墓碑；#244-2 半残 B `unmark id=N` 抹掉残留键且不需手改文件；#244-3 回执两条出口照做都收敛到可派单（含原回执指向 `cancel` 走不通）；#244-4 红线：E1 存活仍 `CHILD_CONFLICT`、墓碑仍 `CHILD_TOMBSTONED`、`typed` 不算证据。
-- 反证：去掉 `claimWriter` 的孤儿分支、把 `unmarkForIssue` 的扫表换成空表 → 3 红 1 绿（#244-1/2/3 红，红线 #244-4 仍绿），随后还原。
-- `npm test` 827/827 全绿；`node scripts/self-check-constraints.mjs` PASS。跑前记生产 `~/.dsh/coordinate/marks.json` 的 sha256、跑后比对不变（`E9FB029E…6ED0`），测试用 `DSH_COORDINATE_DIR` 隔离。
+- `test/child-liveness-exit.test.mjs` 7 例：#244-1 半残 A 自动换绑并留 `rebind.orphan`/墓碑；#244-2 半残 B `unmark id=N` 抹掉残留键且不需手改文件；#244-3 回执两条出口照做都收敛到可派单（含原回执指向 `cancel` 走不通）；#244-4 红线：E1 存活仍 `CHILD_CONFLICT`、墓碑仍 `CHILD_TOMBSTONED`、#224 中断式仍 `RESUMABLE`；#244-5 真入口 `dispatchIssue` 端到端探针；#244-6 真回执写出出口并照做成功；#244-7 坏表 `MARKS_READ_FAILED` fail-closed、修好后真抹掉残留键且元角色键不动。`test/studio-dispatch-reuse.test.mjs` 旧「标记已抹 + 判不出」用例改为「有登记 + 判不出」，并断言拒绝不许顺手抹掉登记。
+- 反证：把 `decidePlan` 的 `hasMark` 临时钉成 `true` → #244-5/#244-6 两例真红（#244-5 报 `CHILD_LIVENESS_UNKNOWN`、理由点名 dispatch 侧没有 `rebind` 入参），随后还原；首轮改在 `claimWriter` 的写法就是被这条探针判死的。
+- `npm test` 830/830 全绿；`node scripts/self-check-constraints.mjs` PASS；`code_constraints action=check scope=[备单 write_scope] work=<副本>` VERDICT: PASS（表源 `tree:0127d19f…`）。
+- 跑前备份生产 `~/.dsh/coordinate/marks.json`，跑后按 JSON.parse 逐键比对：5 键键名与值全同，sha256 前后同为 `55E66839…F7C`；测试用 `DSH_COORDINATE_DIR` 隔离，未裸跑 `node --test`。
+- 一处形状闸的坑：`updateMarksFile(mutator, opts)` 不能写成 `opts = {}`。`marks-ttl-in-write-path` 判据用「从 `function updateMarksFile(` 起找第一个 `{` 再括号配平」定位函数体，签名里的 `{}` 会让函数体只剩一行、判据静默失效（`test/marks-ttl-judge.test.mjs` 全量跑红过一次）。已改回带 `?.` 的无默认值形参。
+
+## 遗留 / 需人工确认
+
+- 跨仓同号、登记自身没有 `repo`/`worktree` 的老登记：按 `assertMarkOwnership` 既有「判不出就不拦」口径纳入扫描，可能被本单 `unmark id=N` 一并抹掉；生产登记都带 `worktree`/`repo`，列为已知风险。
+- 测试夹具里同名辅助函数的活登记状态：`test/review-coverage.test.mjs` 的夹具不走占位事实写入，不能证明 `assertNotProductionWrite` 守卫接线；本次没有扩大到那一条路径。
+- 台账显式点名的 `reviewerChildId`/`auditorChildId` 仍按原合同一起抹（扫描过滤只管 `expand` 找出的键），这是既有行为，未改。
+

@@ -423,12 +423,14 @@ test('#185 parent 为空 → NO_PARENT 拒，不判活、不建会话、不动�
   }
 });
 
-// #185：标记不存在时「回落为空 ⇒ 缺 E2」必须落到 UNKNOWN 三拒 —— 不是静静换条枝杈。
-test('#185 标记已抹 + 判不出（无 E1/E2）→ CHILD_LIVENESS_UNKNOWN 三拒', async () => {
+// #185：登记还在时「回落为空/判不出 ⇒ 缺 E2」必须落到 UNKNOWN 三拒 —— 不是静静换条枝杈。
+// #244：登记**不在**的同形态不再死锁，改由 decideReuse 的 orphan 判据换绑（见 child-liveness-exit.test.mjs
+// 里的 dispatchIssue 端到端用例）；这里只保留「有登记、真的判不出」该拒的那条红线。
+test('#185 有登记 + 判不出（无 E1/E2）→ CHILD_LIVENESS_UNKNOWN 三拒', async () => {
   const dir = await makeRepo('nomarkunk');
   try {
     const old = 'cs-185-nomarkunk-1';
-    await seed(dir, '18502', old, { mark: false });
+    await seed(dir, '18502', old);
     const { ex, calls } = fakeExec('unknown');
 
     const r = await dispatchIssue({
@@ -444,7 +446,7 @@ test('#185 标记已抹 + 判不出（无 E1/E2）→ CHILD_LIVENESS_UNKNOWN 三
     const row = await getIssue(dir, '18502');
     assert.equal(row.childId, old, '副本写权仍归老会话');
     assert.equal(row.rebind, undefined);
-    assert.equal(markOf(old), undefined);
+    assert.ok(markOf(old), '有登记、真判不出的拒绝不许顺手抹掉登记');
   } finally {
     clearMarks();
     rmSync(dir, { recursive: true, force: true });
