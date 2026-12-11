@@ -21,7 +21,7 @@
 | §5 接线点 2（主管锚点 risk 行加 GAP 计数） | **没做**：锚点是主 Agent 手写的一次性快照，塞进一个要跑全表的函数不合适；要看计数直接跑 §7 探针 |
 | 存量回填脚本（§4） | `scripts/backfill-closed-reason.mjs` |
 | §4 表格 C2：`#50 #52 #53` 标 `closedReason:'merged'` | **没做，且有意不写**（见下） |
-| #257：中止（`DONE + abandoned`）不算「已落地」，且能 `code_op set status=READY` 重开 | `lib/studio-store.js:411` 的 `isLanded` 排除 `abandoned`；`lib/tools-studio-set.js:92-94` 重开时同笔清 `closedReason/By/At/reason`，回执 `:354` 写「已重开」；测试 `test/cancel-reopen.test.mjs` |
+| #257：中止（`DONE + abandoned`）不算「已落地」，且能 `code_op set status=READY` 重开 | `lib/studio-store.js:411` 的 `isLanded` 排除 `abandoned`；`lib/tools-studio-set.js:92-94` 重开时同笔清 `closedReason/By/At/reason`，回执 `:354` 写「已重开」；出口文案 `lib/studio-dispatch-bind.js:159`（`ISSUE_CLOSED`）与 `lib/runtime.js:159`（cancel 回执，副本还在时）；测试 `test/cancel-reopen.test.mjs` |
 
 **两处与方案文档不一致，都按主管口径改了，写在这里免得下一个人照旧文重做：**
 
