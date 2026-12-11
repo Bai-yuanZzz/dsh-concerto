@@ -151,7 +151,8 @@
 才撤老登记 + 落墓碑）。活着拒 `CHILD_CONFLICT`（要换人传 `rebind=true` + `operator`，或等它结算；`code_op cancel id=N` 只打断会话、不清写者位，照它做一轮回来还是同一个拒绝）；
 墓碑键拒 `CHILD_TOMBSTONED`（那个会话永久不复用，但这张单没被封锁：`code_op set id=N childId=''` 清掉台账指针后再派，或 `rebind=true` 换新写者）；
 死了才放行，台账记 `rebind: { from, to, at, operator, reason }`。
-判不出死活：登记在 ⇒ `set` 与派单都拒 `CHILD_LIVENESS_UNKNOWN`（判不了不放行）；登记不在 ⇒ 派单按孤儿换绑（`rebind.orphan` + `operator:'auto:orphan'`，旧键照常落墓碑）；`startNew` 仍保留 `auto:unknown` 强制换绑兜底（角色对不上/派元角色那条路不先判活），留 `rebind.forced` + 探活失败原话。
+判不出死活：登记在 ⇒ `set` 与派单都拒 `CHILD_LIVENESS_UNKNOWN`（判不了不放行）；登记不在 ⇒ `code_op set childId=<新会话>`
+与派单都按孤儿换绑（`rebind.orphan` + `operator:'auto:orphan'`，旧键照常落墓碑）；`startNew` 仍保留 `auto:unknown` 强制换绑兜底（角色对不上/派元角色那条路不先判活），留 `rebind.forced` + 探活失败原话。
 确实要强换传 `rebind=true`：台账记 `rebind.forced`，且 `code_merge` 合这单时回执会提醒「老会话的改动可能丢在原处」。
 起会话失败且执行器没带回 id → 这次领取按领取前快照整体退回（`childId` / `status` / `rebind` / 新会话登记），
 回执说「可直接重派」；墓碑只在会话真建出来之后才落，一次换绑只落一条（已有墓碑的键不再重复落）。

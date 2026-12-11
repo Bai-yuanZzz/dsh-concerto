@@ -15,6 +15,8 @@
 //   #244-7 坏表：unmark fail closed（错误码 + 点名文件 + 残留仍在），修好后恢复；元角色键不连坐
 //   #251-1 同族码 CHILD_TOMBSTONED：派单回执给的出口（清台账指针 → 再 dispatch）照做真能起会话
 //   #251-2 set 撞墓碑：hint 给的「rebind=true + operator」照做真能换绑
+//   #251-3 startNew 的墓碑回执：set 命令带的是真单号，不是 `id=N` 字面量（照抄会落到「找不到 #N」）
+//   #251-4 出口② 的真实前置条件：新会话未登记先撞 CHILD_ID_UNREGISTERED，带 adopt=true 才换得成
 import './helpers/coordinate-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -24,6 +26,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { claimWriter } from '../lib/studio-writer.js';
 import { dispatchIssue, prepareIssue } from '../lib/studio-dispatch.js';
+import { startNew } from '../lib/studio-dispatch-send.js';
 import { dispatchSubmitAction } from '../lib/tools-studio-dispatch.js';
 import { setAction } from '../lib/tools-studio-set.js';
 import { getIssue, upsertIssue } from '../lib/studio-store.js';
@@ -332,7 +335,8 @@ test('#251-2 set 撞墓碑：hint 里的「rebind=true + operator」照做真能
     const refused = await setAction({ deps, args: { id: '2511', childId: fresh }, exec: { agent: { id: 'lead' } }, dir });
     assert.equal(refused.ok, false, JSON.stringify(refused));
     assert.equal(refused.code, 'CHILD_TOMBSTONED');
-    assert.match(refused.report, /rebind=true \+ operator/, 'hint 要给出能换人的那条');
+    assert.match(refused.report, /code_op set id=2511 childId=<新会话> rebind=true operator=<你>/,
+      'hint 要给出能照做的整条命令（真单号，不是 id=N 字面量）');
     assert.doesNotMatch(refused.report, /code_op cancel/, '同一份回执里不许再把人指到 cancel');
     assert.equal((await getIssue(dir, '2511')).childId, dead, '被拒不许动写者位');
 
@@ -346,6 +350,69 @@ test('#251-2 set 撞墓碑：hint 里的「rebind=true + operator」照做真能
     assert.equal(row.childId, fresh);
     assert.equal(row.rebind?.forced, true, '强制接管要留痕');
     assert.equal(markOf(fresh)?.issue, '2511', '新写者已登记');
+  } finally {
+    clearMarks();
+  }
+});
+
+test('#251-3 startNew 的墓碑回执：set 命令带真单号，不是 id=N 字面量', async () => {
+  const dir = await makeRepo(['2512']);
+  const dead = 'cs-2512-dead';
+  try {
+    await pointAt(dir, '2512', dead);
+    appendSettledTombstone(dead, { issue: '2512' });
+    const capsWarnings = [];
+    // 真入口 startNew（dispatch 的起会话那一段）：桩只补它起会话前的依赖，判活路径照样走 claimWriter。
+    const r = await startNew({
+      issueId: '2512', wantRole: 'worker', outgoing: '干活', promptPrefix: '', promptAnchor: '',
+      ex: fakeExec('unknown').ex, dir, issues: [], runCommand, maxGroups: 5, capsWarnings,
+      makeWorkspace: async () => ({ ok: true, worktree: dir }),
+      knowledgeFor: async () => '', getInjection: async () => ({ text: '' }), noteUsed: () => {},
+    });
+    assert.equal(r.ok, false, JSON.stringify(r));
+    assert.equal(r.code, 'CHILD_TOMBSTONED');
+    assert.match(r.reason, /code_op set id=2512 childId=''/);
+    assert.match(r.reason, /code_op set id=2512 childId=<新会话> rebind=true operator=<你>/,
+      '回执里的命令必须插值成真单号：`id=N` 照抄会落到「找不到 #N」');
+    assert.doesNotMatch(r.reason, /id=N/, '不许留字面量占位符');
+    assert.equal((await getIssue(dir, '2512')).childId, dead, '被拒不许动写者位');
+  } finally {
+    clearMarks();
+  }
+});
+
+test('#251-4 出口② 的真实前置：新会话未登记先撞 CHILD_ID_UNREGISTERED，带 adopt=true 才换得成', async () => {
+  const dir = await makeRepo(['2513']);
+  const dead = 'cs-2513-old';
+  const fresh = 'cs-2513-fresh';   // 主 Agent 自己 subagent 起的会话：插件没见过，没有登记
+  const deps = {
+    runCommand, resolveIssueDir: () => dir, trackStudioChild: () => {},
+    executorFor: () => ({ liveness: async () => 'unknown' }),
+  };
+  try {
+    await pointAt(dir, '2513', dead);
+    appendSettledTombstone(dead, { issue: '2513' });
+    assert.equal(markOf(fresh), undefined, '夹具：这个会话没有登记');
+
+    const refused = await setAction({
+      deps, args: { id: '2513', childId: fresh, rebind: true, operator: 'tester' },
+      exec: { agent: { id: 'lead' } }, dir,
+    });
+    assert.equal(refused.ok, false, JSON.stringify(refused));
+    assert.equal(refused.code, 'CHILD_ID_UNREGISTERED', '出口② 不带 adopt 时撞的是这条，不是墓碑');
+    assert.match(refused.report, /adopt=true/, '回执要点名 adopt 这个前置');
+    assert.equal((await getIssue(dir, '2513')).childId, dead, '被拒不许动写者位');
+
+    // 照回执补 adopt=true：换绑成立，登记按 typed 记（不算判活证据）。
+    const forced = await setAction({
+      deps, args: { id: '2513', childId: fresh, rebind: true, operator: 'tester', adopt: true },
+      exec: { agent: { id: 'lead' } }, dir,
+    });
+    assert.equal(forced.ok, undefined, JSON.stringify(forced));
+    const row = await getIssue(dir, '2513');
+    assert.equal(row.childId, fresh);
+    assert.equal(row.rebind?.forced, true);
+    assert.equal(markOf(fresh)?.provenance, 'typed', 'adopt 只记名，不冒充宿主登记');
   } finally {
     clearMarks();
   }
