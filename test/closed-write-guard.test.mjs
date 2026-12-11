@@ -5,7 +5,8 @@
 // 2. 中止单的迟到结算改不动状态、也改不动理由（真 settleIssue 路径）；
 // 3. 中止单不许被 set 成 FAILED（重开只放非终态）；
 // 4. FAILED 同样是结束：迟到结算翻不回 REVIEW，理由不被改；
-// 5. 重做入口（markRunning / set status=READY）显式 reopen，旧理由在同一笔里清掉。
+// 5. 重做入口（markRunning / set status=READY）显式 reopen，旧理由在同一笔里清掉；
+// 6. 合并窗口（REVIEW + mergeCommit）：迟到的失败结算不许占位理由，随后的 merged 照常落地。
 import './helpers/coordinate-home.mjs'; // 必须先 import：把 marks 落点挪出生产目录
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -96,6 +97,26 @@ test('FAILED 单的迟到结算：翻不回 REVIEW，理由不被改写', async 
     assert.equal(row.closedReason, 'failed', '失败理由照旧');
     assert.equal(row.reason, '测试没跑过');
     assert.ok(String(row.report ?? '').includes('迟到的报告'));
+  });
+});
+
+// #86 自动合并在实现者还活着时就跑 landMerge（先写 mergeCommit），此后子会话迟到的那笔 {ok:false}
+// 会把 closedReason 写成 failed；合并再写 merged 时被“已写过理由”挡住，已合的单就被读成跑挂的。
+test('REVIEW+mergeCommit 的合并窗口：迟到的失败结算不写理由，随后的 merged 照常落地', async () => {
+  await withLedger(async (dir) => {
+    await upsertIssue(dir, { id: '7', status: 'RUNNING', title: '窗口里迟到' });
+    // 合并落地第一步：mergeCommit 先写、status 仍是 REVIEW、closedReason 还空。
+    await upsertIssue(dir, { id: '7', status: 'REVIEW', mergeCommit: SHA });
+    const late = await settleIssue(dir, '7', { ok: false, error: '子会话非正常结束' });
+    assert.equal(late.kept, true, `窗口里的迟到结算不许翻状态：${JSON.stringify(late)}`);
+    let row = await getIssue(dir, '7');
+    assert.equal(row.status, 'REVIEW', '状态照旧');
+    assert.equal(String(row.closedReason ?? ''), '', '已落地但还没写理由的过渡态，迟到的 failed 不许占位');
+
+    await settleIssue(dir, '7', { ok: true, merged: true });
+    row = await getIssue(dir, '7');
+    assert.equal(row.status, 'DONE');
+    assert.equal(row.closedReason, 'merged', '合并写的 merged 必须落上，不能被迟到的 failed 挡住');
   });
 });
 

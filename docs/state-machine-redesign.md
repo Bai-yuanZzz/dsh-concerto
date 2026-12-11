@@ -23,7 +23,7 @@
 | 存量回填脚本（§4） | `scripts/backfill-closed-reason.mjs` |
 | §4 表格 C2：`#50 #52 #53` 标 `closedReason:'merged'` | **没做，且有意不写**（见下） |
 | #257：中止（`DONE + abandoned`）不算「已落地」，且能 `code_op set status=READY` 重开 | `lib/studio-store.js:411` 的 `isLanded` 排除 `abandoned`；`lib/tools-studio-set.js:95-98` 把重开算成 `reopen` 交给台账同笔清 `closedReason/By/At/reason`，回执 `:357` 写「已重开」；出口文案 `lib/studio-dispatch-bind.js:159`（`ISSUE_CLOSED`）与 `lib/runtime.js:159`（cancel 回执，副本还在时）；测试 `test/cancel-reopen.test.mjs` |
-| #258：把「已落地」拆成两个谓词 —— `isClosed`（写入保护：DONE/FAILED/mergeCommit）与 `isLanded`（语义：进没进主干）；重开统一成 `upsertIssue(..., { reopen: true })` | `lib/studio-store.js:427`（`isClosed`）、`:437`（`isRedoable`）、`:597`（`opts.reopen` 同笔清理由，唯一实现）、`:576`（`ISSUE_ALREADY_CLOSED` 守卫改读 `isClosed`）；结算 `lib/studio-dispatch-land.js:294`（`keep`）、`:298`（`reasonLocked`：已写过理由的结束单不再改写）；重做入口 `lib/studio-dispatch-bind.js:129`、`lib/studio-dispatch-send.js:385`、`lib/tools-studio-set.js:95`/`:442`；文案 `lib/tools-studio-set.js:109`；测试 `test/closed-write-guard.test.mjs`（含反证：改回 `isLanded` 两条用例转红） |
+| #258：把「已落地」拆成两个谓词 —— `isClosed`（写入保护：DONE/FAILED/mergeCommit）与 `isLanded`（语义：进没进主干）；重开统一成 `upsertIssue(..., { reopen: true })` | `lib/studio-store.js:427`（`isClosed`）、`:437`（`isRedoable`）、`:597`（`opts.reopen` 同笔清理由，唯一实现）、`:576`（`ISSUE_ALREADY_CLOSED` 守卫改读 `isClosed`）；结算 `lib/studio-dispatch-land.js:294`（`keep`）、`:300-301`（`reasonLocked` 两条并列：已写过理由的结束单不再改写；已落地但还没写理由的过渡态只许写 `merged`，否则合并窗口里迟到的 `failed` 会把已合的单读成跑挂的）；重做入口 `lib/studio-dispatch-bind.js:129`、`lib/studio-dispatch-send.js:385`、`lib/tools-studio-set.js:95`/`:442`；文案 `lib/tools-studio-set.js:109`；测试 `test/closed-write-guard.test.mjs`（含合并窗口与反证：改回 `isLanded` 两条用例转红） |
 
 **两处与方案文档不一致，都按主管口径改了，写在这里免得下一个人照旧文重做：**
 
