@@ -74,10 +74,11 @@ test('#165 分类条数注释：模块头部与 lib/constraint-defs.js 汇总层
   // 汇总层：每个模块一行「<文件>（… N 条…）」，数与模块实际条数同源。
   const summary = readFileSync(join(ROOT, 'lib', 'constraint-defs.js'), 'utf8');
   for (const [file, defs] of modules) {
-    assert.match(
-      summary,
-      new RegExp(`${file.replace('.', '\\.')}[^）\\n]*?${defs.length} 条`),
-      `lib/constraint-defs.js 汇总层应写「${file} … ${defs.length} 条」（本模块实际 ${defs.length} 条）`,
+    const line = summary.split('\n').find((l) => l.includes(`${file}（`));
+    assert.ok(line, `lib/constraint-defs.js 汇总层缺「${file}（…）」这一行`);
+    assert.ok(
+      line.includes(`${defs.length} 条`),
+      `lib/constraint-defs.js 汇总层应写「${file} … ${defs.length} 条」，实际：${line.trim()}`,
     );
   }
 });
