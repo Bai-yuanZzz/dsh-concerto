@@ -4,7 +4,7 @@
 
 > 输入：`docs/issue-255-state-reconciliation.md`（对账报告，245 单全覆盖）+ 主干 `6d8d456` 现场代码。
 > 本文只出方案：**不改代码、不开单、不提交**。落地路径建议 `docs/state-machine-redesign.md`（由实现单复制进去）。
-> **行号口径**：本版把全文 `path:line` 一律按本单提交 `4ff8a87` 取（#258 七审返工后的树；末次改动就是本单自己，取值与它同源）—— 引用到的文件在这棵树与合入主干后的合并树里内容相同（`lib/studio-gates-merge.js`、`lib/studio-gate-policy.js` 与主干逐字节相同；`lib/studio-store.js`、`lib/studio-dispatch-bind.js` 的改动在本单里；#256/#257/#258 都已落在这棵树上），所以同一组行号在合并树上成立。**#261 回来后 `lib/studio-store.js:58` 的 `STATUSES` 仍在 `:58`**（注释行数不变，demo 断言 `:899-900`）。改本单代码后必须对改后的树整篇重取（#258 七审给 `applyIssuePatch` 插了 8 行，守卫与表级都在新位置）。§0–§6 保留方案写作时（主干 `98394ee`）的**行为描述**作依据 —— `cancel`/`CANCELLED` 已被 #256 改掉，`STATUSES` 八状态在 #256 被删两个、**#261 已还原**（保留但零写点）；实际交付看下方「落地情况」表；§7 是 #256 的施工原文，行号同上。某句说「今天」而所指代码已是改后的样子时，认「落地情况」表，不认那句话。
+> **行号口径**：`lib/` 的 `path:line` 按合并树 `86fcb3e` 取（#258/#261 之后的树）；§3.1 起的内容按 `9e2ca2f` 取（本单自己的文档坐标）。引用到的文件在这棵树与合入主干后的合并树里内容相同（`lib/studio-gates-merge.js`、`lib/studio-gate-policy.js` 与主干逐字节相同；`lib/studio-store.js`、`lib/studio-dispatch-bind.js` 的改动在本单里；#256/#257/#258 都已落在这棵树上），所以同一组行号在合并树上成立。**#261 回来后 `lib/studio-store.js:58` 的 `STATUSES` 仍在 `:58`**（注释行数不变，demo 断言 `:899-900`）。改本单代码后必须对改后的树整篇重取（#258 七审给 `applyIssuePatch` 插了 8 行，守卫与表级都在新位置）。§0–§6 保留方案写作时（主干 `98394ee`）的**行为描述**作依据 —— `cancel`/`CANCELLED` 已被 #256 改掉，`STATUSES` 八状态在 #256 被删两个、**#261 已还原**（保留但零写点）；实际交付看下方「落地情况」表；§7 是 #256 的施工原文，行号同上。某句说「今天」而所指代码已是改后的样子时，认「落地情况」表，不认那句话。
 > #258 之后：`lib/studio-store.js` 新增 `isClosed`/`isRedoable`（`applyIssuePatch` 里的统一重开清理），`isLanded` 与两条守卫整体后移：`ISSUE_ALREADY_CLOSED` 守卫 `:583-584`（权限判定 `mayReopen` `:580-582`）、`ISSUE_STATUS_REGRESSION` `:591-594`、`isLanded` `:411-415`、`isClosed` `:427-430`、`assertChildIdResolvable` `:480-533`、`opts.reopen` 同笔清理由 `:605-607`。
 
 ## 落地情况（#256，实现单回填）
@@ -39,7 +39,7 @@ GAP **不进任何闸**（§5 红线）：`decideRelease`/`decideReuse`/`isLande
 | 事实 | 值 | 证据 |
 |---|---|---|
 | 声明状态集合 | 8 个：`READY / RUNNING / PLANNING / AUDITING / APPROVING / REVIEW / DONE / FAILED`（#256 曾删 `PLANNING`/`AUDITING`，**#261 已还原**；两者保留但零写点） | `lib/studio-store.js:58` |
-| 实际写点覆盖 | 6 个（`PLANNING`、`AUDITING` **零写点**） | 全仓 `status: '<X>'` 写点清单见 §2 |
+| 实际写点覆盖 | 6 个（`PLANNING`、`AUDITING` **零写点**） | 全仓 `status: '<X>'` 写点清单见 §2（合法性）与 §3.1（写点） |
 | 第 9 个事实状态（#256 前） | `CANCELLED` 由远端回放写入（GitHub `not_planned`），不在 `STATUSES` 里；#256 后改落 `DONE + abandoned` | `lib/remote-sync.js:172-175`；`lib/client.js:378`/`:454` 已按它染色 |
 | 全量分布（245 单，此刻） | `DONE 233 / FAILED 5 / READY 4 / REVIEW 3 / RUNNING 0` | `.coordinate/issues/*.json` 逐条 `JSON.parse` |
 | `DONE` 无 `mergeCommit` | 6 条：`#15 #16 #33`（`#128` 前无该字段）、`#143`（EPERM + 人工补）、`#114 #192`（**结论型关单**） | 同报告 §C1 |
@@ -132,6 +132,8 @@ GAP **不进任何闸**（§5 红线）：`decideRelease`/`decideReuse`/`isLande
 2. `settle` 的 `FAILED` 只在 `outcome.ok===false` 且错误来自执行器时写；`closedReason:'failed'` 同批写（`lib/studio-dispatch-land.js:280-319` 加两个字段，判定逻辑不变）。
 3. `dispatch`/`rebind` 对终态单的拒绝文案统一成 `ALREADY_CLOSED`，并指到 `reopen`（今天是 `ISSUE_ALREADY_CLOSED` + 一句散文，够用但不一致；改文案不算改闸）。
 
+> 写点分类见 §3.1。
+
 ## 3. 字段语义（每个状态的证据）
 
 | 状态 | 必带字段 | 「这个状态的证据」 | 缺了怎么报 |
@@ -147,9 +149,9 @@ GAP **不进任何闸**（§5 红线）：`decideRelease`/`decideReuse`/`isLande
 
 ### 3.1 写点普查（#262）
 
-§0「实际写点覆盖 6 个」与 §3.3 第 5 条都建立在「谁写这个状态」这件事上，但此前没有一份写点清单可查。本节是逐值普查结果：**8 个值全部定位到 `file:line`**，`PLANNING`/`AUDITING` 是真零写点（不是没查到）。行号按本单插入后的树取（`86fcb3e` + 本节）。
+§0「实际写点覆盖 6 个」与 §3.3 第 5 条都建立在「谁写这个状态」这件事上，但此前没有一份写点清单可查。本节是逐值普查结果：**8 个值全部定位到 `file:line`**，`PLANNING`/`AUDITING` 是真零写点（不是没查到）。行号按文首 banner 的两棵树取：`lib/` 的引用按合并树 `86fcb3e`，本节与 §3.3 的文档内位置按 `9e2ca2f`。
 
-分类口径（三值）：`settle:dispatch-land` = 落盘经 `lib/studio-dispatch-land.js:233` 的 `settleIssue()`；`settle:cancel` = 经取消路径（`lib/runtime.js:118`、`lib/watcher-command.js:117` 也调同一个 `settleIssue`，区别只在 `closedReason:'abandoned'`）；`unlocated` = 不经那两处落盘 —— **不表示查不到**，只表示写点散在各自模块里。计数**不含** `code_op set status=<X>` 这条通用人工通道（`lib/tools-studio-set.js:31-32` 收字段、`:98` 落盘，无白名单，8 个值全部可写），否则每个状态都 +1，反而看不清「流水线在哪写」。写点标 `unlocated` 而又追不到证据的条目，注释照抄：`疑 superseded（#54–#57 覆盖同一 write_scope），无写点证据，故写点仍 unlocated` —— 本单 8 个值**无一**落入这种情形（全部定位到 `file:line`，两个零写点是真零）。
+分类口径（三值）：`settle:dispatch-land` = 落盘经 `lib/studio-dispatch-land.js:233` 的 `settleIssue()`；`settle:cancel` = 经取消路径（`lib/runtime.js:118`、`lib/watcher-command.js:117` 也调同一个 `settleIssue`，区别只在 `closedReason:'abandoned'`）；`unlocated` = 不经那两处落盘 —— **不表示查不到**，只表示写点散在各自模块里。写点 = 能把该值落进台账的独立路径；泛用 pass-through 落盘行（`lib/watcher-remote.js:67` 出 patch、`:106` 落盘）**按分支分别计入各自状态** —— 远端 close 与「PR 关而未合 → 重开跑」都从 `:67` 出，故它按分支在 `DONE` 与 `READY` 各计一次。计数**不含** `code_op set status=<X>` 这条通用人工通道（`lib/tools-studio-set.js:31-32` 收字段、`:98` 落盘，无白名单，8 个值全部可写），否则每个状态都 +1，反而看不清「流水线在哪写」。写点标 `unlocated` 而又追不到证据的条目，注释照抄：`疑 superseded（#54–#57 覆盖同一 write_scope），无写点证据，故写点仍 unlocated` —— 本单 8 个值**无一**落入这种情形（全部定位到 `file:line`，两个零写点是真零）。
 
 | 状态 | 写点数 | 写点清单（文件:行 + 哪段） | 分类 |
 |---|---|---|---|
