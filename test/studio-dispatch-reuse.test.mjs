@@ -6,18 +6,25 @@
  *   ⑨ 无标记 + 判死 → 换绑，并给老 childId 落结算墓碑（不留幽灵）；
  *   ⑩ 未知 mode 也算新会话（白名单反写：只有 reuse 不登记）；
  *   ⑪ 执行器不支持 send ⇒ 归投递前（重试安全），不按「已投递」处置。
+ *
+ * #185 补的两条（判活归属在 dispatch 层的端到端覆盖）：
+ *   ⑫ `parent` 为空 → 阶段① `NO_PARENT` 拒，一次判活都不问（不拿别的会话凑归属）；
+ *      同形态只补上 parent → 复用，判活收到的是派单方自己的 id（对照）。
+ *   ⑬ 标记已被结算抹掉 + 判不出（无 E1/E2）→ `CHILD_LIVENESS_UNKNOWN` 三拒。
  */
 import './helpers/coordinate-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { zstdCompressSync } from 'node:zlib';
 
 import { runCommand } from '../lib/runner.js';
 import { dispatchIssue, prepareIssue } from '../lib/studio-dispatch.js';
 import { getIssue, upsertIssue } from '../lib/studio-store.js';
 import { appendSettledTombstone, clearMarks, isTombstoned, markChild, markOf, unmarkChild } from '../lib/session-roles.js';
+import { DSH_SESSION_FILE } from '../lib/session-classify.js';
 import { setAction } from '../lib/tools-studio-set.js';
 import { buildMergeTool } from '../lib/tools-merge.js';
 import { needsChildRegistration } from '../lib/studio-dispatch-decide.js';
@@ -44,16 +51,19 @@ async function makeRepo(label) {
 async function seed(dir, id, childId, { status = 'RUNNING', mark = true } = {}) {
   const prepared = await prepareIssue({ dir, issue: { id, title: 't', folders: ['lib'] }, runCommand });
   assert.equal(prepared.ok, true, JSON.stringify(prepared));
+  // #191：台账 childId 只收解析得出登记的值 —— 真实派单也是「先登记、再落账」。
+  // mark:false 的现场（结算已抹标记、台账留着 id）靠落账之后再撤登记来造，不是靠先写空台账。
+  markChild(childId, { role: 'worker', parentId: 'p-1', label: `issue:${id}`, issue: id, repo: dir });
   await upsertIssue(dir, { id, title: 't', folders: ['lib'], status, childId, role: 'worker', worktree: prepared.worktree });
-  if (mark) markChild(childId, { role: 'worker', parentId: 'p-1', label: `issue:${id}`, issue: id, repo: dir });
+  if (!mark) unmarkChild(childId, { issue: id });
   return prepared.worktree;
 }
 
-/** 执行器桩：liveness 决定三态（可给函数，用于「先活后判不出」这类回查场景）。 */
-function fakeExec(liveness, { onSend } = {}) {
+/** 执行器桩：liveness 决定三态（可给函数，用于「先活后判不出」这类回查场景）。kind 决定判活窄化走哪条路（#224）。 */
+function fakeExec(liveness, { onSend, kind = 'fake' } = {}) {
   const calls = { send: 0, start: 0, sent: [], parentIds: [] };
   const ex = {
-    kind: 'fake', adapter: 'fake', caps: { sandbox: true },
+    kind, adapter: kind, caps: { sandbox: true },
     list: async () => [],
     isLive: () => false,
     liveness: async (key, opts = {}) => {
@@ -100,8 +110,9 @@ test('#174 判死 → 不投消息给老会话，改开新会话并换绑（oper
     assert.equal(row.rebind?.from, old);
     assert.equal(row.rebind?.operator, 'auto:dead', '自动路径的接管人固定写 auto:dead');
     // #186：换绑 = 写权交接，老会话手里的登记必须一起撤销（否则老会话被唤醒仍能写同一副本）。
+    // 合并 main 后，落点收进 claimWriter.finalize，回执经 claimNotes.unmarkNote 带出。
     assert.equal(markOf(old), undefined, '换绑后老会话的登记必须撤掉');
-    assert.match(r.rebindNote ?? '', /已撤销老会话/, '回执要点名撤销结果');
+    assert.match(r.unmarkNote ?? '', /已撤销老会话/, '回执要点名撤销结果');
   } finally {
     clearMarks();
     rmSync(dir, { recursive: true, force: true });
@@ -233,6 +244,8 @@ test('#174 强制接管 → operator 入台账，待合并区标记「已换绑�
     const set = (extra) => setAction({ deps, args: { id: '17416', ...extra }, exec: EXEC, dir });
 
     // 未传 operator 就被拒（问责三要素缺一不可）——细节由 child-rebind 钉住，这里只验一个口子。
+    // #191：新写者先有登记（插件起会话会登记；set 不再代造），否则先被入口闸拒成 UNREGISTERED。
+    if (!markOf(next)) markChild(next, { role: 'worker', label: 'issue:17416', issue: '17416', repo: dir });
     const refused = await set({ childId: next, rebind: true });
     assert.equal(refused.code, 'REBIND_OPERATOR_REQUIRED', JSON.stringify(refused));
 
@@ -317,6 +330,16 @@ test('#186 cancel 解除写权：清 childId + 落结算墓碑，再派单不撞
 
     // 反证在 runtime.js 的 upsertIssue：不清 childId 时这里会拿老会话再判一次死活，
     // 执行器说 unknown ⇒ CHILD_LIVENESS_UNKNOWN，单子从此派不动。
+    // 合并 main 后：#256 让 cancel 落 DONE+closedReason=abandoned（终态），#257 给了显式重开出口 ——
+    // 所以「再派单」前面要一步重开。本用例钉的仍是 #186 的那条：重开后手里没有老 childId，
+    // 判活无从问起，不会再撞 CHILD_LIVENESS_UNKNOWN。
+    const reopened = await setAction({
+      deps: { runCommand, resolveIssueDir: (d) => d, trackStudioChild: () => {}, executorFor: () => ({ liveness: async () => 'unknown' }) },
+      args: { id: '17421', status: 'READY' },
+      exec: EXEC, dir,
+    });
+    assert.equal(reopened.ok, undefined, JSON.stringify(reopened));
+    assert.equal((await getIssue(dir, '17421')).status, 'READY');
     const { ex, calls } = fakeExec('unknown');
     const r = await dispatch(dir, '17421', ex);
     assert.equal(r.ok, true, JSON.stringify(r));
@@ -394,6 +417,222 @@ test('#174 整改：走工具派单，判死换绑建出的会话必须有身份
     assert.equal(mark.parentId, 'root-1');
     assert.ok(mark.worktree, '副本归属也要落（写闸要靠它认人）');
     assert.equal(isTombstoned(old), true, '老 childId 的墓碑要落（走工具路径同样成立）');
+  } finally {
+    clearMarks();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// #185：`dispatcherId` 为空时 probeParent 会回落到 markOf(own)?.parentId，而标记正是结算会抹掉的东西。
+// 钉住入口：`parent` 为空根本走不到回落 —— 阶段①就 NO_PARENT 拒，判活一次都不问（不许拿别的会话凑）。
+// 对照：同形态只补上 parent → 复用，判活收到的就是派单方自己的 id。
+test('#185 parent 为空 → NO_PARENT 拒，不判活、不建会话、不动台账与写权', async () => {
+  const dir = await makeRepo('noparent');
+  try {
+    const old = 'cs-185-noparent-1';
+    // 引用场景：实现者结算时 unmarkSettled 已经把标记抹掉。
+    await seed(dir, '18501', old, { mark: false });
+    assert.equal(markOf(old), undefined, '前提：这条会话已经没有身份标记');
+    // 判活桩一律说「活」：只要有人问，就会在 calls.parentIds 里留下痕迹。
+    const { ex, calls } = fakeExec('alive');
+    const run = (parent) => dispatchIssue({
+      dir, issue: { id: '18501', title: 't', folders: ['lib'] }, prompt: '接着干',
+      parent, executor: ex, runCommand, trackStudioChild: () => {},
+    });
+
+    for (const parent of [null, undefined, {}]) {
+      const r = await run(parent);
+      assert.equal(r.ok, false, `${JSON.stringify(parent)}: ${JSON.stringify(r)}`);
+      assert.equal(r.code, 'NO_PARENT', JSON.stringify(r));
+      assert.equal(calls.parentIds.length, 0, 'parent 为空时一次判活都不许问（更不许拿别的会话凑 parentId）');
+      assert.equal(calls.start, 0, '不许起新会话');
+      assert.equal(calls.send, 0, '一个字都不许投');
+    }
+    const row = await getIssue(dir, '18501');
+    assert.equal(row.childId, old, '副本写权仍归老会话');
+    assert.equal(row.rebind, undefined, '没换绑就没有 rebind 留痕');
+    assert.equal(markOf(old), undefined, '被结算抹掉的标记不会被这次拒绝重新写上');
+
+    // 对照：同形态只补上 parent → 复用（现有行为，防回归）。
+    const ok = await run({ id: 'p-dispatch-185' });
+    assert.equal(ok.ok, true, JSON.stringify(ok));
+    assert.equal(ok.mode, 'reuse');
+    assert.equal(ok.childId, old);
+    assert.equal(calls.start, 0, '复用时不许另开枝杈');
+    assert.equal(calls.send, 1);
+    assert.deepEqual(calls.parentIds, ['p-dispatch-185'], '判活只用派单方自己的 id，不读被抹掉的标记');
+  } finally {
+    clearMarks();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// #185：登记还在时「回落为空/判不出 ⇒ 缺 E2」必须落到 UNKNOWN 三拒 —— 不是静静换条枝杈。
+// #244：登记**不在**的同形态不再死锁，改由 decideReuse 的 orphan 判据换绑（见 child-liveness-exit.test.mjs
+// 里的 dispatchIssue 端到端用例）；这里只保留「有登记、真的判不出」该拒的那条红线。
+test('#185 有登记 + 判不出（无 E1/E2）→ CHILD_LIVENESS_UNKNOWN 三拒', async () => {
+  const dir = await makeRepo('nomarkunk');
+  try {
+    const old = 'cs-185-nomarkunk-1';
+    await seed(dir, '18502', old);
+    const { ex, calls } = fakeExec('unknown');
+
+    const r = await dispatchIssue({
+      dir, issue: { id: '18502', title: 't', folders: ['lib'] }, prompt: '接着干',
+      parent: { id: 'p-185' }, executor: ex, runCommand, trackStudioChild: () => {},
+    });
+    assert.equal(r.ok, false, JSON.stringify(r));
+    assert.equal(r.code, 'CHILD_LIVENESS_UNKNOWN', JSON.stringify(r));
+    assert.match(r.reason, /缺 E1/);
+    assert.match(r.reason, /缺 E2/);
+    assert.equal(calls.start, 0, '判不出不许换绑');
+    assert.equal(calls.send, 0, '判不出不许投');
+    const row = await getIssue(dir, '18502');
+    assert.equal(row.childId, old, '副本写权仍归老会话');
+    assert.equal(row.rebind, undefined);
+    assert.ok(markOf(old), '有登记、真判不出的拒绝不许顺手抹掉登记');
+  } finally {
+    clearMarks();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ── #224：会话日志真字段区分「结算式结束」与「中断式结束」 ───────────────────────────────
+// 现场（#187）：宿主重启杀掉的会话在父目录里留下的结束记录，与「子会话自己 end_turn 结算完了」
+// 形状一模一样 ⇒ 被当尸体换绑、落墓碑，一个本来能唤醒续跑的会话就此作废。
+
+/** 按宿主的格式造一份会话日志：多帧 zstd，帧按 JSONL 行边界追加（这里一帧装完，读侧照样逐行解）。 */
+function writeSessionLog(home, sid, events) {
+  const at = join(home, 'sessions', 'ws-1', sid);
+  mkdirSync(at, { recursive: true });
+  const body = events.map((item) => JSON.stringify(item)).join('\n') + '\n';
+  writeFileSync(join(at, DSH_SESSION_FILE), zstdCompressSync(Buffer.from(body)));
+}
+
+/**
+ * 宿主崩溃现场：一帧完整的前缀 + 一帧只写了一半的尾帧 —— 整份解压必失败，
+ * 读侧必须退到「逐帧解、丢掉坏尾」，否则该续跑的会话会降成 UNKNOWN 连派单都过不去。
+ */
+function writeCrashedSessionLog(home, sid, events) {
+  const at = join(home, 'sessions', 'ws-1', sid);
+  mkdirSync(at, { recursive: true });
+  const head = zstdCompressSync(Buffer.from(events.map((item) => JSON.stringify(item)).join('\n') + '\n'));
+  const tail = zstdCompressSync(Buffer.from('{"seq":3,"type":"tool/call"}\n'));
+  writeFileSync(join(at, DSH_SESSION_FILE), Buffer.concat([head, tail.subarray(0, tail.length - 5)]));
+}
+
+/** 把 DSH 会话日志根指到临时目录（classify 缺省读 `DSH_HOME/sessions`）。 */
+async function withDshHome(fn) {
+  const home = mkdtempSync(join(tmpdir(), 'cs-224-home-'));
+  const before = process.env.DSH_HOME;
+  process.env.DSH_HOME = home;
+  try {
+    return await fn(home);
+  } finally {
+    if (before === undefined) delete process.env.DSH_HOME; else process.env.DSH_HOME = before;
+    rmSync(home, { recursive: true, force: true });
+  }
+}
+
+test('#224 最后一轮没收尾（宿主重启打断）→ RESUMABLE：续跑原会话，不换绑、不落墓碑', async () => {
+  const dir = await makeRepo('resumable');
+  try {
+    const old = 'cs-224-resume-1';
+    await seed(dir, '22401', old);
+    await withDshHome(async (home) => {
+      // 只有 turn/start、没有 turn/end = 这一轮被中断（宿主关闭 / 429 / 停摆）
+      writeSessionLog(home, old, [{ seq: 1, type: 'turn/start' }, { seq: 2, type: 'tool/call' }]);
+      const { ex, calls } = fakeExec('dead', { kind: 'dsh' });
+
+      const r = await dispatch(dir, '22401', ex, '接着干');
+      assert.equal(r.ok, true, JSON.stringify(r));
+      assert.equal(r.mode, 'reuse', '可续跑的会话必须续跑，不许新建白扔一个写者');
+      assert.equal(r.childId, old);
+      assert.equal(calls.send, 1, '任务真的投给原会话');
+      assert.equal(calls.start, 0, '续跑不许另开枝杈');
+      assert.equal(r.resume?.state, 'RESUMABLE', '回执自报「续跑」而不是「复用活会话」');
+
+      const row = await getIssue(dir, '22401');
+      assert.equal(row.childId, old, '写权仍在原会话');
+      assert.equal(row.rebind, undefined, '没换绑就没有 rebind 留痕');
+      assert.equal(isTombstoned(old), false, '可续跑的会话不许落墓碑 —— 落了就永远复活不了');
+      assert.notEqual(markOf(old), undefined, '登记也不许被撤销（撤销=写权悬空）');
+    });
+  } finally {
+    clearMarks();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('#224 尾帧被写坏（崩溃现场）→ 仍按已完整帧判 RESUMABLE，不降 UNKNOWN', async () => {
+  const dir = await makeRepo('crashed-tail');
+  try {
+    const old = 'cs-224-crash-1';
+    await seed(dir, '22411', old);
+    await withDshHome(async (home) => {
+      writeCrashedSessionLog(home, old, [{ seq: 1, type: 'turn/start' }, { seq: 2, type: 'tool/call' }]);
+      const { ex } = fakeExec('dead', { kind: 'dsh' });
+
+      const r = await dispatch(dir, '22411', ex, '接着干');
+      assert.equal(r.ok, true, `坏尾不许把可续跑的会话判成读不出：${JSON.stringify(r)}`);
+      assert.equal(r.resume?.state, 'RESUMABLE');
+      assert.equal(isTombstoned(old), false, '崩溃现场的会话同样不许落墓碑');
+    });
+  } finally {
+    clearMarks();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('#224 最后一轮正常收尾（结算式）→ DEAD：换绑 + 落墓碑（既有自愈能力不许退化）', async () => {
+  const dir = await makeRepo('settled');
+  try {
+    const old = 'cs-224-settled-1';
+    await seed(dir, '22402', old);
+    await withDshHome(async (home) => {
+      writeSessionLog(home, old, [
+        { seq: 1, type: 'turn/start' },
+        { seq: 2, type: 'turn/end', data: { reason: { kind: 'completed' } } },
+      ]);
+      const { ex, calls } = fakeExec('dead', { kind: 'dsh' });
+
+      const r = await dispatch(dir, '22402', ex);
+      assert.equal(r.ok, true, JSON.stringify(r));
+      assert.equal(r.mode, 'rebind', '结算式结束才是 DEAD，才换绑');
+      assert.notEqual(r.childId, old);
+      assert.equal(calls.send, 0, '判死的会话一个字都不许投');
+      assert.equal(r.resume, undefined, '换绑不是续跑');
+
+      const row = await getIssue(dir, '22402');
+      assert.equal(row.childId, r.childId);
+      assert.equal(row.rebind?.from, old);
+      assert.equal(row.rebind?.operator, 'auto:dead');
+      assert.equal(isTombstoned(old), true, '真换绑才落墓碑');
+    });
+  } finally {
+    clearMarks();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('#224 会话日志读不出（残缺/找不到）→ UNKNOWN：拒派，写权不动', async () => {
+  const dir = await makeRepo('nolog');
+  try {
+    const old = 'cs-224-nolog-1';
+    await seed(dir, '22403', old);
+    await withDshHome(async () => {
+      // 一个字节都不写：判不出是结算式还是中断式 —— 缺失不得当死亡证据
+      const { ex, calls } = fakeExec('dead', { kind: 'dsh' });
+
+      const r = await dispatch(dir, '22403', ex);
+      assert.equal(r.ok, false, JSON.stringify(r));
+      assert.equal(r.code, 'CHILD_LIVENESS_UNKNOWN', JSON.stringify(r));
+      assert.match(r.reason, /缺 E2/, '缺的是结束记录本身，理由要说清');
+      assert.equal(calls.start, 0, '判不出不许换绑');
+      assert.equal(calls.send, 0, '判不出不许投');
+      assert.equal((await getIssue(dir, '22403')).childId, old, '副本写权仍归老会话');
+      assert.equal(isTombstoned(old), false);
+    });
   } finally {
     clearMarks();
     rmSync(dir, { recursive: true, force: true });

@@ -1,5 +1,7 @@
 # 实施阶段计划（记忆/知识 → 角色 → 关卡 → 桥 → 信件）
 
+> **存档：以下 `path:line` 是当时那棵工作树上取的值，不保证在今日 main 上复现（本轮修复后行号已整体位移）。要核现状请按符号名 `grep -n`，不要按本文行号。**
+
 > 配套 `docs/memory-architecture.md`（记忆知识定义）与 `docs/scheduling-architecture.md`（金字塔调度）。
 > 原则：每个阶段独立可交付、可回滚，上阶段验收物是下阶段的输入。粒度按「能独立审校的一单」切，不按文件数切。
 > 消费者前提（勿再漂移）：**主管（=lead=Agent）是记忆的主要读写者**；面板/用户只看主管编译后的状态；实现者/审校者只消费知识注入；信使只读自己的 state。
@@ -74,7 +76,7 @@
 
 **做什么**
 1. 两个角色卡（`lib/studio-roles.js` 的 ROLES 加 `planner`/`auditor`），auditor 只读、产出 `VERDICT + 命中判据 id + 证据`。
-2. 状态机加 `PLANNING`/`AUDITING`/`APPROVING`（台账 `status` 白名单同步）。
+2. 状态机加 `PLANNING`/`AUDITING`/`APPROVING`（台账 `status` 白名单同步）。（#256 已把 `PLANNING`/`AUDITING` 删掉：无写入方，终态原因改由 `closedReason` 承载；`APPROVING` 保留）
 3. 三层判据：内置 13 条硬编码 + `<repo>/docs/constraints.md` 解析（表格）+ `rules.json` 派生；`constraints.template.md` 随插件提供。
 4. 路径判定：`path: direct|standard|full` 写进 issue，direct 跳 L2/L3；审计可升不可降。
 5. 自动放行：PASS + 风险 ≤MED → 直接 READY，不通知主管；HIGH/例外进 `APPROVING`。

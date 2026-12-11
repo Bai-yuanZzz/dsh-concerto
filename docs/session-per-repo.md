@@ -1,11 +1,13 @@
 # 每个仓库一个常驻主会话（能力备忘）
 
+> 行号按 main `98394ee` 取（#250 全篇重取；本文件里的 `path:line` 均按该树）。
+
 **状态：只记方案，未实现（2026-12-02）。**
 
 ## 结论
 
 插件**可以**为指定工作区创建一个正常主会话（root session，不是 `subagent`）。
-证据：`dsh-superagent` 已在用同一套 API（`G:\bot-home\_dl_superagent\lib\index.js:9309`）：
+证据：`dsh-superagent` 已在用同一套 API（旧仓 `G:\bot-home\_dl_superagent\lib\index.js` 第 9309 行；外部路径，本仓不解析）：
 
 ```js
 async ensure(id, cwd, title, role) {

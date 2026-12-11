@@ -1,0 +1,74 @@
+# 原子写盘点：哪些写点走原语、哪些是搬家
+
+一句话：**活文件被原地改写，一律走 `lib/fs-lock.js`；裸 `rename` 只保留在「搬家/留档」**——那里没有「把新内容换进活文件」这回事。**行号基准**：按 main `4aba7a9` 取（2026-12-11 `git show 4aba7a9:<path>` 逐处核过函数名与句子），跨 commit 会漂，核现状按符号名重 grep。
+
+## 原语
+
+- `lib/fs-lock.js:285` `writeFileAtomic(file, content)`（同步）
+- `lib/fs-lock.js:257` `writeFileAtomicAsync(file, content, { budgetMs, retryMs })`（异步）
+
+机制都是「同目录 tmp → `rename` → 读回比对」。异步版在预算内重试 rename，专治 Win32 上目标被别的句柄（含同进程没关掉的读句柄）打开时的 `EPERM`/`EACCES`/`EBUSY`（#199）；超预算才抛，tmp 由原语自己清。读回不一致带 `readbackMismatch`，调用方按并发冲突处理（#158）。
+
+## 走原语的写点（23 个调用点）
+
+`test/atomic-write-points.test.mjs` 的 ①–⑯、⑱、⑲、⑳ 逐条守「真句柄持有下仍写入」，⑰ 是 `budgetMs: 0` 的负向对照（Windows 才有牙）。
+
+| 落点 | 调用 |
+|---|---|
+| 台账实体 `<root>/.coordinate/issues/<id>.json` | `lib/studio-store.js:110` |
+| workspace `index.json` | `lib/studio-workspace.js:105` |
+| 知识库 `kb/index.json` | `lib/kb.js:51` |
+| `bindings.json` | `lib/remote-store.js:27` |
+| `github.json`（`.coordinate/` 与绑定目录两条入口） | `lib/studio-github-config.js:71`、`lib/studio-github-config.js:154` |
+| `watch.json` | `lib/studio-watch.js:65` |
+| `live.json` | `lib/studio-live.js:114` |
+| `theme.json` | `lib/studio-theme.js:93` |
+| `projects.json` | `lib/studio-projects.js:53` |
+| `memory.md` | `lib/studio-memory.js:66` |
+| 事件热层 | `lib/studio-memory-events.js:77` |
+| 副本知识包 `memory.md`、`rules.md` | `lib/studio-knowledge-base.js:58`、`lib/studio-knowledge-base.js:62` |
+| `heartbeat.json` | `lib/studio-heartbeat.js:71` |
+| 角色 `state.md` | `lib/studio-roles.js:85` |
+| `open.json` | `lib/open-items-store.js:125` |
+| `rules.json`（含 factory rules、归档） | `lib/studio-rules.js:158` |
+| `session-cwds.json` | `lib/web-server-targeting.js:113` |
+| `~/.dsh/coordinate/workspaces.json` | `lib/studio-workspaces.js:86` |
+| 信使 outbox | `lib/remote-outbox.js:102` |
+| `marks.json`（同步版 + 自带一次退避重试，#170） | `lib/session-roles.js:312` |
+| CLI 现场心跳（同步版，写不进不影响执行） | `lib/executor.js:336` |
+
+不在上面那份测试里的三处各有验证形式：outbox 在自身 demo 里持真句柄压过（`lib/remote-outbox.js:453`），`marks.json` 由 #170 的重试用例守，CLI 心跳是尽力而为。
+
+## 保留裸 rename 的 7 处：搬家/留档，不替换活文件
+
+- `lib/kb.js:34` —— 坏索引改名 `.bad-<ts>` 隔离，之后由原语重写。
+- `lib/studio-store.js:137`、`lib/studio-store.js:320` —— 坏实体/坏台账改名留档，读侧降级，不挡调用方。
+- `lib/studio-store.js:377`、`lib/studio-store.js:378` —— 一次性迁移：`issues.json` → `issues/` 目录，老文件改名 `.migrated-<ts>` 永不删。
+- `lib/studio-roles.js:117` —— `decisions.md` 轮转到 `.1`。
+- `lib/web-server-targeting.js:143` —— 日志轮转 `.old`。
+- `lib/studio-watch.js:98` —— inbox 文件移进 `done/`；失败不删源文件，留在 inbox 等下轮。
+
+`marks.json` 的坏文件留档（原 `lib/session-roles.js` 那条）已不在裸 rename 之列：#171 起改成 **复制** `marks.json.bad-<ts>`、原文件留原位，随后写路径直接抛 `MARKS_READ_FAILED`（改名会把活表变成「不存在」，下一条写读到 `ENOENT` 就当合法空表 —— 别人登记只活在 `.bad` 里）。
+
+**为什么不动**：这些 rename 的语义是「把已有文件换个名字/位置」，不是「把新内容换进活文件」。rename 的原子性已经够用；失败时源文件还在，不会出现半截文件，代价只是下一轮再挪一次。
+
+## 已知残余（本单不动）
+
+`lib/studio-knowledge-store.js:157-168` 自带 tmp+rename（进程内串行队列 `withWriteLock`），没有共享冲突重试：Win32 上别人开着读句柄时 rename 失败、unlink tmp 后直接抛。收口就是换 `writeFileAtomicAsync`，但那会动知识库的队列语义，留给单独一单。
+
+已收口（#207）：`lib/studio-knowledge-base.js` 写副本知识包的两处覆盖写（原 `:49`/`:53`）已换成 `writeFileAtomicAsync`（现 `:58`/`:62`），写失败不再被吞成空包 —— 返回 `ok:false` + `error`（带落点），已写成的那半份照旧给指针。
+
+「`rules.json` 只有一个写入口 `writeRulesDoc`」这条规矩的字面范围**没有收口到全部 `.coordinate/**` JSON**（#188），仍各自直写、互不串行：
+
+- `lib/studio-projects.js:53`（`projects.json`，整表覆盖）
+- `lib/studio-memory-events.js:97`（事件热层 `.jsonl`，追加写；同文件 `:213`、`:225` 也是追加，`:77` 的压缩重写走上表的原子原语）
+- `lib/open-items-store.js:125`（`open.json`，按 key 归并）
+- `lib/studio-store.js:704` / `lib/studio-store.js:714`（台账实体 / `issues` meta，经同文件的 `writeAtomic` `lib/studio-store.js:107`）
+- `lib/studio-live.js:114`（`live.json`）
+
+它们都已走原子原语（见上表），缺的是「同一份文件只有一个写入口 + 跨写点串行」，不是原子性。**本次不动**：每处都有自己的属主与事务边界（追加日志、按 key 归并、发现结果快照），硬并进一个写入口会把语义一起改掉；要做得单独立单，按文件逐个收口并各补并发用例。
+
+## 验证
+
+- `npm test`：`test/atomic-write-points.test.mjs` 全绿。
+- 负向对照：`budgetMs: 0` 时同一冲突必须照旧抛（⑰，非 Windows 跳过）。

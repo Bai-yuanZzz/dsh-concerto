@@ -19,7 +19,7 @@ import { join } from 'node:path';
 import { runCommand } from '../lib/runner.js';
 import { dispatchIssue, prepareIssue } from '../lib/studio-dispatch.js';
 import { getIssue, upsertIssue } from '../lib/studio-store.js';
-import { clearMarks, markChild, markOf } from '../lib/session-roles.js';
+import { clearMarks, isTombstoned, markChild, markOf, unmarkChild } from '../lib/session-roles.js';
 import { createChildEnd } from '../lib/index-child-end.js';
 
 async function git(cwd, args) {
@@ -92,15 +92,17 @@ test('#154 直派：ex.start 抛异常 → 结构化 START_FAILED 且 childId �
   }
 });
 
-test('#154 落账失败（会话确定已建出）：回执带 childId + worktree，不抛裸异常', async () => {
+test('#154/#182 落账失败：结构化回执，且会话压根不起（写者位领不到就不许先起会话）', async () => {
   const dir = await makeRepo('ledger');
   const lock = join(dir, '.coordinate', 'issues.json.lock');
   try {
     await upsertIssue(dir, { id: '15403', title: 't', folders: ['lib'], status: 'READY' });
     clearMarks();
     const tracked = [];
-    // 用「台账写锁被占」让 recordLedger 的 upsertIssue 必失败：别的失败方式都可能在 start 之前，
-    // 只有这里能稳定复现「会话已经建出来、落账才失败」——正是审校点出的那条路径。
+    let started = false;
+    // 用「台账写锁被占」让领取写者位那一步失败。#182 之后领取发生在起会话之前，
+    // 所以这条路径的结论从「起完会话才发现落不了账」变成「根本没起会话」——
+    // 更严也更安全：不会留下一个台账里没有的孤儿会话。
     writeFileSync(lock, JSON.stringify({ pid: process.pid, at: new Date().toISOString(), token: 'test-held' }));
     const r = await dispatchIssue({
       dir,
@@ -109,19 +111,16 @@ test('#154 落账失败（会话确定已建出）：回执带 childId + worktre
       parent: { id: 'p-15403' },
       executor: {
         kind: 'fake', list: async () => [], isLive: () => false, send: async () => {},
-        start: async ({ childId }) => ({ childId }),
+        start: async ({ childId }) => { started = true; return { childId }; },
       },
       runCommand,
       trackStudioChild: (childId, d, issueId) => tracked.push({ childId, dir: d, issueId }),
     });
     assert.equal(r.ok, false, `落账失败必须返回结构化回执而不是抛：${JSON.stringify(r)}`);
     assert.equal(r.code, 'LEDGER_FAILED');
-    assert.ok(r.childId, `回执必须带回已建出的 childId：${JSON.stringify(r)}`);
-    assert.ok(r.worktree, `回执要带副本路径：${JSON.stringify(r)}`);
-    assert.equal(r.reason.includes(r.childId), true, 'reason 里同样点名那条会话');
-    // 审校点名的路径：落账失败也不许把会话丢成孤儿 —— 身份 + 在飞表各一次。
-    assert.deepEqual(tracked.map((t) => [t.childId, t.issueId]), [[r.childId, '15403']], `在飞表必须恰好登记一次：${JSON.stringify(tracked)}`);
-    assert.equal(markOf(r.childId)?.role, 'worker', '身份标记必须落在同一个 childId 上');
+    assert.equal(started, false);
+    assert.deepEqual(tracked, [], '没起会话就不许登记进在飞表');
+    assert.match(String(r.reason ?? ''), /没有起会话/, JSON.stringify(r));
   } finally {
     rmSync(lock, { force: true });
     try { rmSync(dir, { recursive: true, force: true }); } catch { /* Windows 占用清不掉不影响断言 */ }
@@ -134,6 +133,15 @@ test('#154 打回：审校 FAIL 触发 bounce，起会话抛异常时 reviewNote
     const prepared = await prepareIssue({ dir, issue: { id: '15402', title: 't', folders: ['lib'] }, runCommand });
     assert.equal(prepared.ok, true, JSON.stringify(prepared));
     await upsertIssue(dir, { id: '15402', title: 't', status: 'REVIEW', worktree: prepared.worktree });
+    // #194：审校起点必须与副本 HEAD 对齐，否则 recordReview 判 REVIEW_UNBOUND 直接不落账，
+    // bounce 就不会发生（生产里派单会记这一笔，夹具得替它记）。
+    await upsertIssue(dir, {
+      id: '15402',
+      review: {
+        startedAtSha: String((await runCommand('git rev-parse HEAD', { cwd: prepared.worktree, timeoutMs: 30000 })).stdout).trim(),
+        startedAt: new Date().toISOString(),
+      },
+    });
     clearMarks();
     const parent = { id: 'p-15402', session: { header: { cwd: dir } } };
     const REVIEWER = 'rev-15402';
@@ -165,15 +173,11 @@ test('#154 打回：审校 FAIL 触发 bounce，起会话抛异常时 reviewNote
       autoMergeAfterPass: async () => {},
     });
 
-    handleChildEnd({ childId: REVIEWER, lastAssistantMessage: 'VERDICT: FAIL', stopReason: 'end_turn' });
+    // 旁路结算：等 handleChildEnd 交回的 promise，等于等链路真实落定（#198）——
+    // 不再按墙钟轮询台账（全量并发下链路没失败，只是被 git 子进程与调度拖过固定预算）。
+    await handleChildEnd({ childId: REVIEWER, lastAssistantMessage: 'VERDICT: FAIL', stopReason: 'end_turn' });
 
-    let row;
-    const t0 = Date.now();
-    while (Date.now() - t0 < 8000) {
-      row = await getIssue(dir, '15402');
-      if (row?.reviewNote) break;
-      await new Promise((r) => setTimeout(r, 50));
-    }
+    const row = await getIssue(dir, '15402');
     assert.ok(row?.reviewNote, `应落下 reviewNote，实际：${JSON.stringify(row)}`);
     assert.match(row.reviewNote, new RegExp(asked.id), '回执必须回传已建出的 childId');
     assert.match(row.reviewNote, /START_FAILED/, '分类成 START_FAILED，而不是裸异常文案');
@@ -187,6 +191,110 @@ test('#154 打回：审校 FAIL 触发 bounce，起会话抛异常时 reviewNote
     );
     const after = await getIssue(dir, '15402');
     assert.equal(after.childId, asked.id, '打回路径同样把 childId 落进了台账');
+  } finally {
+    clearMarks();
+    try { rmSync(dir, { recursive: true, force: true }); } catch { /* Windows 占用清不掉不影响断言 */ }
+  }
+});
+
+test('#182 高危：判死换绑后 ex.start 抛出且没带回 id → 按领取前快照整体还原，再派一次仍能领到', async () => {
+  const dir = await makeRepo('rollback');
+  try {
+    const prepared = await prepareIssue({ dir, issue: { id: '15404', title: 't', folders: ['lib'] }, runCommand });
+    assert.equal(prepared.ok, true, JSON.stringify(prepared));
+    const OLD = 'cs-15404-old';
+    // #191：台账 childId 只收解析得出登记的值 —— 先登记老写者，再写台账（顺序变了，现场不变）。
+    clearMarks();
+    markChild(OLD, { role: 'worker', parentId: 'p-15404', label: 'issue:15404', issue: '15404', repo: dir, worktree: prepared.worktree });
+    await upsertIssue(dir, { id: '15404', title: 't', folders: ['lib'], status: 'REVIEW', childId: OLD, role: 'worker', worktree: prepared.worktree });
+
+    // 第一派：老写者判死 → 领到写者位；起会话抛出、异常上**没有** childId（会话真没建出来）。
+    let startCalls = 0;
+    const boom = {
+      kind: 'fake', adapter: 'fake', caps: {},
+      list: async () => [], isLive: () => false, liveness: async () => 'dead',
+      send: async () => {},
+      start: async () => { startCalls += 1; throw new Error('start boom no id'); },
+    };
+    const r1 = await dispatchIssue({
+      dir, issue: { id: '15404', title: 't', folders: ['lib'] }, prompt: '实现',
+      parent: { id: 'p-15404' }, executor: boom, runCommand, trackStudioChild: () => {},
+    });
+    assert.equal(r1.ok, false, JSON.stringify(r1));
+    assert.equal(r1.code, 'START_FAILED');
+    assert.match(r1.reason, /整体还原/, `回执要说明写者位已还原、可直接重派：${JSON.stringify(r1)}`);
+    assert.doesNotMatch(r1.reason, /settleIssue/, '出口不能再指向一个清不掉墓碑的死路');
+
+    const afterFail = await getIssue(dir, '15404');
+    assert.equal(afterFail.childId, OLD, '台账 childId 回到领取前的老写者');
+    assert.equal(afterFail.status, 'REVIEW', 'status 回到领取前');
+    assert.equal(afterFail.rebind ?? null, null, '换绑留痕一起撤掉');
+    assert.equal(markOf(OLD)?.role, 'worker', '老会话的登记这一轮从没被动过');
+    assert.equal(isTombstoned(OLD), false, '老会话不许留墓碑 —— 留了这张单就再也派不出去');
+    assert.equal(markOf(r1.childId), undefined, '新会话的登记已撤销');
+
+    // 第二派：老写者仍判死 → 正常换绑（回归点：以前这里撞 CHILD_TOMBSTONED，自动派单永远派不出去）。
+    const ok = {
+      kind: 'fake', adapter: 'fake', caps: {},
+      list: async () => [], isLive: () => false, liveness: async () => 'dead',
+      send: async () => {},
+      start: async ({ childId }) => ({ childId }),
+    };
+    const r2 = await dispatchIssue({
+      dir, issue: { id: '15404', title: 't', folders: ['lib'] }, prompt: '实现',
+      parent: { id: 'p-15404' }, executor: ok, runCommand, trackStudioChild: () => {},
+    });
+    assert.equal(r2.ok, true, `重派必须能领到写者位：${JSON.stringify(r2)}`);
+    assert.notEqual(r2.childId, OLD);
+    const afterOk = await getIssue(dir, '15404');
+    assert.equal(afterOk.childId, r2.childId);
+    assert.equal(afterOk.rebind?.from, OLD);
+    assert.equal(isTombstoned(OLD), true, '真换绑成功之后才给老会话落墓碑');
+    assert.equal(markOf(OLD), undefined, '老会话的登记在 finalize 时才撤');
+    assert.equal(startCalls, 1, '失败那轮只起过一回会话');
+  } finally {
+    clearMarks();
+    try { rmSync(dir, { recursive: true, force: true }); } catch { /* Windows 占用清不掉不影响断言 */ }
+  }
+});
+
+test('#191 回滚：前任的登记已解析不到（TTL 清掉 / #191 之前没登记过）也要退得回去', async () => {
+  // 回滚退回的是「方才台账里那个值」，不是新身份 —— 入口闸如果只认登记，这条路径整笔不落盘：
+  // status / rebind 一起没退回，台账冻在「建不出的新 childId + RUNNING」，正是 #191 要防的形态。
+  const dir = await makeRepo('rollback-unmarked');
+  try {
+    const prepared = await prepareIssue({ dir, issue: { id: '15405', title: 't', folders: ['lib'] }, runCommand });
+    assert.equal(prepared.ok, true, JSON.stringify(prepared));
+    const OLD = 'cs-15405-old';
+    // 现场：台账认这个值，但 marks.json 里没有它的登记（登记过期被 TTL 清掉，或 #191 之前落的）。
+    // 先登记老写者再写台账（#191 之后台账只收入口闸认得出的值），随后 unmarkChild 造出「前任无登记」。
+    clearMarks();
+    markChild(OLD, { role: 'worker', parentId: 'p-15405', label: 'issue:15405', issue: '15405', repo: dir, worktree: prepared.worktree });
+    await upsertIssue(dir, { id: '15405', title: 't', folders: ['lib'], status: 'REVIEW', childId: OLD, role: 'worker', worktree: prepared.worktree });
+    unmarkChild(OLD, { issue: '15405', repo: dir });
+    assert.equal(markOf(OLD), undefined, '前提：老值此刻解析不到登记');
+
+    const boom = {
+      kind: 'fake', adapter: 'fake', caps: {},
+      list: async () => [], isLive: () => false, liveness: async () => 'dead',
+      send: async () => {},
+      start: async () => { throw new Error('start boom no id'); },
+    };
+    const r = await dispatchIssue({
+      dir, issue: { id: '15405', title: 't', folders: ['lib'] }, prompt: '实现',
+      parent: { id: 'p-15405' }, executor: boom, runCommand, trackStudioChild: () => {},
+    });
+    assert.equal(r.ok, false, JSON.stringify(r));
+    assert.equal(r.code, 'START_FAILED');
+    assert.equal(r.rolledBack, true, `回滚必须干净：${JSON.stringify(r)}`);
+    assert.match(r.reason, /整体还原/, `回执要说明写者位已还原、可直接重派：${JSON.stringify(r)}`);
+
+    const row = await getIssue(dir, '15405');
+    assert.equal(row.childId, OLD, '台账 childId 回到领取前的老写者（不许停在新 childId）');
+    assert.equal(row.status, 'REVIEW', 'status 一起退回（不许冻在 RUNNING）');
+    assert.equal(row.rebind ?? null, null, '换绑留痕一起撤掉');
+    assert.equal(row.childIdRestored?.reason, 'rollback', '绕闸要留痕，事后可对账');
+    assert.equal(row.childIdRestored?.childId, OLD, '留痕点名退回的是哪个值');
   } finally {
     clearMarks();
     try { rmSync(dir, { recursive: true, force: true }); } catch { /* Windows 占用清不掉不影响断言 */ }

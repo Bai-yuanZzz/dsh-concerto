@@ -7,7 +7,7 @@ import './helpers/coordinate-home.mjs';
 // ⑤ 结算第二次写失败要在回执里说清；
 // ⑥ 锁建不出来（只读盘 / 满盘 / ACL）→ mkdir 报非 EEXIST → 毫秒级 LEDGER_WRITE_FAILED（不重试成超时）；
 // ⑦ mkdir 报非 EEXIST（ENOSPC/EROFS/EACCES）= 真写故障 → 毫秒级 LEDGER_WRITE_FAILED，不进重试循环；
-// ⑦b 撞 EEXIST 后对方立刻释放（stat 空窗）→ 立刻重抢成功，不睡一轮、不误报写故障；
+// ⑦b 撞 EEXIST 后对方立刻释放（stat 空窗）→ 立刻重抢成功，不睡一轮、不误报写故障（#245：按「退避被请求几次」判，不按耗时判）；
 // ⑧ 锁目录在盘上（别的进程持锁）→ 照旧重试到 LEDGER_LOCK_TIMEOUT，别人的锁不删；
 // ⑨ 旧版锁文件（未超龄）→ 同样按占用等待到超时（升级兼容：老 `.lock` 文件不许把路死锁）。
 import test from 'node:test';
@@ -136,17 +136,31 @@ test('④ 「已落地」谓词只剩一份：DONE / mergeCommit / 副本已拆�
     .filter((name) => /function\s+isLanded\s*\(/.test(readFileSync(join(ROOT, 'lib', name), 'utf8')));
   assert.deepEqual(defining, ['studio-store.js'], `isLanded 只许定义一次，实际：${defining.join(',')}`);
 
-  // 副本已拆（空壳）+ 中断窗口（mergeCommit 在册、status 仍 REVIEW）：文案必须给出人工收尾命令。
+  // 副本已拆（空壳）+ 中断窗口（mergeCommit 在册、status 仍 REVIEW）：文案必须说清中断窗口。
+  // #210 审校②：这条回执由工具层接手自动收尾（settleAlreadyMerged），闸内部不许再塞人工命令 ——
+  // 塞了就和下一行「台账已按此收尾为 DONE」自相矛盾。
   const repo = makeRepo('cs-shell152-');
   try {
     const shell = join(repo, '..', `${repo.split(/[\\/]/).pop()}-shell`);
     fs.mkdirSync(shell, { recursive: true });
     await upsertIssue(repo, { id: '9', status: 'REVIEW', worktree: shell, mergeCommit: 'deadbeefcafe' });
-    const res = await mergeWorkspace({ issue: await getIssue(repo, '9'), dir: repo, runCommand: async () => ({ code: 0, stdout: '', stderr: '' }) });
+    // #214：空壳判定（lib/studio-gates-merge.js:167）排在漂移/判据/测试**任何**闸之前，这条路径
+    // 一条 git 都不该发 —— 替身按「收到命令就算用例失败」作答。老写法 `async () => ({ code: 0 })`
+    // 不问命令就回成功，等于给「闸门口就收手」这件事配了个永远不被调用的证词（实测它一次都没被调）。
+    const seen = [];
+    const res = await mergeWorkspace({
+      issue: await getIssue(repo, '9'),
+      dir: repo,
+      runCommand: async (command) => {
+        seen.push(Array.isArray(command) ? command.join(' ') : String(command));
+        assert.fail(`空壳副本在闸门口就该收手，不该发命令：${seen.join(' | ')}`);
+      },
+    });
+    assert.equal(seen.length, 0, `空壳路径不发命令，实际：${seen.join(' | ')}`);
     assert.equal(res.code, 'ALREADY_MERGED');
     assert.match(res.reason, /空壳/);
     assert.match(res.reason, /已落地但未结案/);
-    assert.match(res.reason, /code_op set id=9 status=DONE/);
+    assert.doesNotMatch(res.reason, /code_op set id=9 status=DONE/);
     cleanup(shell);
   } finally { cleanup(repo); }
 });
@@ -157,6 +171,12 @@ test('⑤ settleIssue 第二次写失败：回执说清「已结案、标记没�
   try {
     const git = spawnSync('git', ['-C', repo, 'init', '-q', '-b', 'main'], { encoding: 'utf8' });
     assert.equal(git.status, 0, `git init 失败：${git.stderr}`);
+    // #227：结算现在硬验报告里的提交号 —— 这个夹具必须给一个**真能解析**的 sha，
+    // 否则它会先被 REPORT_SHA_UNVERIFIED 拒掉，压根走不到「第二次写失败」这一段。
+    const seed = spawnSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'init'], { encoding: 'utf8' });
+    assert.equal(seed.status, 0, `git commit 失败：${seed.stderr}`);
+    const sha = spawnSync('git', ['-C', repo, 'rev-parse', '--short', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
+    assert.match(sha, /^[0-9a-f]{7,40}$/);
     await upsertIssue(repo, { id: '7', status: 'RUNNING' });
     await appendProgress(repo, '7', 'before');
     // 按**内容**判定是哪一段写，不数 rename 次数（#163 一审：计数会随落盘次数变化静默漂移）；
@@ -173,7 +193,7 @@ test('⑤ settleIssue 第二次写失败：回执说清「已结案、标记没�
       }
       return realRename(from, to, ...rest);
     };
-    const res = await settleIssue(repo, '7', { ok: true, merged: true, report: '改了一个不存在的提交 abcdef0' });
+    const res = await settleIssue(repo, '7', { ok: true, merged: true, report: `改完，提交 ${sha}（测试全绿）` });
     fs.renameSync = realRename;
     // 拦住的只可能是那一个实体文件（writeAtomic 会重试一次，所以是 1~2 次），且都指向 7.json。
     assert.ok(blocked.length >= 1, '必须真的拦住第二次写');
@@ -195,6 +215,9 @@ test('⑥ 锁建不出来（只读盘/满盘/ACL）→ mkdir 非 EEXIST = 真故
   const repo = makeRepo('cs-lockclass157-');
   const realMkdir = fs.mkdirSync;
   let mkdirCalls = 0;
+  // #248：判「没等满预算」只看注入退避被请求了几次，不看墙钟耗时（#245 同口径）。
+  const backoffs = [];
+  const sleep = async (ms) => { backoffs.push(ms); };
   try {
     // 真写故障的形态：`mkdirSync` 在锁路径上报 EACCES/EROFS/ENOSPC。它**不是** EEXIST，
     // 所以既不是「被占」（不许重试到超时），也不是「别人刚释放」（不许立刻重抢）。
@@ -207,9 +230,8 @@ test('⑥ 锁建不出来（只读盘/满盘/ACL）→ mkdir 非 EEXIST = 真故
       }
       return realMkdir(p, ...rest);
     };
-    const started = Date.now();
     await assert.rejects(
-      () => mutateLedger(repo, () => {}, { ids: [] }),
+      () => mutateLedger(repo, () => {}, { ids: [], sleep }),
       (error) => {
         assert.equal(error.code, 'LEDGER_WRITE_FAILED', `盘写不了不许伪装成锁超时：${error.code}`);
         assert.match(String(error.reason ?? ''), /EACCES/, `原因里要保留原始 errno：${error.reason}`);
@@ -218,7 +240,7 @@ test('⑥ 锁建不出来（只读盘/满盘/ACL）→ mkdir 非 EEXIST = 真故
       },
     );
     assert.equal(mkdirCalls, 1, `非 EEXIST 不许进重试循环：mkdirSync 该只调 1 次，实际 ${mkdirCalls} 次`);
-    assert.ok(Date.now() - started < 1000, '不该为一把建不出来的锁等满预算');
+    assert.equal(backoffs.length, 0, `真写故障毫秒级定性，退避一次都不该被请求，实际请求了 [${backoffs.join('、')}]ms`);
   } finally {
     fs.mkdirSync = realMkdir;
     cleanup(repo);
@@ -229,6 +251,9 @@ test('⑦ 盘写不了（mkdir 报 ENOSPC，非 EEXIST）= 真写故障 → 毫�
   const repo = makeRepo('cs-lockwrite157-');
   const realMkdir = fs.mkdirSync;
   let mkdirCalls = 0;
+  // #248：与 ⑥ 同口径，注入退避计数代替挂钟耗时断言。
+  const backoffs = [];
+  const sleep = async (ms) => { backoffs.push(ms); };
   try {
     // EROFS / ENOSPC 的真实形态：mkdirSync 因盘写不了而失败。它不是 EEXIST —— 竞争判据只认 EEXIST，
     // 所以既不该当「锁被占」重试到超时，也不该当「别人刚释放」立刻重抢，只能立即定性为写故障。
@@ -241,9 +266,8 @@ test('⑦ 盘写不了（mkdir 报 ENOSPC，非 EEXIST）= 真写故障 → 毫�
       }
       return realMkdir(p, ...rest);
     };
-    const started = Date.now();
     await assert.rejects(
-      () => mutateLedger(repo, () => {}, { ids: [] }),
+      () => mutateLedger(repo, () => {}, { ids: [], sleep }),
       (error) => {
         assert.equal(error.code, 'LEDGER_WRITE_FAILED', `盘写不了不许伪装成锁超时：${error.code}`);
         assert.match(String(error.reason ?? ''), /ENOSPC/, `原因里要保留原始 errno：${error.reason}`);
@@ -251,7 +275,7 @@ test('⑦ 盘写不了（mkdir 报 ENOSPC，非 EEXIST）= 真写故障 → 毫�
         return true;
       },
     );
-    assert.ok(Date.now() - started < 1000, '真写故障毫秒级定性，不许重试满预算');
+    assert.equal(backoffs.length, 0, `真写故障毫秒级定性，退避一次都不该被请求，实际请求了 [${backoffs.join('、')}]ms`);
     assert.equal(mkdirCalls, 1, `非 EEXIST 不进重试循环：mkdirSync 该只调 1 次，实际 ${mkdirCalls} 次`);
   } finally {
     fs.mkdirSync = realMkdir;
@@ -264,6 +288,7 @@ test('⑦b 撞 EEXIST 后对方立刻释放（stat 空窗）→ 立刻重抢成�
   const realMkdir = fs.mkdirSync;
   const realStat = fs.statSync;
   let mkdirCalls = 0;
+  const backoffs = [];
   try {
     // 真并发现场：mkdir 撞到对方持锁报 EEXIST，对方几微秒内删锁，紧接着 stat 空窗报 ENOENT。
     // 这不是写故障 —— 立即再抢一把必须成功，而不是抛 LEDGER_WRITE_FAILED。
@@ -286,11 +311,16 @@ test('⑦b 撞 EEXIST 后对方立刻释放（stat 空窗）→ 立刻重抢成�
       }
       return realStat(p, ...rest);
     };
-    const started = Date.now();
-    const row = await upsertIssue(repo, { id: 'c1', status: 'RUNNING' });
+    // #245：退避注入计数。判「没睡一轮」只看它被请求了几次 —— 用「总耗时 < N ms」判在全量并发
+    // （进程被调度饿住）时会假红，合并闸随即白跑一整轮测试。
+    const row = await mutateLedger(repo, (data) => {
+      const item = { id: 'c1', status: 'RUNNING' };
+      data.issues = [...(data.issues ?? []), item];
+      return item;
+    }, { ids: ['c1'], sleep: async (ms) => { backoffs.push(ms); } });
+    assert.equal(backoffs.length, 0, `刚被释放时立刻重抢，退避一次都不该被请求，实际请求了 [${backoffs.join('、')}]ms`);
     assert.equal(row.status, 'RUNNING', '释放窗口里拿不到锁就误报写故障会把正常写入打回');
     assert.equal(mkdirCalls, 2, `该在第一次 EEXIST 后立刻再抢一把，实际 ${mkdirCalls} 次`);
-    assert.ok(Date.now() - started < 500, '刚被释放时立刻重抢，不该先睡一轮');
     const data = await loadIssues(repo);
     assert.equal(data.revision, 1, `写入应正常落盘并 bump revision，实际 revision=${data.revision}`);
     assert.ok(!readdirSync(join(repo, STUDIO_DIR)).includes(LEDGER_LOCK_FILE), '锁用完要删掉');

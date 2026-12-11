@@ -51,7 +51,7 @@ code_op { op: "messenger", sessionId: "session-xxxx", text: "结论与证据" }
 | `code_check` | 自动机器门：按给定命令逐条跑，全过才 PASS（主管跑命令的唯一窄通道） |
 | `code_state` | 账本视图：任务按状态分组，看下一步该派谁 |
 | `code_review` | 静态审校扫描：待办标记 / console.log / debugger / any / 空 catch / 超长函数 / 硬编码密钥 |
-| `code_constraints` | 审计判据引擎：三层判据（内置 17 条 + `docs/constraints.md` + `rules.json`）合并；`action=check` 跑 diff 出 `VERDICT: PASS\|FAIL\|WARN\|UNKNOWN`（跑不动/基分支解析不出就是 UNKNOWN，不静默放行）。合并闸**不静态 import 引擎**，每次起 `lib/constraint-cli.mjs` 子进程现读盘上代码（否则引擎改动合进 main 后，运行中的闸仍跑旧模块）。判据规则在合并闸里只从**合并目标**读，副本内改规则只产生 `constraint-rules-modified` 告警 |
+| `code_constraints` | 审计判据引擎：三层判据（内置 23 条 + `docs/constraints.md` + `rules.json`）合并；`action=check` 跑 diff 出 `VERDICT: PASS\|FAIL\|WARN\|UNKNOWN`（跑不动/基分支解析不出就是 UNKNOWN，不静默放行）。合并闸**不静态 import 引擎**，每次起 `lib/constraint-cli.mjs` 子进程现读盘上代码（否则引擎改动合进 main 后，运行中的闸仍跑旧模块）。判据规则在合并闸里只从**合并目标**读，副本内改规则只产生 `constraint-rules-modified` 告警 |
 | `code_map` | 依赖图：扫各包清单建内部依赖有向图、列外部依赖、找循环依赖 |
 | `code_kb` | 代码范例库：按语义（bge-m3 向量，退词法）沉淀/检索「写对了的代码」范例 |
 | `code_studio` | 工作室规格化操作入口：18 个 op（submit/dispatch/pending/merge/mergeStatus/cancel/issues/set/repos/messenger/pr/autoMerge/publish/linkRemote/rule/watch/authorize/unauthorize），备单、合并、台账、监听、授权、传话都在这 |
@@ -164,6 +164,16 @@ content-type: application/json
 
 > 旧的 `.codewrite/`、`.code-studio/` 已不再兼容：插件只认 `.coordinate/`，历史目录留原地不管。
 
+### 用户级台账 `~/.dsh/coordinate`（`DSH_HOME` 重定位后去哪找）
+
+会话登记 `marks.json`、面板仓库授权 `workspaces.json`、项目表 `projects.json`、Bot 绑定 `bindings.json` 是**用户级**的，不在工作区里。落点只有一处解析（`lib/coordinate-home.js`），优先级 `DSH_COORDINATE_DIR` > `$DSH_HOME/coordinate` > `~/.dsh/coordinate`，每次调用求值。
+
+设了 `DSH_HOME`（且不是默认的 `~/.dsh`）后这四张表**整体搬到** `$DSH_HOME/coordinate`，旧 `~/.dsh/coordinate` 里的数据就成了孤儿。程序**不自动搬迁**（迁移是用户决定）：
+
+- `workspaces.json`：唯一带**只读回退**的表。新位置没有文件、旧位置有时，`loadWorkspaces()` 读旧位置（`loadWorkspacesWithSource()` 报 `source:'legacy'`），面板照旧列出仓库；第一次写授权清单时新旧条目合并落进新位置，旧文件原样留着。`DSH_COORDINATE_DIR`（测试/调试用）设了就不回退，免得测试读到用户真实台账。
+- `marks.json` / `projects.json` / `bindings.json`：不自动回退。要沿用旧数据就把文件手工移到 `$DSH_HOME/coordinate/`。
+- **写永远只写新位置**：回退只发生在读上，不会出现旧位置被继续写、两张表各自为真。
+
 - **记忆按主管归**：除 `memory/workspace.md` 外，记忆都在 `memory/directors/<directorKey>/` 下——键是「这个仓库的主管」（Agent 模式取会话链的根会话 id），不是当前会话 id。所以主管换会话，记忆不断；不同仓库的主管也不会串。子 Agent 的记忆挂在主管名下，随它一起走。
 - **工作区规则**：用户口头提醒主管「以后别这样」时，主管用 `code_studio` 的 `rule` action 记下来，全 Agent / 指定角色 / 本会话 三种适用范围：
 
@@ -235,6 +245,8 @@ skills/agent-team-autonomy/ SKILL.md（操作手册，bundled 扫描自动进技
 ```
 
 回归网是 `npm test`（`test/*.test.mjs`，含真 git 全生命周期 `test/e2e-lifecycle.test.mjs`）。直接 `node lib/studio-*.js` 跑 demo 只对**仍带 `demo()` 的模块**成立（如 `lib/studio-factory-rules.js`）；`studio-dispatch` 的 demo 自检已由 `test/e2e-lifecycle.test.mjs` 承接（#91；#89 曾外迁的 `scripts/demo-dispatch.mjs` 已删）。
+
+跑测试的落盘隔离：`npm test` 按文件隔离进程，每个文件经 `test/helpers/coordinate-home.mjs` 拿到自己的 `mkdtempSync` 落盘根。**只有需要同进程语义时**才用 `node --test-isolation=none --test "test/*.test.mjs"`：该模式全仓共用一个进程、一份落盘根，夹具要造「`marks.json` 是目录」这类坏落点，必须自带 `mkdtempSync` 目录并把 `DSH_COORDINATE_DIR` 临时指过去（范例 `test/marks-warn-dropped.test.mjs`），不许占共享根上的 `marks.json` —— 否则之后每个读它的用例都是 `EISDIR`。helper 启动时会把共享根的这个位置占成空表文件，并对继承来的、已被污染的根直接报 `测试污染`（#246）。模块级状态也会跨文件保留（`warnDropped` 去重表、清理节流窗口），夹具别假设自己是进程里第一个。
 
 ### 操作表（`lib/ops.js`）
 
