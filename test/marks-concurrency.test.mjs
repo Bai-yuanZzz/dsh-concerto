@@ -15,7 +15,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { fileURLToPath } from 'node:url';
 
-import { COORDINATE_DIR } from './helpers/coordinate-home.mjs';
+import { COORDINATE_DIR, childEnv } from './helpers/coordinate-home.mjs';
 
 const repoRoot = join(fileURLToPath(new URL('.', import.meta.url)), '..');
 const MODULE_URL = pathToFileURL(join(repoRoot, 'lib', 'session-roles.js')).href;
@@ -53,15 +53,12 @@ console.log('wrote', count);
 function runChild(prefix, count, barrier) {
   const child = spawn(process.execPath, ['--input-type=module', '-e', CHILD], {
     cwd: repoRoot,
-    env: {
-      ...process.env,
-      DSH_COORDINATE_DIR: COORDINATE_DIR,
-      DSH_TEST_GUARD: '1',
+    env: childEnv({
       CS_MARKS_MODULE: MODULE_URL,
       CS_MARKS_PREFIX: prefix,
       CS_MARKS_COUNT: String(count),
       CS_MARKS_BARRIER: barrier,
-    },
+    }),
   });
   let out = '';
   let err = '';
@@ -212,9 +209,15 @@ test('#158 读回不符（盘上不是本次写的字节）→ 抛 MARKS_WRITE_C
   }
 });
 
-// #175：真写故障（盘满）经 markChild 不再静默 —— 回一份「登记未落」回执，并把孤儿气泡写进
-// runtime/incomplete-*.jsonl；进程内登记照旧生效（会话已建，不能因此挡派单）。
-test('#158 真写故障（ENOSPC）→ markChild 回 incomplete 回执 + 孤儿气泡文件', () => {
+// #170：真写故障（ENOSPC）不再「告警后当成写成功」—— 未提交类失败退避重试一次（共 2 次尝试），
+// 仍失败则**写层**（唯一落盘出口 updateMarksFile）抛 `MARKS_PERSIST_FAILED`，盘上一个字节都不动。
+// 旧行为（本条用例在 #158/#162 时断言的不抛）正是丢键的形状：键只活在进程内存里，下次写的 base
+// 从盘上读，它就永远消失了。
+// #175：同一个失败经 `markChild` 不再原样抛给「会话已建」的调用方 —— 收成 registration='incomplete'
+// 回执（码仍是 MARKS_PERSIST_FAILED），并把孤儿气泡写进 runtime/incomplete-*.jsonl；进程内登记照旧生效。
+test('#170/#175 真写故障（ENOSPC）重试一次后仍失败 → 写层抛 MARKS_PERSIST_FAILED，markChild 回 incomplete 回执，盘上不动', () => {
+  markChild('kept', { role: 'worker', label: 'issue:170' });
+  const before = readFileSync(MARKS_FILE, 'utf8');
   const realWrite = fs.writeFileSync;
   let writes = 0;
   try {
@@ -227,13 +230,27 @@ test('#158 真写故障（ENOSPC）→ markChild 回 incomplete 回执 + 孤儿�
       }
       return realWrite(p, ...rest);
     };
+    // ① 写层必须抛：落盘失败不许被吞成「写成功」。
+    assert.throws(
+      () => updateMarksFile((all) => all),
+      (error) => {
+        assert.equal(error?.code, 'MARKS_PERSIST_FAILED', `必须抛持久失败，拿到「${error?.code ?? error?.message}」`);
+        assert.match(String(error.message), /ENOSPC/, '原始 errno 要留在文案里，便于归因');
+        return true;
+      },
+    );
+    // 重试有界：一次机会（共 2 次尝试），不是无上限循环。
+    assert.equal(writes, 2, `未提交类失败要重试一次（共 2 次尝试），实际 ${writes} 次`);
+    // ② markChild 把同一个失败收成结构化回执：不静默，也不误报「派单失败」。
+    writes = 0;
     let receipt;
     assert.doesNotThrow(() => { receipt = markChild('disk-full', { role: 'worker', label: 'issue:158' }); });
-    assert.ok(writes >= 2, `#175 起写盘至少重试一次，替身必须真被调用过（实际 ${writes} 次）`);
-    assert.equal(receipt?.registration, 'incomplete');
+    assert.equal(writes, 2, `markChild 走同一条链，重试同样只有一次机会，实际 ${writes} 次`);
+    assert.equal(receipt?.registration, 'incomplete', `登记没落盘必须明说：${JSON.stringify(receipt)}`);
     assert.equal(receipt?.registrationError, 'MARKS_PERSIST_FAILED');
     assert.ok(markOf('disk-full'), '落盘失败不影响进程内登记（孤儿也要能读出来）');
     assert.equal(markOf('disk-full').registration, 'incomplete');
+    assert.equal(readFileSync(MARKS_FILE, 'utf8'), before, '两次都失败 → 盘上内容不许变（不许出现半截）');
   } finally {
     fs.writeFileSync = realWrite;
   }

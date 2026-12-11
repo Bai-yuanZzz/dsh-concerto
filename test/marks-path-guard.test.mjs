@@ -1,9 +1,10 @@
 /**
  * #147 `npm test` 不得写生产 `~/.dsh/coordinate/marks.json`。
  * #151 起 `clearMarks()` 对生产路径**无条件**拒绝（不再依赖测试上下文标志）。
+ * #233 起路径每次调用求值（`lib/coordinate-home.js`），下面的子进程仍然照旧跑：
+ * 判据是「解析出的目录对不对」，与解析发生在哪一刻无关。
  *
- * 三条判据都在**子进程**里跑：`MARKS_FILE` 是模块加载时算的，改 env 再 import 同一个
- * 模块实例不会生效。子进程用 `USERPROFILE`/`HOME` 指向临时目录模拟「生产路径」，
+ * 子进程用 `USERPROFILE`/`HOME` 指向临时目录模拟「生产路径」，
  * 于是本用例既不读也不写真实的 `~/.dsh`。
  */
 import test from 'node:test';
@@ -24,11 +25,11 @@ const roles = await import(process.env.CS_MARKS_MODULE);
 const mode = process.env.CS_MARKS_MODE;
 if (mode === 'temp') {
   roles.clearMarks();
-  console.log(roles.COORDINATE_DIR);
+  console.log(roles.coordinateHome());
 } else {
   // #151：清空整表是破坏性操作，不在测试上下文时也必须拒写生产路径；
   // 普通登记不受影响（生产进程本来就要写这张表），测试上下文里它仍会被硬闸拒。
-  console.log(roles.COORDINATE_DIR);
+  console.log(roles.coordinateHome());
   try {
     roles.clearMarks();
     console.log('NO_THROW');
@@ -57,7 +58,8 @@ function runChild(tempHome, mode, extraEnv = {}) {
     CS_MARKS_MODE: mode,
     ...extraEnv,
   };
-  for (const key of ['DSH_COORDINATE_DIR', 'DSH_TEST_GUARD', 'NODE_TEST_CONTEXT']) {
+  // #233：`DSH_HOME` 也参与解析（`$DSH_HOME/coordinate`），要一起让开，HOME 覆写才生效。
+  for (const key of ['DSH_COORDINATE_DIR', 'DSH_TEST_GUARD', 'NODE_TEST_CONTEXT', 'DSH_HOME']) {
     if (!(key in extraEnv)) delete env[key];
   }
   return spawnSync(process.execPath, ['--input-type=module', '-e', CHILD], {
@@ -112,4 +114,53 @@ test('#151 非测试上下文（不设任何变量）：clearMarks 仍拒写生�
   assert.ok(after['prod-1'], '普通 markChild 仍写生产路径（只禁「清空整表」）');
   assert.ok(after.w144, '登记是读-合并-写：原有条目不被顺手删掉');
   assert.ok(!sentinel.includes('prod-1'), '探针键原本不在生产文件里');
+});
+
+/**
+ * #243 的复现形状：整表写回（`updateMarksFile`，marks 唯一的落盘出口）在
+ * `node --test-isolation=none --test x.mjs` 下跑 —— 这时 `NODE_TEST_CONTEXT` 与
+ * `DSH_TEST_GUARD` 都是 undefined，只剩 `--test` 落在 `execArgv` 里。
+ *
+ * mutator 用恒等函数：守卫要是漏了，这次写出去的字节与盘上一样，不会毁掉任何登记，
+ * 断言只认「有没有被拒」，不靠副作用。
+ */
+const PROBE = `
+const roles = await import(process.env.CS_MARKS_MODULE);
+try {
+  console.log('WROTE ' + JSON.stringify(roles.updateMarksFile((all) => ({ ...all }))));
+} catch (error) {
+  console.log('REFUSED ' + error.code + ' ' + String(error.message).split('\\n')[0]);
+}
+`;
+
+/** 起一个「测试运行器里的文件进程」：只有 `--test*` 信号，没有两条环境变量信号。 */
+function runTestRunnerChild(t, tempHome) {
+  const probeDir = mkdtempSync(path.join(tmpdir(), 'cs-243-probe-'));
+  t.after(() => rmSync(probeDir, { recursive: true, force: true }));
+  const probe = path.join(probeDir, 'probe.mjs');
+  writeFileSync(probe, PROBE, 'utf8');
+  const env = {
+    ...process.env,
+    USERPROFILE: tempHome,
+    HOME: tempHome,
+    CS_MARKS_MODULE: MODULE_URL,
+  };
+  for (const key of ['DSH_COORDINATE_DIR', 'DSH_TEST_GUARD', 'NODE_TEST_CONTEXT', 'DSH_HOME']) delete env[key];
+  return spawnSync(process.execPath, ['--test-isolation=none', '--test', probe], {
+    cwd: repoRoot,
+    encoding: 'utf8',
+    env,
+  });
+}
+
+test('#243 只剩 --test 信号（--test-isolation=none）也认成测试进程：整表写回生产被拒', (t) => {
+  const { home, productionFile, sentinel } = makeHome(t);
+
+  const r = runTestRunnerChild(t, home);
+  assert.match(
+    r.stdout,
+    /REFUSED PRODUCTION_WRITE_REFUSED/,
+    `整表写回没被硬闸挡住（守卫又只看环境变量了？），输出：${r.stdout}${r.stderr}`,
+  );
+  assert.equal(readFileSync(productionFile, 'utf8'), sentinel, '被拒绝时生产文件必须逐字节不变');
 });

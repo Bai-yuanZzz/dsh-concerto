@@ -6,6 +6,7 @@
  * messenger：sessionId=issue:<id> 时按台账把单翻成 childId 投 —— childId 为空或
  * 单不在飞（不在 RUNNING/PLANNING/AUDITING）都要拒（NO_CHILD），不能静默丢消息。
  */
+import './helpers/coordinate-home.mjs'; // 必须第一行：marks.json 落盘目录挪到本进程独占的临时目录
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync } from 'node:fs';
@@ -15,6 +16,16 @@ import { execFileSync } from 'node:child_process';
 import { createTools } from '../lib/tools.js';
 import { createRuntime } from '../lib/runtime.js';
 import { upsertIssue } from '../lib/studio-store.js';
+import { markChild } from '../lib/session-roles.js';
+
+/**
+ * #191：台账的 childId 只收能解析出登记的值 —— 夹具要造「台账里有写者」的状态，
+ * 必须先登记再写（正是这道闸要求的顺序，不是绕过它）。
+ */
+const seedWriter = async (dir, row) => {
+  if (row.childId) markChild(row.childId, { role: 'worker', issue: String(row.id), repo: dir, worktree: row.worktree });
+  return upsertIssue(dir, row);
+};
 
 const git = (args, cwd) =>
   execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
@@ -49,7 +60,7 @@ function makeHarness(dir) {
 test('cancel 缺省保留副本现场，回执给手动拆除命令', async () => {
   const { dir, wt } = makeRepo('cs-cancel-keep-');
   try {
-    await upsertIssue(dir, { id: '77', title: 'x', childId: 'c-1', status: 'RUNNING', worktree: wt });
+    await seedWriter(dir, { id: '77', title: 'x', childId: 'c-keep', status: 'RUNNING', worktree: wt });
     const { opRegistry } = makeHarness(dir);
     const res = await opRegistry.run('cancel', { work: dir, id: '77' }, { dir, agent: null });
     assert.equal(res.ok, true, JSON.stringify(res));
@@ -66,7 +77,7 @@ test('cancel 缺省保留副本现场，回执给手动拆除命令', async () =
 test('cancel removeCopy=true 拆掉脏副本，回执带 porcelain 改动摘要', async () => {
   const { dir, wt } = makeRepo('cs-cancel-drop-');
   try {
-    await upsertIssue(dir, { id: '77', title: 'x', childId: 'c-1', status: 'RUNNING', worktree: wt });
+    await seedWriter(dir, { id: '77', title: 'x', childId: 'c-drop', status: 'RUNNING', worktree: wt });
     const { opRegistry } = makeHarness(dir);
     const res = await opRegistry.run('cancel', { work: dir, id: '77', removeCopy: true }, { dir, agent: null });
     assert.equal(res.ok, true, JSON.stringify(res));
@@ -113,7 +124,7 @@ test('messenger issue:<id> 投给台账 childId；真实 sessionId 原样投', a
   const dir = mkdtempSync(join(tmpdir(), 'cs-msg-'));
   try {
     mkdirSync(join(dir, '.coordinate'), { recursive: true });
-    await upsertIssue(dir, { id: '74', title: 'x', childId: 'child-9', status: 'RUNNING' });
+    await seedWriter(dir, { id: '74', title: 'x', childId: 'child-9', status: 'RUNNING' });
     const controller = fakeController();
     const h = messengerHarness(dir, controller);
 
@@ -135,8 +146,8 @@ test('messenger issue:<id> 按项目名投：台账根走 workDir，不是 args.
   const elsewhere = mkdtempSync(join(tmpdir(), 'cs-msg-other-'));
   try {
     // 同名陷阱：别的仓库也有一份台账，且它的 #74 指向另一个 childId。
-    await upsertIssue(dir, { id: '74', title: 'x', childId: 'child-A', status: 'RUNNING' });
-    await upsertIssue(elsewhere, { id: '74', title: 'x', childId: 'child-B', status: 'RUNNING' });
+    await seedWriter(dir, { id: '74', title: 'x', childId: 'child-A', status: 'RUNNING' });
+    await seedWriter(elsewhere, { id: '74', title: 'x', childId: 'child-B', status: 'RUNNING' });
     const controller = fakeController();
     const asked = [];
     // workDir 是唯一解析口径：项目名 → 仓库路径。若 issue: 分支退回用 args.work 原文，
@@ -160,10 +171,35 @@ test('messenger issue:<id> 按项目名投：台账根走 workDir，不是 args.
   }
 });
 
+test('cancel removeCopy=true 遇到未合并提交 → 拒拆，回执点名 sha，副本与分支都还在', async () => {
+  const { dir, wt } = makeRepo('cs-cancel-unmerged-');
+  try {
+    // 副本里已提交的成果（不是未提交改动）：拆了就成孤儿提交，盘上不留痕迹（#241）。
+    git(['add', '-A'], wt);
+    commit(['commit', '-q', '-m', 'the work'], wt);
+    const sha = git(['rev-parse', 'issue-77'], dir).trim();
+    await seedWriter(dir, { id: '77', title: 'x', childId: 'c-unmerged', status: 'RUNNING', worktree: wt });
+    const { opRegistry } = makeHarness(dir);
+    const res = await opRegistry.run('cancel', { work: dir, id: '77', removeCopy: true }, { dir, agent: null });
+    const text = res.text ?? res.report;
+    assert.match(text, /副本没拆/, text);
+    assert.ok(text.includes(sha), '回执点名将被丢弃的提交');
+    assert.match(text, /1 个提交/);
+    assert.equal(res.data?.code, 'WORKTREE_UNMERGED', '机器码带回调用方');
+    assert.ok(existsSync(wt), '副本不动');
+    assert.match(git(['branch', '--list', 'issue-77'], dir), /issue-77/, '分支不动');
+    const { getIssue } = await import('../lib/studio-store.js');
+    assert.equal((await getIssue(dir, '77'))?.worktree, wt, '台账指针不清（现场还在）');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(wt, { recursive: true, force: true });
+  }
+});
+
 test('cancel removeCopy=true：副本目录被手删、分支还在，也要把分支清掉', async () => {
   const { dir, wt } = makeRepo('cs-cancel-gone-');
   try {
-    await upsertIssue(dir, { id: '77', title: 'x', childId: 'c-1', status: 'RUNNING', worktree: wt });
+    await seedWriter(dir, { id: '77', title: 'x', childId: 'c-gone', status: 'RUNNING', worktree: wt });
     rmSync(wt, { recursive: true, force: true });
     const { opRegistry } = makeHarness(dir);
     const res = await opRegistry.run('cancel', { work: dir, id: '77', removeCopy: true }, { dir, agent: null });
@@ -179,7 +215,7 @@ test('messenger issue:<id> 拒 NO_CHILD：无台账 / 无 childId / 不在飞', 
   const dir = mkdtempSync(join(tmpdir(), 'cs-msg-no-'));
   try {
     await upsertIssue(dir, { id: '74', title: 'x', status: 'RUNNING' }); // 没有 childId
-    await upsertIssue(dir, { id: '75', title: 'x', childId: 'child-5', status: 'REVIEW' }); // 不在飞
+    await seedWriter(dir, { id: '75', title: 'x', childId: 'child-5', status: 'REVIEW' }); // 不在飞
     const controller = fakeController();
     const h = messengerHarness(dir, controller);
 

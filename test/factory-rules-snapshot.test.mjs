@@ -76,50 +76,50 @@ test('出厂规则 id → 正文快照：改 id、改正文、增删条目都必
   }
 });
 
-test('删除侧看身份不看 source：同文补盖 factoryId 的 chat 规则删掉后不复活', () => {
+test('删除侧看身份不看 source：同文补盖 factoryId 的 chat 规则删掉后不复活', async () => {
   const ws = mkdtempSync(join(tmpdir(), 'cs-factory-snapshot-'));
   try {
     const factory = loadFactoryRules();
     const target = factory[0];
     // 用户先手写一条同文规则（source=chat）；迁移层会给它补盖 factoryId，但不改 source。
-    assert.equal(addRule(ws, { text: target.text, source: 'chat' }).ok, true);
-    assert.equal(ensureFactoryRules(ws).stamped, 1);
+    assert.equal((await addRule(ws, { text: target.text, source: 'chat' })).ok, true);
+    assert.equal((await ensureFactoryRules(ws)).stamped, 1);
     const mine = loadRules(ws).rules.find((r) => r.factoryId === target.id);
     assert.equal(mine.source, 'chat', '补盖身份不改 source');
 
-    assert.equal(removeRule(ws, mine.id).ok, true);
+    assert.equal((await removeRule(ws, mine.id)).ok, true);
     assert.deepEqual(loadRules(ws).disabledFactoryRules, [target.id], '按身份记账，不看 source');
-    assert.equal(ensureFactoryRules(ws).added, 0, '删掉的同文规则不许复活');
+    assert.equal((await ensureFactoryRules(ws)).added, 0, '删掉的同文规则不许复活');
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
 
-test('已知上限：source=factory 但无 factoryId 的条目删除不记账，出厂正文会被补回（不是特性）', () => {
+test('已知上限：source=factory 但无 factoryId 的条目删除不记账，出厂正文会被补回（不是特性）', async () => {
   const ws = mkdtempSync(join(tmpdir(), 'cs-factory-noid-'));
   try {
     const target = loadFactoryRules()[0];
     // #95 时代的老数据形态：来源是出厂，但身份没盖过（正文被用户改写过，信息已丢）。
-    assert.equal(addRule(ws, { text: target.text, source: 'factory' }).ok, true);
+    assert.equal((await addRule(ws, { text: target.text, source: 'factory' })).ok, true);
     const old = loadRules(ws).rules.find((r) => r.text === target.text);
     assert.equal(old.factoryId, undefined, '构造的就是没有 factoryId 的老条目');
 
-    assert.equal(removeRule(ws, old.id).ok, true);
+    assert.equal((await removeRule(ws, old.id)).ok, true);
     assert.deepEqual(loadRules(ws).disabledFactoryRules ?? [], [], '无法归因就不记账——这是上限');
-    ensureFactoryRules(ws);
+    (await ensureFactoryRules(ws));
     assert.ok(loadRules(ws).rules.some((r) => r.factoryId === target.id), '没有禁用键，出厂正文下次启动会被补回');
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
 
-test('坏数据：factoryId 不是字符串时删除不抛错，收敛成字符串键记账', () => {
+test('坏数据：factoryId 不是字符串时删除不抛错，收敛成字符串键记账', async () => {
   const ws = mkdtempSync(join(tmpdir(), 'cs-factory-badid-'));
   try {
     const target = loadFactoryRules()[0];
     // 外部工具手写进来的坏数据：source 是 factory，factoryId 却是数字。loadRules 不校验类型。
-    writeJsonAtomic(rulesPath(ws), {
+    (await writeJsonAtomic(rulesPath(ws), {
       version: 1,
       rules: [{ id: 'r1', text: target.text, source: 'factory', factoryId: 123 }],
       disabledFactoryRules: [],
-    });
-    const res = removeRule(ws, 'r1');
+    }));
+    const res = (await removeRule(ws, 'r1'));
     assert.equal(res.ok, true, '坏 factoryId 不能让整条删除抛 TypeError');
     assert.deepEqual(loadRules(ws).disabledFactoryRules, ['123'], 'String() 收敛成键，不是静默跳过');
   } finally { rmSync(ws, { recursive: true, force: true }); }

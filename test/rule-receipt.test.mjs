@@ -53,8 +53,8 @@ test('rule add 回执带 root/file/total/注入字符，total 与文件里实际
 test('rule list 带 role：同时说清「按角色过滤后 N 条 / 文件共 M 条」', async () => {
   const dir = mkws();
   try {
-    addRule(dir, { text: '只有实现者看得到', scope: 'implementer' });
-    addRule(dir, { text: '全员规则', scope: 'all' });
+    await addRule(dir, { text: '只有实现者看得到', scope: 'implementer' });
+    await addRule(dir, { text: '全员规则', scope: 'all' });
     const studio = makeStudioTool(createTools, dir);
     const res = await runRule(studio, { action: 'rule', ruleOp: 'list', role: 'reviewer' });
     assert.match(res.report, /按角色过滤后 1 条 \/ 文件共 2 条（role=reviewer）/, `过滤差异必须写清：${res.report}`);
@@ -66,7 +66,7 @@ test('rule list 带 role：同时说清「按角色过滤后 N 条 / 文件共 M
 test('role 视角：注入字符与该角色实际注入块同源，不是文件全量块', async () => {
   const dir = mkws();
   try {
-    addRule(dir, { text: '只有实现者看得到', scope: 'implementer' });
+    await addRule(dir, { text: '只有实现者看得到', scope: 'implementer' });
     const studio = makeStudioTool(createTools, dir);
     const full = rulesSectionText(dir).length;
     assert.ok(full > 0, '前置：文件全量块非空');
@@ -81,7 +81,7 @@ test('role 视角：注入字符与该角色实际注入块同源，不是文件
 test('角色滤空：不再补一句「尚无工作区规则」自打嘴', async () => {
   const dir = mkws();
   try {
-    addRule(dir, { text: '只有实现者看得到', scope: 'implementer' });
+    await addRule(dir, { text: '只有实现者看得到', scope: 'implementer' });
     const studio = makeStudioTool(createTools, dir);
     const res = await runRule(studio, { action: 'rule', ruleOp: 'list', role: 'security' });
     assert.match(res.report, /按角色过滤后 0 条 \/ 文件共 1 条（role=security）/, `滤空要说清文件里其实有：${res.report}`);
@@ -129,7 +129,8 @@ test('反证：回执里没有 file 字段时，第 1 条的「点名目标文�
     cpSync(libSrc, join(tmp, 'lib'), { recursive: true });
     const patchedFile = join(tmp, 'lib', 'studio-rules.js');
     const before = readFileSync(patchedFile, 'utf8');
-    const after = before.replace(/^[ \t]*file: rulesPath\(root\),\r?\n/m, '');
+    const after = before.replace(/^[ \t]*file,\r?\n/m, '');
+    assert.equal(before.match(/^[ \t]*file,\r?\n/gm)?.length, 1, '补丁目标必须唯一（rulesReceipt 返回体里的 file 字段）');
     assert.notEqual(after, before, '补丁必须真的删掉 file 字段，否则反证是空转');
     writeFileSync(patchedFile, after);
 
