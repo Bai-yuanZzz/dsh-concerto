@@ -1,0 +1,55 @@
+// #256 回填脚本：dry-run 不写盘、--apply 幂等、只碰回填表里的编号、git 里取不到 sha 时不猜。
+// 夹具是临时台账；git 侧用「非 git 目录」把「取不到」这条分支真跑一遍。
+import './helpers/coordinate-home.mjs'; // 必须先 import：把 marks 落点挪出生产目录
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { upsertIssue, getIssue } from '../lib/studio-store.js';
+import { backfill } from '../scripts/backfill-closed-reason.mjs';
+
+const SHA = 'a'.repeat(40);
+const AT = '2026-01-01T00:00:00.000Z';
+
+test('回填：dry-run 不写盘 / --apply 幂等 / 表外单不动 / 取不到 sha 不猜', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'cs-backfill256-'));
+  try {
+    await upsertIssue(root, { id: '13', status: 'FAILED', error: '人工中止' });
+    await upsertIssue(root, { id: '50', status: 'FAILED', mergeCommit: SHA });
+    await upsertIssue(root, { id: '15', status: 'DONE' });
+    await upsertIssue(root, { id: '999', status: 'DONE', mergeCommit: SHA });
+    const plan = [
+      { id: '13', closedReason: 'abandoned', promoteToDone: true, reason: '人工中止（存量回填）' },
+      { id: '50', closedReason: 'merged' },
+      { id: '15', mergeCommitFrom: true, closedReason: 'merged' },
+    ];
+
+    const dry = await backfill({ root, plan, at: AT });
+    assert.equal(dry.changes.length, 3, `表里 3 单都要算出改动，实际 ${dry.changes.length}`);
+    assert.equal((await getIssue(root, '13')).status, 'FAILED', 'dry-run 不许写盘');
+    assert.equal((await getIssue(root, '13')).closedReason, undefined, 'dry-run 不许写 reason');
+    assert.ok(dry.changes.find((c) => c.id === '15').notes.length > 0, '非 git 目录取不到 sha 必须说出来');
+
+    const applied = await backfill({ root, plan, apply: true, at: AT });
+    assert.equal(applied.changes.length, 3);
+    const row13 = await getIssue(root, '13');
+    assert.equal(row13.status, 'DONE', '中止改判关单：FAILED → DONE');
+    assert.equal(row13.closedReason, 'abandoned');
+    assert.equal(row13.closedReasonBy, 'backfill', '非 merged 理由要说清谁关的');
+    assert.equal(row13.closedReasonAt, AT);
+    assert.equal(row13.reason, '人工中止（存量回填）');
+    assert.equal((await getIssue(root, '50')).closedReason, 'merged', 'merged 只写理由，不写 by/at');
+    // 15：git 取不到合并提交 → 只补理由，绝不编 sha。
+    const row15 = await getIssue(root, '15');
+    assert.equal(row15.mergeCommit, undefined, '取不到就不许写 mergeCommit');
+    assert.equal(row15.closedReason, 'merged');
+    assert.equal((await getIssue(root, '999')).closedReason, undefined, '回填表外的单一个字段都不许动');
+
+    const again = await backfill({ root, plan, apply: true, at: AT });
+    assert.equal(again.changes.length, 0, '第二次跑应无改动（幂等）');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

@@ -1,0 +1,232 @@
+# 状态层重设计（方案，非实现）
+
+> 输入：`docs/issue-255-state-reconciliation.md`（对账报告，245 单全覆盖）+ 主干 `6d8d456` 现场代码。
+> 本文只出方案：**不改代码、不开单、不提交**。落地路径建议 `docs/state-machine-redesign.md`（由实现单复制进去）。
+> 行号按主干 `06e6377` 取（#256 合并之前那一刻的现场代码；与代码冲突时以代码为准）。文中「现状」一栏说的都是这棵树。
+
+## 落地情况（#256）
+
+本文的 §0–§6 是**合并前**的现场与方案叙述，保留原样作依据；已按施工单落地的部分：
+
+| 方案 | 落地 |
+|---|---|
+| `closedReason` 五值 + 结算成为唯一写点 | `lib/studio-outcome.js`、`lib/studio-dispatch-land.js` |
+| `cancel` 改落 `DONE + abandoned`（含 `closedReasonBy/At/reason`） | `lib/runtime.js`、`lib/watcher-command.js` |
+| 远端 `not_planned` → `DONE + abandoned` | `lib/remote-sync.js` |
+| `STATUSES` 删 `PLANNING`/`AUDITING` | `lib/studio-store.js` |
+| `code_state` 显示关单理由与 GAP | `lib/tools-basic.js` |
+| 存量回填（默认 dry-run） | `scripts/backfill-closed-reason.mjs` |
+| 本文收档 | `docs/collaboration.md` 的「终态与关单理由」 |
+
+**没做**：web 面板单独显示关单理由（面板按台账 `status` 染色，`closedReason` 不缺也不误就行；`App.jsx` 里 `CANCELLED`/`BLOCKED` 的染色保留，读旧台账仍会遇到）。GAP 也不进任何闸 —— 这是方案第 9 条「不进闸」的口径，判据只喂报告。
+
+## 0. 现状（实测，非摘抄）
+
+| 事实 | 值 | 证据 |
+|---|---|---|
+| 声明状态集合 | 8 个：`READY / RUNNING / PLANNING / AUDITING / APPROVING / REVIEW / DONE / FAILED` | `lib/studio-store.js:59` |
+| 实际写点覆盖 | 6 个（`PLANNING`、`AUDITING` **零写点**） | 全仓 `status: '<X>'` 写点清单见 §2 |
+| 第 9 个事实状态 | `CANCELLED` 由远端回放写入（GitHub `not_planned`），不在 `STATUSES` 里 | `lib/remote-sync.js:172`；`lib/client.js:378`/`:454` 已按它染色 |
+| 全量分布（245 单，此刻） | `DONE 233 / FAILED 5 / READY 4 / REVIEW 3 / RUNNING 0` | `.coordinate/issues/*.json` 逐条 `JSON.parse` |
+| `DONE` 无 `mergeCommit` | 6 条：`#15 #16 #33`（`#128` 前无该字段）、`#143`（EPERM + 人工补）、`#114 #192`（**结论型关单**） | 同报告 §C1 |
+| `FAILED` 借义 | 3 条实为「已落地被打回」（`#50 #52 #53`，sha 在册但已不可达）；2 条实为「人工中止」（`#13 #254`，`error:"人工中止"`） | 同报告 §C2/§C3；本次复读 `error` 字段佐证 |
+| 「放弃」的现役写点 | **`code_op cancel` 一定写 `FAILED` + `error:'人工中止'`**，是活代码不是历史 | `lib/runtime.js:102`、`lib/watcher-command.js:105` |
+| 落盘两道关（不是一道） | 表级 `mutateLedger`（锁 / `revision+1` / 漂移复核）→ 行级 `applyIssuePatch`（身份闸 `:536`、终态闸 `:544`、单调性闸 `:552`） | `lib/studio-store.js:524-566`、`:601-640` |
+| 合法跳过行级闸的写点 | **新行导入**：`importedRow()` 直接 `data.issues.push(row)`，不经 `applyIssuePatch`（`lib/remote-store.js:299-301`，行由 `:151` 造、`status:'READY'` 在 `:170`） | 只过表级闸。**这是合法的**：行级三道闸都要跟「前态」比（终态/倒退/身份），新行没有前态，比不了。同函数 `:296` 对**更新**路径就要求守卫通过，否则抛错 —— 两条分支的不对称正是「只对已存在的行加行级闸」的写法，不是漏洞 |
+
+**一条必须先说的发现（它推翻了报告里那条判据的可用形式）**：报告建议「`FAILED` 必须带 `error` 或 `closedReason`」。实测 `#13`、`#254` **都有** `error:"人工中止"` —— 因为 `cancel` 本来就往 `error` 里写这四个字（`lib/runtime.js:102`）。所以「有没有 `error`」不能区分「执行失败」与「人工关单」，判据必须**看值**（§3.3），否则新字段会被同一个习惯绕开，等于没加。
+
+### 0.1 作用域：状态机是「每仓一份」，不是全局一份
+
+这一点必须先钉死，否则 §3 的 GAP 判据、§4 的迁移脚本、§7 的验收都会写错范围。
+
+| 层 | 落在哪 | 内容 | 隔离键 |
+|---|---|---|---|
+| **仓库级**（状态机本体） | `<repo>/.coordinate/issues/<id>.json` + `<repo>/.coordinate/issues/_meta`（`STUDIO_DIR='.coordinate'` `lib/studio-store.js:32`、`ISSUES_DIR='issues'` `:36`/`:83`；旧的单文件 `issues.json` 已迁移到目录形态，见 `:363-372`） | issue 行、`status`、`review`/`audit`、`closedReason`（本方案新增）、`revision` | **repo root**：`code_op .. work=<仓库名或目录>` 解析；不在授权工作区 → 拒读（`lib/tools-introspect.js:151`、`lib/tools-memory.js:46`） |
+| **用户级**（跨仓簿记） | `~/.dsh/coordinate/`（`lib/coordinate-home.js`） | `marks.json`（childId → (repo, issue)）、`workspaces.json`、`projects.json`、`bindings.json`、`runtime/*.jsonl`、`letters.jsonl` | 无隔离，**单份**；靠 value 里带的 `repo` 区分归属 |
+| **会话级** | 会话自身的工作目录 + 会话头 | 一个会话当前绑定一个工作区；`work` 参数可以在单次调用里指向别的仓 | 会话 |
+| **进程级** | 进程内 | `MAX_GROUPS`、`withMergeLock`（`lib/studio-merge-lock.js:18`）、`seq` 计数器（`lib/studio-ids.js:13`） | 进程 |
+
+由此四条硬结论：
+
+1. **issue 号只在仓内唯一**。`#190` 在 A 仓与 B 仓是两个互不相关的东西；`mintLocalId`（`lib/remote-store.js:145-148`）也在各自 `data.seq` 上自增。所以任何汇总视图必须先带仓名，任何迁移脚本必须**以仓库根为参数**（`scripts/backfill-closed-reason.mjs <repoRoot>`，不许向上递归扫父目录）。
+2. **`MAX_GROUPS=2` 是每仓的，不是全局的**。`runningCount(issues)`（`lib/studio-dispatch-decide.js` 附近）只数传进来的那个数组，派单读的是本仓台账 → N 个授权仓最多 2N 个在飞。今天在本仓撞到的 `TOO_MANY_GROUPS` 是**仓内**两个槽被占，不是全机两个槽。若本意是「整机 2 个」，现在没有这个闸；若本意是「每仓 2 个」，那文案「槽是共享的全局 2 个」是错的（§8 记一笔）。
+3. **锁天然分仓**：`mutateLedger` 的锁文件在 `<repo>/.coordinate/issues.json.lock`（`lib/studio-store.js:39`/`:649`），`withMergeLock` 键是 `resolve(lettersRoot(dir)).toLowerCase()` —— 都不跨仓。所以「多仓并行」在文件层本来就安全，不需要全局锁，也不该加（加了就把并行能力废掉）。
+4. **跨仓唯一的状态关联是 `marks.json`**：`RUNNING` 的证据（`childId` 能解析出登记）落在用户级单份文件里，登记里带 `repo` —— 这就是为什么换绑/抹除要判归属（`MARK_OWNERSHIP_*`），也是为什么同一 `childId` 不能同时属于两个仓的单。
+
+**对方案的影响**：状态机结构（§1 六状态、§2 合法性表）与仓数无关，**不用改**；要按仓参数化的是三个东西 —— 迁移脚本（§4）、GAP 渲染（`code_state` 只列本仓；面板/信使汇总时必须逐仓显示，不许把 `#12` 的两个仓加成一个数）、验收口径（`GAP:FAILED_BORROWED = 0` 是**逐仓**成立，不是全机求和为 0）。§7 第 7/9 条据此补参数。
+
+## 1. 状态清单（一个状态一个含义）
+
+保留状态轴不动，**用 `closedReason` 收掉借义**，不新增状态。理由见 §1.2。
+
+| 状态 | 唯一含义 | 终态 | 允许关单理由（`closedReason`） |
+|---|---|---|---|
+| `READY` | 排队中，没有写者位 | 否 | — |
+| `RUNNING` | 有写者位（`childId` 在册、未结算） | 否 | — |
+| `REVIEW` | 干完了，改动在副本里等合并闸 | 否 | — |
+| `APPROVING` | 合并决策被挂起，等人点头 | 否 | — |
+| `DONE` | **关单**（不再需要任何动作） | 是 | `merged` / `abandoned` / `superseded` |
+| `FAILED` | **执行失败**（执行器/流程挂了，非人的决定） | 是 | `failed` |
+
+`closedReason` 五值，冻结：
+
+| 值 | 含义 | 必带字段 |
+|---|---|---|
+| `merged` | 合进主干 | `mergeCommit`（且可达） |
+| `abandoned` | 人决定不做 / 判死 | `closedReasonBy` + `closedReasonAt` + `reason` 文本 |
+| `superseded` | 已被别的单吸收 / 被更大改动覆盖 | 同上 + `supersededBy`（单号） |
+| `blocked` | 被外部依赖挡住而关单（不是「现在挡住」——那用 `triage=blocked`） | 同上 |
+| `failed` | 执行失败（唯一允许配 `FAILED` 的值） | `error`（且不是中止短语） |
+
+### 1.1 `PLANNING` / `AUDITING` / `CANCELLED` 的处置
+
+- `PLANNING`、`AUDITING`：声明 8 个状态里这 2 个**从未有写点**（`grep` 全仓无 `status: 'PLANNING'` / `'AUDITING'` 落盘路径，只有 `code_state` 的显示兜底 `lib/tools-basic.js:129`）。建议**从 `STATUSES` 删掉**，并留一行注释说明「曾计划，未接线，删以免读侧以为存在」。删除而非保留：留下就永远有人问「为什么没单在这个状态」。
+- `CANCELLED`：远端权威（GitHub `not_planned`）会把本地单写成它（`lib/remote-sync.js:172`），但它**不在** `STATUSES`、也不带 `closedReason`。处置二选一，建议 **A**：
+  - **A（建议）**：远端映射改成 `DONE` + `closedReason:'abandoned'`（`not_planned` 就是「上游决定不做」），`CANCELLED` 从本地台账消失。改点：`lib/remote-sync.js:172`。
+  - B：把 `CANCELLED` 收进 `STATUSES`，并同样要求 `closedReason`。代价：多一个终态，所有 `isLanded`/染色分支都要跟一遍。
+
+### 1.2 为什么不拆状态（二选一的理由）
+
+`DONE` 借义的解法有两条：拆成 `DONE`（已落地）/ `CLOSED`（结论型关单），或加 `closedReason` 字段。**选字段，不拆状态**，三条理由：
+
+1. **状态轴现在的消费方全是「下一步谁动」**：`code_state` 分组（`lib/tools-basic.js:124-140`）、`decideDispatch` 的复用、合并闸的 `isLanded`。拆状态会让这些地方从「等于某值」变成「等于两值之一」，每一处都要改，改一处漏一处就是新 bug —— 这正是 #152/#190 那类「同一谓词写多份」的复发形态。
+2. **差异的实质是「关单理由」**，不是流程阶段。报告的分类（C1c `DONE` 借义、C3/C4 `FAILED` 借义）都发生在**终态**上，终态之后没有「下一步」，只有「为什么结束」。
+3. **兼容成本**：`closedReason` 是 `applyIssuePatch` 里一行默认值（`null`），存量 245 条不用改就能读；拆状态则 233 条 `DONE` 要逐条判「落地了没」才能分派到新状态。
+
+## 2. 状态 × 操作合法性表
+
+操作面取自 `lib/ops.js`（`code_op` 的 op 表）与合并闸。**「判定所在行」= 今天真的会在那里拦**；标「无闸」的是今天不校验、只能靠约定，新设计里要么补读侧告警、要么明确不管。
+
+| 操作 | 允许的起始状态 | 落到的状态 | 判定所在行（今天） | 不合法时说什么 |
+|---|---|---|---|---|
+| 备单 `submit` | 无行 | `READY` | `lib/studio-store.js:516`（`rowDefaults`）、`:538` | — |
+| 派单 `dispatch`（新建） | `READY`、`REVIEW`（返工重派）、`FAILED`/`DONE` 需先 `reopen` | `RUNNING` | `lib/studio-dispatch-bind.js:126`、`lib/studio-dispatch-send.js:387`/`:438` | `ISSUE_ALREADY_CLOSED`（终态单不许回 RUNNING，`lib/studio-store.js:544`） |
+| 派单 `dispatch`（复用） | `RUNNING`（`LIVE`/`RESUMABLE`） | 不变 | `lib/studio-dispatch-decide.js:108-119`、`:186-231` | `CHILD_CONFLICT`/`CHILD_RESUMABLE`/`CHILD_LIVENESS_UNKNOWN`/`CHILD_TOMBSTONED`（`decideReuse` 返回，`lib/studio-dispatch-run.js` 落回执） |
+| 换绑 `set childId` | `READY`/`RUNNING`/`REVIEW`/`FAILED` | `RUNNING`（`keepReview` 时保持 `REVIEW`） | `lib/tools-studio-set.js:415`、`:93-100` | `CHILD_ID_UNRESOLVED`/`CHILD_ID_FOREIGN`（`lib/studio-store.js:451-504`）、`CHILD_LIVENESS_UNKNOWN`（需 `rebind=true+operator`） |
+| 结算 `settle` | `RUNNING`（也接受 `READY`/`FAILED` 的巡检式重写） | `REVIEW`（成功未合）/ `DONE`（已合）/ `FAILED`（执行异常） | `lib/studio-dispatch-land.js:269`；`keep` 守卫 `:276` | 已落地单只更新报告、不改 status（`:276`），回执写明 `keep` |
+| 写审校 `set review` | 任意（证据写入，不动 status） | 不变 | `lib/tools-studio-set.js:133+`（身份自判）、`lib/studio-review-record.js` | 身份不认 → 不写；副本脏 → `REVIEW_DIRTY_COPY`（`lib/studio-review-record.js:233`） |
+| 写审计 `set audit` | 任意 | 不变 | `lib/tools-studio-set.js`（同 review 通道） | 身份不认 → 不写 |
+| 合并 `merge` | `REVIEW`、`APPROVING` | `DONE` | 闸序 `lib/studio-gates-merge.js:699-700`；`APPROVING` 写 `:621`、退回 `:591` | `ALREADY_MERGED`（`:183-187`）、`REVIEW_REQUIRED`/`AUDIT_FAILED`/`CONSTRAINT_*`/`TEST_*`/`USER_DRIFT`/`DIRTY_COPY`/`MERGE_CONFLICT`/`APPROVAL_REQUIRED`（`lib/studio-gate-policy.js:40-153`） |
+| 放行 `approve` | `APPROVING` | `DONE` | `lib/studio-gates-merge.js:576`（取 `decideRelease` 的 decision）、身份只认根会话 | `APPROVAL_IDENTITY_UNKNOWN`；非 `APPROVING` 时 `approve` 无意义（今天不报错，属缺口） |
+| 中止 `cancel` | `READY`/`RUNNING`/`REVIEW`/`APPROVING` | **今天落 `FAILED` + `error:'人工中止'`** | `lib/runtime.js:102`、`lib/watcher-command.js:105` | 终态单会撞 `ISSUE_ALREADY_CLOSED`，回执是「status 未改」而不是「已中止」——新设计里应显式说 `ALREADY_CLOSED` |
+| `reopen` | `DONE`/`FAILED` | `READY` | `lib/studio-store.js:544`（`opts.reopen`）、远端另清 `mergeCommit` `:559-562` | 只能在运维入口 `upsertIssue(dir, patch, { reopen:true })`，`set` 通道不许（`lib/tools-studio-set.js:98` 的回执文案） |
+
+**新设计对这张表的改动只有三处，且都是「把已有含义写实」**：
+
+1. `cancel` 落 **`DONE` + `closedReason:'abandoned'`**（不再写 `FAILED`）。改点：`lib/runtime.js:102`、`lib/watcher-command.js:105` 附近把「落 FAILED」换成「落关单」。这是**唯一需要碰写点的地方**，且不碰任何 `decide*`。
+2. `settle` 的 `FAILED` 只在 `outcome.ok===false` 且错误来自执行器时写；`closedReason:'failed'` 同批写（`lib/studio-dispatch-land.js:269-283` 加两个字段，判定逻辑不变）。
+3. `dispatch`/`rebind` 对终态单的拒绝文案统一成 `ALREADY_CLOSED`，并指到 `reopen`（今天是 `ISSUE_ALREADY_CLOSED` + 一句散文，够用但不一致；改文案不算改闸）。
+
+## 3. 字段语义（每个状态的证据）
+
+| 状态 | 必带字段 | 「这个状态的证据」 | 缺了怎么报 |
+|---|---|---|---|
+| `READY` | `id`、`title`、`body`（含 `## 怎么做`）、`write_scope` 或 `folders` | 无（排队态不需要证据） | 备单时 `BODY_NO_PLAN` 拒（`lib/ops.js` 的 submit） |
+| `RUNNING` | `childId`（能解析出登记） | `markOf(childId)` 命中 + `updatedAt` 新鲜 | 身份闸在入口抛 `CHILD_ID_UNRESOLVED`（`lib/studio-store.js:496-501`） |
+| `REVIEW` | `report` 或 `changedFiles` | 副本 HEAD == `report` 里引用的 sha；`review.sha` 记录审校过的树 | 合并闸 `REVIEW_REQUIRED` |
+| `APPROVING` | `gate.code` ∈ 触发放行的码 + `risk` 条目 | `decideRelease` 的 `action:'approve'`（`lib/studio-gate-policy.js:122-143`） | 缺则按 `REVIEW` 处理 |
+| `DONE` | `closedReason`；`merged` 时还要 `mergeCommit` | `merged`：`git merge-base --is-ancestor <sha> main` 为真；其余三值：`closedReasonBy/At/reason` | **`GAP:DONE_UNEXPLAINED`**（§3.3） |
+| `FAILED` | `error`（且不是中止短语）+ `closedReason:'failed'` | 会话日志最后一轮正常收尾 but 结局 `ok:false`（`decideReuse` 的 DEAD 证据同源） | **`GAP:FAILED_NO_EVIDENCE`** / `GAP:FAILED_BORROWED` |
+
+### 3.3 机器判据（值级，读模型用，不进合并闸）
+
+五条，全部只读、纯函数、可在 `code_state` 里打标：
+
+1. `GAP:DONE_UNEXPLAINED` — `status==='DONE'` 且无 `mergeCommit` 且无 `closedReason`。
+2. `GAP:FAILED_BORROWED` — `status==='FAILED'` 且 `error` 命中 `/人工中止|用户中止|主管中止|手动中止|人工叫停|放弃/`。**这条是本次设计的核心**：它抓的正是 `cancel` 那条活路径（`lib/runtime.js:102`）。
+3. `GAP:ORPHAN_MERGE` — 有 `mergeCommit` 但 `merge-base --is-ancestor` 为假（`#50 #52 #53`）。
+4. `GAP:MERGED_NO_EVIDENCE` — `closedReason==='merged'` 但 `mergeCommit` 缺失。
+5. `GAP:FAILED_UNWRITTEN` — `status==='FAILED'` 且 **`error` 为空**。这不是「借了 FAILED 的义」，是**写点未定位**（比借义严重一层，两者不许合并成一条）：现场里所有置 `FAILED` 的路径都必带 `error` —— `lib/studio-dispatch-land.js:269`（`status = outcome.ok ? … : 'FAILED'`）与 `:282`（`...(outcome.ok ? {} : { error: String(outcome.error ?? '子会话非正常结束').trim() })`）同一次写，`cancel` 走 `lib/runtime.js:102` / `lib/watcher-command.js:105` 传 `error:'人工中止'`；`lib/` 下没有第二个裸写 `FAILED` 的点（`git grep -n "status: *'FAILED'" main -- lib scripts` 零命中：`FAILED` 只由 `lib/studio-dispatch-land.js:269` 那个表达式产生，从没有字面量写点）。所以「FAILED 且 `error` 空」= **现役代码写不出来**，只能是旧版本/手改/外部写法，必须人工定因。
+   > 值级判据只回答「能不能判定」，回答不了「谁写的」。#50/#52/#53 属第 5 条（无写点可解释，report 自称「主干被 reset」），不是第 2 条。
+
+判据的**输入是台账行 + 一次 `git merge-base` 探针**，不是 `report` 文本 —— 文本可以编，祖先关系不能。
+
+## 4. 与台账的兼容（10 条不一致 + 1 条无法判定）
+
+原则：**存量不追改 status，只补字段；补不了的人工确认后一次性脚本改，脚本默认 dry-run。**
+
+| 类 | 单号 | 处置 | 理由 |
+|---|---|---|---|
+| C1a | `#15 #16 #33` | 回填 `mergeCommit`（`git log --grep '^merge issue-15$'` 取 sha），`closedReason:'merged'` | 报告已证这三个提交都是主干祖先，回填是**恢复事实**不是编造 |
+| C1b | `#143` | 同 C1a（主干 `7196524`） | 同上 |
+| C1c | `#114` `#192` | `closedReason:'abandoned'`（#114）/ `'superseded'` + `supersededBy:'182'`（#192）；status 保持 `DONE` | 它们本来就是关单，缺的是理由；改 status 会造新的不一致 |
+| C2 | `#50 #52 #53` | **不动 status**，只标 `closedReason:'merged'`，由 `GAP:ORPHAN_MERGE` 常驻告警 | 提交已被历史重写甩掉，是否「真落地」需人逐个看 hunk；机器不该替人下这个结论 |
+| C3/C4 | `#13 #254` | `closedReason:'abandoned'`，status `FAILED → DONE`（合法：写 `DONE` 不会被 `:544` 拦） | `FAILED` 只剩「执行失败」一个含义，这两条必须搬走 |
+
+迁移脚本形态（建议 `scripts/backfill-closed-reason.mjs`）：默认 dry-run 打印 diff；`--apply` 才写；写必须走 `mutateLedger`（不裸写 `.coordinate/issues/*.json`，否则绕开 `revision`/`updatedAt`/drift 复核，`lib/studio-store.js:601-640`）。**断言（验收口径）**：apply 后再跑一次 `code_state`，`GAP:FAILED_BORROWED` 计数为 **0**、`GAP:DONE_UNEXPLAINED` 为 **0**；`GAP:ORPHAN_MERGE` 允许为 **3**（`#50 #52 #53`，人工未决）。
+
+## 5. 接线边界（「不改闸」的确切含义）
+
+**明确不动（逐条点名，改任何一条都算改闸，需另行批准）**：
+
+| 不动的东西 | 位置 |
+|---|---|
+| `decideRelease()` 七条规则与其返回的 `status` | `lib/studio-gate-policy.js:40-154` |
+| `decideReuse()` / `decideDispatch()` / `REUSE_STATES` | `lib/studio-dispatch-decide.js:108-232` |
+| 合并四闸顺序与判定（审校→判据→测试→漂移→合并） | `lib/studio-gates-merge.js:699-700`、`:960` |
+| `isLanded()` 的语义（`DONE` 或 `mergeCommit`） | `lib/studio-store.js:408-410` |
+| `ISSUE_ALREADY_CLOSED` / `ISSUE_STATUS_REGRESSION` 两条守卫 | `lib/studio-store.js:544`/`:552` |
+| `assertChildIdResolvable` 身份闸 | `lib/studio-store.js:451-504` |
+| 判活三态与墓碑 | `lib/studio-dispatch-decide.js:128-232` |
+
+**新增（纯读模型，无 I/O、无写盘）**：
+
+- 新文件 `lib/studio-outcome.js`：
+  - `export const CLOSED_REASONS = Object.freeze(['merged','abandoned','superseded','blocked','failed'])`
+  - `export function outcomeOf(issue, evidence)` → `{ state, kind:'merged'|'abandoned'|'superseded'|'failed'|'open', gaps:[...] }`（`evidence` 由调用方给 `{ reachable: boolean|null }`，本模块不跑 git）
+  - `export function gapsOf(issue, evidence)` → 上面四条 GAP 的数组
+  - `demo()` 自检（`node lib/studio-outcome.js`），与仓里其余模块同风格
+- 接线点只有两处，都是**只读渲染**：
+  1. `code_state`(`lib/tools-basic.js:124-140`)：每条加 `关单理由=…` 与 `⚠ GAP:…`；
+  2. 主管锚点/心跳（`lib/studio-heartbeat.js`）的 risk 行加 `GAP 计数`。
+- **不许做的接线**（这是本方案的红线）：把 `gapsOf` 塞进 `decideRelease` 或合并闸（等于新增合并判据 = 改闸）；把 `closedReason` 塞进 `isLanded`（等于改终态守卫，会动到 `#94`/`#228` 两条单调性规则）。
+
+若将来确实要在合并闸里用上 `closedReason`（例如「`DONE` 无证据不许 `ALREADY_MERGED` 直接放行」），那是**第五道判据**，须单独批准 + 单独一单 + 单独审校；本方案不含。
+
+## 6. 不做的清单
+
+| 不做 | 理由 |
+|---|---|
+| 状态机库（xstate 等）、事件总线 | 状态 6 个、合法边 < 15 条，一张表能穷举；库解决的是「任意状态图 + 并发」，我们是单写入口 + 一把锁 |
+| 拆分 `DONE` 为 `DONE`/`CLOSED` | 见 §1.2：读侧扩散 |
+| 新增中心化 status 写点 | `mutateLedger`（表级锁+`revision`）+ `applyIssuePatch`（行级三闸）已是两道关（#152/#160），再包一层是重复。**注意「唯一漏斗」这个说法要收窄**：行级闸对**新行导入**是法外合法的（`lib/remote-store.js:299-301`，见 §0），别为了让新行也过 `applyIssuePatch` 去造一个空前态 |
+| 给 `PLANNING`/`AUDITING` 补写点 | 零需求；反而建议删（§1.1） |
+| `closedReason` 允许自定义扩展值 | 五值足够，扩展会立刻长出第六种借义 |
+| 自动迁移存量台账 | 台账是运行时资产；脚本默认 dry-run，逐类人工确认 |
+| 把 GAP 判据挂进合并闸 | 改闸，需另行批准（§5） |
+| 「状态流转图」生成工具/文档渲染 | 一张 Markdown 表就够，工具会腐烂 |
+| 给 `triage` 与状态建立映射 | `triage` 是派单闸位（`lib/studio-dispatch-prepare.js:91-104`），「挡住」与「关单」是两件事，#254 的教训正是把两者混用 |
+
+## 7. 落地清单（文件级，供实现单直接抄）
+
+| # | 文件 | 改什么 | 断言 |
+|---|---|---|---|
+| 1 | `lib/studio-outcome.js`（新增） | `CLOSED_REASONS`、`outcomeOf`、`gapsOf`、`demo()` | demo: 四条 GAP 各命中一次；`DONE+merged` 带可达 sha → 无 GAP |
+| 2 | `lib/tools-basic.js:124-140`（`code_state` 渲染） | 每条追加关单理由与 GAP 标记 | 现有 `tools-demo` 的 `code_state` 断言（`lib/tools-demo-extra.js:112`）仍绿 |
+| 3 | `lib/studio-dispatch-land.js:269-283` | `FAILED` 同批写 `closedReason:'failed'` | 结算单测：异常结局后 `closedReason==='failed'`；`merged` 结局写 `merged` |
+| 4 | `lib/runtime.js:102`、`lib/watcher-command.js:105` | `cancel` 改落 `DONE + closedReason:'abandoned'`（含 `closedReasonBy/At/reason`） | `code_op cancel` 后 `status==='DONE'`、`error` 不再被写；`#13`/`#254` 那条借用路径消失 |
+| 5 | `lib/studio-store.js:59` | 从 `STATUSES` 删 `PLANNING`/`AUDITING` | `code_state` 对未知状态仍兜底（`:129`） |
+| 6 | `lib/remote-sync.js:172` | `not_planned` → `DONE + closedReason:'abandoned'` | 现有断言 `:220` 从 `CANCELLED` 改 `DONE` |
+| 7 | `scripts/backfill-closed-reason.mjs`（新增） | dry-run/`--apply`，走 `mutateLedger` | apply 两遍幂等：第二遍无 diff |
+| 8 | `test/studio-outcome.test.mjs`（新增） | 五条：GAP×4 + 无 GAP 正例 | `npm test` 内跑；不新建框架 |
+| 9 | `docs/collaboration.md`（若已有状态一节） | 增「状态 = 阶段，关单理由 = 为什么结束」一段 | 文档行号引用用 `<sha> 取` 形态（`lib/constraint-doc-line-ref.js:14` 的规矩） |
+
+**验收（人工判据，写进单里）**：
+
+1. `code_state` 上 `GAP:FAILED_BORROWED` 与 `GAP:DONE_UNEXPLAINED` 均为 0；`GAP:FAILED_UNWRITTEN` 允许为 **3**（`#50 #52 #53`，无写点可解释、人工待定因，脚本不许替它们编 `closedReason`）；
+2. 新 `cancel` 一条单后，台账 `status==='DONE'`、`closedReason==='abandoned'`、无 `error`；
+3. `decideRelease` / `decideReuse` / `isLanded` / 两条守卫的**行为零变化**（可用现有单测全绿 + `git diff --stat` 证明这些文件未被改）；
+4. 245 条存量里只有 §4 列出的 11 条被脚本触碰，其余逐字节不变（脚本输出可核）。
+
+## 8. 裁定记录（主管会话 `cs-16ql9mb` 于 2026-12-11 23:25 定，本节优先于正文里的「建议」）
+
+| 议题 | 裁定 | 对正文的影响 |
+|---|---|---|
+| 远端 `CANCELLED` | **走 A**：`not_planned` → `DONE + closedReason:'abandoned'`，本地不新增第 9 个状态 | §1.1 的 A 生效，B 作废；§7 第 6 条照抄 |
+| 实现单 | 由主管在 `main` 仓开 **#256**（READY），施工单按 §7 九条 + 三条红线（GAP 不进闸、`closedReason` 不进 `isLanded`、不加中心化写点） | 本文档由实现者在第 0 步复制进 `docs/state-machine-redesign.md`，文件头标来源 #255 |
+| `persistPrIdentity` 写 `status:'REVIEW'`（建 PR 就把单推进待合并区） | **另开一单**（排在 `#244` 之后），不并进 #256 —— 改它等于改一个写点，混进「不加写点」的单里会分不清红线 | 目标：`pr:{number,url,state}` 由 PR 路径维护、`status` 只由 `settle` 推进；验收「建 PR 后 `status` 不变、`pr` 有值」 |
+| `GAP:REVIEW_NOT_FROM_SETTLE` | **暂不做**。若 `persistPrIdentity` 那单落地后 `status` 已不由 PR 路径写，该判据退化为冗余（YAGNI） | 待 `persistPrIdentity` 落地后再评估，不进 #256 |
+| 「唯一漏斗 = `applyIssuePatch`」这个说法 | **收窄为两道关**：表级 `mutateLedger` + 行级 `applyIssuePatch`；新行导入只过表级（`lib/remote-store.js:299-301`），合法 | §0 与 §6 已按此修正 |
+
+**复核更正记录（同一轮）**：`lib/studio-pr-create.js:39-44` 的定性从「直推」改为「过漏斗但语义错」（走 `upsertIssue`→`applyIssuePatch`，受 `:544`/`:552` 守卫）；`lib/watcher-remote.js:68` 归「状态判定点」不归「写盘点」（真写是 `:91`/`:102` 的 `upsertIssue`，落地时以 `grep -n "upsertIssue"` 现场为准）。

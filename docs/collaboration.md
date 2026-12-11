@@ -75,12 +75,24 @@
 | 数据 | 权威方 | 同步方向 |
 |---|---|---|
 | issue 标题/正文/标签 | GitHub | 远程改 → 刷新本地快照 |
-| issue open/closed | GitHub | 远程关 → 本地 DONE/CANCELLED；远程重开 → 本地回 READY |
-| 执行状态（RUNNING/REVIEW/FAILED） | 本地 | 不回写状态，只回写**结果评论** |
-| DONE 终态 | PR merged 或远程关闭 | 远程 PR 合并 → 本地 DONE + 关单 |
+| issue open/closed | GitHub | 远程关 → 本地 DONE + `closedReason`；远程重开 → 本地回 READY |
+| 执行状态（READY/RUNNING/APPROVING/REVIEW） | 本地 | 不回写状态，只回写**结果评论** |
+| 终态（DONE/FAILED）与关单理由 | 本地 | 远程 PR 合并 → 本地 DONE + `closedReason=merged` + 关单 |
 | 本地报告/PR 链接 | 本地 | 结算时摘要评论到远程（≤1500 字截断） |
 
 实现：复用现有轮询器（ETag/304，分钟级），扩 `syncGithub` 为一轮对账；幂等，只在真变化时写盘/回写。
+
+**终态与关单理由（#256）**：状态只答「到哪一步」，`closedReason` 答「为什么结束」。
+- 状态集合：`READY / RUNNING / APPROVING / REVIEW / DONE / FAILED`（`lib/studio-store.js` 的 `STATUSES`）。
+  `PLANNING`/`AUDITING` 已删 —— 从来没有写入方，留着只会让人以为流水线里有这两段（旧单里手写的值仍照原样显示）。
+- 关单理由五值：`merged`（合进主干）`/ abandoned`（判了不做、人工叫停）`/ superseded`（被别的单取代）`/
+  blocked`（外部阻塞）`/ failed`（跑挂）。写入方只有结算（`lib/studio-dispatch-land.js` 的 `settleIssue`）；
+  非 `merged` 的理由同时记 `closedReasonBy` / `closedReasonAt` / `reason`（谁、何时、为什么）。
+- 人工中止不再借 `FAILED`：`code_op cancel` 与收件箱的 `cancel|stop` 都落 `DONE + closedReason=abandoned`。
+- 远端 `state_reason=not_planned` 同样落 `DONE + abandoned`，本地不再自造 `CANCELLED` 这个第九状态。
+- 读模型在 `lib/studio-outcome.js`（纯函数，不读盘不跑 git）：`code_state` 每行显示 `｜关单 <理由>`，
+  说不通的组合挂 `｜⚠ GAP`（`DONE_UNEXPLAINED` / `FAILED_BORROWED` / `ORPHAN_MERGE` / `MERGED_NO_EVIDENCE`）。
+  判据只喂报告，**不进任何闸**；存量 11 单由 `scripts/backfill-closed-reason.mjs` 回填（默认 dry-run，`--apply` 才写）。
 
 **不做**：评论→指令同步；本地改动反推远程标题标签；webhook（本地工具轮询即可）。
 
