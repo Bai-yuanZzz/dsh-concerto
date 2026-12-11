@@ -215,6 +215,9 @@ test('⑥ 锁建不出来（只读盘/满盘/ACL）→ mkdir 非 EEXIST = 真故
   const repo = makeRepo('cs-lockclass157-');
   const realMkdir = fs.mkdirSync;
   let mkdirCalls = 0;
+  // #248：判「没等满预算」只看注入退避被请求了几次，不看墙钟耗时（#245 同口径）。
+  const backoffs = [];
+  const sleep = async (ms) => { backoffs.push(ms); };
   try {
     // 真写故障的形态：`mkdirSync` 在锁路径上报 EACCES/EROFS/ENOSPC。它**不是** EEXIST，
     // 所以既不是「被占」（不许重试到超时），也不是「别人刚释放」（不许立刻重抢）。
@@ -227,9 +230,8 @@ test('⑥ 锁建不出来（只读盘/满盘/ACL）→ mkdir 非 EEXIST = 真故
       }
       return realMkdir(p, ...rest);
     };
-    const started = Date.now();
     await assert.rejects(
-      () => mutateLedger(repo, () => {}, { ids: [] }),
+      () => mutateLedger(repo, () => {}, { ids: [], sleep }),
       (error) => {
         assert.equal(error.code, 'LEDGER_WRITE_FAILED', `盘写不了不许伪装成锁超时：${error.code}`);
         assert.match(String(error.reason ?? ''), /EACCES/, `原因里要保留原始 errno：${error.reason}`);
@@ -238,7 +240,7 @@ test('⑥ 锁建不出来（只读盘/满盘/ACL）→ mkdir 非 EEXIST = 真故
       },
     );
     assert.equal(mkdirCalls, 1, `非 EEXIST 不许进重试循环：mkdirSync 该只调 1 次，实际 ${mkdirCalls} 次`);
-    assert.ok(Date.now() - started < 1000, '不该为一把建不出来的锁等满预算');
+    assert.equal(backoffs.length, 0, `真写故障毫秒级定性，退避一次都不该被请求，实际请求了 [${backoffs.join('、')}]ms`);
   } finally {
     fs.mkdirSync = realMkdir;
     cleanup(repo);
@@ -249,6 +251,9 @@ test('⑦ 盘写不了（mkdir 报 ENOSPC，非 EEXIST）= 真写故障 → 毫�
   const repo = makeRepo('cs-lockwrite157-');
   const realMkdir = fs.mkdirSync;
   let mkdirCalls = 0;
+  // #248：与 ⑥ 同口径，注入退避计数代替挂钟耗时断言。
+  const backoffs = [];
+  const sleep = async (ms) => { backoffs.push(ms); };
   try {
     // EROFS / ENOSPC 的真实形态：mkdirSync 因盘写不了而失败。它不是 EEXIST —— 竞争判据只认 EEXIST，
     // 所以既不该当「锁被占」重试到超时，也不该当「别人刚释放」立刻重抢，只能立即定性为写故障。
@@ -261,9 +266,8 @@ test('⑦ 盘写不了（mkdir 报 ENOSPC，非 EEXIST）= 真写故障 → 毫�
       }
       return realMkdir(p, ...rest);
     };
-    const started = Date.now();
     await assert.rejects(
-      () => mutateLedger(repo, () => {}, { ids: [] }),
+      () => mutateLedger(repo, () => {}, { ids: [], sleep }),
       (error) => {
         assert.equal(error.code, 'LEDGER_WRITE_FAILED', `盘写不了不许伪装成锁超时：${error.code}`);
         assert.match(String(error.reason ?? ''), /ENOSPC/, `原因里要保留原始 errno：${error.reason}`);
@@ -271,7 +275,7 @@ test('⑦ 盘写不了（mkdir 报 ENOSPC，非 EEXIST）= 真写故障 → 毫�
         return true;
       },
     );
-    assert.ok(Date.now() - started < 1000, '真写故障毫秒级定性，不许重试满预算');
+    assert.equal(backoffs.length, 0, `真写故障毫秒级定性，退避一次都不该被请求，实际请求了 [${backoffs.join('、')}]ms`);
     assert.equal(mkdirCalls, 1, `非 EEXIST 不进重试循环：mkdirSync 该只调 1 次，实际 ${mkdirCalls} 次`);
   } finally {
     fs.mkdirSync = realMkdir;
