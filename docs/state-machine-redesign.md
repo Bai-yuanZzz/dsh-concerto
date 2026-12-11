@@ -171,7 +171,7 @@ GAP **不进任何闸**（§5 红线）：`decideRelease`/`decideReuse`/`isLande
 2. **§3.3 第 5 条（`FAILED` 且 `error` 空是现役代码写不出来的）成立**：`FAILED` 的两个写点都出自 `lib/studio-dispatch-land.js:284` 的同一个表达式，且 `error` 与它同笔（`:320`）；`lib/` 下没有第二个裸写 `FAILED` 的点。
 3. **状态机真正的收敛点只有一个**：按行计 24 条写点里，经 `settleIssue()` 落盘的只有 5 条（`REVIEW` ①、`DONE` 合并支、`DONE` 取消支、`FAILED` ①②），其余 19 条各自直接 `upsertIssue()`。**这就是「加一条合法边要改十几个文件」的量化根据** —— 也是 §7 只承诺「把已有含义写实」、不承诺收敛写点的原因。（上一版这句写「其余 17 条」，与它自己的「四支 + 一次调用 = 5」对不上：按 23 条应为 18；本轮拆 `DONE` 后为 24 条、其余 19。已在 `docs/issue-262-report.md` §6 记为修正。）
 
-> 注 4（§2 的一处指认偏差）：§2「备单 `submit`」行的判定所在行写的是 `lib/studio-store.js:545`/`:567`（`rowDefaults`），而备单实际写 `READY` 的是 `lib/studio-dispatch-bind.js:302`/`:316`。两处都通，但 `rowDefaults` 只在「patch 里没带 status」时生效，备单是**带**的 —— 照 §2 去改写点会改错文件。按本单施工单要求，§2 表格行一律不动，差异记在这里。
+> 注 4（§2 的一处指认偏差）：§2「备单 `submit`」行的判定所在行写的是 `lib/studio-store.js:545`/`:567`（`rowDefaults`），而备单实际写 `READY` 的是 `lib/studio-dispatch-bind.js:302` 的 `nextStatus` 计算与 `lib/studio-dispatch-bind.js:315-316` 的同笔写入（`:315-316` 是 `upsertIssue` 调用里的 `status: nextStatus`，与 §3.1 `READY` 行 ① 同一处，不是两个写点）。两处都通，但 `rowDefaults` 只在「patch 里没带 status」时生效，备单是**带**的 —— 照 §2 去改写点会改错文件。按本单施工单要求，§2 表格行一律不动，差异记在这里。
 >
 > 注 5（回滚还原路径不进逐值计数）：`lib/studio-writer.js:227` 的 `patch.status = before.status` 经 `upsertIssue(..., { origin: 'rollback' })` 能把任意前值写回，属快照还原而不是迁移写点，故不计入上表 —— 「8 个值的迁移写点全部定位」限定为迁移写点。
 >
