@@ -38,6 +38,7 @@ const CONSTRAINT_CLI = join(HERE, '..', 'lib', 'constraint-cli.mjs');
 
 const INJECTION_ID = 'shell-template-injection';
 const DOC_LINE_REF_ID = 'doc-line-ref-basis';
+const DOC_LINE_REF_TARGETS_ID = 'doc-line-ref-targets';
 const COUNT_TEXT = /内置\s*(\d+)\s*条/g;
 // 与 lib/studio-constraints.js 的 GATE_SAFE 同形，但**锚在注释开头**：真豁免是一条只有
 // `// gate: safe <理由>` 的注释；而「文档里提到这个语法」的句子（判据自己的 check/action
@@ -337,19 +338,26 @@ export function scanDocLineRefBasis(exec = execFileSync) {
     git('init', '-q', '-b', 'main');
     git('config', 'user.email', 'self-check@local');
     git('config', 'user.name', 'self-check');
-    git('commit', '-q', '--allow-empty', '-m', 'base');
+    // 目标文件必须 commit 进 base：#242 的引用对象要在「banner 声明的那棵树」里读得到，
+    // 只有工作区里有文件不够（banner 树 = base sha，读的是 `git show base:<path>`）。
+    const target = join(tmp, 'lib', 'studio-constraints.js');
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, Array.from({ length: 20 }, (_, i) => `// 第 ${i + 1} 行`).join('\n') + '\n', 'utf8');
+    git('add', 'lib/studio-constraints.js');
+    git('commit', '-q', '-m', 'base');
     const baseSha = git('rev-parse', 'HEAD').trim();
     const doc = join(tmp, 'docs', 'demo.md');
     mkdirSync(dirname(doc), { recursive: true });
     const refs = '见 `lib/studio-constraints.js:12`。\n';
     const pushDown = (n) => Array.from({ length: n }, (_, i) => `第 ${i + 1} 段说明。`).join('\n');
     // 未跟踪文件在 checkDiff 里就是「本次新增」，不污染本仓工作区。
-    const run = (text, path = doc) => {
+    const hitsOf = (id, text, path = doc) => {
       mkdirSync(dirname(path), { recursive: true });
       writeFileSync(path, text, 'utf8');
-      return runConstraintCli({ dir: tmp, scope: ['**'] }, exec)
-        .hits.filter((h) => h.id === DOC_LINE_REF_ID).length;
+      return runConstraintCli({ dir: tmp, scope: ['**'] }, exec).hits.filter((h) => h.id === id).length;
     };
+    const run = (text, path = doc) => hitsOf(DOC_LINE_REF_ID, text, path);
+    const runT = (text, path = doc) => hitsOf(DOC_LINE_REF_TARGETS_ID, text, path);
     return {
       skipped: false,
       cases: [
@@ -376,6 +384,56 @@ export function scanDocLineRefBasis(exec = execFileSync) {
           // 先让 docs/ 回到合规状态，否则上一条用例留下的 0000000 banner 会混进计数。
           got: (run(`> 行号按 main \`${baseSha.slice(0, 7)}\` 取\n\n${refs}`),
             run(`- 修好了\n\n${refs}`, join(tmp, 'changelog.d', '237.md'))),
+        },
+      ],
+      // #242：引用指向的文件与行号，要在 banner 声明的那棵树里真的存在（tempfile 提交进 base，
+      // 所以「树」上读得到、工作区里改动与树无关，两条路都能被这两种用例区分开）。
+      targetCases: [
+        {
+          name: '引用在 banner 树里解析得到（第 12 行处在 20 行文件内）',
+          want: 0,
+          got: runT(`> 行号按 main \`${baseSha.slice(0, 7)}\` 取\n\n${refs}`),
+        },
+        {
+          name: '行号越界（999 > 20 行）',
+          want: 1,
+          got: runT(`> 行号按 main \`${baseSha.slice(0, 7)}\` 取\n\n见 \`lib/studio-constraints.js:999\`。\n`),
+        },
+        {
+          name: '区间越界（3-999）',
+          want: 1,
+          got: runT(`> 行号按 main \`${baseSha.slice(0, 7)}\` 取\n\n见 \`lib/studio-constraints.js:3-999\`。\n`),
+        },
+        {
+          name: '引用的文件在那棵树里不存在（lib/nodir/nope.js:3）',
+          want: 1,
+          got: runT(`> 行号按 main \`${baseSha.slice(0, 7)}\` 取\n\n见 \`lib/nodir/nope.js:3\`。\n`),
+        },
+        {
+          name: '「按本单提交 <sha> 取」的 banner 也当真树（目标能解析）',
+          want: 0,
+          got: runT(`> 行号按本单提交 \`${baseSha.slice(0, 7)}\` 取\n\n${refs}`),
+        },
+        {
+          name: 'GitHub 形态 path#L99 同样反问行号（越界）',
+          want: 1,
+          got: runT(`> 行号按 main \`${baseSha.slice(0, 7)}\` 取\n\n见 \`lib/studio-constraints.js#L99\`。\n`),
+        },
+        {
+          name: 'URL 里的 #L999 不算本仓引用（前面紧挨 /）',
+          want: 0,
+          got: runT(`> 行号按 main \`${baseSha.slice(0, 7)}\` 取\n\n见 https://github.com/o/r/blob/main/lib/studio-constraints.js#L999。\n`),
+        },
+        {
+          name: '无 banner 时按 head 侧核对目标（越界仍判）',
+          want: 1,
+          got: runT(`# demo\n\n见 \`lib/studio-constraints.js:999\`。\n`),
+        },
+        {
+          name: 'changelog.d 碎片整类豁免（越界引用也不判）',
+          want: 0,
+          got: (runT(`> 行号按 main \`${baseSha.slice(0, 7)}\` 取\n\n${refs}`),
+            runT(`- 修好了\n\n见 \`lib/studio-constraints.js:9999\`。\n`, join(tmp, 'changelog.d', '237.md'))),
         },
       ],
     };
@@ -466,6 +524,13 @@ function main() {
       if (c.got !== c.want) {
         problems.push(`第 4 项用例失效：${c.name} 命中 ${c.got} 条，应为 ${c.want} 条`
           + ' —— 判据没接上引擎，或 banner 声明/祖先判定被改坏了');
+      }
+    }
+    for (const c of docBasis.targetCases) {
+      console.log(`  [目标] ${c.name}：命中 ${c.got} 条（应为 ${c.want}）`);
+      if (c.got !== c.want) {
+        problems.push(`第 4 项用例失效（目标在不在那棵树里）：${c.name} 命中 ${c.got} 条，应为 ${c.want} 条`
+          + ' —— 新判据没接上引擎，或「按 banner 的树读目标」被改坏了');
       }
     }
   }
