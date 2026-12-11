@@ -4,7 +4,8 @@
 
 > 输入：`docs/issue-255-state-reconciliation.md`（对账报告，245 单全覆盖）+ 主干 `6d8d456` 现场代码。
 > 本文只出方案：**不改代码、不开单、不提交**。落地路径建议 `docs/state-machine-redesign.md`（由实现单复制进去）。
-> **行号口径**：`lib/` 的 `path:line` 按合并树 `86fcb3e` 取（#258/#261 之后的树）；§3.1 起的内容按 `9e2ca2f` 取（本单自己的文档坐标）。引用到的文件在这棵树与合入主干后的合并树里内容相同（`lib/studio-gates-merge.js`、`lib/studio-gate-policy.js` 与主干逐字节相同；`lib/studio-store.js`、`lib/studio-dispatch-bind.js` 的改动在本单里；#256/#257/#258 都已落在这棵树上），所以同一组行号在合并树上成立。**#261 回来后 `lib/studio-store.js:58` 的 `STATUSES` 仍在 `:58`**（注释行数不变，demo 断言 `:899-900`）。改本单代码后必须对改后的树整篇重取（#258 七审给 `applyIssuePatch` 插了 8 行，守卫与表级都在新位置）。§0–§6 保留方案写作时（主干 `98394ee`）的**行为描述**作依据 —— `cancel`/`CANCELLED` 已被 #256 改掉，`STATUSES` 八状态在 #256 被删两个、**#261 已还原**（保留但零写点）；实际交付看下方「落地情况」表；§7 是 #256 的施工原文，行号同上。某句说「今天」而所指代码已是改后的样子时，认「落地情况」表，不认那句话。
+> **溯源基准**：`4ff8a87`（普查数字于此测量，即本单普查时的代码树）。
+> **行号基准**：本文自指用锚点、不写 `:行号`；外部代码的 `path:line` 按合并树 `86fcb3e` 取（#258/#261 之后的树）。引用到的文件在这棵树与合入主干后的合并树里内容相同（`lib/studio-gates-merge.js`、`lib/studio-gate-policy.js` 与主干逐字节相同；`lib/studio-store.js`、`lib/studio-dispatch-bind.js` 的改动在本单里；#256/#257/#258 都已落在这棵树上），所以同一组行号在合并树上成立。**#261 回来后 `lib/studio-store.js:58` 的 `STATUSES` 仍在 `:58`**（注释行数不变，demo 断言 `:899-900`）。改本单代码后必须对改后的树整篇重取（#258 七审给 `applyIssuePatch` 插了 8 行，守卫与表级都在新位置）。§0–§6 保留方案写作时（主干 `98394ee`）的**行为描述**作依据 —— `cancel`/`CANCELLED` 已被 #256 改掉，`STATUSES` 八状态在 #256 被删两个、**#261 已还原**（保留但零写点）；实际交付看下方「落地情况」表；§7 是 #256 的施工原文，行号同上。某句说「今天」而所指代码已是改后的样子时，认「落地情况」表，不认那句话。
 > #258 之后：`lib/studio-store.js` 新增 `isClosed`/`isRedoable`（`applyIssuePatch` 里的统一重开清理），`isLanded` 与两条守卫整体后移：`ISSUE_ALREADY_CLOSED` 守卫 `:583-584`（权限判定 `mayReopen` `:580-582`）、`ISSUE_STATUS_REGRESSION` `:591-594`、`isLanded` `:411-415`、`isClosed` `:427-430`、`assertChildIdResolvable` `:480-533`、`opts.reopen` 同笔清理由 `:605-607`。
 
 ## 落地情况（#256，实现单回填）
@@ -145,36 +146,36 @@ GAP **不进任何闸**（§5 红线）：`decideRelease`/`decideReuse`/`isLande
 | `DONE` | `closedReason`；`merged` 时还要 `mergeCommit` | `merged`：`git merge-base --is-ancestor <sha> main` 为真；其余三值：`closedReasonBy/At/reason` | **`GAP:DONE_UNEXPLAINED`**（§3.3） |
 | `FAILED` | `error`（且不是中止短语）+ `closedReason:'failed'` | 会话日志最后一轮正常收尾 but 结局 `ok:false`（`decideReuse` 的 DEAD 证据同源） | **`GAP:FAILED_NO_EVIDENCE`** / `GAP:FAILED_BORROWED` |
 
-> 写点分类见 §3.1。
-
 ### 3.1 写点普查（#262）
 
-§0「实际写点覆盖 6 个」与 §3.3 第 5 条都建立在「谁写这个状态」这件事上，但此前没有一份写点清单可查。本节是逐值普查结果：**8 个值的迁移写点全部定位到 `file:line`**，`PLANNING`/`AUDITING` 是真零写点（不是没查到）。另有 `lib/studio-writer.js:227` 的回滚还原路径可写回任意前值，属快照还原，不计入迁移写点（见注 5）。行号按文首 banner 的两棵树取：`lib/` 的引用按合并树 `86fcb3e`，本节与 §3.3 的文档内位置按 `9e2ca2f`。
+§0「实际写点覆盖 6 个」与 §3.3 第 5 条都建立在「谁写这个状态」这件事上，但此前没有一份写点清单可查。本节是逐值普查结果：**8 个值的迁移写点全部定位到 `file:line`**，`PLANNING`/`AUDITING` 是真零写点（不是没查到）。另有 `lib/studio-writer.js:227` 的回滚还原路径可写回任意前值，属快照还原，不计入迁移写点（见注 5）。行号按文首 banner 取：`lib/` 的引用按合并树 `86fcb3e`；本节自指一律用锚点（不写 `:行号`）。
 
 分类口径（三值）：`settle:dispatch-land` = 落盘经 `lib/studio-dispatch-land.js:233` 的 `settleIssue()`；`settle:cancel` = 经取消路径（`lib/runtime.js:118`、`lib/watcher-command.js:117` 也调同一个 `settleIssue`，区别只在 `closedReason:'abandoned'`）；`unlocated` = 不经那两处落盘 —— **不表示查不到**，只表示写点散在各自模块里。写点 = 能把该值落进台账的独立路径；泛用 pass-through 落盘行（`lib/watcher-remote.js:67` 出 patch、`:106` 落盘）**按分支分别计入各自状态** —— 远端 close 与「PR 关而未合 → 重开跑」都从 `:67` 出，故它按分支在 `DONE` 与 `READY` 各计一次。计数**不含** `code_op set status=<X>` 这条通用人工通道（`lib/tools-studio-set.js:31-32` 收字段、`:98` 落盘，无白名单，8 个值全部可写），否则每个状态都 +1，反而看不清「流水线在哪写」。写点标 `unlocated` 而又追不到证据的条目，注释照抄：`疑 superseded（#54–#57 覆盖同一 write_scope），无写点证据，故写点仍 unlocated` —— 本单 8 个值**无一**落入这种情形（全部定位到 `file:line`，两个零写点是真零）。
 
 | 状态 | 写点数 | 写点清单（文件:行 + 哪段） | 分类 |
 |---|---|---|---|
-| `READY` | 9 | ① `lib/studio-dispatch-bind.js:302`（`nextStatus`）+ `:315-316` 落盘 —— 备单 `submit`/绑定副本：既非 `RUNNING` 也非 `REVIEW` 时写 `READY`（**这才是备单的写点**；§2 该行记的 `rowDefaults` 只是兜底，见注 4）<br>② `lib/studio-store.js:545`（`rowDefaults`）→ `:567` —— 任何不带 `status` 的新行兜底 `READY`<br>③ `lib/studio-dispatch-send.js:216` —— 派单时台账还没这一行，先立 `{status:'READY'}` 幻影行（#188/#228，失败由 `dropPhantomRow` 删）<br>④ `lib/watcher-remote.js:72` —— 远端 reopen：`remoteWriteback()` 的 `newAttempt` 分支给 patch 写 `READY`（`{reopen:true,source:'remote'}`，watcher 轮询 `applyRemoteActions` 在 `:106` 落盘）<br>⑤ `lib/remote-store.js:170`（`importedRow`）—— GitHub issue 首次导入的新行（`data.issues.push`，绕行级闸，§0 最后一行已裁定为合法）<br>⑥ `lib/studio-reconcile.js:35`（`revive()`）—— 进程重启把无人推进的 `RUNNING` 收回 `READY`（直接改内存行，随 `mutateLedger` 落盘，同样绕行级闸）<br>⑦ `lib/tools-studio-regress.js:38` —— `regress` 开回归单<br>⑧ `lib/tools-studio-regress.js:82` —— `promote` 开升格单<br>⑨ `lib/remote-sync.js:181`（`const ready = setStatus(local, 'READY')`，PR 已关未合、issue 仍 open）→ action 由 `lib/watcher-remote.js:67` 的 pass-through patch 在 `:106` 落盘（与 `DONE` 的 ② 是同一行不同分支，按上文口径各计一次） | `unlocated`（9/9） |
+| `READY` | 9 | ① `lib/studio-dispatch-bind.js:302`（`nextStatus`）+ `:315-316` 落盘 —— 备单 `submit`/绑定副本：既非 `RUNNING` 也非 `REVIEW` 时写 `READY`（**这才是备单的写点**；§2 该行记的 `rowDefaults` 只是兜底，见注 4）<br>② `lib/studio-store.js:545`（`rowDefaults`）→ `:567` —— 任何不带 `status` 的新行兜底 `READY`<br>③ `lib/studio-dispatch-send.js:216` —— 派单时台账还没这一行，先立 `{status:'READY'}` 幻影行（#188/#228，失败由 `dropPhantomRow` 删）<br>④ `lib/watcher-remote.js:72` —— 远端 reopen：`remoteWriteback()` 的 `newAttempt` 分支给 patch 写 `READY`（`{reopen:true,source:'remote'}`，watcher 轮询 `applyRemoteActions` 在 `:106` 落盘）<br>⑤ `lib/remote-store.js:170`（`importedRow`）—— GitHub issue 首次导入的新行（`data.issues.push`，绕行级闸，§0 最后一行已裁定为合法）<br>⑥ `lib/studio-reconcile.js:35`（`revive()`）—— 进程重启把无人推进的 `RUNNING` 收回 `READY`（直接改内存行，随 `mutateLedger` 落盘，同样绕行级闸）<br>⑦ `lib/tools-studio-regress.js:38` —— `regress` 开回归单<br>⑧ `lib/tools-studio-regress.js:82` —— `promote` 开升格单<br>⑨ `lib/remote-sync.js:181`（`const ready = setStatus(local, 'READY')`，PR 已关未合、issue 仍 open）→ action 由 `lib/watcher-remote.js:67` 的 pass-through patch 在 `:106` 落盘（与 `DONE`（远端回放）行是同一条 pass-through 的不同分支，按上文口径各计一次） | `unlocated`（9/9） |
 | `RUNNING` | 4 | ① `lib/studio-dispatch-bind.js:126`（`:129` 落盘）—— `markRunning()`，派单主路径 `:217`<br>② `lib/studio-dispatch-send.js:401` —— `recordLedger()` 派单落账（`keepReview` 时剥掉 `status`）<br>③ `lib/studio-dispatch-send.js:452` —— 落账失败的占位行，同口径<br>④ `lib/tools-studio-set.js:435` —— `set childId=` 换绑时算出的 `RUNNING`（`keepReview` 时不写） | `unlocated`（4/4） |
 | `PLANNING` | 0 | 零写点：全仓无 `status: 'PLANNING'`，也没有计算式写入。唯 `code_op set status=PLANNING` 能写（人工通道），因为写入侧不拦未知状态（`lib/studio-store.js:56`） | `unlocated`（零写点） |
 | `AUDITING` | 0 | 同 `PLANNING`：零写点，只有 `set` 人工通道可写（审计结论走 `issue.audit`，不动 `status`，见 §2「写审计」行） | `unlocated`（零写点） |
 | `APPROVING` | 1 | `lib/studio-gates-merge.js:635`（同笔 `:633-637` 写 `approving:{at,reason,risks}`）—— 合并闸判定需人工放行（`decideRelease` 出 `action:'approve'`，或账本已停在 `APPROVING`）。被拒时由 `:605` 退回 `REVIEW`（那是 `REVIEW` 的写点）<br>非写点：`lib/studio-gate-policy.js:126`/`:139` 是 `decideRelease` 的**返回值**，不落盘 —— 把它数成写点会多数一个 | `unlocated`（1/1） |
 | `REVIEW` | 5 | ① `lib/studio-dispatch-land.js:284`（`:305-307` 落盘）—— 结算成功但未合并（`outcome.ok && merged !== true`）<br>② `lib/index-child-end.js:276` —— 审校会话结算兜底，仅当当前已是 `REVIEW`（`:275` 判）<br>③ `lib/index-child-end.js:334` —— 审计会话结算兜底，同条件（`:333` 判）<br>④ `lib/studio-gates-merge.js:605` —— 曾在 `APPROVING` 的单本次判定被拒，退回 `REVIEW`<br>⑤ `lib/studio-pr-create.js:41`（`persistPrIdentity()`）—— `code_op pr` 建 PR 成功即写 `REVIEW`（写点语义问题，§8 已记，另开单） | `settle:dispatch-land`（1/5）+ `unlocated`（4/5） |
-| `DONE` | 2 | ① `lib/studio-dispatch-land.js:284` —— 同一表达式的两支：`outcome.merged === true`（合并落地，`landMerge` `:64` 调它）、或 `closedByReason` 为真（取消/关单，`closedReason` 由 `:285` 定）<br>② `lib/watcher-remote.js:67` —— 远端 close：`status` 取自 `lib/remote-sync.js:165`/`:175` 的 `DONE` 翻译，由 `:106` 落盘；`not_planned` 的 `closedReason` 被 `:58` 的 `REMOTE_CLOSE_STATUSES` 早返回拦住，只写 `closedByRemote`（§0 落地表已记这条）<br>非写点：全仓没有 `status: 'DONE'` 字面量写点（`lib/studio-gate-policy.js:9` 是 JSDoc、`:149` 是返回值） | `settle:dispatch-land` + `settle:cancel`（同一行 `:284` 的两支）+ `unlocated`（远端回放） |
+| `DONE`（合并落地） | 1 | `lib/studio-dispatch-land.js:284` —— 该表达式的 `outcome.merged === true` 支（`landMerge` `:64` 调 `settleIssue`）。非写点：全仓没有 `status: 'DONE'` 字面量写点（`lib/studio-gate-policy.js:9` 是 JSDoc、`:149` 是返回值） | `settle:dispatch-land`（1/1） |
+| `DONE`（取消/关单） | 1 | `lib/runtime.js:88` 的 `cancelIssue()` → `:118-120` `settleIssue(..., { closedReason: 'abandoned' })`（`lib/watcher-command.js:117` 走同一路径）；落盘仍是 `:284` 的 `closedByReason` 支，`closedReason` 由 `:285` 定 | `settle:cancel`（1/1） |
+| `DONE`（远端回放） | 1 | `lib/watcher-remote.js:67` —— `status` 取自 `lib/remote-sync.js:165`/`:175` 的 `DONE` 翻译，由 `:106` 落盘；`not_planned` 的 `closedReason` 被 `:58` 的 `REMOTE_CLOSE_STATUSES` 早返回拦住，只写 `closedByRemote`（§0 落地表已记这条）。与 `READY` ⑨ 是同一条 pass-through 的不同分支，按上文口径各计一次 | `unlocated`（远端回放） |
 | `FAILED` | 2 | ① `lib/studio-dispatch-land.js:284` —— `outcome.ok === false` 且无 `closedReason`；`error` 由 `:320` 同笔写<br>② `lib/index-child-end.js:354` —— 子会话非正常结束：`settleIssue(dir, id, { ok:false, error: failure })`，落盘仍是上面那个表达式<br>非写点：全仓没有 `status: 'FAILED'` 字面量（demo/断言除外） | `settle:dispatch-land`（2/2） |
 
 **三张对账结论**（与 §0、§3.3 逐一对应）：
 
 1. **§0「实际写点覆盖 6 个（`PLANNING`、`AUDITING` 零写点）」成立**：有写点的正是 `READY / RUNNING / APPROVING / REVIEW / DONE / FAILED` 六个；两个空状态零写点。普查命令见 `docs/issue-262-report.md` §1（8 行逐值计数，`PLANNING`/`AUDITING` 各贴 0）。
 2. **§3.3 第 5 条（`FAILED` 且 `error` 空是现役代码写不出来的）成立**：`FAILED` 的两个写点都出自 `lib/studio-dispatch-land.js:284` 的同一个表达式，且 `error` 与它同笔（`:320`）；`lib/` 下没有第二个裸写 `FAILED` 的点。
-3. **状态机真正的收敛点只有一个**：按行计 23 条写点里，经 `settleIssue()` 的漏斗只有两处（`lib/studio-dispatch-land.js:284` 一个表达式覆盖 `REVIEW`/`DONE`/`FAILED` 四支 + `lib/index-child-end.js:354` 一次调用；调用方另有 `landMerge` `:64`、`lib/runtime.js:118`、`lib/watcher-command.js:117`），其余 17 条各自直接 `upsertIssue()`。**这就是「加一条合法边要改十几个文件」的量化根据** —— 也是 §7 只承诺「把已有含义写实」、不承诺收敛写点的原因。
+3. **状态机真正的收敛点只有一个**：按行计 24 条写点里，经 `settleIssue()` 落盘的只有 5 条（`REVIEW` ①、`DONE` 合并支、`DONE` 取消支、`FAILED` ①②），其余 19 条各自直接 `upsertIssue()`。**这就是「加一条合法边要改十几个文件」的量化根据** —— 也是 §7 只承诺「把已有含义写实」、不承诺收敛写点的原因。（上一版这句写「其余 17 条」，与它自己的「四支 + 一次调用 = 5」对不上：按 23 条应为 18；本轮拆 `DONE` 后为 24 条、其余 19。已在 `docs/issue-262-report.md` §6 记为修正。）
 
 > 注 4（§2 的一处指认偏差）：§2「备单 `submit`」行的判定所在行写的是 `lib/studio-store.js:545`/`:567`（`rowDefaults`），而备单实际写 `READY` 的是 `lib/studio-dispatch-bind.js:302`/`:316`。两处都通，但 `rowDefaults` 只在「patch 里没带 status」时生效，备单是**带**的 —— 照 §2 去改写点会改错文件。按本单施工单要求，§2 表格行一律不动，差异记在这里。
 >
 > 注 5（回滚还原路径不进逐值计数）：`lib/studio-writer.js:227` 的 `patch.status = before.status` 经 `upsertIssue(..., { origin: 'rollback' })` 能把任意前值写回，属快照还原而不是迁移写点，故不计入上表 —— 「8 个值的迁移写点全部定位」限定为迁移写点。
 >
-> 本节与 §2 表下的锚句都插在 §3.3 之前：§3.3 从 `:146` 移到 `:179`，本单对本文档净 **+33** 行（`git diff --numstat 86fcb3e`：35 插入 / 2 删除，两行删除是同位置的改写）。本节内的行号与本单最终树同笔取值。
+> 本节与 §2 表下的锚句都插在 §3.3 之前（§3.3 位于本节之后）；位置不写自指数，按落地提交现取：`git show <commit>:docs/state-machine-redesign.md | grep -n '^### 3\.3'`。本节内的 `lib/` 行号按文首 banner 的 `86fcb3e` 树取。
 
 ### 3.3 机器判据（值级，读模型用，不进合并闸）
 
