@@ -99,6 +99,7 @@ UNKNOWN 是一等公民，下游固定三拒且调用方无权覆盖：不复用
 - **墓碑（清账失败必留）**：结算侧 unmark 失败 → 单行 append 追加 `{childId, settled:true}` 到 E3′ 通道；不进整表读改写、不共用目录锁；重复追加幂等。论域：append 通道自身可写的场合；连 append 都失败 = 存储层全局失效，按 `MARKS_PERSIST_FAILED` 上抛（出现于回执与观测日志），不算违反不变量。不存在「尽力留墓碑」。
 - **墓碑压缩（只增不减的口径）**：**压缩不是自动行为**：本节只是手动运维命令的规格，心跳、CI、任何单都不得调用它。压缩判据三条同时成立——该 childId 在 marks 表已确认不存在 ∧ 该 issue 已 DONE ∧ 超过 7 天（常数，不是旋钮）。产物 `settled-<executor>.ckpt` 记录折叠到某 offset 为止，原始行整段删除——**删的是已折叠行，不是墓碑语义**，只增不减在语义上仍成立。压缩者与写者同一身份（执行器心跳），无第二个写者。压缩次序：先写含折叠条目的新 ckpt，再删 offset 前的原始行；两步间崩溃 ⇒ 行被再次折叠，幂等。读取侧合并 ckpt + tail 行。执行入口 `scripts/settled-compact.mjs`，由运维手动跑；**不实现自动压缩器**。理由：压缩对磁盘做有损写、判据断言的是存储层状态，收益（半年几条日志行）远小于风险与桩测试成本。
 - **bootId 身份隔离**：live 文件名编入进程身份：`runtime/live-<executor>-<bootId>.json`，bootId 仅本进程启动时生成并只活在内存。classify 只认与本进程 bootId 匹配的文件 ⇒ 跨进程一律 UNKNOWN（「跨进程永不复用」由构造落实，不靠自觉）。伪造需先知 bootId。判据：**任何读取 `runtime/live-*.json` 却不校验文件名 bootId 的路径 = E4 污染**。DSH 执行器走进程内运行集，无需该文件。
+- **心跳文件的自动清理（与上面那条墓碑压缩无关）**：`live-*.json` 每个 CLI 进程新建一个、进程退出后没人回收，是只增不减的（#252 实测攒到 77 个，全是自检留下的 `sid:'same'`）。插件启动收敛时调 `sweepStaleLiveness()`：只删 mtime 超过 7 天的 `live-*.json`，判据只有文件名 + mtime、不解析内容；删错的代价是那次判活退回 UNKNOWN（保守拒绝），不会变成假 alive/dead。墓碑 `settled-*.jsonl` 不归它管 —— 上面那条墓碑压缩口径不变，仍只手动跑。
 - **rebind 恒用新 childId**：换人即新会话，不存在「复用旧 childId 的 rebind」。墓碑因只增不减而永久拒绝旧 childId 的复用，语义干净，不引入「已消费」可变状态。
 
 ## 6. stale 与对账
