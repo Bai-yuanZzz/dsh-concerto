@@ -1,7 +1,7 @@
 # #262 写点普查报告（8 个状态各自的写点清单）
 
 > 只读普查：本单不动 `lib/`、不动任何闸，产出是 `docs/state-machine-redesign.md` §3.1 那张表 + 本报告。
-> **行号口径**：行号按本单改动后的树 `SHAPLACEHOLDER` 取（副本起点 `86fcb3e` + 本单对 `docs/state-machine-redesign.md` 的插入；`git diff --numstat` = 29 插入 / 0 删除）。
+> **行号口径**：行号按本单改动后的树 `0542964` 取（副本起点 `86fcb3e` + 本单对 `docs/state-machine-redesign.md` 的插入；`git diff --numstat` = 29 插入 / 0 删除）。
 > 逐值计数在 §1，分类汇总在 §2，与 `lib/studio-store.js` 注释、§0/§2/§3 文档、#255 对账报告的矛盾在 §3、§4。
 
 ## 1. 普查命令与原始输出
