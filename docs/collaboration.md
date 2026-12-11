@@ -65,6 +65,7 @@
 
 - GitHub 原文 → 本地存快照（离线可用/零延迟/零额度），同步机按 `updated_at` 刷新
 - 本地执行产物（报告/日志/childId/worktree）→ 只存本地，远程只收摘要评论
+- 规则层（`.coordinate/memory/rules.json`）是 **per-workspace** 的：`code_op` / `code_studio` 的 `rule` 回执会给出 `root=…（…/rules.json，现共 N 条，注入 X/2000）`；跨工作区比较规则前先对 `root`，两个 root 不同就不是同一份规则层（#181）。
 - GitHub 评论 → 不落地，面板给「GitHub 原单」链接
 
 **报告格式**（worker 与 reviewer 任务书共用同一份要求，第一行是标题）：
