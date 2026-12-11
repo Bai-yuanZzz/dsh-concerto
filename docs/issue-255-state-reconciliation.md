@@ -43,6 +43,7 @@
 ## 总表（245 条全覆盖）
 
 统计口径：**一致 234 条 / 不一致 10 条 / 按上表推不出（无法判定）1 条**；10 + 1 每组见「差异归类」。
+表是**写入时快照**（提交 `1a1395e` 时的台账状态）：此后 `#253` 已由 `merge issue-253` 转 `DONE`、`#255` 自身已转 `REVIEW`，与表内对应两行不同；统计不受影响（复算仍是 mismatch 10、无法判定 1）。
 类列：`merged` 有 mergeCommit、`await-merge` 审校 PASS 等合并、`rework` 审校 FAIL 待返工、`report` 有报告无审校结论、`inflight` 在飞、`ready` 待开工、`aborted` 中止、`C1a`/`C1b`/`C1c`/`C2`/`C3`/`C4` 见下一节。`—` = 按事实表推不出。
 
 | # | 台账 | 期望 | 类 |
@@ -332,9 +333,9 @@ C1c 是本报告里唯一**今天仍然成立**的语义缺口：任何「调研
 
 ## 写 status 的位置清单
 
-全仓 `grep -n "status: '" lib/*.js` 结果里，真正会落台账的只有下面这些（其余全是 demo/自检夹具）。**唯一合法的落盘漏斗是 `lib/studio-store.js:524` 的 `applyIssuePatch`**（它前面挂着 `assertChildIdResolvable` 身份闸 `:536`、`ISSUE_ALREADY_CLOSED` 终态闸 `:544`、`ISSUE_STATUS_REGRESSION` 单调性闸 `:552`）。
+全仓 `grep -n "status: '" lib/*.js` 结果里，真正会落台账的就是下面这些（其余全是 demo/自检夹具，以及 `lib/remote-sync.js:155` 这类 action 字面量 —— 后者最终也从 `lib/watcher-remote.js:102` 落盘）。**除「远端导入直推新行」（`lib/remote-store.js:300`，见本节末）之外，落盘漏斗是 `lib/studio-store.js:524` 的 `applyIssuePatch`**（它前面挂着 `assertChildIdResolvable` 身份闸 `:536`、`ISSUE_ALREADY_CLOSED` 终态闸 `:544`、`ISSUE_STATUS_REGRESSION` 单调性闸 `:552`）。
 
-唯一合法写点（全部经 `applyIssuePatch` → `mutateLedger`）：
+经 `applyIssuePatch` → `mutateLedger` 的写点：
 
 | 写点 | 何时写 | 写什么 |
 |---|---|---|
@@ -349,12 +350,17 @@ C1c 是本报告里唯一**今天仍然成立**的语义缺口：任何「调研
 | `lib/studio-gates-merge.js:591` | 在 `APPROVING` 上被拒 | 退回 `REVIEW` |
 | `lib/index-child-end.js:276` / `:334` | 子会话非正常结束/审校写回失败兜底 | `REVIEW` |
 | `lib/tools-studio-regress.js:38` / `:82` | 开回归单 | `READY` |
-| `lib/remote-store.js:209` / `:279`（+ `lib/watcher-remote.js:68`） | 远端权威回放 | 远端结论；`reopen` 且 `source:'remote'` 时顺带作废旧 `mergeCommit`（`lib/studio-store.js:559`） |
+| `lib/studio-pr-create.js:41`（`persistPrIdentity`，`:39-44`） | 提 PR 成功 | `REVIEW`（`executionStatus` 同写）；生产调用点 `lib/tools-studio-pr.js:45`、`lib/watcher-command.js:120`。经 `upsertIssue` → `applyIssuePatch`，不是直推 |
+| `lib/remote-store.js:209` / `:279`、`lib/watcher-remote.js:102`（`applyRemoteActions`，patch 由 `lib/watcher-remote.js:41` 的 `remoteWriteback` 给出） | 远端权威回放 | 远端结论；`reopen` 且 `source:'remote'` 时顺带作废旧 `mergeCommit`（`lib/studio-store.js:559`）。`lib/watcher-remote.js:68` 只是 `newAttempt` 的 `status:'READY'` patch 字面量，不写盘 |
 
-补丁式补写（绕过 `applyIssuePatch` 的全部守卫，属已知例外）：
+补上 `persistPrIdentity` 这行时顺带记一个**写点语义**问题（不归本报告修）：它把单推进 `REVIEW`（= 待合并区），而这个状态按流程本该只由 settle/落地写；「PR 建成功」并不等于「写完待合并」。本报告只补清单，不改行为。
 
+不经 `applyIssuePatch` 的写点（属已知例外）：
+
+- `lib/remote-store.js:300`（`importRemoteIssues` 内）：`importedRow`（`:151-178`，`:170` 写 `READY`）造出的新行直接 `data.issues.push(row)` 进 `mutateLedger` 的快照 —— 推的是**台账行本体**，与同函数里 `results.push({ …, status: 'tombstoned' | 'updated' | 'imported' })`（`:272` / `:297` / `:301`）那种**结果标签**不是一回事（后者只是回执，不落盘）。新行因此不经过身份/终态/单调性三道闸（新行没有前态，三道闸本来也无从施加），形态上确实是绕开漏斗的直写；已有行的远端更新（`:279`）仍走 `applyIssuePatch`。
 - `lib/studio-reconcile.js:35`：进程重启收敛，直接 `issue.status = 'READY'` 改内存对象（`revive()` 内，`RUNNING` 且会话不活的才动），随后由 `mutateLedger` 统一落盘。它不走 `applyIssuePatch`，所以 `ISSUE_STATUS_REGRESSION` 那道「`RUNNING` 不许回 `READY`」的闸在它这里是绕开的 —— 这是有意的（收敛本来就是把 `RUNNING` 收回 `READY`），但形态上就是补丁。
-- 人工 `code_op set status=...`：台账错位的常规修补手段，走 `:415` 那条通道 + `lib/tools-studio-set.js:93-98` 的拒写文案。
+
+经漏斗但显式登记放行闸的写（不是补丁）：`opts.reopen === true`（`lib/studio-store.js:544`）与 `opts.force === true` / `opts.origin === 'rollback'` / `opts.source === 'remote'`（`lib/studio-store.js:552`），这是绕闸的**唯一**合法形态 —— 闸自己认得这些 opts。人工 `code_op set status=...` **不带**它们（`lib/tools-studio-set.js:87` → `upsertIssue(dir, patch)`，无 opts），所以它同样受三道闸约束：把已落地的单打回非 `DONE` 会被 `ISSUE_ALREADY_CLOSED` 拒、把在跑的单打回 `READY` 会被 `ISSUE_STATUS_REGRESSION` 拒，`lib/tools-studio-set.js:93-99` 正是那两条拒写的回执文案，不是旁路。换句话说，人工 set 能修的是「往前推」的错位，反向要靠运维入口的 `reopen`/`force`。
 
 `decideRelease()`（`lib/studio-gate-policy.js:126`/`:139`/`:149`）**只返回** status、不自己写盘；真正的写是调用方 `lib/studio-gates-merge.js:576` 拿到 `decision` 之后落账。这一点容易看错：把 `studio-gate-policy.js` 当成第三个权威写点会数错。
 
@@ -375,6 +381,7 @@ C1c 是本报告里唯一**今天仍然成立**的语义缺口：任何「调研
 - 台账只读证明（施工单要求的「前后 sha256 一致」）：`.coordinate/issues/*` 目录聚合 sha256 在本次运行期间**确实变了**，前 `a64547f2…fe97e`（246 文件）→ 后 `4779ec19…e0dea`（246 文件，文件数不变）。逐文件查 mtime 定位到 5 个被改文件，**全部不是本单写的**：`195.json`（22:34:37）、`255.json` + `_meta.json`（22:45:40）、`253.json`（22:30:47）、`254.json`（22:32:19）—— 都是其它单/主管在同一时段落账（`255.json` 被插件重写后内容仍是 `status=READY`、`childId` 空、无 progress，即本单自己的行）。本单自己的写入只有 `docs/issue-255-state-reconciliation.md` 与仓库外临时脚本，所以「只读」这一条对本单成立，但**聚合哈希不能当作单会话只读的证明**：多会话共用一个 `.coordinate` 时它必然漂移。要真正证明只读，应该用 `git -C <副本> status --porcelain` 的写域（本单唯一新增文件就是 `docs/` 下那份报告）。
 - 每条差异都做了 git 侧核实：`git cat-file -t` + `git merge-base --is-ancestor <sha> HEAD` + `git branch -a --contains <sha>` + 锚定 grep `^merge issue-<id>$`（不锚定会撞 `#6`/`#60-69` 一族）。
 - 全部 `lib/*.js:行号` 当场 `grep -n`/窗口读取核对过，未按 diff 偏移推算。
+- 返工（审校后）：写点清单按同一份 `grep -n "status: '" lib/*.js` 重判，补了 `lib/studio-pr-create.js:41`（`persistPrIdentity`，生产调用点 `lib/tools-studio-pr.js:45`、`lib/watcher-command.js:120`）与 `lib/remote-store.js:300`（`importedRow` `:151-178`、`:170`），把 `lib/watcher-remote.js` 的写点从 `:68`（patch 字面量）更正为 `:102`（`applyRemoteActions` 里的 `upsertIssue`），并更正了「人工 `code_op set status=` 绕过守卫」的旧说法；新增/更正的行号均按当前工作区重新取，未对旧值做加减。`lib/remote-store.js` 那条同时点明「推台账行本体（`:170`）」与「`results.push` 结果标签（`:272`/`:297`/`:301`）」的区别，防止下次把结果标签当成行字段。
 - `npm test`：未执行（本单只加一份 docs 文件，不触代码路径；合并闸会在合并树自跑）。
 - `code_constraints check`：见下方「收尾核对」。
 
@@ -389,4 +396,4 @@ C1c 是本报告里唯一**今天仍然成立**的语义缺口：任何「调研
 
 - [经验] 对账/体检类只读单的正确产出是「分类 + 每类的写点代码 + 是否仍在发生」，不是「列一张差异清单」——差异条数会变，分类与写点才会长期指导决策；把「`DONE`/`FAILED` 各承担两种语义」写成一类，比逐条罗列 10 条有用得多。@nongate:判据引擎只看 diff 的写域/行号/迁移模式，无法判断「一份对账报告的分类是否抓住了真正的成因」；本单用「每类都指到写 status 的代码行 + 用 CREATE_TIME 区分历史/活跃」当机器可核的东西，但没有判据 id 能挂。@blame:planner/plan 「台账 status 无唯一出处」是设计期就留下的洞（状态集合按流程阶段设计，却被当关单用），单条修复补不上。
 
-收尾核对：台账目录聚合 sha256 = `4779ec19eb03549384d263a9bed8e807d87026b0eb5f949e682eac879c8e0dea`（246 文件；与开工时的 `a64547f2…` 不同，差集是 5 个由其它会话写的文件，见「验证」）；`code_constraints check`（dir=副本，scope=docs/**）= `VERDICT: PASS`（表源 `tree:f95ed58…`，即与主干 `6d8d456` 逐字节相同的树）；`git status --porcelain`（副本，提交后）= 干净；本单只新增 `docs/issue-255-state-reconciliation.md` 一个文件，提交 `1a1395e`。长期引用请引合并后的主干 merge commit（本行提交号仅供定位副本现场）。
+收尾核对：台账目录聚合 sha256 = `4779ec19eb03549384d263a9bed8e807d87026b0eb5f949e682eac879c8e0dea`（246 文件；与开工时的 `a64547f2…` 不同，差集是 5 个由其它会话写的文件，见「验证」）；`code_constraints check`（dir=副本，scope=docs/**）= `VERDICT: PASS`（表源 `tree:f95ed58…`，即与主干 `6d8d456` 逐字节相同的树；审校返工后复跑仍 `VERDICT: PASS`（表源为返工提交的 tree））；`git status --porcelain`（副本，提交后）= 干净；本单只新增 `docs/issue-255-state-reconciliation.md` 一个文件（首提交 `1a1395e`，审校返工见 `git log --oneline -- docs/issue-255-state-reconciliation.md`）。长期引用请引合并后的主干 merge commit（本行提交号仅供定位副本现场）。
