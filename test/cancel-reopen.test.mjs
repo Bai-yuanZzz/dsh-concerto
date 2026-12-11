@@ -79,3 +79,16 @@ test('其它关单理由不许借重开口子：merged / failed / superseded / b
     }
   });
 });
+
+// #258：watcher 的中止（/code-studio-watch cancel）也走 settleIssue —— cancel 入口的直接拒只盖住 code_op cancel。
+// 机制层兜底在这里：理由被锁（已终结且已写理由）时 status 也不许被改，否则同样落成 DONE + 旧理由 failed。
+test('已结束且已写理由的单：迟到的 abandoned 结算不改状态也不改理由', async () => {
+  await withLedger(async (dir) => {
+    await upsertIssue(dir, { id: '6', status: 'FAILED', closedReason: 'failed', reason: '测试没跑过', title: '跑挂了' });
+    await settleIssue(dir, '6', { ok: true, closedReason: 'abandoned', closedBy: 'cs-x', reason: '人工中止' });
+    const row = await getIssue(dir, '6');
+    assert.equal(row.status, 'FAILED', '不许被迟到中止翻成 DONE');
+    assert.equal(row.closedReason, 'failed', '理由被锁，不许替换');
+    assert.equal(row.reason, '测试没跑过', '理由锁也挡着那几个附带字段');
+  });
+});
