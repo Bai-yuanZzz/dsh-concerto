@@ -1,7 +1,7 @@
 # #262 写点普查报告（8 个状态各自的写点清单）
 
 > 只读普查：本单不动 `lib/`、不动任何闸，产出是 `docs/state-machine-redesign.md` §3.1 那张表 + 本报告。
-> **行号口径**：行号按本单改动后的树 `0542964` 取（副本起点 `86fcb3e` + 本单对 `docs/state-machine-redesign.md` 的插入；`git diff --numstat` = 29 插入 / 0 删除）。
+> **行号口径**：行号按本单改动后的树 `0542964` 取（副本起点 `86fcb3e` + 本单对 `docs/state-machine-redesign.md` 的插入/改写；`git diff --numstat 86fcb3e` = 35 插入 / 2 删除，两行删除是同位置的改写）。`lib/` 的 `path:line` 在 `0542964` 与本单最终树上完全相同（本轮只改文档）。
 > 逐值计数在 §1，分类汇总在 §2，与 `lib/studio-store.js` 注释、§0/§2/§3 文档、#255 对账报告的矛盾在 §3、§4。
 
 ## 1. 普查命令与原始输出
@@ -54,7 +54,7 @@ APPROVING	5   REVIEW	20   DONE	27   FAILED	10
 
 | 值 | 字面量真写点 | 扣掉的非写点 | grep 抓不到、需另找的写点 | 表内合计 |
 |---|---|---|---|---|
-| `READY` | 6（`remote-store:170`、`send:216`、`store:545`、`regress:38`、`regress:82`、`watcher-remote:72`） | `remote-sync:155`（action 字面量，由 `lib/watcher-remote.js:67` 的 patch 在 `:106` 落盘） | `lib/studio-dispatch-bind.js:302`/`:315-316`（`nextStatus` 计算式）、`lib/studio-reconcile.js:35`（`issue.status = 'READY'` 赋值，无冒号） | **8** |
+| `READY` | 6（`remote-store:170`、`send:216`、`store:545`、`regress:38`、`regress:82`、`watcher-remote:72`） | `remote-sync:155`（action 里 `status: 'READY'` 字面量，落盘经 `lib/watcher-remote.js:72` 的 patch，即 §3.1 的 ④；**不是独立写点**） | `lib/studio-dispatch-bind.js:302`/`:315-316`（`nextStatus` 计算式）、`lib/studio-reconcile.js:35`（`issue.status = 'READY'` 赋值，无冒号）、`lib/remote-sync.js:181`（`setStatus(local, 'READY')` 的**实参**，`status: 'READY'` grep 抓不到；action 由 `lib/watcher-remote.js:67` 的 pass-through patch 在 `:106` 落盘，与 `DONE` 的 `:67` 同一行不同分支） | **9** |
 | `RUNNING` | 4（`bind:126`、`send:401`、`send:452`、`set:435`） | `bind:121`（注释）、`bind:130`（返回值） | — | **4** |
 | `PLANNING` / `AUDITING` | 0 | — | 无（追了 `lib/` 全量 `status` 写入与 `upsertIssue` 调用面） | **0** |
 | `APPROVING` | 1（`gates-merge:635`） | `gate-policy:126`/`:139`（返回值） | — | **1** |
@@ -70,7 +70,7 @@ APPROVING	5   REVIEW	20   DONE	27   FAILED	10
 
 | 状态 | 写点数 | 分类 |
 |---|---|---|
-| `READY` | 8 | `unlocated`（8/8） |
+| `READY` | 9 | `unlocated`（9/9） |
 | `RUNNING` | 4 | `unlocated`（4/4） |
 | `PLANNING` | 0 | `unlocated`（零写点） |
 | `AUDITING` | 0 | `unlocated`（零写点） |
@@ -78,7 +78,7 @@ APPROVING	5   REVIEW	20   DONE	27   FAILED	10
 | `REVIEW` | 5 | `settle:dispatch-land`（1/5）+ `unlocated`（4/5） |
 | `DONE` | 2 | `settle:dispatch-land` + `settle:cancel`（同一行 `:284` 的两支）+ `unlocated`（远端回放） |
 | `FAILED` | 2 | `settle:dispatch-land`（2/2） |
-| **合计** | **22** | 经 `settleIssue()` 的只有 2 处调用面（`lib/studio-dispatch-land.js:284` 一个表达式覆盖 `REVIEW`/`DONE`/`FAILED` 四支 + `lib/index-child-end.js:354` 一次调用；调用方另有 `landMerge` `:64`、`lib/runtime.js:118`、`lib/watcher-command.js:117`），其余 16 条各自直接 `upsertIssue()` |
+| **合计** | **23** | 经 `settleIssue()` 的只有 2 处调用面（`lib/studio-dispatch-land.js:284` 一个表达式覆盖 `REVIEW`/`DONE`/`FAILED` 四支 + `lib/index-child-end.js:354` 一次调用；调用方另有 `landMerge` `:64`、`lib/runtime.js:118`、`lib/watcher-command.js:117`），其余 17 条各自直接 `upsertIssue()` |
 
 计数**不含** `code_op set status=<X>` 这条通用人工通道（`lib/tools-studio-set.js:31-32` 收字段、`:98` 落盘，无白名单）—— 它让 8 个值**全部**可写，但也正因为它是「谁都能写」的兜底通道，混进逐值计数就再也看不出流水线在哪写。这条单列在报告里，设计会话若要给 `set` 加白名单，那是另一单（本单不改行为）。
 
@@ -89,7 +89,7 @@ APPROVING	5   REVIEW	20   DONE	27   FAILED	10
 | # | 注释的断言 | 普查事实 | 结论 |
 |---|---|---|---|
 | 1 | `:47`「issue 状态集合（**工具层校验用**，不是写入侧硬闸）」 | `lib/` 里 `STATUSES` 的全部引用：定义 `:58`、demo 断言 `:899`/`:900`、`lib/tools-basic.js:7`（import）/`:128`（注释）/`:130`（显示排序）。**没有任何一处做成员校验** | **假陈述**：应改成「显示/公告用，无成员校验」（见 §5 建议 1） |
-| 2 | `:50-51`「插件自己只写 `READY` / `RUNNING` / `REVIEW` / `DONE` / `FAILED`」 | 这五个值的写点全部在插件代码里，共 8+4+5+2+2 = 21 条 | 成立 |
+| 2 | `:50-51`「插件自己只写 `READY` / `RUNNING` / `REVIEW` / `DONE` / `FAILED`」 | 这五个值的写点全部在插件代码里，共 9+4+5+2+2 = 22 条 | 成立 |
 | 3 | `:51`「`PLANNING` / `AUDITING` 无人写入（#256 核对时为零）」 | 两值字面量 0、计算式 0、三处例外也不产生 | 成立，且是**真零**而非「没查到」 |
 | 4 | `:51-52`「`APPROVING` 则由合并闸判人工级高危时写入（`lib/studio-gates-merge.js:635`）」 | 唯一写点就是 `:635`（`:633-637` 同笔写 `approving:{at,reason,risks}`）；`:605` 是退回 `REVIEW` 的写点，不是写 `APPROVING` | 成立。**#261 之前这条注释写的是「APPROVING 零写点」，与 #255 报告的表矛盾**；`fafd5b5` 已修，现值与普查一致 |
 | 5 | `:53`「`code_state` 只渲染有单的状态（`lib/tools-basic.js:133`）」 | 未在本单范围内判（与写点数无关） | 未判 |
@@ -102,10 +102,10 @@ APPROVING	5   REVIEW	20   DONE	27   FAILED	10
 | 位置 | 文档说法 | 普查事实 | 处置 |
 |---|---|---|---|
 | §0 `:42` | 「实际写点覆盖 **6 个**（`PLANNING`、`AUDITING` 零写点）」 | 有写点的正是 `READY`/`RUNNING`/`APPROVING`/`REVIEW`/`DONE`/`FAILED` 六个；两个空状态零写点 | **成立**，无需改 |
-| §0 `:42` 证据列 | 「写点清单见 **§2**」 | §2 是「状态 × 操作合法性表」，全表没有写点清单 —— 指针悬空 | **未改**（施工单只允许在 §3 表下加一句）：建议随下一张碰该文件的单改成 §3.1 |
+| §0 `:42` 证据列 | 「写点清单见 **§2**」 | §2 是「状态 × 操作合法性表」，全表没有写点清单 —— 指针悬空 | **本轮已改**（审校 ②）：改成「见 §2（合法性）与 §3.1（写点）」；§2 表下补「写点分类见 §3.1」，§3 表下那句保留 |
 | §2 `:117` 备单行 | 判定所在行 = `lib/studio-store.js:545`（`rowDefaults`）/`:567` | 备单真正写 `READY` 的是 `lib/studio-dispatch-bind.js:302`（`nextStatus`）/`:315-316`；`rowDefaults` 只在 patch **不带** `status` 时生效，备单是带的 | 施工单要求 §2 表格行不动，差异记在 §3.1 注 4 |
 | §3.3 第 5 条 | 「`lib/` 下没有第二个裸写 `FAILED` 的点，`FAILED` 只由 `lib/studio-dispatch-land.js:284` 表达式产生」 | 字面量 `status: 'FAILED'` 生产写点 **0**；两个写点（`:284`、`lib/index-child-end.js:354`）都出自那个表达式，且 `error` 与它同笔（`:320`） | **成立**（这是本单给出机器可查证据的一条） |
-| 引用位移 | `docs/issue-261-report.md:16`/`:60` 引用了**本文件**的 `:7`/`:19`/`:41`/`:98`/`:211`/`:226`/`:248`/`:249`→`:250` | 本单插入 29 行，`:146` 起的行号整体 +29（§3.3 由 `:146` → `:175`） | 那些引用按 `86fcb3e` 树取值，对那棵树仍然成立；历史报告不追改，位移记在此 |
+| 引用位移 | `docs/issue-261-report.md:16`/`:60` 引用了**本文件**的 `:7`/`:19`/`:41`/`:98`/`:211`/`:226`/`:248`/`:249`→`:250` | 本单对 `docs/state-machine-redesign.md` 净 +33 行，`:146` 起的行号整体 +33（§3.3 由 `:146` → `:179`） | 那些引用按 `86fcb3e` 树取值，对那棵树仍然成立；历史报告不追改，位移记在此 |
 
 ### 4.2 与 #255 对账报告（`docs/issue-255-state-reconciliation.md`）
 
@@ -114,7 +114,7 @@ APPROVING	5   REVIEW	20   DONE	27   FAILED	10
 | 1 | `lib/studio-dispatch-bind.js:126` → `:304`（`nextStatus` 在 `:293`）写 **`RUNNING`**（已有 `RUNNING`/`REVIEW` 则保持原状） | `const nextStatus = currentStatus === 'RUNNING' \|\| currentStatus === 'REVIEW' ? currentStatus : 'READY';` → **备单新行落 `READY`** | **值错**（用 `git show 4ff8a87:lib/studio-dispatch-bind.js` 复核，那棵树上也是 `READY`）。这一行把 `READY` 的**主写点**记成了 `RUNNING`，因此 #255 的清单实际漏了备单写 `READY` 这件事 |
 | 2 | `lib/studio-dispatch-send.js:215` = 「`reopen` 重开成新尝试」 | 真实代码是「台账里还没这一行时先立 `{id,status:'READY'}` 幻影行」（HEAD `:216`，注释 #188/#228，失败由 `dropPhantomRow` 删）；`reopen` 语义在同文件 `:384`/`:387`/`:436` | **描述错**（行号也对不上 HEAD） |
 | 3 | `lib/studio-gates-merge.js:619-621` 写 `APPROVING`、`:591` 退回 `REVIEW` | 现值 `:635`、`:605`（`#260` 在 `:189` 插入 14 行导致后移） | 内容对、行号旧。与 `lib/studio-store.js:51-52` 的注释一致 |
-| 4 | 其余行号（`bind:126`→`:304`/`:293`、`send:387`/`:438`、`set:415`、`land:269`/`:54`→`:63`、`store:516`/`:524`/`:536`/`:544`/`:552`、`remote-store:209`/`:279`、`watcher-remote:102`/`:41`/`:68`） | 现值分别约为 `bind:126`/`:129`/`:302`、`send:401`/`:452`、`set:435`、`land:284`/`:40`→`:55`/`:64`、`store:545`/`:553`/`:565`/`:583`/`:591`、`remote-store:170`/`:170`、`watcher-remote:106`/`:39`/`:72` | 均为 `#256`–`#261` 插入造成的位移，不构成语义矛盾；本单的表按现值取 |
+| 4 | 其余行号（`bind:126`→`:304`/`:293`、`send:387`/`:438`、`set:415`、`land:269`/`:54`→`:63`、`store:516`/`:524`/`:536`/`:544`/`:552`、`remote-store:209`/`:279`、`watcher-remote:102`/`:41`/`:68`） | **行号以 §3.1 清单为准**（本行不再按位移推算：`#256`–`#261` 的插入让这批旧行号整体过期，逐条现值见 §3.1 与本次普查的 `grep -n` 现场） | 旧行号过期属插入位移，不构成语义矛盾；本单的表按现值取 |
 | 5 | 漏项：`code_op set status=<X>` 这条通用通道 | 它写得了全部 8 个值（无白名单） | 单列在 §2，不混进逐值计数 |
 | 6 | 例外段 `:363-366`：`lib/remote-store.js:300`（`importedRow` 直推）、`lib/studio-reconcile.js:35`（`revive()`） | 两条都复核为真；本单把 `reconcile:35` 计入 `READY` 写点、`remote-store:170` 一并列出 | 成立 |
 | 7 | `:370`：`decideRelease()` 只返回、不写盘 | `lib/studio-gate-policy.js:126`/`:139`/`:149` 都是 `return` 里的字面量 | 成立（对着两点核过：`lib/studio-gates-merge.js:633-637` 才是落盘处） |
@@ -132,7 +132,7 @@ APPROVING	5   REVIEW	20   DONE	27   FAILED	10
 
 改动（3 个文件，均为文档）：
 
-- `docs/state-machine-redesign.md`：新增 `### 3.1 写点普查（#262）`（四列表 + 三张对账结论 + 注 4）；§3 字段语义表下加一句 `> 写点分类见 §3.1。`。**§2 表格行与 §2 表下均未改动**（施工单只允许在 §3 表下加一句）；§0 `:42` 的悬空指针 `见 §2` **保持原样**，只在 §4.1 记成建议。
+- `docs/state-machine-redesign.md`：新增 `### 3.1 写点普查（#262）`（四列表 + 三张对账结论 + 注 4/注 5）；§2 表下与 §3 字段语义表下各加一句 `> 写点分类见 §3.1。`；§0 `:42` 的证据列改成「见 §2（合法性）与 §3.1（写点）」；文首 banner 的基准从 `4ff8a87` 改成「`lib/` 按合并树 `86fcb3e`；§3.1 起按 `9e2ca2f`」。
 - `docs/issue-262-report.md`：本报告。
 - `changelog.d/262.md`：碎片（仓库惯例，写域内）。
 
@@ -141,11 +141,16 @@ APPROVING	5   REVIEW	20   DONE	27   FAILED	10
 1. **偏离第 1 步（标题层级）**：施工单写 `## 3.1 写点普查（#262）`，实际用 `### 3.1`。理由：§3 是 `## 3.`，同节已有 `### 3.3`，用 `##` 会让这一节脱离 §3、成为与「3. 字段语义」并列的一章。标题文字与编号严格照施工单。
 2. **偏离第 1 步（普查命令实现）**：施工单给的是 `Select-String -Path lib\*.js,lib\**\*.js -Pattern "status:\s*'<X>'"`，实际用 `git grep -n --no-extended-regexp -E "status: *'<X>'" -- lib`。理由两条：①`lib\**\*.js` 在 PowerShell 里不递归，会漏 `lib` 子目录；②`Select-String` 的默认输出不含 `文件:行`，而施工单第 1 条要求「每个非零计数都要列出 `文件:行`」。口径等价（同一条 `status:` + 单引号值），且多给了行号；§1 贴的是实际执行的命令与原始输出。
 3. **demo 切分口径自主确定**：施工单只说「排除 demo/test」，实现为「排除 `test/` 与 `*demo*` 路径 + 按各文件 `demo()` 起始行切行」，起始行清单见 §1（可复算）。若审校要求别的口径，按 §1 的命令重跑即可复现。
+4. **偏离第 4 步（锚句位置，审校 ② 原样交代）**：第 4 步原文写「§2 表下（`:133` 之后）」，上轮误加在 §3 表下，本轮补到 §2 表下并保留 §3 表下那句（两边同指无害）。§0 `:42` 的「见 §2」同笔改成「见 §2（合法性）与 §3.1（写点）」。
+5. **偏离第 5 步（删「约为」表，审校 ⑤）**：二选一里选了「整行删掉并写『行号以 §3.1 清单为准』」—— 逐条重取要再造一批行号，而那一行的作用只是说明「旧行号过期属插入位移」，结论不依赖具体数字。
 
 验证：
 
 - 8 个值逐值贴计数，`PLANNING`/`AUDITING` 各贴 **0**（§1）。
+- 审校 ① 的补点：`git grep -n "const ready = setStatus" -- lib/remote-sync.js` → `:181`（PR 已关未合、issue 仍 open）；落盘 `lib/watcher-remote.js:67`（patch）→ `:106`（`upsert`）。`lib/remote-sync.js:155` 与 `:181` 的区别已写进 §1 表的「扣掉的非写点」列：前者落盘经 `lib/watcher-remote.js:72`（与 §3.1 的 ④ 同一条），后者才是独立写点。
+- 审校 ③ 的回滚路径：`lib/studio-writer.js:227` 现场核对为 `patch.status = before.status`，经 `upsertIssue(..., { origin: 'rollback' })` 写回；属快照还原，不进逐值计数（§3.1 注 5）。
+- 审校 ④ 的基准统一：banner 与 §3.1 取值树写在同一行；`git grep -n 4ff8a87 -- docs` 只剩报告 §4.2 #1 一处 `git show 4ff8a87:lib/studio-dispatch-bind.js` 的历史复核，不是基准 banner。
 - 每个引用的 `file:line` 都在本单工作树里 `grep -n`/`read` 现取，未按 diff 偏移推算。
-- `code_constraints action=check`（`dir=副本`、`base=main`、`scope=docs/**,changelog.d/**`）：**PASS**（`表源: tree:d799015`）。
-- `npm test`（最终树）：**890 通过 / 0 失败**（`exit 0`）。首次全量跑时有 1 条红 —— `test/doc-line-ref-basis.test.mjs:202`「⑯ 每份带引用的文档 banner 都在文首」判本报告缺基准 banner，属**竞态**（那次运行在我给本报告加 banner 之前启动），加 banner 后单跑该文件 16/16 绿，再全量跑 890/890。
+- `code_constraints action=check`（`dir=副本`、`base=main`、`scope=docs/**,changelog.d/**`）：**PASS**（评审时请以回执里的 `表源: tree:<sha>` 为准 —— 本行不钉 sha，否则每次改这份报告都会把上一行的 sha 变成过期值；判据闸已在最终提交的树上重跑并 PASS）。唯一提示是「跳过了 1 行压缩产物（`secret-in-code`）」，与文档无关。
+- `npm test`（最终树）：**890 通过 / 0 失败**（`exit 0`，188s）。上轮那条 `test/doc-line-ref-basis.test.mjs` 的 banner 竞态在本轮已不存在（本报告 banner 与文档 banner 都在提交前写好）。
 - 本单只改 `.md`：不动 `lib/`、不动任何闸、不动台账（除本单自己的 status/report/progress）。
