@@ -4,7 +4,7 @@
 
 > 输入：`docs/issue-255-state-reconciliation.md`（对账报告，245 单全覆盖）+ 主干 `6d8d456` 现场代码。
 > 本文只出方案：**不改代码、不开单、不提交**。落地路径建议 `docs/state-machine-redesign.md`（由实现单复制进去）。
-> 行号按主干 `98394ee`（即本单的 merge 点）取；文中「现状」一栏说的就是这棵树。注意 `lib/runtime.js`、`lib/watcher-command.js` 在 #256 落地后行号各 **+2**（cancel 分支由一行 `FAILED` 改成两行注释 + `settleIssue(DONE)`：`:102`/`:105` → `:104`/`:107`）；`lib/remote-sync.js` 的 `not_planned` 分支落地后从 `:172` 变成 `:172-174`（`:174` 是新增的 `closedReason` 行）。引用这三处时以代码为准。
+> 行号按主干 `98394ee`（即本单的 merge 点）取；文中「现状」一栏说的就是这棵树。注意 `lib/runtime.js`、`lib/watcher-command.js` 在 #256 落地后行号各 **+2**（cancel 分支由一行 `FAILED` 改成两行注释 + `settleIssue(DONE)`：`:102`/`:105` → `:104`/`:107`）；`lib/remote-sync.js` 的 `not_planned` 分支落地后从 `:172` 变成 `:172-174`（`:174` 是新增的 `closedReason` 行）；`lib/studio-dispatch-land.js` 的 `settleIssue` 落地后从 `:232` 到 `:233`，结算段 `:269`/`:276`/`:282` → `:284`/`:292`/`:309`（新增一行 import + 入口的 `CLOSED_REASONS` 白名单 + 返工的白名单注释）。引用这些地方时以代码为准。
 
 ## 落地情况（#256，实现单回填）
 
@@ -27,7 +27,7 @@
 1. **`#50 #52 #53` 不回填任何字段。** 它们是 `GAP:FAILED_UNWRITTEN`（FAILED 且 `error` 空，现役代码写不出来），同时是 `GAP:ORPHAN_MERGE`。§4 的 C2 要求给它们标 `closedReason:'merged'`，但那是把「不知道谁写的」写成「已落地」；§7 验收本身也只要求 `DONE_UNEXPLAINED` 与 `FAILED_BORROWED` 为 0，并明确允许这 3 条常驻告警。机器不替人下这个结论。
 2. **web 面板不单独显示关单理由。** 面板按台账 `status` 染色（`web/src/App.jsx:37`/`:423` 的 `CANCELLED`/`BLOCKED` 染色保留，读旧台账仍会遇到）；要看理由走 `code_state`。
 
-GAP **不进任何闸**（§5 红线）：`decideRelease`/`decideReuse`/`isLanded`/`lib/studio-store.js:544`/`:552` 未动，新增写点为零。
+GAP **不进任何闸**（§5 红线）：`decideRelease`/`decideReuse`/`isLanded`/`lib/studio-store.js:544`/`:554` 未动，新增写点为零。
 
 ## 0. 现状（实测，非摘抄）
 

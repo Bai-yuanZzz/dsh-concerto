@@ -4,7 +4,7 @@
  * cancel：中止 ≠ 拆副本（默认留现场给人工决定）；removeCopy=true 是人工显式丢弃，
  * 必须先把 `git status --porcelain` 的改动摘要记进回执，再 force 拆副本。
  * messenger：sessionId=issue:<id> 时按台账把单翻成 childId 投 —— childId 为空或
- * 单不在飞（不在 RUNNING/PLANNING/AUDITING）都要拒（NO_CHILD），不能静默丢消息。
+ * 单不在飞（不在 RUNNING；旧账里残留的 PLANNING/AUDITING 也算）都要拒（NO_CHILD），不能静默丢消息。
  */
 import './helpers/coordinate-home.mjs'; // 必须第一行：marks.json 落盘目录挪到本进程独占的临时目录
 import test from 'node:test';

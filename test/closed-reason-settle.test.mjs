@@ -61,6 +61,18 @@ test('迟到结算不许改写已落地单的理由', async () => {
   });
 });
 
+test('关单理由是枚举：拼错的值在入口就被拒，台账不动', async () => {
+  await withLedger(async (dir) => {
+    await upsertIssue(dir, { id: '8', status: 'RUNNING', title: '拼错理由' });
+    const res = await settleIssue(dir, '8', { ok: true, closedReason: 'abandond', reason: '手滑' });
+    assert.equal(res.ok, false);
+    assert.equal(res.code, 'BAD_CLOSED_REASON');
+    const row = await getIssue(dir, '8');
+    assert.equal(row.status, 'RUNNING', '被拒的结算不许改状态');
+    assert.equal(row.closedReason, undefined, '未知理由不许落盘（否则 gapsOf 认不出它）');
+  });
+});
+
 test('读侧：code_state 渲染出关单理由与 GAP', async () => {
   await withLedger(async (dir) => {
     await upsertIssue(dir, { id: '5', title: '合进主干', status: 'DONE', mergeCommit: SHA, closedReason: 'merged' });

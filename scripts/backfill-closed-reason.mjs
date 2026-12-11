@@ -5,7 +5,7 @@
  * 为什么要有它：`closedReason` 是 #256 才加的字段，之前的 11 单只有 status，理由散在
  * `mergeCommit` / `error` / 报告正文里。这个脚本把 #255 对账报告逐条核实过的结论补进台账，
  * **不猜**：mergeCommit 一律回 git 里按前缀锚定的 `merge issue-<id>` 主题取，且必须还是 HEAD
- * 的祖先；取不到就跳过并打印原因，不写半条证据。
+ * 的祖先；取不到就**整单跳过**（连 closedReason 都不写）并打印「待人工」原因，不写半条证据。
  *
  * 用法：
  *   node scripts/backfill-closed-reason.mjs <仓库根>            # dry-run（默认）：只打印逐单 diff
@@ -35,6 +35,17 @@ export const BACKFILL_PLAN = Object.freeze([
   // 这两条是「借 FAILED 当中止」的典型：改判关单。
   { id: '13', closedReason: 'abandoned', promoteToDone: true, reason: '人工中止（存量回填；原为 FAILED + error=人工中止）' },
   { id: '254', closedReason: 'abandoned', promoteToDone: true, reason: '人工中止（存量回填；原为 FAILED + error=人工中止）' },
+]);
+
+/**
+ * 明确不碰的存量单：`GAP:FAILED_UNWRITTEN`（FAILED 且 error 为空，现役代码写不出来）+ `GAP:ORPHAN_MERGE`。
+ * 给它们编一个 `closedReason:'merged'` 就是把「不知道谁写的」写成「已落地」，机器不替人下这个结论；
+ * 但 dry-run 必须把它们打印出来，否则验收表里的 11 单看起来只处理了 8 单。
+ */
+export const NOT_TOUCHED = Object.freeze([
+  { id: '50', gap: 'FAILED_UNWRITTEN + ORPHAN_MERGE' },
+  { id: '52', gap: 'FAILED_UNWRITTEN + ORPHAN_MERGE' },
+  { id: '53', gap: 'FAILED_UNWRITTEN + ORPHAN_MERGE' },
 ]);
 
 const GIT_TIMEOUT_MS = 30000;
@@ -85,17 +96,24 @@ const pickFields = (row, keys) => Object.fromEntries(keys.map((k) => [k, row?.[k
 
 /**
  * 算一行的补丁（不做 IO 之外的任何写入）。已有值不覆盖：重复跑 = 空补丁。
- * @returns {{patch:object, notes:string[]}}
+ *
+ * 证据纪律（审校 #256 第 1 条）：`mergeCommitFrom` 的条目拿不到合并提交（或它不是 HEAD 祖先）
+ * 就**整单跳过** —— 连 `closedReason:'merged'` 都不写。否则脚本会亲手造出 `MERGED_NO_EVIDENCE`
+ * （理由写着 merged、却没有 mergeCommit），把一个「不知道」写成「已落地」。
+ *
+ * @returns {{patch:object, skip:null|{code:string, reason:string, foundSha?:string}}}
  */
 export function patchFor(issue, entry, { root, at } = {}) {
-  const patch = { id: String(entry.id) };
-  const notes = [];
+  const id = String(entry.id);
+  const patch = { id };
   const status = String(issue?.status ?? '').trim().toUpperCase();
   if (entry.mergeCommitFrom && !String(issue?.mergeCommit ?? '').trim()) {
-    const sha = resolveMergeCommitBySubject(root, entry.id);
-    if (!sha) notes.push(`git 里找不到 "merge issue-${entry.id}" 合并提交 → mergeCommit 不回填`);
-    else if (!isAncestor(root, sha)) notes.push(`merge issue-${entry.id}（${sha.slice(0, 7)}）不是 HEAD 祖先 → mergeCommit 不回填`);
-    else patch.mergeCommit = sha;
+    const sha = resolveMergeCommitBySubject(root, id);
+    if (!sha) return { patch: { id }, skip: { code: 'NO_MERGE_COMMIT', reason: `git 里找不到 "merge issue-${id}" 合并提交` } };
+    if (!isAncestor(root, sha)) {
+      return { patch: { id }, skip: { code: 'NOT_ANCESTOR', reason: `merge issue-${id} 不是 HEAD 祖先`, foundSha: sha } };
+    }
+    patch.mergeCommit = sha;
   }
   if (entry.closedReason && !String(issue?.closedReason ?? '').trim()) patch.closedReason = entry.closedReason;
   if (entry.supersededBy && !String(issue?.supersededBy ?? '').trim()) patch.supersededBy = entry.supersededBy;
@@ -106,12 +124,13 @@ export function patchFor(issue, entry, { root, at } = {}) {
     patch.closedReasonAt = String(at ?? new Date().toISOString());
     patch.reason = String(entry.reason ?? '').trim();
   }
-  return { patch, notes };
+  return { patch, skip: null };
 }
 
 /**
  * 跑一遍回填。apply=false 只算不写（dry-run）。
- * @returns {Promise<{applied:boolean, total:number, changes:object[], missing:string[]}>}
+ * `skipped` = 证据不足、整单不碰的单（必须由人看 hunk 决定），与 `missing`（台账里没这行）分开。
+ * @returns {Promise<{applied:boolean, total:number, changes:object[], missing:string[], skipped:object[]}>}
  */
 export async function backfill({ root, apply = false, plan = BACKFILL_PLAN, at } = {}) {
   if (!root) throw new TypeError('backfill: root 必填（仓库根，不从 cwd 猜）');
@@ -119,23 +138,32 @@ export async function backfill({ root, apply = false, plan = BACKFILL_PLAN, at }
   const rows = new Map((Array.isArray(issues) ? issues : []).map((row) => [String(row.id), row]));
   const changes = [];
   const missing = [];
+  const skipped = [];
   for (const entry of plan) {
     const row = rows.get(String(entry.id));
     if (!row) { missing.push(String(entry.id)); continue; }
-    const { patch, notes } = patchFor(row, entry, { root, at });
+    const { patch, skip } = patchFor(row, entry, { root, at });
+    if (skip) { skipped.push({ id: String(entry.id), ...skip }); continue; }
     const fields = Object.keys(patch).filter((k) => k !== 'id');
     if (!fields.length) continue;
-    changes.push({ id: String(entry.id), fields, before: pickFields(row, fields), patch, notes });
+    changes.push({ id: String(entry.id), fields, before: pickFields(row, fields), patch });
   }
   if (apply && changes.length) {
     await mutateLedger(root, (data) => {
       for (const change of changes) applyIssuePatch(data, change.patch);
     }, { ids: changes.map((c) => c.id) });
   }
-  return { applied: Boolean(apply) && changes.length > 0, total: rows.size, changes, missing };
+  return { applied: Boolean(apply) && changes.length > 0, total: rows.size, changes, missing, skipped };
 }
 
-function render(result, { root, apply }) {
+const skipCounts = (skipped) => {
+  const byCode = {};
+  for (const s of skipped) byCode[s.code] = (byCode[s.code] ?? 0) + 1;
+  return Object.entries(byCode).map(([k, v]) => `${k} ${v}`).join('，') || '无';
+};
+
+export function render(result, { root, apply }) {
+  const skipped = result.skipped ?? [];
   const lines = [
     `# closedReason 回填 · ${root}`,
     `台账 ${result.total} 单；回填表命中 ${result.changes.length} 单${result.missing.length ? `；表中缺行 ${result.missing.join('、')}` : ''}`,
@@ -144,10 +172,17 @@ function render(result, { root, apply }) {
   for (const change of result.changes) {
     const diffs = change.fields.map((k) => `${k}: ${JSON.stringify(change.before[k] ?? null)} → ${JSON.stringify(change.patch[k])}`);
     lines.push(`- #${change.id} ${diffs.join('；')}`);
-    for (const note of change.notes) lines.push(`  ⚠ ${note}`);
   }
-  if (!result.changes.length) lines.push('（无改动：台账已是回填后的样子）');
-  lines.push('', apply ? '已写入台账（--apply）。' : 'dry-run：没有写盘。加 --apply 才写。');
+  for (const s of skipped) {
+    const found = s.foundSha ? `找到了 ${s.foundSha.slice(0, 7)} 但` : '';
+    lines.push(`- #${s.id} 待人工：${found}证据不足——${s.reason}；本单不写 closedReason，由人看 hunk 决定`);
+  }
+  for (const n of NOT_TOUCHED) lines.push(`- #${n.id} 不碰：${n.gap}，不代填理由（#256 口径）`);
+  if (!result.changes.length && !skipped.length) lines.push('（无改动：台账已是回填后的样子）');
+  lines.push('');
+  lines.push(apply
+    ? `已写入台账：回填 ${result.changes.length} 单 / 跳过 ${skipped.length} 单（${skipCounts(skipped)}）。`
+    : `dry-run：没有写盘（将回填 ${result.changes.length} 单 / 待人工 ${skipped.length} 单）。加 --apply 才写。`);
   return lines.join('\n');
 }
 
