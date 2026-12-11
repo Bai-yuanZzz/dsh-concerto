@@ -96,7 +96,7 @@ flowchart TD
 | `MERGEABLE` | 主管/合并闸 | → `DONE`（冲突 → `RUNNING`） |
 | `DONE` | 归档 | 写记忆/知识 |
 
-插件台账（`.coordinate/issues/`，一实体一文件 + `_meta.json`；#163 之前是单文件 `issues.json`）的状态白名单是 `READY` / `RUNNING` / `PLANNING` / `AUDITING` / `APPROVING` / `REVIEW` / `DONE` / `FAILED`（`lib/studio-store.js` 的 `STATUSES`）。其中插件**自己只写** `READY` / `RUNNING` / `REVIEW` / `DONE` / `FAILED`，以及 `APPROVING`（合并闸判人工级高危时写入，等人 `approve=true`）；`PLANNING` / `AUDITING` 是给规划者段（§4 上图）和外部执行器留的位置，当前无代码写入 —— 写进去也能被 `code_state` 照实列出来，不会从视图里消失。账本状态宽松（未知值不抛），谁合法由工具层校验；存量单不动。
+插件台账（`.coordinate/issues/`，一实体一文件 + `_meta.json`；#163 之前是单文件 `issues.json`）的状态白名单是 `READY` / `RUNNING` / `APPROVING` / `REVIEW` / `DONE` / `FAILED` 六个（`lib/studio-store.js:58` 的 `STATUSES`）。其中插件**自己只写** `READY` / `RUNNING` / `REVIEW` / `DONE` / `FAILED`，以及 `APPROVING`（合并闸判人工级高危时写入，等人 `approve=true`）。`PLANNING` / `AUDITING` 已删 —— 它们只是 §4 上图（角色流水线）里的规划/审计**阶段**，从来不是台账状态、也没有写入方；旧单里手写的值仍照原样显示。账本状态宽松（未知值不抛），谁合法由工具层校验；存量单不动。
 
 ## 5. 角色卡要点
 

@@ -2,7 +2,7 @@
 
 > 输入：`docs/issue-255-state-reconciliation.md`（对账报告，245 单全覆盖）+ 主干 `6d8d456` 现场代码。
 > 本文只出方案：**不改代码、不开单、不提交**。落地路径建议 `docs/state-machine-redesign.md`（由实现单复制进去）。
-> 行号按主干 `98394ee`（即本单的 merge 点）取；文中「现状」一栏说的就是这棵树。注意 `lib/runtime.js`、`lib/watcher-command.js` 在 #256 落地后行号各 +1（cancel 分支多了一行 `closedReason`），引用这两处时以代码为准。
+> 行号按主干 `98394ee`（即本单的 merge 点）取；文中「现状」一栏说的就是这棵树。注意 `lib/runtime.js`、`lib/watcher-command.js` 在 #256 落地后行号各 **+2**（cancel 分支由一行 `FAILED` 改成两行注释 + `settleIssue(DONE)`：`:102`/`:105` → `:104`/`:107`），引用这两处时以代码为准。
 
 ## 落地情况（#256，实现单回填）
 

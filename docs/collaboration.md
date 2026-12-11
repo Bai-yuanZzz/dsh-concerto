@@ -75,7 +75,7 @@
 | 数据 | 权威方 | 同步方向 |
 |---|---|---|
 | issue 标题/正文/标签 | GitHub | 远程改 → 刷新本地快照 |
-| issue open/closed | GitHub | 远程关 → 本地 DONE + `closedReason`；远程重开 → 本地回 READY |
+| issue open/closed | GitHub | 远程关 → 只记 `closedByRemote`（`lib/watcher-remote.js:58` 早返回，`status`/`closedReason` 都不动）；远程重开 → 本地回 READY |
 | 执行状态（READY/RUNNING/APPROVING/REVIEW） | 本地 | 不回写状态，只回写**结果评论** |
 | 终态（DONE/FAILED）与关单理由 | 本地 | 远程 PR 合并 → 本地 DONE + `closedReason=merged` + 关单 |
 | 本地报告/PR 链接 | 本地 | 结算时摘要评论到远程（≤1500 字截断） |
@@ -89,7 +89,7 @@
   blocked`（外部阻塞）`/ failed`（跑挂）。写入方只有结算（`lib/studio-dispatch-land.js` 的 `settleIssue`）；
   非 `merged` 的理由同时记 `closedReasonBy` / `closedReasonAt` / `reason`（谁、何时、为什么）。
 - 人工中止不再借 `FAILED`：`code_op cancel` 与收件箱的 `cancel|stop` 都落 `DONE + closedReason=abandoned`。
-- 远端 `state_reason=not_planned` 同样落 `DONE + abandoned`，本地不再自造 `CANCELLED` 这个第九状态。
+- 远端 `state_reason=not_planned`：action 层（`lib/remote-sync.js:175`）算 `DONE + abandoned`，但走到落盘时被 `lib/watcher-remote.js:58` 的 `REMOTE_CLOSE_STATUSES` 早返回拦住 —— 实际只写 `closedByRemote:true`，`status` 不动、`closedReason` 被丢。所以「远端关单 → 本地状态跟着变」目前**没有生效**；要不要让它真正落 `DONE` 属行为变更，已另开单。本地不再自造 `CANCELLED` 这个第九状态（两端都不再产出它）。
 - 读模型在 `lib/studio-outcome.js`（纯函数，不读盘不跑 git）：`code_state` 每行显示 `｜关单 <理由>`，
   说不通的组合挂 `｜⚠ GAP`，五条：`DONE_UNEXPLAINED` / `FAILED_BORROWED` / `FAILED_UNWRITTEN` / `ORPHAN_MERGE` / `MERGED_NO_EVIDENCE`。
   其中 `FAILED_BORROWED`（FAILED 但 error 写的是「人工中止」）与 `FAILED_UNWRITTEN`（FAILED 但 error 是空的 = 现役代码写不出来）
