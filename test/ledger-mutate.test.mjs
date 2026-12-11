@@ -7,7 +7,7 @@ import './helpers/coordinate-home.mjs';
 // ⑤ 结算第二次写失败要在回执里说清；
 // ⑥ 锁建不出来（只读盘 / 满盘 / ACL）→ mkdir 报非 EEXIST → 毫秒级 LEDGER_WRITE_FAILED（不重试成超时）；
 // ⑦ mkdir 报非 EEXIST（ENOSPC/EROFS/EACCES）= 真写故障 → 毫秒级 LEDGER_WRITE_FAILED，不进重试循环；
-// ⑦b 撞 EEXIST 后对方立刻释放（stat 空窗）→ 立刻重抢成功，不睡一轮、不误报写故障；
+// ⑦b 撞 EEXIST 后对方立刻释放（stat 空窗）→ 立刻重抢成功，不睡一轮、不误报写故障（#245：按「退避被请求几次」判，不按耗时判）；
 // ⑧ 锁目录在盘上（别的进程持锁）→ 照旧重试到 LEDGER_LOCK_TIMEOUT，别人的锁不删；
 // ⑨ 旧版锁文件（未超龄）→ 同样按占用等待到超时（升级兼容：老 `.lock` 文件不许把路死锁）。
 import test from 'node:test';
@@ -284,6 +284,7 @@ test('⑦b 撞 EEXIST 后对方立刻释放（stat 空窗）→ 立刻重抢成�
   const realMkdir = fs.mkdirSync;
   const realStat = fs.statSync;
   let mkdirCalls = 0;
+  const backoffs = [];
   try {
     // 真并发现场：mkdir 撞到对方持锁报 EEXIST，对方几微秒内删锁，紧接着 stat 空窗报 ENOENT。
     // 这不是写故障 —— 立即再抢一把必须成功，而不是抛 LEDGER_WRITE_FAILED。
@@ -306,11 +307,16 @@ test('⑦b 撞 EEXIST 后对方立刻释放（stat 空窗）→ 立刻重抢成�
       }
       return realStat(p, ...rest);
     };
-    const started = Date.now();
-    const row = await upsertIssue(repo, { id: 'c1', status: 'RUNNING' });
+    // #245：退避注入计数。判「没睡一轮」只看它被请求了几次 —— 用「总耗时 < N ms」判在全量并发
+    // （进程被调度饿住）时会假红，合并闸随即白跑一整轮测试。
+    const row = await mutateLedger(repo, (data) => {
+      const item = { id: 'c1', status: 'RUNNING' };
+      data.issues = [...(data.issues ?? []), item];
+      return item;
+    }, { ids: ['c1'], sleep: async (ms) => { backoffs.push(ms); } });
+    assert.equal(backoffs.length, 0, `刚被释放时立刻重抢，退避一次都不该被请求，实际请求了 [${backoffs.join('、')}]ms`);
     assert.equal(row.status, 'RUNNING', '释放窗口里拿不到锁就误报写故障会把正常写入打回');
     assert.equal(mkdirCalls, 2, `该在第一次 EEXIST 后立刻再抢一把，实际 ${mkdirCalls} 次`);
-    assert.ok(Date.now() - started < 500, '刚被释放时立刻重抢，不该先睡一轮');
     const data = await loadIssues(repo);
     assert.equal(data.revision, 1, `写入应正常落盘并 bump revision，实际 revision=${data.revision}`);
     assert.ok(!readdirSync(join(repo, STUDIO_DIR)).includes(LEDGER_LOCK_FILE), '锁用完要删掉');
