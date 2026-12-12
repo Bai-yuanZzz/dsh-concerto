@@ -11,12 +11,14 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp } from 'node:fs/promises';
+import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import './helpers/coordinate-home.mjs';
 import { LANE_MAX, parseStageHeadings, planOf } from '../lib/studio-plan.js';
+import { planOp } from '../lib/tools-op.js';
+import { buildStudioTool } from '../lib/tools-studio.js';
 import { normalizeIssue } from '../lib/studio-intake.js';
 import { setAction } from '../lib/tools-studio-set.js';
 import { getIssue, upsertIssue } from '../lib/studio-store.js';
@@ -171,6 +173,48 @@ test('#267 set stage 不合法 ⇒ 拒绝且不落任何字段', async () => {
   const row = await getIssue(dir, '1');
   assert.equal(row.stage, undefined, '整条拒绝：stage 不落');
   assert.equal(row.lane, undefined, '同一次调用的 lane 也不落（不留半成品）');
+});
+
+test('#267 父阶段汇总子阶段：S4 吃 S4a/S4b 的单，子阶段条目仍各自出现，S40 不算', () => {
+  const plan = planOf({
+    issues: [
+      { id: '1', status: 'DONE', stage: 'S4a' },
+      { id: '2', status: 'DONE', stage: 'S4b' },
+      { id: '3', status: 'RUNNING', stage: 'S40' },
+    ],
+    headings: headings('S4', 'S4a'),
+    now: NOW,
+  });
+  const byId = Object.fromEntries(plan.stages.map((stage) => [stage.id, stage]));
+  assert.equal(byId.S4.state, 'done', 'S4a/S4b 全 DONE ⇒ 父阶段 done');
+  assert.deepEqual(byId.S4.issues.map((issue) => issue.id), ['1', '2'], 'S40 不进 S4（末字符必须是小写字母）');
+  assert.equal(byId.S4a.issues.length, 1, '子阶段条目仍保留自己的单');
+  // 任一子阶段在做 ⇒ 父阶段 doing
+  const doing = planOf({
+    issues: [{ id: '1', status: 'DONE', stage: 'S4a' }, { id: '2', status: 'RUNNING', stage: 'S4c' }],
+    headings: headings('S4'),
+    now: NOW,
+  });
+  assert.equal(doing.stages[0].state, 'doing');
+});
+
+test('#267 两入口一致：code_studio action=plan 与 code_op plan 对同一台账同长度', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'plan-both-'));
+  await mkdir(join(dir, 'docs'), { recursive: true });
+  await writeFile(join(dir, 'docs', 'implementation-plan.md'), '## S7a 计划视图\n## S7b 心跳\n', 'utf8');
+  await upsertIssue(dir, { id: '1', title: 'S7a 甲', status: 'RUNNING' });
+
+  const studio = buildStudioTool({ workDir: () => dir });
+  const enumValues = studio.parameters.properties.action.enum;
+  assert.ok(enumValues.includes('plan'), `code_studio 参数表要收 plan：${JSON.stringify(enumValues)}`);
+  assert.match(studio.description, /\*\*plan\*\*/, '操作表文案里要有 plan，否则模型不知道它能调');
+
+  const viaStudio = await studio.execute({ action: 'plan' }, {});
+  assert.match(viaStudio.report, /计划视图/, `code_studio 路由可达：${viaStudio.report}`);
+  const viaOp = await planOp({ action: 'view' }, { dir });
+  assert.equal(viaStudio.data.lanes.length, viaOp.data.lanes.length);
+  assert.equal(viaStudio.data.stages.length, viaOp.data.stages.length);
+  assert.equal(viaStudio.data.stages.length, 2, '两个入口都读同一份 implementation-plan.md');
 });
 
 test('#267 tree 原样透传：不加 rounds，条数等于传入', () => {

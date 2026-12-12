@@ -209,7 +209,7 @@ risk 1：#30 无进度超 30m
 ```
 
 - `lanes`：由 `issue.lane` 分组，未知 lane 归到 `main`；`lastProgress` 取 `issue.progress` 尾部一条。
-- `stages`：解析本文件（`docs/implementation-plan.md`）的 `## S\d+[a-z]?` 标题得 `id/title`；`state` 由关联单推——有关联单 `RUNNING/REVIEW/APPROVING` → `doing`，全部 `DONE` 且有单 → `done`，否则 `todo`。
+- `stages`：解析本文件（`docs/implementation-plan.md`）的 `## S\d+[a-z]?` 标题得 `id/title`；`state` 由关联单推——有关联单 `RUNNING/REVIEW/APPROVING` → `doing`，全部 `DONE` 且有单 → `done`，否则 `todo`。**父阶段汇总子阶段**：纯父阶段（如 `S4`）把 `<id><小写字母>` 子阶段（`S4a`/`S4b`…）的关联单一起算进 `state` 与 `issues`，子阶段条目本身仍各自出现。
 - 关联方式（按优先级）：`issue.stage` 字段 → 其次从 `issue.title` 开头抽 `S\d+[a-z]?`（如 "S7b 子会话进度上报…"）→ 都没有则不进任何阶段。
 - `tree` 原样返回现有生长树数据，`项目树` 档位行为不变。
 
