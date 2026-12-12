@@ -1,14 +1,14 @@
 # 状态机：一张表、一份写点清单、一份拒码清单
 
-> 行号按本单提交 `9781490` 取（返工 3 的代码提交，已含 `main` 的 `1e4bdc1`；本单没碰的文件在这两棵树上同值）—— 一份文档只按一棵树取。`lib/studio-state.js` 是本单新增的，`main` 上根本没有这个文件，所以 banner 不能写 `main`。
+> 行号按本单提交 `4b27618` 取（#265 的代码提交，基于 `main` 的 `2356076`；本单没碰的文件在这两棵树上同值）—— 一份文档只按一棵树取。`lib/studio-state.js` 是本单新增的，`main` 上根本没有这个文件，所以 banner 不能写 `main`。
 > `main` 前移后这些 `path:line` 会整体漂移，要重取得按「合并后会落地的那棵树」重新 `grep -n`，别对旧值做加减。
 
-本文件配 `lib/studio-state.js`（纯数据 + 纯函数）与 `test/studio-state.test.mjs`（21 个用例）。
+本文件配 `lib/studio-state.js`（纯数据 + 纯函数）与 `test/studio-state.test.mjs`（24 个用例）。
 **这三个东西现在都没有接线**：没有任何生产路径 import `studio-state.js`，合并闸、dispatch、`code_op set` 的行为一行未变。下游若要用，用法是「查好的事实 → `deriveState(record, facts)` → 要拒就带 `code`」，函数在 `lib/studio-state.js` 里。
 
 ## 1. 六个状态与它们的写点
 
-`STATES`（`lib/studio-state.js:32`）取台账现役的六个值。逐值 `git grep -n "status = \|status: '"` 只有下面这些**生产**写点（demo、断言、测试里的同名字符串不算）：
+`STATES`（`lib/studio-state.js:33`）取台账现役的六个值。逐值 `git grep -n "status = \|status: '"` 只有下面这些**生产**写点（demo、断言、测试里的同名字符串不算）：
 
 | 状态 | 生产写点 |
 | --- | --- |
@@ -51,9 +51,9 @@
 
 其余零散码（不进状态表，属各自模块的失败）：`REVIEW_WRITE_FAILED`（`lib/index-child-end.js:224`）、`REPORT_SHA_UNVERIFIED`（`lib/studio-dispatch-land.js:271`、`:276`）、`LETTER_WRITE_FAILED`（`lib/studio-letters.js:130`、`:193`）、`PR_LOOKUP_FAILED`/`PR_IDENTITY_FAILED`/`CHECKOUT_FAILED`/`PUSH_FAILED`/`HEAD_SHA_FAILED`/`PR_FAILED`（`lib/studio-pr-create.js`）、`WORKTREE_FAILED`（`lib/studio-worktree.js:306`）、`ADOPT_FAILED`（`lib/studio-child-adopt.js:34`、`:65`）、`WORKTREE_COMMIT_FAILED`/`START_FAILED`（`lib/studio-dispatch-send.js:176`、`:336`）、`FS_WRITE_FAILED`（`lib/fs-lock.js:318`）、`LEDGER_WRITE_FAILED`（`lib/index.js:95`）、`RECONCILE_FAILED`（`lib/remote-outbox.js:219`）。
 
-## 3. 事实行表（`STATE_ROWS`，`lib/studio-state.js:48`）
+## 3. 事实行表（`STATE_ROWS`，`lib/studio-state.js:49`）
 
-行序 = 真实判定顺序，第一条命中即返回。`when` 的键全部命中才算命中，数组 = 枚举；`state:null` = 保留台账原值（「要拒但不改状态」也是合法结论）。「事实没传」与「事实为 false」必须能被区分开，缺省方向照抄被镜像的真函数（`hasMark` 的真缺省是 `true`，见本节末）。每行注释标回被镜像的 `path:line`。
+行序 = 真实判定顺序，第一条命中即返回。`when` 的键全部命中才算命中，数组 = 枚举，函数 = 谓词（`hit` 拿归一化后的值调用它，`lib/studio-state.js:203`）；`state:null` = 保留台账原值（「要拒但不改状态」也是合法结论）。「事实没传」与「事实为 false」必须能被区分开，缺省方向照抄被镜像的真函数（`hasMark` 的真缺省是 `true`，见本节末）。每行注释标回被镜像的 `path:line`。
 
 **行表按「镜像现状」写，不按「状态机应该怎样」写。** 第一版在这里犯过两次错，都记在下面：
 
@@ -63,17 +63,19 @@
 | --- | --- | --- | --- |
 | 无 `id` | 保留 | `NO_ISSUE_ID` | `:172`、`:175` |
 | `status=DONE` **且** `mergeCommit` 在册 | `DONE` | `ALREADY_MERGED` | `:182-188` |
-| `closedReason=abandoned` | `DONE` | `ISSUE_ABANDONED` | `:195-202` |
+| `closedReason=abandoned`（**只**判这个字段，`status` 不看） | 保留 | `ISSUE_ABANDONED` | `:195-202`（`:195` 逐字：`String(closedReason).trim() === 'abandoned'`，大写归一不算） |
 | `status=DONE` **且** `mergeCommit` 不在册 **且**无副本 | 保留 | `NO_WORKSPACE` | `:213`（旧台账遗留；有副本的同类不建模，见 §6） |
 | `status=FAILED` | 保留 | —（终态，等 reopen） | `lib/studio-store.js:580` 的 `isRedoable` 只认 FAILED |
 
-> 旧版把 `landed` 写成「`status=DONE` 非 abandoned **或** 任意状态带 `mergeCommit`」，于是 #50（`FAILED` + 悬挂 sha + `worktree:""`）被判成 `DONE/ALREADY_MERGED`。闸根本不会这么说：`:182` 要求 **sha 且 DONE**，而 #50 连副本都没有，会在 `:213` 答 `NO_WORKSPACE`。现在 `factsOf`（`lib/studio-state.js:140`）把 `mergeCommit` / `status` / `worktree` 拆成三个平级事实，不再合成 `landed`。
+> 旧版把 `landed` 写成「`status=DONE` 非 abandoned **或** 任意状态带 `mergeCommit`」，于是 #50（`FAILED` + 悬挂 sha + `worktree:""`）被判成 `DONE/ALREADY_MERGED`。闸根本不会这么说：`:182` 要求 **sha 且 DONE**，而 #50 连副本都没有，会在 `:213` 答 `NO_WORKSPACE`。现在 `factsOf`（`lib/studio-state.js:150`）把 `mergeCommit` / `status` / `worktree` 拆成三个平级事实，不再合成 `landed`。
+
+> 中止单那行（`:195`）是**拒**不是写：真闸那一支只 `return ISSUE_ABANDONED`，台账状态不动，所以行表给它 `state:null`（`DONE` 的中止单仍回 `DONE`，非 `DONE` 的脏台账回原值）。`abandoned` 也只判 `closedReason` —— #265 之前它还多要一个 `status === 'DONE'`，脏台账（`REVIEW`/`FAILED` + abandoned）会被当普通流程走完闸序。
 
 判活（只对 `status=RUNNING` 问，`REVIEW`/`APPROVING` 的权威是合并闸不是会话死活）：墓碑优先于登记 → `CHILD_TOMBSTONED`；`LIVE` → 复用；`RESUMABLE` → **能续跑**（`decideReuse` 返回 `action:'reuse'`，`lib/studio-dispatch-decide.js:201`），行表里记 `CHILD_RESUMABLE` 只是为了让 `set`/换绑那条路能拒（`lib/studio-writer.js:130`），`blocker` 留空；`UNKNOWN` 且无登记无墓碑 → 孤儿换绑（无码）；`UNKNOWN` 有登记 → `CHILD_LIVENESS_UNKNOWN`；`DEAD` → 换绑；没给事实 → 不猜。
 
 `READY` → 保留，无码。
 
-合并闸·入场（`status ∈ {REVIEW, APPROVING}`，`lib/studio-state.js:86` / `:88`）：
+合并闸·入场（`status ∈ {REVIEW, APPROVING}`，`lib/studio-state.js:90` / `:92`）：
 
 | when | → | code/blocker | 依据 |
 | --- | --- | --- | --- |
@@ -82,15 +84,15 @@
 
 > 「空 worktree 在前」是指：副本存在性排在审校/审计/判据/现场**全部**合并闸之前（真实代码 `:213` 早于 `:431`），也早于空壳判定的 `ALREADY_MERGED`。行表里这两行紧贴合并闸块开头，与真实顺序一致。`FAILED` 不进这块：它在上一段就被判为终态，而 `deriveState` 不会替人去「试合并一张跑挂的单」；真要合 #50，闸会答 `NO_WORKSPACE`，报告 §5 已记下这条事实。
 
-合并闸前段：`review ∉ PASS` → `REVIEW_REQUIRED`（`:431`）；`reviewDirty` → `REVIEW_STALE`（`:466`）；`headUnreadable` **且审校结论绑了 sha**（`reviewShaBound`）→ `REVIEW_UNVERIFIED`（`:477-:489`）—— 真闸先取 `review.headSha ?? review.sha`，为空就走 legacy 放行（`:478-:479`），读不读得出 HEAD 根本不问，所以这一格必须带 sha 那一维；`reviewShaStale` → `REVIEW_STALE`（`:515`）；`audit=FAIL` → `AUDIT_FAILED`（`:537`）；`constraints ∈ {'',UNKNOWN}` → `CONSTRAINT_UNVERIFIED`（`gate-policy:105`）；`constraints=FAIL` → `CONSTRAINT_FAILED`（`gate-policy:116`）。放行判定（`:624-:651`）：`high`/`sensitive`（`:639`、`gate-policy:136`）或账本已停在 `APPROVING`（`alreadyApproving` `:625` → `needsApproval` `:626`）**且没有 `approve`** → 保留/写 `APPROVING` + `APPROVAL_REQUIRED`（写回 `:633-637`）。**`approve` 不是终态行**：它只解除 `:631` 那一道拒绝，之后的现场段照样无条件跑，终态由末尾 `status: AT_MERGE → DONE` 兜底；写成 `approve:true → DONE` 并排在现场段之前，会把 `MERGE_CONFLICT`/`DIRTY_COPY`/`TEST_FAILED` 整段吞掉（返工 3 的阻断项，实测 `{approve:true, conflict:true}` 曾被判 `DONE`）。
+合并闸前段：`review ≠ 'PASS'` → `REVIEW_REQUIRED`（`:397`；同口径 `lib/studio-gate-policy.js:92`）——「非 PASS 即拒」而不是一张枚举：`WARN`、非法值（`PENDING`）、空（没派过审校）全落这一行，`''` 也**不**算通过；比较是**逐字**的（真闸的 `normalizeReview` 只 `trim()` 不 `toUpperCase()`，`lib/studio-review-parse.js:77-80`，小写 `pass` 判非法），所以 `factsOf` 里只有这一维不归一大小写；`reviewDirty` → `REVIEW_STALE`（`:466`）；`headUnreadable` **且审校结论绑了 sha**（`reviewShaBound`）→ `REVIEW_UNVERIFIED`（`:477-:489`）—— 真闸先取 `review.headSha ?? review.sha`，为空就走 legacy 放行（`:478-:479`），读不读得出 HEAD 根本不问，所以这一格必须带 sha 那一维；`reviewShaStale` → `REVIEW_STALE`（`:515`）；`audit=FAIL` → `AUDIT_FAILED`（`:537`）；`constraints ∈ {'',UNKNOWN}` → `CONSTRAINT_UNVERIFIED`（`gate-policy:105`）；`constraints=FAIL` → `CONSTRAINT_FAILED`（`gate-policy:116`）。放行判定（`:624-:651`）：`high`/`sensitive`（`:639`、`gate-policy:136`）或账本已停在 `APPROVING`（`alreadyApproving` `:625` → `needsApproval` `:626`）**且没有 `approve`** → 保留/写 `APPROVING` + `APPROVAL_REQUIRED`（写回 `:633-637`）。**`approve` 不是终态行**：它只解除 `:631` 那一道拒绝，之后的现场段照样无条件跑，终态由末尾 `status: AT_MERGE → DONE` 兜底；写成 `approve:true → DONE` 并排在现场段之前，会把 `MERGE_CONFLICT`/`DIRTY_COPY`/`TEST_FAILED` 整段吞掉（返工 3 的阻断项，实测 `{approve:true, conflict:true}` 曾被判 `DONE`）。
 
-后段（`lib/studio-state.js:113-131`）：`MERGE_IN_PROGRESS`（`:669`）→ `COMMIT_FAILED`（副本状态读不出，`:685`）→ `DIRTY_COPY`（`:690`）→ **`mergeCommit` 在册 → `ALREADY_MERGED`**（`:701` 调 `rereadMerged`，`:377-390` 的 `isLanded` 判「DONE 非 abandoned 或 sha」——这是**第二条**落地口径，与入场 `:182` 不同，顺序也不同）→ `MERGE_BASE_UNKNOWN`（`:762`）→ `TEST_UNVERIFIED`（`:817`）→ `REVIEW_PARTIAL`（`:891`）→ `REVIEW_NO_COVERAGE`（`:931`）→ `USER_DRIFT`（`:951`）→ `STASH_FAILED`（`:962`）→ `MERGE_CONFLICT`（`:983`）→ `TEST_FAILED`（`:1075`）→ `MERGE_TREE_NOT_STAGED`（`:1150`）→ `COMMIT_FAILED`（`:1166`）；全落空 → `DONE`。
+后段（`lib/studio-state.js:120-141`）：`MERGE_IN_PROGRESS`（`:669`）→ `COMMIT_FAILED`（副本状态读不出，`:685`）→ `DIRTY_COPY`（`:690`）→ **`mergeCommit` 在册 → `ALREADY_MERGED`**（`:701` 调 `rereadMerged`，`:377-390` 的 `isLanded` 判「DONE 非 abandoned 或 sha」——这是**第二条**落地口径，与入场 `:182` 不同，顺序也不同）→ `MERGE_BASE_UNKNOWN`（`:762`）→ `TEST_UNVERIFIED`（`:817`）→ `REVIEW_PARTIAL`（`:891` 一条都没执行 / `:900` 沙箱没被钉住，见 §6）→ `REVIEW_NO_COVERAGE`（`:931`）→ `USER_DRIFT`（`:951`）→ `STASH_FAILED`（`:962`）→ `MERGE_CONFLICT`（`:983`）→ `TEST_FAILED`（`:1075`）→ `MERGE_TREE_NOT_STAGED`（`:1150`）→ `COMMIT_FAILED`（`:1166`）；全落空 → `DONE`。
 
 兜底：`{}` → 保留台账值，不猜。
 
-`factsOf` 是唯一入口：字符串一律 `trim().toUpperCase()`；缺省值的方向照抄被镜像的真函数 —— `hasMark` 的真缺省是 **true**（`decideReuse` 的 `hasMark = true`，`lib/studio-dispatch-decide.js:186`，保守拒），所以只有显式 `false` 才算无登记、才走 #244 孤儿换绑那条行；其余布尔只认 `=== true`（缺省 false）；`reviewShaBound` 由 `review.headSha ?? review.sha` 是否非空算出（`gates-merge:477` 的取值口径）—— 它是 `headUnreadable` 那一行必须配的维，调用方只传 `review:{verdict:'PASS'}` 时它自动为 false，表不会误报 `REVIEW_UNVERIFIED`；`worktree` 只认 `missing`/`shell`/`present` 三个值，缺省/不认识的输入一律当「没查」（`''`），不会静默命中 `NO_WORKSPACE`。
+`factsOf` 是唯一入口：字符串一律 `trim().toUpperCase()`，**唯一例外是审校 verdict**（逐字比较，见上）；缺省值的方向照抄被镜像的真函数 —— `hasMark` 的真缺省是 **true**（`decideReuse` 的 `hasMark = true`，`lib/studio-dispatch-decide.js:186`，保守拒），所以只有显式 `false` 才算无登记、才走 #244 孤儿换绑那条行；其余布尔只认 `=== true`（缺省 false）；`reviewShaBound` 由 `review.headSha ?? review.sha` 是否非空算出（`gates-merge:477` 的取值口径）—— 它是 `headUnreadable` 那一行必须配的维，调用方只传 `review:{verdict:'PASS'}` 时它自动为 false，表不会误报 `REVIEW_UNVERIFIED`；`spawnBlocked` 只认 `review.sandbox.spawnBlocked === true`（`gates-merge:864` 取的就是这一份插件落的事实，报告自述不参与）；`worktree` 只认 `missing`/`shell`/`present` 三个值，缺省/不认识的输入一律当「没查」（`''`），不会静默命中 `NO_WORKSPACE`。
 
-## 4. 写守卫镜像（`transitionTo`，`lib/studio-state.js:223`）
+## 4. 写守卫镜像（`transitionTo`，`lib/studio-state.js:244`）
 
 **没有事件迁移表。** 第一版写过一张 `TRANSITIONS`（READY→dispatch:RUNNING…），审校实测四处与真守卫相反：`REVIEW→READY` 被判回退、`FAILED→DONE` 被判关闭、`DONE→DONE` 被判拒、`DONE + reopen:true` 被判可开。那张表已删 —— 真守卫的两条 return 里含着 `want !== prevStatus`、`mayReopen` 这类**比较谓词**，数据行表表达不了，硬做就是再编一张幻想表。现在 `transitionTo` 逐支照抄 `lib/studio-store.js` 的 `applyIssuePatch`：先 `:583`（已结束单），再 `:591`（RUNNING 单调性），每个分支注释标回行号；`test/studio-state.test.mjs` 里有一张 11×7×6 的矩阵把 `transitionTo` 与真函数 `applyIssuePatch` 逐格比对（462 格），真函数改了而镜像没跟上就红。
 
@@ -114,22 +116,24 @@
 | 任意 | 不带 `status` | — | 不过问（守卫只判 status 写） | `:571` |
 | `DONE + closedReason=abandoned` | `REVIEW` | — | 拒（中止单不许被普通写翻回去） | `:583` + `:581` |
 
-## 5. 一致性统计（一次性 sweep，2026-12-12 第二次返工后重算）
+## 5. 一致性统计（一次性 sweep，2026-12-12 #265 修正后重跑）
 
 这是「**状态未被表改写**」的统计，**不构成「表镜像正确」的证据**：非合并行 `state:null` 直接回抄台账 `status`，序列化后必然相等。证明表对闸的东西是 §3 每行的 `path:line` 依据与 `test/studio-state.test.mjs` 里的逐格用例（稿内 462 格矩阵对 `applyIssuePatch`）。
 
-拿 `main` 台账 254 条记录（`_meta.json` 是台账元数据不是单，已排除）逐条跑 `deriveState(record, facts)`，`facts` 只取本地能证明的事实（`worktree` 有没有登记；`markOf()` / `readTombstones()` 那一步本单没接，`child` 留空不探活）：
+拿 `main` 台账 255 条记录（`_meta.json` 是台账元数据不是单，已排除；比 #264 那次多 1 条 = 本单 #265 自己 RUNNING）逐条跑 `deriveState(record, facts)`，`facts` 只取本地能证明的事实（`worktree` 有没有登记；`markOf()` / `readTombstones()` 那一步本单没接，`child` 留空不探活）：
 
 ```
-台账单数: 254
-状态未被改写: 254 / 254
+台账单数: 255
+状态未被改写: 255 / 255
 状态不在六值内: 0
-台账状态分布: DONE 248 / FAILED 5 / REVIEW 1
-deriveState: DONE 248 / FAILED 5 / REVIEW 1
-code 分布: ALREADY_MERGED 242 / NO_WORKSPACE 4 / (无) 7 / REVIEW_REQUIRED 1
+台账状态分布: DONE 249 / FAILED 5 / RUNNING 1
+deriveState: DONE 249 / FAILED 5 / RUNNING 1
+code 分布: ALREADY_MERGED 243 / NO_WORKSPACE 4 / (无) 8
   └ NO_WORKSPACE: DONE 无 sha 且无副本 4 条（#15 #16 #192 #33）—— 真闸在 :213 也这么答
-  └ (无): DONE 无 sha 但有副本 2 条（#114 #143，见 §6）+ FAILED 5 条（#13 #50 #52 #53 #254）
+  └ (无): DONE 无 sha 但有副本 2 条（#114 #143，见 §6）+ FAILED 5 条（#13 #50 #52 #53 #254）+ RUNNING 1 条（#265 自己）
 ```
+
+三条镜像修正没有改变任何一条台账的结论（改前改后逐条对比同为 255/255）：台账里没有「非 DONE + abandoned」的脏行，也没有非法 `review.verdict`，更没有走过 `reviewPartial` 的单——修正防的是**接线后**在真实数据上咬人（尤其 `spawnBlocked` 那条：审校被钉受限沙箱是默认形态）。
 
 返工前那条「不一致」是表自己的错，不是台账的错：
 
@@ -145,6 +149,7 @@ code 分布: ALREADY_MERGED 242 / NO_WORKSPACE 4 / (无) 7 / REVIEW_REQUIRED 1
 
 ## 6. 已知上限
 
+- **`reviewPartial` 与 `spawnBlocked`（#265）**：`REVIEW_PARTIAL` 在真闸里有两支来源——`:891`（`TEST-COVERAGE executed=0`，一条验证都没执行）与 `:900`（`review.sandbox.spawnBlocked !== true`，沙箱没被插件钉成受限）。行表那一条（`lib/studio-state.js:132`）只镜像 `:900`：`reviewPartial && !spawnBlocked` 才拒；`spawnBlocked === true`（`gates-merge:864`，审校会话被钉受限沙箱的默认形态）时不在这里拒，而是交测试闸补验（`:914` → `:1104-:1118`：测试闸没跑就仍答 `REVIEW_PARTIAL`，跑了并通过才算满足）。漏这一维会把默认形态的审校几乎全判成「必须重审」。**`executed=0` 那一支没单独建维**：行表把 `reviewPartial` 当「部分覆盖且至少执行了一条」用，接线时若拿不到覆盖率分子，`reviewPartial:true + spawnBlocked:true` 会被表放行，而真闸在 `:891` 照拒——接线前要么加一维，要么别把 `executed=0` 传成 `reviewPartial`。
 - `mergeCommit` 只读台账字段，**不校验 git 侧真实性**（§5 那三单就是反例）。要做强判据得加 `merge-base --is-ancestor`，那是接线阶段的事。
 - 放行身份闸（`lib/studio-gates-merge.js:647-651`）不建模：`approve:true` 之后真闸还要 `approvalIdentityOf(agent)` 判「谁在放行」，判不出就回 `APPROVAL_IDENTITY_UNKNOWN`（`lib/studio-review-identity.js:90`）、状态不动。那是调用方身份而不是台账事实（同 `skip*` 开关一族），`approve` 只解除放行拒绝、`DONE` 由现场段落空后的末尾行给出。
 - `DONE` 但台账没有 `mergeCommit` 且**有副本**（旧台账遗留，#114/#143）：闸不会短路成 `ALREADY_MERGED`，会继续往后段闸走，答案取决于审校/判据等更多事实，所以行表只对「无副本」这条确定结论建行（`:213` → `NO_WORKSPACE`），不替脏台账编一个落地判定。
