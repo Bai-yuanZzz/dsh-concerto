@@ -2,7 +2,7 @@
 
 `lib/studio-scheduler.js`（#61）与 `lib/studio-dispatch.js` 的 `bindExisting` 已经在主干，但它们需要一条消费路径才不空转。#64 补上了这两段：
 
-- `lib/index.js` 把 `bindExisting` 挂到 `dispatch.bindExisting`，`scheduler.capabilities().bind` 才有 `true`。
+- `lib/index.js` 把 `bindExisting` 挂到 `dispatch.bindExisting`，`scheduler.capabilities()` 里的 `bind` 才有 `true`（包装层归一后是 `{ ok, value }` 的 `value.bind`）。
 - 新 op `bindAssignments`（`code_op op=bindAssignments`）负责「发现 assignment → 逐条绑定」。
 
 ## 1. orchestrator 侧：标题约定
@@ -40,7 +40,9 @@ code_op op=bindAssignments work="<仓库路径或名字>" [dryRun=true]
 流程：
 
 1. `scheduler.discover(botSlug)` 列出 assignment，按标题前缀提取 issue 号。
-2. 逐条 `scheduler.bind({ id, repoDir }, sessionId)` → `dispatch.bindExisting`（幂等：同会话重绑返回 `reused`）。
+   - 适配器抛错由包装层归一成 `DISCOVER_FAILED`（带原 message），与「确实没有 assignment」（`ok:true` + 空数组）分开，回执不会再把服务报错写成「发现 0 条」。
+   - **任一 bot 发现失败就整单作罢**：一条都不绑，`data.found` 报已发现但未处理的条数（不硬写 0）。
+2. 逐条 `scheduler.bind({ id, repoDir }, sessionId)` → `dispatch.bindExisting`（幂等：同会话重绑返回 `reused`）。差 `bindExisting` 时报 `BIND_UNSUPPORTED`；结构化业务拒绝（`CHILD_CONFLICT`、`ISSUE_CLOSED`、`NO_ISSUE` 等）原样透传。
 3. 汇总 `发现 n / 已绑 m / 跳过 k`，跳过原因带机器码（`CHILD_CONFLICT`、`ISSUE_CLOSED`、`NO_ISSUE` 等）。
 
 `botSlug` 的来源：
@@ -48,7 +50,7 @@ code_op op=bindAssignments work="<仓库路径或名字>" [dryRun=true]
 1. 插件配置 `botSlug`；
 2. 否则问 `ctx.get('botharness')` 的已注册 bot 列表（`listBots`/`bots`）。
 
-两者都拿不到时如实返回 `NO_BOT_SLUG`，不猜、不崩。没有 botharness 服务时返回 `UNAVAILABLE`。
+两者都拿不到时如实返回 `NO_BOT_SLUG`，不猜、不崩。能力探测本身失败（`capabilities()` 抛错）返回 `CAPABILITIES_FAILED`；适配器没建起来、或当前档本来就没有 `discover` 能力时返回 `UNAVAILABLE`，回执里写明 `kind` 是哪种档——这几种原因不再并成一句「没有 botharness 服务（或未初始化）」。
 
 ## 4. 已知天花板
 

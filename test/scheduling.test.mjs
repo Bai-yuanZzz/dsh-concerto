@@ -96,3 +96,55 @@ test('#269 服务正常且确实没有 assignment → 照旧「发现 0 条」',
   assert.match(res.text, /发现 0 条/);
   assert.match(res.text, /汇总：发现 0 \/ 已绑 0 \/ 跳过 0/);
 });
+
+test('#269 能力探测抛错 → CAPABILITIES_FAILED，不与「没有服务」并成一句', async () => {
+  const scheduling = createScheduling({ scheduler: { capabilities() { throw new Error('ctx.get 炸了'); } } });
+  assert.deepEqual(scheduling.capabilities(), { ok: false, code: 'CAPABILITIES_FAILED', reason: 'ctx.get 炸了' });
+  const { opRegistry } = createTools({
+    workDir: () => '/repo',
+    getScheduler: () => scheduling,
+    config: { botSlug: 'b1' },
+    ctx: fakeCtx({}),
+  });
+  const res = await opRegistry.run('bindAssignments', {}, { dir: '/repo', exec: {} });
+  assert.equal(res.ok, false);
+  assert.equal(res.data?.code, 'CAPABILITIES_FAILED');
+  assert.match(res.text, /能力探测失败/);
+  assert.doesNotMatch(res.text, /没有 botharness 服务/);
+});
+
+test('#269 该档没有 discover 能力 → UNAVAILABLE，回执写明 kind', async () => {
+  const scheduling = createScheduling({ scheduler: createScheduler({ kind: 'agent', ctx: fakeCtx({}), dispatch: () => {} }) });
+  const { opRegistry } = createTools({
+    workDir: () => '/repo',
+    getScheduler: () => scheduling,
+    config: { botSlug: 'b1' },
+    ctx: fakeCtx({}),
+  });
+  const res = await opRegistry.run('bindAssignments', {}, { dir: '/repo', exec: {} });
+  assert.equal(res.ok, false);
+  assert.equal(res.data?.code, 'UNAVAILABLE');
+  assert.match(res.text, /kind=agent/);
+});
+
+test('#269 一个 bot 失败时 data.found 报已发现条数，不硬写 0', async () => {
+  const core = {
+    registry: { list: () => [{ slug: 'ok' }, { slug: 'bad' }] },
+    listAssignments: (slug) => {
+      if (slug === 'bad') throw new Error('botharness 503');
+      return [{ sessionId: 's1', title: 'issue #7 登录' }];
+    },
+    runtime: {},
+  };
+  const { opRegistry } = createTools({
+    workDir: () => '/repo',
+    getScheduler: () => wrap(core),
+    config: {},
+    ctx: fakeCtx(core),
+  });
+  const res = await opRegistry.run('bindAssignments', {}, { dir: '/repo', exec: {} });
+  assert.equal(res.ok, false);
+  assert.equal(res.data?.code, 'DISCOVER_FAILED');
+  assert.equal(res.data?.found, 1);
+  assert.match(res.text, /另有 1 条来自健康 bot/);
+});
