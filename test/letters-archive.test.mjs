@@ -1,0 +1,220 @@
+/**
+ * #276 信件方案 B：inbox 读即归档。
+ * 判据是 pending 集合（letters.jsonl 减去 .moved.jsonl），不是 replyLetter 派生的 replied。
+ * 归档只追加 archive.md / .moved.jsonl；letters.jsonl 全程 append-only。
+ * 临时目录夹具，不碰生产信件。
+ */
+import './helpers/coordinate-home.mjs'; // 必须第一行：#147 把 marks.json 落盘目录挪到临时目录
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { buildLetterTool } from '../lib/tools-letter.js';
+import { installPreset } from '../lib/preset.js';
+import { archivePath, lettersPath, movedPath, pendingLetters, replyLetter, sendLetter } from '../lib/studio-letters.js';
+
+const SECTION = 'code-studio: letters pending';
+const SESSION = 'session-abc';
+
+function fixture() {
+  const root = mkdtempSync(join(tmpdir(), 'cs-letters-archive-'));
+  mkdirSync(join(root, '.coordinate'), { recursive: true }); // 让 lettersRoot 钉在这个根，不上溯
+  const tool = buildLetterTool({ workDir: () => root });
+  const exec = { agent: { session: { header: { id: SESSION } } } };
+  return {
+    root,
+    inbox: (args = {}) => tool.execute({ action: 'inbox', ...args }, exec).then((v) => v.report),
+    inboxNoSession: (args = {}) => tool.execute({ action: 'inbox', ...args }, {}).then((v) => v.report),
+  };
+}
+
+const text = (p) => (existsSync(p) ? readFileSync(p, 'utf8') : '');
+const movedIds = (root) => text(movedPath(root)).split(/\r?\n/).filter((l) => l.trim())
+  .map((l) => (l.trim().startsWith('{') ? JSON.parse(l.trim()).id : l.trim()));
+
+function lettersSection() {
+  const sections = new Map();
+  const prompt = {
+    section: (spec) => { sections.set(spec.name, spec); return () => {}; },
+    getSectionOrder: () => 3100,
+  };
+  installPreset({ ctx: { get: (key) => (key === 'systemPrompt' ? prompt : undefined) } });
+  return sections.get(SECTION);
+}
+
+const textOf = (section, cwd) => section.text({ scope: { session: { header: { cwd } } } });
+const at = (i) => new Date(Date.parse('2026-01-01T00:00:00.000Z') + i * 1000).toISOString();
+
+test('inbox 返回 2 封 → 两封全进 archive.md（完整 body）与 .moved.jsonl；再读 0 封且不重复追加', async () => {
+  const { root, inbox } = fixture();
+  try {
+    const long = '正文'.repeat(100); // 回执只留 120 字，归档必须是完整正文
+    const a = sendLetter(root, { from: 'u1', body: long, at: at(0) });
+    const b = sendLetter(root, { from: 'u2', body: '第二封', at: at(1) });
+    const before = readFileSync(lettersPath(root));
+
+    const report = await inbox();
+    assert.match(report, /收件箱 2 封/);
+    assert.match(report, /本次归档 2 封/);
+    assert.ok(report.includes(b.id) && report.includes(a.id), '回执仍按新的在前列出 id');
+    assert.ok(report.indexOf(b.id) < report.indexOf(a.id), '新的在前');
+
+    const arch = text(archivePath(root));
+    assert.ok(arch.includes(a.body) && arch.includes(b.body), '完整 body 不截断');
+    assert.ok(arch.includes('archivedAt:') && arch.includes(`archivedBy: ${SESSION}`), '归档时间与会话 id');
+    assert.ok(arch.includes(`## ${a.id}`) && arch.includes(`## ${b.id}`), '每条带 id');
+    assert.ok(arch.indexOf(`## ${a.id}`) < arch.indexOf(`## ${b.id}`), '按时间顺序往后垒');
+    assert.deepEqual(new Set(movedIds(root)), new Set([a.id, b.id]));
+    assert.equal(movedIds(root).length, 2, '.moved.jsonl 恰好两个 id');
+    assert.ok(readFileSync(lettersPath(root)).equals(before), 'letters.jsonl 字节不变');
+
+    const second = await inbox();
+    assert.match(second, /收件箱 0 封/);
+    assert.match(second, /本次归档 0 封/);
+    assert.equal(text(archivePath(root)), arch, '归档文件不重复追加');
+    assert.equal(movedIds(root).length, 2, '.moved.jsonl 不重复追加');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('to 不匹配的信不被归档（越权归档别人的信必红）', async () => {
+  const { root, inbox } = fixture();
+  try {
+    const other = sendLetter(root, { from: 'u1', to: 'someone-else', body: '别人的信', at: at(0) });
+    const mine = sendLetter(root, { from: 'u1', body: '主管的信', at: at(1) });
+    const report = await inbox();
+    assert.match(report, /收件箱 1 封/);
+    assert.match(report, /本次归档 1 封/);
+    assert.deepEqual(movedIds(root), [mine.id]);
+    const arch = text(archivePath(root));
+    assert.ok(arch.includes('主管的信') && !arch.includes('别人的信'), '只归档 to 匹配的信');
+    assert.equal(pendingLetters(root, {}).letters.length, 0, '别人的信不在 director 的 pending 集合里');
+
+    const theirs = await inbox({ to: 'someone-else' });
+    assert.match(theirs, /收件箱 1 封/);
+    assert.deepEqual(new Set(movedIds(root)), new Set([mine.id, other.id]));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('limit 约束归档集合：只归档真正返回的那几封', async () => {
+  const { root, inbox } = fixture();
+  try {
+    const sent = [0, 1, 2].map((i) => sendLetter(root, { from: 'u1', body: `第${i}封`, at: at(i) }));
+    const report = await inbox({ limit: 2 });
+    assert.match(report, /收件箱 2 封/);
+    assert.match(report, /本次归档 2 封/);
+    assert.deepEqual(new Set(movedIds(root)), new Set([sent[2].id, sent[1].id]));
+    assert.equal(pendingLetters(root, {}).letters.length, 1, '没返回的那封仍算未读');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('since / all 是只读回看：调用后 .moved.jsonl 与 archive.md 不变', async () => {
+  const { root, inbox } = fixture();
+  try {
+    sendLetter(root, { from: 'u1', body: '第一封', at: at(0) });
+    sendLetter(root, { from: 'u1', body: '第二封', at: at(1) });
+    const before = { moved: text(movedPath(root)), arch: text(archivePath(root)) };
+    assert.equal(before.moved, '');
+    assert.equal(before.arch, '');
+
+    assert.match(await inbox({ since: at(0) }), /收件箱 2 封/);
+    assert.match(await inbox({ all: true }), /收件箱 2 封/);
+    assert.equal(text(movedPath(root)), before.moved, 'since 不写 .moved.jsonl');
+    assert.equal(text(archivePath(root)), before.arch, 'all 不写 archive.md');
+    assert.match(await inbox({ all: true }), /本次归档 0 封/);
+
+    assert.match(await inbox(), /本次归档 2 封/);
+    assert.equal(movedIds(root).length, 2);
+    assert.match(await inbox({ all: true }), /收件箱 2 封/, 'all 回看全部历史（含已归档）');
+    assert.equal(movedIds(root).length, 2, '回看不追加归档');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('注入段用 pending 集合：归档后空串，归档前 N 是真计数（>20 封不被截到 20）', async () => {
+  const { root, inbox } = fixture();
+  try {
+    for (let i = 0; i < 23; i += 1) sendLetter(root, { from: 'u1', body: `第${i}封`, at: at(i) });
+    const section = lettersSection();
+    assert.match(textOf(section, root), /信箱：23 封未读/);
+    assert.match(await inbox(), /收件箱 20 封/); // 默认 limit 20
+    assert.match(textOf(section, root), /信箱：3 封未读/);
+    await inbox();
+    assert.equal(textOf(section, root), '', '归档完注入段为空');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test(' replied 只是展示，不再参与注入/归档判据', async () => {
+  const { root, inbox } = fixture();
+  try {
+    const first = sendLetter(root, { from: 'u1', body: '要回的', at: at(0) });
+    const second = sendLetter(root, { from: 'u1', body: '还在的', at: at(1) });
+    assert.equal(replyLetter(root, { id: first.id, by: 'director', body: '收到' }).ok, true);
+    assert.equal(pendingLetters(root, {}).letters.find((r) => r.id === first.id)?.state, 'replied');
+    assert.match(textOf(lettersSection(), root), /信箱：2 封未读/, '回过不等于读过');
+    assert.match(await inbox(), /收件箱 2 封/);
+    assert.deepEqual(new Set(movedIds(root)), new Set([first.id, second.id]));
+    assert.equal(textOf(lettersSection(), root), '');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('letters.jsonl 全程 append-only：inbox 不改其字节；pendingLetters 是纯读', async () => {
+  const { root, inbox } = fixture();
+  try {
+    sendLetter(root, { from: 'u1', body: '唯一一封', at: at(0) });
+    const before = readFileSync(lettersPath(root));
+    assert.equal(pendingLetters(root, {}).letters.length, 1);
+    assert.equal(text(movedPath(root)), '', '纯读不建台账');
+    assert.equal(text(archivePath(root)), '', '纯读不建归档');
+    await inbox();
+    assert.ok(readFileSync(lettersPath(root)).equals(before), 'inbox 不改 letters.jsonl 一个字节');
+    const added = sendLetter(root, { from: 'u1', body: '新来的', at: at(1) });
+    assert.equal(pendingLetters(root, {}).letters.length, 1);
+    assert.equal(pendingLetters(root, {}).letters[0].id, added.id);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('老数据兼容：没有 .moved.jsonl 时全部信算未读；裸 id 台账也认', async () => {
+  const { root, inbox } = fixture();
+  try {
+    const a = sendLetter(root, { from: 'u1', body: '第一封', at: at(0) });
+    sendLetter(root, { from: 'u1', body: '第二封', at: at(1) });
+    assert.equal(text(movedPath(root)), '', '夹具没有 .moved.jsonl');
+    assert.equal(pendingLetters(root, {}).letters.length, 2);
+    assert.match(textOf(lettersSection(), root), /信箱：2 封未读/);
+
+    // 手工老台账：裸 id 一行。pendingLetters 要认，archiveLetters 不能重复归档。
+    writeFileSync(movedPath(root), `${a.id}\n`, 'utf8');
+    assert.equal(pendingLetters(root, {}).letters.length, 1);
+    assert.match(await inbox(), /收件箱 1 封/);
+    assert.equal(movedIds(root).length, 2, '只追加新归档的 id，不重写老台账');
+    assert.ok(text(movedPath(root)).includes(`${a.id}\n`));
+    assert.equal(pendingLetters(root, {}).letters.length, 0);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('拿不到归档会话 id 时写 unknown（测试夹具没有会话头）', async () => {
+  const { root, inboxNoSession } = fixture();
+  try {
+    sendLetter(root, { from: 'u1', body: '没会话头', at: at(0) });
+    assert.match(await inboxNoSession(), /本次归档 1 封/);
+    assert.ok(text(archivePath(root)).includes('archivedBy: unknown'));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

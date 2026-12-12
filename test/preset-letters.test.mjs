@@ -1,6 +1,6 @@
 /**
  * #275 系统提示注入「信箱未读」段（信件方案 A）：
- * 只报事实（几封未读 + 最新一封），判据是 readLetters 派生后的 state（回信后原信变 replied），
+ * 只报事实（几封未读 + 最新一封），判据是 pendingLetters 的未归档集合（#276 起），
  * 读不到 / 读坏了返回空串不抛。归档（B）与唤醒（C）不在本单。
  */
 import './helpers/coordinate-home.mjs'; // 必须第一行：#147 把 marks.json 落盘目录挪到临时目录
@@ -66,17 +66,17 @@ test('2 封未读 → 含「2 封未读」与最新一封的 id', () => {
   }
 });
 
-test('已被 replyLetter 回过的一封不计入未读（用派生的 state，不是原字段）', () => {
+test('已被 replyLetter 回过的一封仍是未读（回没回 ≠ 读没读，#276 判据换成 pending 集合）', () => {
   const root = tempRoot();
   try {
     const first = sendLetter(root, { from: 'u1', body: '要回的', at: '2026-01-01T00:00:00.000Z' });
     sendLetter(root, { from: 'u1', body: '还在的', at: '2026-01-01T00:00:01.000Z' });
     assert.equal(replyLetter(root, { id: first.id, by: 'director', body: '收到' }).ok, true);
-    // 原字段 state 仍是 open（信箱只追加，不回写老行），派生后才变 replied ——
-    // 换成「读 state==='open' 原字段」时这条会算出 2，必红。
+    // 原字段 state 仍是 open（信箱只追加，不回写老行），派生后变 replied 只作展示；
+    // 「读过」由 .moved.jsonl 决定。换成按派生 state 数 open 时这条会算出 1，必红。
     const text = textOf(lettersSection(), root);
-    assert.match(text, /1 封未读/, text);
-    assert.ok(!text.includes('2 封未读'), text);
+    assert.match(text, /2 封未读/, text);
+    assert.ok(!text.includes('1 封未读'), text);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
