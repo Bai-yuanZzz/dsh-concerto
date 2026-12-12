@@ -130,7 +130,7 @@ function assertSettled(label, r, count, journal) {
   );
   assert.doesNotMatch(r.err, /MARKS_LOCK_TIMEOUT/, `进程 ${label} 锁等待超时 —— 等锁窗口不够，不是丢键：${r.err}`);
   assert.equal(r.code, 0, `进程 ${label} 失败：${r.err}`);
-  assert.match(r.out, new RegExp(`wrote ${count}`), `进程 ${label} 没写完：${r.out}${r.err}`);
+  assert.ok(r.out.includes(`wrote ${count}`), `进程 ${label} 没写完：${r.out}${r.err}`);
 }
 
 /** 跑一轮「两进程同时登记」；readerMs > 0 时同时挂一个只读进程（#274 的触发器）。 */
