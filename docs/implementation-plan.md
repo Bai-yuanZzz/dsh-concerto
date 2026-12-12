@@ -17,7 +17,7 @@
 | S5 | 执行器桥 adapters 化 | S4（派单路径要能换执行器） | 五动作 + 能力清单 + 适配器 | 退回 `lib/executor.js` 单实现 | 已落（`lib/adapters/`） |
 | S6 | 信件层 + 信使锚点 | S4/S5 | `code_mail` + `messenger/state.json` | 信使不启用，lead 直接对话 | 已落（`lib/studio-letters.js`，工具名 `code_letter`） |
 | S7 | 双项目并行 + 心跳 | 全部 | 定时心跳 + 隔离验证 | 关定时器 | 已落（`lib/studio-heartbeat.js`） |
-| S7a | 计划视图（前端数据接口） | S7b | `code_op plan action=view` 的 stages/lanes | 面板退回列表 | 未落（`lib/` 下无 `planView`/`action:'view'` 实现，#267 在飞） |
+| S7a | 计划视图（前端数据接口） | S7b | `code_op plan action=view` 的 stages/lanes | 面板退回列表 | 已落（`code_op plan action=view`，`lib/studio-plan.js` + `lib/tools-op.js` 的 `planOp`；面板未画） |
 | S7b | 子会话进度上报 | S7 | `issue.progress` 三里程碑 | 不写 progress 即退化 | 已落（`lib/studio-store.js` 的 `progress`，`lib/ops.js` 的 `set progress`） |
 
 **S1/S2 可并行**（不同文件），S3 起串行。
