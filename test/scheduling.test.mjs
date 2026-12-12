@@ -198,6 +198,34 @@ test('#269 该档没有 discover 能力 → UNAVAILABLE，回执写明 kind', as
   assert.match(res.text, /kind=agent/);
 });
 
+// 活证：把 lib/studio-scheduling.js 的 `await result.value` 挪回 try 之外，这四条全红（Promise 被拒冒给调用方）。
+// 消费侧 lib/tools-studio-bind.js 的 `await scheduler.discover(slug)` 没有 try/catch ——
+// 异步适配器被拒必须在这里变成码，否则整个 code_op 抛异常而不是回执 DISCOVER_FAILED。
+test('#272 异步适配器被拒 → 四个方法都归一成码，不 reject', async () => {
+  const rejecting = async () => { throw new Error('adaptor rejected'); };
+  const scheduling = createScheduling({
+    scheduler: {
+      kind: 'botharness',
+      available: () => true,
+      capabilities: () => ({ spawn: true, discover: true, bind: true, stop: true }),
+      spawn: rejecting, discover: rejecting, bind: rejecting, stop: rejecting,
+    },
+  });
+  const cases = [
+    ['spawn', () => scheduling.spawn({}), 'SPAWN_UNSUPPORTED'],
+    ['discover', () => scheduling.discover('b1'), 'DISCOVER_FAILED'],
+    ['bind', () => scheduling.bind({ id: 1 }, 's1'), 'BIND_UNSUPPORTED'],
+    ['stop', () => scheduling.stop('s1'), 'STOP_UNSUPPORTED'],
+  ];
+  for (const [name, run, code] of cases) {
+    let result;
+    await assert.doesNotReject(async () => { result = await run(); }, `${name} 不许把拒绝冒给调用方`);
+    assert.equal(result.ok, false, `${name} 应 ok:false`);
+    assert.equal(result.code, code, `${name} 应 ${code}`);
+    assert.equal(result.reason, 'adaptor rejected', `${name} 的 reason 是原 message`);
+  }
+});
+
 test('#269 一个 bot 失败时 data.found 报已发现条数，不硬写 0', async () => {
   const core = {
     registry: { list: () => [{ slug: 'ok' }, { slug: 'bad' }] },

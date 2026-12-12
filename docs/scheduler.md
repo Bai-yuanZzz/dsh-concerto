@@ -40,7 +40,7 @@ code_op op=bindAssignments work="<仓库路径或名字>" [dryRun=true]
 流程：
 
 1. `scheduler.discover(botSlug)` 列出 assignment，按标题前缀提取 issue 号。
-   - 适配器抛错由包装层归一成 `DISCOVER_FAILED`（带原 message），与「确实没有 assignment」（`ok:true` + 空数组）分开，回执不会再把服务报错写成「发现 0 条」。
+   - 适配器抛错（同步 throw 或 async 返回的 Promise 被拒）由包装层归一成 `DISCOVER_FAILED`（带原 message），与「确实没有 assignment」（`ok:true` + 空数组）分开，回执不会再把服务报错写成「发现 0 条」。
    - **任一 bot 发现失败就整单作罢**：一条都不绑，`data.found` 报已发现但未处理的条数（不硬写 0）。
 2. 逐条 `scheduler.bind({ id, repoDir }, sessionId)` → `dispatch.bindExisting`（幂等：同会话重绑返回 `reused`）。差 `bindExisting` 时报 `BIND_UNSUPPORTED`；结构化业务拒绝（`CHILD_CONFLICT`、`ISSUE_CLOSED`、`NO_ISSUE` 等）原样透传。
 3. 汇总 `发现 n / 已绑 m / 跳过 k`，跳过原因带机器码（`CHILD_CONFLICT`、`ISSUE_CLOSED`、`NO_ISSUE` 等）。
