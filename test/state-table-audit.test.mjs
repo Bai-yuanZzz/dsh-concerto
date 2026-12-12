@@ -1,27 +1,71 @@
-// #268 状态表对账的机器闸：表（`lib/studio-state.js`）和真闸（`lib/studio-gates-merge.js`）必须说同一句话。
+// #268 状态表对账的机器闸：三块现场都要有「不是自证」的那一条。
 //
-// 两条用例：
-//   1. 现在零不一致 —— 对账表里每一条，`deriveState` 给的 blocker 与 `mergeWorkspace` 回的 code 相同。
-//   2. 对账**不是自证** —— 把 #265 修掉的那处改回去（中止单只认 `status === 'DONE'`），
-//      同一套对账必须当场报不一致。没有这条，用例 1 全绿只能证明「脚本还在跑」。
+// 六条用例，两两成对：
+//   1/2 写守卫差分：`transitionTo`（表侧）与 `applyIssuePatch`（真守卫）全枚举零不一致；
+//       注掉表里 `opts?.source === 'remote'` 那半句 → 必须当场报差异。
+//   3/4 合并闸差分：`deriveState` 给的 blocker 与 `mergeWorkspace` 回的 code 相同；
+//       把 #265 修掉的那处改回去（中止单只认 `status === 'DONE'`）→ 必须报不一致。
+//   5/6 锚体检：`STATE_ROWS` 每行尾注 `path:line` 零失效；锚到 `:9999` → 必须报锚失效。
 //
-// 为什么第 2 条用注入而不是真去改 `lib/`：本单写域不含 `lib/`，测试进程也不该改被审代码。
-// 注入一版「倒退的表」等价：对账两侧的比较逻辑一模一样，换的只是表侧答案。
+// 为什么注入而不是真去改 `lib/`：本单写域不含 `lib/`，测试进程也不该改被审代码。
+// 注入 = 在**临时目录**里改一份副本（`lib/studio-state.js` 零 import，单文件搬过去就能跑），
+// 真文件一个字节都没动。
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { deriveState } from '../lib/studio-state.js';
-import { buildCases, runAudit } from '../scripts/audit-state-table.mjs';
+import { deriveState, STATE_ROWS } from '../lib/studio-state.js';
+import { buildCases, runAudit, diffWriteGuard, checkAnchors, parseAnchors } from '../scripts/audit-state-table.mjs';
+
+const STATE_FILE = fileURLToPath(new URL('../lib/studio-state.js', import.meta.url));
 
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'cs-state-table-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   return { root, cases: buildCases(root) };
 }
+
+// ---------------------------------------------------------------------------
+// 1/2. 写守卫差分
+// ---------------------------------------------------------------------------
+
+test('写守卫差分：transitionTo 与 applyIssuePatch 全枚举零不一致', () => {
+  const rows = diffWriteGuard();
+  // 6 状态 × 3 行形态 × 5 开关 × 7 个 next —— 少一条就是枚举被悄悄削了。
+  assert.equal(rows.length, 6 * 3 * 5 * 7, '枚举规模变了：看 STATUSES / RECORD_VARIANTS / SWITCHES');
+
+  const bad = rows.filter((r) => !r.agree);
+  assert.deepEqual(bad.map((r) => `${r.label}（表 ${r.tableCode ?? '放行'} / 真 ${r.realCode ?? '放行'}）`), [],
+    `写守卫分叉 ${bad.length} 组`);
+});
+
+test('写守卫不是自证：注掉 transitionTo 里 source!==\'remote\' 那半句必须报差异', async (t) => {
+  const src = readFileSync(STATE_FILE, 'utf8');
+  // 注的是单调性那半句（RUNNING → READY 只有 `source:'remote'` 等显式开关才放行），不是 mayReopen 里
+  // 那半句 —— 后者被 `opts.reopen === true` 前缀锁着，单个开关枚举根本走不到，注掉也不会有差异（实测）。
+  const half = "String(opts?.source ?? '') !== 'remote'";
+  assert.equal(src.split(half).length - 1, 1, `:${half} 在表里应恰好出现一次，否则注入会悄悄变成空操作`);
+
+  const dir = mkdtempSync(join(tmpdir(), 'cs-state-inject-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 'studio-state.mutated.mjs');
+  writeFileSync(file, src.replace(half, 'true /* #268 注入：注掉这半句 */'));
+  const mutated = await import(pathToFileURL(file).href);
+
+  const bad = diffWriteGuard({ transitionOf: mutated.transitionTo }).filter((r) => !r.agree);
+  assert.ok(bad.length > 0, '注掉遥控权那半句之后仍报零差异 —— 差分没有真的在比两侧');
+  assert.ok(bad.every((r) => r.label.includes("source:'remote'")), `分叉应只出现在 source:'remote' 开关下：${bad.map((r) => r.label).join('、')}`);
+  assert.ok(bad.every((r) => r.realOk === true && r.tableOk === false), '真守卫放行的组，注掉之后表侧拒了');
+  assert.ok(bad.some((r) => r.prev === 'RUNNING' && r.next === 'READY'), `RUNNING → READY 必须被抓到：${bad.map((r) => r.label).join('、')}`);
+});
+
+// ---------------------------------------------------------------------------
+// 3/4. 合并闸差分（原有那组，保留）
+// ---------------------------------------------------------------------------
 
 test('状态表对账：表与真闸零不一致', async (t) => {
   const { root, cases } = fixture(t);
@@ -43,7 +87,7 @@ test('对账不是自证：把中止单那行改回 status==="DONE" 必须报不
   const { root, cases } = fixture(t);
 
   // 倒退版表：`abandoned` 那行重新要求 `status === 'DONE'`（#265 之前的样子）。
-  // 非 DONE 的中止单于是落空、往下走成普通流程 —— 与真闸（:195 只看 closedReason）分叉。
+  // 非 DONE 的中止单于是落空、往下走成普通流程 —— 与真闸（`lib/studio-gates-merge.js:195` 只看 closedReason）分叉。
   const regressed = (record, facts = {}) => {
     const abandoned = String(record?.closedReason ?? '').trim() === 'abandoned';
     if (abandoned && String(record?.status ?? '').toUpperCase() !== 'DONE') {
@@ -59,4 +103,42 @@ test('对账不是自证：把中止单那行改回 status==="DONE" 必须报不
   assert.match(bad[0].name, /abandoned/);
   assert.equal(bad[0].gateCode, 'ISSUE_ABANDONED', '真闸只认 closedReason');
   assert.notEqual(bad[0].tableCode, 'ISSUE_ABANDONED', '倒退版表漏掉了这条拒');
+});
+
+// ---------------------------------------------------------------------------
+// 5/6. 锚体检
+// ---------------------------------------------------------------------------
+
+test('锚体检：STATE_ROWS 每行 path:line 零失效（锚处无码/无锚只是告警）', () => {
+  const rows = checkAnchors();
+  assert.ok(rows.length >= 30, `体检应覆盖整张表（实得 ${rows.length} 行；STATE_ROWS 有 ${STATE_ROWS.length} 条）`);
+
+  const failed = rows.filter((r) => r.verdict === '锚失效' || r.verdict === '码不存在');
+  assert.deepEqual(failed.map((r) => `${r.code}@:${r.rowLine} ${r.detail}`), [], `锚失效 ${failed.length} 条`);
+  // 至少绝大多数锚要真命中，否则「零失效」可能只是解析没抽出锚来。
+  assert.ok(rows.filter((r) => r.verdict === 'ok').length >= rows.length - 6,
+    `命中数偏少，解析可能已经抽不出锚了：${rows.map((r) => r.verdict).join(',')}`);
+});
+
+test('锚体检不是自证：锚到 lib/studio-state.js:9999 必须报锚失效', () => {
+  const rows = checkAnchors({
+    rows: [{
+      code: 'REVIEW_REQUIRED',
+      rowLine: 1,
+      anchors: [{ file: 'lib/studio-state.js', line: 9999, end: 9999, raw: ':9999' }],
+    }],
+  });
+  assert.equal(rows[0].verdict, '锚失效', `越界锚应报锚失效，实得 ${rows[0].verdict}（${rows[0].detail}）`);
+  assert.match(rows[0].detail, /9999.*越界/);
+});
+
+// 人看的兜底：脚本本身能跑完（解析顺序、段头归属这类脆弱点，靠它护着）。
+test('锚解析能认出裸锚的归属文件', () => {
+  const text = readFileSync(STATE_FILE, 'utf8');
+  const rows = parseAnchors(text);
+  assert.ok(rows.every((r) => r.anchors.every((a) => a.file.startsWith('lib/') && a.file.endsWith('.js'))),
+    `锚的文件归属必须是 lib/*.js：${JSON.stringify(rows.flatMap((r) => r.anchors.map((a) => a.file)))}`);
+  assert.ok(rows.some((r) => r.anchors.some((a) => a.file === 'lib/studio-gate-policy.js')),
+    '`gate-policy:105` 这类短前缀必须还原到 lib/studio-gate-policy.js');
+  assert.ok(rows.some((r) => r.anchors.some((a) => a.end > a.line)), '`:219-235` 这类范围锚要认出终点');
 });
