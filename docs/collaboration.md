@@ -143,6 +143,7 @@
 - 本地执行产物（报告/日志/childId/worktree）→ 只存本地，远程只收摘要评论
 - 规则层（`.coordinate/memory/rules.json`）是 **per-workspace** 的：`code_op` / `code_studio` 的 `rule` 回执会给出 `root=…（…/rules.json）`、`现共 N 条`、`注入 X/2000`（带 role 时标「role=… 视角」，注入量按该视角算）；跨工作区比较规则前先对 `root`，两个 root 不同就不是同一份规则层（#181）。
 - GitHub 评论 → 不落地，面板给「GitHub 原单」链接
+- **信件（`code_letter`）不进台账**：落 `<工作区根>/.coordinate/letters/letters.jsonl`（只追加）。系统提示的「信箱：N 封未读 + 最新一封」段（`lib/preset.js` 的 `code-studio: letters pending`，判据是 `lib/studio-letters.js:142` 的 `readLetters` 派生后的 `state`）**只显示计数与最新一封**，将来的「已读」靠显式存档（`.moved.jsonl`，B 单落地后）——**没注入到不等于没人写过信**。
 
 **报告格式**（worker 与 reviewer 任务书共用同一份要求，第一行是标题）：
 
