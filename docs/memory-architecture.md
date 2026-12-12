@@ -99,6 +99,7 @@
 | 台账摘要 + 注入文本 | `ledgerDigest` / `roleStateSectionText` | `lib/studio-roles.js` |
 | 主管心跳工具 | `code_role_heartbeat` | `lib/tools-introspect.js` |
 | 主管锚点注入 | `installPreset` 的 `code-studio: director anchor` 段 | `lib/preset.js` |
+| 信箱未读注入（只报计数 + 最新一封，读 `readLetters` 派生后的 `state`） | `installPreset` 的 `code-studio: letters pending` 段 | `lib/preset.js` |
 
 
 ### 5.1 memory 事件（JSONL 一行一条）
