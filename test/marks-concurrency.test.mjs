@@ -9,7 +9,7 @@ import './helpers/coordinate-home.mjs'; // 必须第一行：#147 落盘目录�
 import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import fs, { closeSync, existsSync, mkdirSync, readFileSync, writeFileSync, openSync, rmSync, utimesSync } from 'node:fs';
+import fs, { closeSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, openSync, rmSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -24,12 +24,13 @@ const LOCK_FILE = `${MARKS_FILE}.lock`;
 
 const { clearMarks, markChild, markOf } = await import('../lib/session-roles.js');
 const { updateMarksFile, incompleteRegistrationPath } = await import('../lib/session-roles.js');
+import { writeFileAtomic } from '../lib/fs-lock.js';
 
 beforeEach(() => { clearMarks(); });
 
 // 子进程：各自等同一个 barrier 文件，然后连写 N 个互不相同的键。
 const CHILD = `
-const { existsSync } = await import('node:fs');
+const { existsSync, appendFileSync } = await import('node:fs');
 const roles = await import(process.env.CS_MARKS_MODULE);
 const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const barrier = process.env.CS_MARKS_BARRIER;
@@ -44,13 +45,46 @@ while (!existsSync(barrier)) {
   sleep(5);
 }
 const count = Number(process.env.CS_MARKS_COUNT);
+const prefix = process.env.CS_MARKS_PREFIX;
+const journal = process.env.CS_MARKS_JOURNAL;
+// #274：写层的失败不进 stderr —— #175 把它收成回执（markChild 返回 registration:'incomplete'），
+// 而调用方照旧拿到一个对象、什么都不抛。所以**子进程必须自己看回执**：不然某一笔写挂了在父进程
+// 眼里跟「键凭空消失」长得一模一样，用例就会把「写失败」报成「真丢键」（#274 现场就是这样：
+// 丢键率 2%，写失败 3%，stderr 全空）。
+const incomplete = [];
+const unverified = [];
 for (let i = 0; i < count; i += 1) {
-  roles.markChild(\`\${process.env.CS_MARKS_PREFIX}-\${i}\`, { role: 'worker', label: \`issue:\${i}\` });
+  const id = prefix + '-' + i;
+  const receipt = roles.markChild(id, { role: 'worker', label: 'issue:' + i });
+  if (journal) appendFileSync(journal, JSON.stringify({ id, receipt }) + '\\n');
+  if (receipt.persisted === false) incomplete.push(id + ':' + (receipt.registrationError || receipt.registration));
+  else if (receipt.verified === false) unverified.push(id);
 }
 console.log('wrote', count);
+if (unverified.length) console.log('unverified', unverified.length);
+if (incomplete.length) {
+  console.error('INCOMPLETE_WRITES ' + JSON.stringify(incomplete));
+  process.exit(3);
+}
 `;
 
-function runChild(prefix, count, barrier) {
+// 现场的触发器（#274）：另一个进程在写的同时**只读** marks.json。
+// `readFileSync` 会短暂持有读句柄，而 Win32 上 `rename` 覆盖一个被打开的目标报 EPERM ——
+// 修之前 4 进程 × 100 键 × 10 轮里 121/4000 的写就这么废的；去掉这个读者，4000 笔零失败。
+const READER = `
+const { readFileSync } = await import('node:fs');
+const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+const stop = Date.now() + Number(process.env.CS_MARKS_READER_MS);
+let reads = 0;
+let failed = 0;
+while (Date.now() < stop) {
+  try { JSON.parse(readFileSync(process.env.CS_MARKS_READER_FILE, 'utf8')); } catch { failed += 1; }
+  reads += 1;
+}
+console.log('reads', reads, 'failed', failed);
+`;
+
+function runChild(prefix, count, barrier, extraEnv = {}) {
   const child = spawn(process.execPath, ['--input-type=module', '-e', CHILD], {
     cwd: repoRoot,
     env: childEnv({
@@ -58,6 +92,7 @@ function runChild(prefix, count, barrier) {
       CS_MARKS_PREFIX: prefix,
       CS_MARKS_COUNT: String(count),
       CS_MARKS_BARRIER: barrier,
+      ...extraEnv,
     }),
   });
   let out = '';
@@ -68,23 +103,59 @@ function runChild(prefix, count, barrier) {
   return { child, closed };
 }
 
-test('两个真实进程同时登记：两边的键一条都不丢，锁不残留', async (t) => {
-  const barrier = join(COORDINATE_DIR, 'barrier');
-  t.after(() => rmSync(barrier, { force: true }));
+function runReader(ms) {
+  const child = spawn(process.execPath, ['--input-type=module', '-e', READER], {
+    cwd: repoRoot,
+    env: childEnv({ CS_MARKS_READER_MS: String(ms), CS_MARKS_READER_FILE: MARKS_FILE }),
+  });
+  let out = '';
+  let err = '';
+  child.stdout.on('data', (chunk) => { out += chunk; });
+  child.stderr.on('data', (chunk) => { err += chunk; });
+  const closed = new Promise((resolve) => child.on('close', (code) => resolve({ code, out, err })));
+  return { child, closed };
+}
 
-  const a = runChild('proc-a', 15, barrier);
-  const b = runChild('proc-b', 15, barrier);
+/** 子进程的结局分档断言：环境没就绪 / 写层失败 / 锁超时 / 崩了 / 没写完，各自一句人话。 */
+function assertSettled(label, r, count, journal) {
+  const tail = existsSync(journal)
+    ? readFileSync(journal, 'utf8').trim().split('\n').slice(-3).join(' | ')
+    : '(无 journal)';
+  assert.notEqual(r.code, 2, `进程 ${label} 等 barrier 超时（30s）—— 环境没就绪，不是丢键：${r.err}`);
+  assert.notEqual(
+    r.code,
+    3,
+    `进程 ${label} 有写没落盘 —— 这是写层失败，**不是丢键**（#175 把失败收进回执、不打印，`
+    + `回执末三条见 journal）：${r.err}｜${tail}`,
+  );
+  assert.doesNotMatch(r.err, /MARKS_LOCK_TIMEOUT/, `进程 ${label} 锁等待超时 —— 等锁窗口不够，不是丢键：${r.err}`);
+  assert.equal(r.code, 0, `进程 ${label} 失败：${r.err}`);
+  assert.match(r.out, new RegExp(`wrote ${count}`), `进程 ${label} 没写完：${r.out}${r.err}`);
+}
+
+/** 跑一轮「两进程同时登记」；readerMs > 0 时同时挂一个只读进程（#274 的触发器）。 */
+async function raceOnce(t, { count, prefixA = 'proc-a', prefixB = 'proc-b', readerMs = 0 }) {
+  const stamp = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const barrier = join(COORDINATE_DIR, `barrier-${stamp}`);
+  const journalA = join(COORDINATE_DIR, `journal-a-${stamp}.jsonl`);
+  const journalB = join(COORDINATE_DIR, `journal-b-${stamp}.jsonl`);
+  t.after(() => { for (const file of [barrier, journalA, journalB]) rmSync(file, { force: true }); });
+
+  const a = runChild(prefixA, count, barrier, { CS_MARKS_JOURNAL: journalA });
+  const b = runChild(prefixB, count, barrier, { CS_MARKS_JOURNAL: journalB });
+  const reader = readerMs > 0 ? runReader(readerMs) : undefined;
   writeFileSync(barrier, 'go', 'utf8');
 
   const [ra, rb] = await Promise.all([a.closed, b.closed]);
-  for (const [label, r] of [['A', ra], ['B', rb]]) {
-    assert.notEqual(r.code, 2, `进程 ${label} 等 barrier 超时（30s）—— 环境没就绪，不是丢键：${r.err}`);
-    assert.doesNotMatch(r.err, /MARKS_LOCK_TIMEOUT/, `进程 ${label} 锁等待超时 —— 这是等锁窗口不够，不是丢键：${r.err}`);
-    assert.equal(r.code, 0, `进程 ${label} 失败：${r.err}`);
-    assert.match(r.out, /wrote 15/, `进程 ${label} 没写完：${r.out}${r.err}`);
-  }
-
+  const rd = reader ? await reader.closed : undefined;
+  assertSettled('A', ra, count, journalA);
+  assertSettled('B', rb, count, journalB);
   const onDisk = JSON.parse(readFileSync(MARKS_FILE, 'utf8'));
+  return { onDisk, ra, rb, reader: rd };
+}
+
+test('两个真实进程同时登记：两边的键一条都不丢，锁不残留', async (t) => {
+  const { onDisk } = await raceOnce(t, { count: 15 });
   for (let i = 0; i < 15; i += 1) {
     assert.ok(onDisk[`proc-a-${i}`], `proc-a-${i} 真丢了（两进程都写成功但盘上没有；盘上：${Object.keys(onDisk).sort().join(',')}）`);
     assert.ok(onDisk[`proc-b-${i}`], `proc-b-${i} 真丢了（两进程都写成功但盘上没有；盘上：${Object.keys(onDisk).sort().join(',')}）`);
@@ -92,6 +163,92 @@ test('两个真实进程同时登记：两边的键一条都不丢，锁不残�
   assert.equal(Object.keys(onDisk).length, 30, '只该有这 30 个键（TTL 清理不误删新键）');
   assert.equal(existsSync(LOCK_FILE), false, '锁必须在 finally 里删掉');
 });
+
+// #274 的慢用例：默认不跑（30 轮 × 3 个进程 = 90 次 spawn，十几秒）。
+// 循环里带着**只读进程**不是加压，是保留触发器：去掉读者丢键率就是 0，加上它修之前是 3%。
+test(
+  'MARKS_STRESS=1：并发读者在场，循环 N 轮两进程登记零丢键、零写失败',
+  { skip: process.env.MARKS_STRESS === '1' ? false : 'MARKS_STRESS=1 才跑（慢用例，#274）' },
+  async (t) => {
+    const rounds = Number(process.env.MARKS_STRESS_ROUNDS ?? 30);
+    const count = Number(process.env.MARKS_STRESS_COUNT ?? 30);
+    for (let round = 1; round <= rounds; round += 1) {
+      clearMarks();
+      const { onDisk, reader } = await raceOnce(t, { count, readerMs: 250 });
+      const keys = Object.keys(onDisk).sort();
+      for (const prefix of ['proc-a', 'proc-b']) {
+        for (let i = 0; i < count; i += 1) {
+          assert.ok(
+            onDisk[`${prefix}-${i}`],
+            `第 ${round}/${rounds} 轮丢了 ${prefix}-${i}：盘上 ${keys.length}/${count * 2} 键；`
+            + `读者 ${reader?.out ?? ''}${reader?.err ?? ''}`,
+          );
+        }
+      }
+      assert.equal(keys.length, count * 2, `第 ${round}/${rounds} 轮键数不对：${keys.length}/${count * 2}`);
+      assert.equal(existsSync(LOCK_FILE), false, `第 ${round}/${rounds} 轮结束后锁不残留`);
+    }
+  },
+);
+
+// #274 根因闸门：同步原语必须在「**别的进程**持着读句柄」时把 rename 的共享冲突等开。
+// 分两段，缺一段就没有区分力：① 先证明本机真的会冲突（否则这条用例什么都证明不了）；
+// ② 再证明原语在那段时间里等得开、内容真落盘 —— 修之前同步路径零重试，①通过、②必红。
+const HOLDER = `
+const { openSync, closeSync, existsSync, writeFileSync } = await import('node:fs');
+const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+const fd = openSync(process.env.CS_274_FILE, 'r');
+writeFileSync(process.env.CS_274_HELD, 'held');
+const stop = Date.now() + 10_000;
+while (!existsSync(process.env.CS_274_RELEASE) && Date.now() < stop) sleep(2);
+// 看到 release 后再拖 40ms：保证等待方至少撞上一次冲突（不然这段就绿得没意义）。
+if (existsSync(process.env.CS_274_RELEASE)) sleep(40);
+closeSync(fd);
+writeFileSync(process.env.CS_274_DONE, 'closed');
+`;
+
+test('同步 writeFileAtomic：别的进程持着读句柄时，rename 的共享冲突在预算内等开（#274）', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'cs-274-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const target = join(dir, 'marks.json');
+  writeFileSync(target, '{}', 'utf8');
+  const held = join(dir, 'held');
+  const release = join(dir, 'release');
+  const done = join(dir, 'done');
+  const holder = spawn(process.execPath, ['--input-type=module', '-e', HOLDER], {
+    env: { ...process.env, CS_274_FILE: target, CS_274_HELD: held, CS_274_RELEASE: release, CS_274_DONE: done },
+  });
+  t.after(() => holder.kill());
+  await waitForFile(held, 'holder 没拿到读句柄');
+
+  // ① 冲突是真的（预算 0 = 只试一次，必须原样抛，且不许冒充「已提交未确认」）。
+  let conflict;
+  try { writeFileAtomic(target, '{"probe":true}', { renameBudgetMs: 0 }); } catch (error) { conflict = error; }
+  if (!conflict) {
+    t.diagnostic('本机 rename 覆盖被读句柄打开的目标不报共享冲突 —— 这条闸门在非 Windows 上没有区分力');
+    return;
+  }
+  assert.match(String(conflict.cause?.code), /^(EPERM|EACCES|EBUSY)$/, `预期共享冲突，实际：${conflict.reason ?? conflict.message}`);
+  assert.equal(conflict.verifyFailed, undefined, '没提交的失败不许带 verifyFailed（不许冒充未知态）');
+  assert.deepEqual(fs.readdirSync(dir).filter((f) => f.endsWith('.tmp')), [], '失败后 tmp 必须清掉');
+
+  // ② 句柄会在 40ms 后关掉：默认预算（120ms）内必须等开并真落盘。
+  writeFileSync(release, 'go', 'utf8');
+  const started = Date.now();
+  writeFileAtomic(target, '{"after":true}');
+  const elapsed = Date.now() - started;
+  assert.equal(readFileSync(target, 'utf8'), '{"after":true}');
+  assert.ok(elapsed < 2000, `不该等成「预算无上限」（等了 ${elapsed}ms）`);
+  await waitForFile(done, 'holder 没关掉句柄');
+});
+
+async function waitForFile(file, message) {
+  const deadline = Date.now() + 10_000;
+  while (!existsSync(file)) {
+    if (Date.now() > deadline) assert.fail(`${message}：等不到 ${file}`);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
 
 test('持锁进程卡住：等锁约 2000ms 后抛 MARKS_LOCK_TIMEOUT，不静默丢写', () => {
   mkdirSync(COORDINATE_DIR, { recursive: true });
