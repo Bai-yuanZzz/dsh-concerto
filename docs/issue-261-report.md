@@ -69,4 +69,4 @@ $ npm test
 ## 5. 已知遗留
 
 - 无功能遗留。`CHANGELOG.md:150` 里那句「台账状态集新增 `PLANNING`/`AUDITING`/`APPROVING`（`STATUSES`）」是 S4b 的历史条目，仍成立（该功能确实加过），不属「已删」口径，未动。
-- `docs/state-machine-redesign.md:42`「实际写点覆盖 6 个」保持原样：写点数确实仍是 6，本单没增删写点。
+- `docs/state-machine-redesign.md:43`「实际写点覆盖 6 个」保持原样（行号按落地树 `d25930f` 取；本报告写作树 `99e38a6` 上是 `:42`，其后 #262 把文首 banner 改成两行）：写点数确实仍是 6，本单没增删写点。
