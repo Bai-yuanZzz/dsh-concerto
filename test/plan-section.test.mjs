@@ -11,7 +11,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { planSectionOf } from '../lib/studio-intake.js';
+import { planSectionOf, planPathsOf, planWithinScope, planWaiversOf } from '../lib/studio-intake.js';
 import { createTools } from '../lib/tools.js';
 import { createWatcher } from '../lib/watcher.js';
 import { buildReviewPrompt } from '../lib/studio-review.js';
@@ -191,6 +191,94 @@ test('#123 dispatch 只传 id：台账正文/字段兜底，显式 body 优先�
     const third = await studioTool.execute({ action: 'dispatch', id: '12399' }, parent);
     assert.equal(third.code, 'BODY_NO_PLAN', JSON.stringify(third));
     assert.equal(captured.length, 2, '被拒的单不许派出子会话');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// #270：施工单点名的路径必须落在本单 write_scope 内 —— 只认反引号里的显式路径，
+// 散文与命令不算；`path:12` 剥行号；显式 `不在写域：`path`（理由）` 放行但回执记警告。
+test('#270 planPathsOf / planWithinScope / planWaiversOf：只抽反引号路径，越界可判，豁免要理由', () => {
+  assert.deepEqual(
+    planPathsOf('改 `lib/a.js:12-14`、`test/a.test.mjs`、`docs/x.md`、`scripts/x.mjs` 与 `CHANGELOG.md`'),
+    ['lib/a.js', 'test/a.test.mjs', 'docs/x.md', 'scripts/x.mjs', 'CHANGELOG.md'],
+  );
+  assert.deepEqual(planPathsOf('散文里的 lib/a.js 不算；`npm test`、`path:line`、`<id>`、`a(i)` 也不算'), []);
+  // 剥行号后按路径判（alias 写域也要认）：`lib/a.js:12` → lib/a.js
+  assert.equal(planWithinScope(planPathsOf('改 `lib/a.js:12`'), ['lib/a.js']).ok, true);
+  const out = planWithinScope(['lib/a.js', 'docs/x.md'], ['docs/**']);
+  assert.equal(out.ok, false);
+  assert.deepEqual(out.outside, ['lib/a.js']);
+  assert.equal(planWithinScope(planPathsOf('改 `lib/a.js`'), [], []).ok, false, '空写域 ⇒ 越界');
+  assert.deepEqual(planWaiversOf('不在写域：`lib/a.js`（历史遗留）'), ['lib/a.js']);
+  assert.deepEqual(planWaiversOf('不在写域：`lib/a.js`（）'), [], '理由为空不算放行');
+  assert.deepEqual(planWaiversOf('不在写域：`lib/a.js`'), [], '没有括号说明不算放行');
+  assert.equal(
+    planWithinScope(['lib/a.js'], ['docs/**'], planWaiversOf('不在写域：`lib/a.js`（历史遗留）')).ok,
+    true,
+  );
+});
+
+function gitRepo(dir) {
+  const git = (...argv) => execFileSync('git', argv, { cwd: dir, stdio: ['ignore', 'pipe', 'ignore'] });
+  git('init', '-q', '-b', 'main');
+  git('-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'init');
+}
+
+test('#270 施工单越界 → BODY_PLAN_OUT_OF_SCOPE（回执列出越界路径与当前写域）', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cs-plan-scope-'));
+  try {
+    const { studioTool } = makeHarness(dir);
+    const res = await studioTool.execute(
+      { action: 'submit', id: '27001', title: 't', folders: ['docs'], body: '## 怎么做\n1. 只改 `lib/x.js`。' },
+      { agent: { id: 'test-parent' } },
+    );
+    assert.equal(res.ok, false, JSON.stringify(res));
+    assert.equal(res.code, 'BODY_PLAN_OUT_OF_SCOPE', JSON.stringify(res));
+    assert.match(res.report, /lib\/x\.js/, '回执列出越界路径');
+    assert.match(res.report, /docs\/\*\*/, '回执列出当前写域');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('#270 写域内放行；`不在写域：`path`（理由）` 放行但回执带警告', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cs-plan-scope-ok-'));
+  const captured = [];
+  let n = 0;
+  const executor = {
+    adapter: 'fake',
+    caps: {},
+    list: async () => ({}),
+    isLive: () => false,
+    liveness: async () => 'dead',
+    start: async (spec) => { captured.push(String(spec?.prompt ?? '')); n += 1; return { childId: `fake-scope-${n}` }; },
+    send: async () => {},
+  };
+  try {
+    gitRepo(dir);
+    const { studioTool } = makeHarness(dir, {
+      executorFor: () => executor,
+      buildIssuePrompt: (issue) => `${issue?.title ?? ''}\n${issue?.body ?? ''}`,
+    });
+    const parent = { agent: { id: 'root-1', session: { header: { id: 'root-1' } } } };
+
+    // ① 写域内 → 过闸，派出去，回执无警告
+    const ok = await studioTool.execute({
+      action: 'dispatch', id: '27002', title: 't', folders: ['docs'],
+      body: '## 怎么做\n1. 只改 `docs/x.md`。',
+    }, parent);
+    assert.match(String(ok.report ?? ''), /子会话/, `写域内应派成功：${JSON.stringify(ok)}`);
+    assert.doesNotMatch(String(ok.report ?? ''), /警告/, `不该有越界警告：${ok.report}`);
+
+    // ② 显式豁免（带理由）→ 过闸，回执把那条路径列成警告
+    const waived = await studioTool.execute({
+      action: 'dispatch', id: '27003', title: 't', folders: ['docs'],
+      body: '## 怎么做\n1. 改 `docs/x.md`。\n2. 不在写域：`lib/x.js`（历史遗留，顺手修掉调用点）。',
+    }, parent);
+    assert.match(String(waived.report ?? ''), /子会话/, `豁免后应派成功：${JSON.stringify(waived)}`);
+    assert.match(String(waived.report ?? ''), /警告/, `回执应带警告：${waived.report}`);
+    assert.match(String(waived.report ?? ''), /lib\/x\.js/, '警告点名那条路径');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
