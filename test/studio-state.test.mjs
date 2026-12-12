@@ -87,6 +87,54 @@ test('中止单是 DONE + ISSUE_ABANDONED，不会被当成合并落地', () => 
   assert.equal(out.blocker, 'ISSUE_ABANDONED');
 });
 
+// #265-1：真闸 gates-merge:195 只判 `String(closedReason).trim() === 'abandoned'`，不看 status。
+// 旧表额外要求 `status === 'DONE'`，台账脏时会把中止单当普通流程走（改回去这组就红）。
+test('#265 中止单只看 closedReason（gates-merge:195）：非 DONE 的脏台账也答 ISSUE_ABANDONED', () => {
+  const dirty = deriveState({ id: '257', status: 'REVIEW', closedReason: 'abandoned' }, { worktree: 'present' });
+  assert.equal(dirty.code, 'ISSUE_ABANDONED');
+  assert.equal(dirty.blocker, 'ISSUE_ABANDONED');
+  assert.equal(dirty.state, 'REVIEW', '闸只 return，不替台账写 DONE；状态保留原值');
+
+  const failed = deriveState({ id: '257', status: 'FAILED', closedReason: 'abandoned' }, {});
+  assert.equal(failed.code, 'ISSUE_ABANDONED', 'RUNNING/FAILED 同样按 closedReason 判');
+
+  // 口径是逐字比较（不是大写归一）：真闸认不出 'ABANDONED'，表也不许自作主张
+  const upper = deriveState({ id: '257', status: 'DONE', closedReason: 'ABANDONED' }, {});
+  assert.notEqual(upper.code, 'ISSUE_ABANDONED');
+});
+
+// #265-2：真闸 :397 是 `verdict !== 'PASS'`，不是一张枚举。非法值也得落在审校行，
+// 不许滑到判据行去答 CONSTRAINT_UNVERIFIED（改回枚举这组就红）。
+test('#265 审校只认 PASS（gates-merge:397）：非法 verdict 也落 REVIEW_REQUIRED', () => {
+  const base = { worktree: 'present', constraints: { verdict: 'PASS' } };
+  for (const verdict of ['PENDING', 'WARN', 'FAIL', '', 'pass ', undefined]) {
+    const out = deriveState({ id: '265', status: 'REVIEW' },
+      verdict === undefined ? base : { ...base, review: { verdict } });
+    assert.equal(out.code, 'REVIEW_REQUIRED', `verdict=${JSON.stringify(verdict)} 必须落审校行`);
+  }
+  assert.equal(deriveState({ id: '265', status: 'REVIEW' },
+    { ...base, review: { verdict: 'PASS' } }).code, null, 'PASS 放行（走完全部闸 → DONE）');
+});
+
+// #265-3：gates-merge:864 / :900 —— 插件钉住的受限沙箱（spawnBlocked）下，部分覆盖不在此拒，
+// 交测试闸补验（:1104-:1118）。漏这一维会把默认形态的审校几乎全判成「必须重审」。
+test('#265 部分覆盖 + spawnBlocked → 不判 REVIEW_PARTIAL，继续往后走（gates-merge:900）', () => {
+  const base = {
+    worktree: 'present', audit: { verdict: 'PASS' }, constraints: { verdict: 'PASS' },
+    reviewPartial: true,
+  };
+  const pinned = deriveState({ id: '176', status: 'REVIEW' },
+    { ...base, review: { verdict: 'PASS', sandbox: { spawnBlocked: true } } });
+  assert.equal(pinned.code, null, '沙箱钉住 → 不在 :900 拒，交给测试闸补验');
+  assert.equal(pinned.state, 'DONE');
+
+  const unpinned = deriveState({ id: '176', status: 'REVIEW' }, { ...base, review: { verdict: 'PASS' } });
+  assert.equal(unpinned.code, 'REVIEW_PARTIAL', '没有沙箱事实 → 照旧拒（:904）');
+  const notBlocked = deriveState({ id: '176', status: 'REVIEW' },
+    { ...base, review: { verdict: 'PASS', sandbox: { spawnBlocked: false } } });
+  assert.equal(notBlocked.code, 'REVIEW_PARTIAL');
+});
+
 test('闸序：缺审校时判据 FAIL 也报 REVIEW_REQUIRED（同 decideRelease 规则 1）', () => {
   const out = deriveState(
     { id: '11', status: 'REVIEW' },
