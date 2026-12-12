@@ -181,11 +181,8 @@ risk 1：#30 无进度超 30m
   - `主线` → 阶段安排（每个阶段做什么、进行到哪、验收状态）
   - `支线` → 支线单明细（单号、标题、状态、所属线）
   - `项目树` → 现在的内容不变
-- **现状**：`项目树` 已有；`主线计划` 与 `支线` 缺失。
-
-**数据缺口（开工前要定）**
-1. 支线：`issue.lane`（自由字符串，默认 `main`）——`lib/studio-intake.js:28` 归一化 + `lib/ops.js:144` `set` 参数表加一项。
-2. 主线：阶段的来源。当前只在 `docs/implementation-plan.md`（人写 Markdown），要么前端解析它，要么落一份结构化的 `stages`（`{id,title,goal,state,issues[]}`）。**待定**：倾向前端只读解析 Markdown 的 `## S` 标题 + 勾选，避免第二份真相。
+- **现状**：`项目树` 已有；`主线计划` 与 `支线` 的画法未做（数据接口已落地：`code_op plan action=view`，`lib/studio-plan.js`）。
+- **数据缺口（已补）**：`issue.lane` / `issue.stage` 归一化在 `lib/studio-intake.js:130`（规则住 `lib/studio-plan.js` 的 `normalizeLane`/`normalizeStage`），`set` 的 `lane`/`stage` 走普通字段写入（`lib/ops.js:179`、`lib/tools-studio-set.js:49-53`）；阶段**只**从本文件的 `## S…` 标题解析（`parseStageHeadings`，`lib/studio-plan.js:43`），不落第二份结构化副本 —— 前端不解析 Markdown 这件事改由后端一次读出。
 
 **不做**：独立计划文档体系（lanes.json / PLAN.md 派生快照）、进度条组件、只读渲染器。
 
@@ -226,7 +223,7 @@ risk 1：#30 无进度超 30m
 
 **做什么**
 1. `issue.progress = [{ at, text }]`，追加式，保留最近 20 条（`lib/studio-store.js` 落盘、`lib/studio-intake.js` 归一化）。
-2. `code_op set id=N progress="..."` 只追加，不覆盖 `report`/`status` 等任何其它字段（`lib/ops.js:144` 参数表加一项，走独立分支）。
+2. `code_op set id=N progress="..."` 只追加，不覆盖 `report`/`status` 等任何其它字段（`lib/ops.js:61` 定字段、`:179` 进 `set` 参数表，走独立分支）。
 3. 任务书写死三个里程碑必须上报（只写进 worker/实现者任务书，reviewer/auditor 不写，避免污染）：
    - 开工：打算改哪些文件、走哪条路径
    - 第一个 commit：sha + 一句话
