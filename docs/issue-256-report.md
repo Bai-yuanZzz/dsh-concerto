@@ -55,7 +55,7 @@ total 247
 | 1 | 第 0 步（a）换基准 | 方案原文头部 3 行不是原样保留：标题保留，输入说明拆成 `> 方案来源…` banner + 行号基准说明；原句「所有行号…按主干 `6d8d456` 取」改为按本单 merge 点 `98394ee` 取，并补 #256 落地后的位移注（`runtime`/`watcher-command` +2、`remote-sync` `:172-174`、`studio-dispatch-land` `:269/:276/:282` → `:284/:292/:309`） | `6d8d456` 与合并后的树差太远，照抄会把读者送到错行；「一份文档只按一棵树取」= banner 与取值同源 |
 | 2 | 第 0 步（b）banner | 首轮漏了 `方案来源` 那一行，`rework3` 补上（`grep -c 方案来源` 0→1） | 施工单第 0 步明文要求；漏做已在本表单列记 |
 | 3 | 第 0 步 正文逐字 | §3.3 第 5 条（`FAILED_UNWRITTEN`）的 grep 口径改写为 `git grep -n "status: *'FAILED'" main -- lib scripts`（零命中），并说明「`FAILED` 只由 `lib/studio-dispatch-land.js` 的表达式产生，没有字面量写点」 | 原文口径抄不到现树；行号重取后必须把断言也重跑一遍，否则「零命中」是抄来的 |
-| 4 | 第 2 步 §7 第 2 条（接线点 2） | 方案 §5 的「主管锚点 risk 行加 GAP 计数」**没做** | 锚点是主 Agent 手写的一次性快照，把全表计算塞进去不划算；要看计数直接跑 §5 的探针（`docs/state-machine-redesign.md:21`） |
+| 4 | 第 2 步 §7 第 2 条（接线点 2） | 方案 §5 的「主管锚点 risk 行加 GAP 计数」**没做** | 锚点是主 Agent 手写的一次性快照，把全表计算塞进去不划算；要看计数直接跑 §5 的探针（`docs/state-machine-redesign.md:23`，按落地树 `d25930f` 取；本报告写作树 `c281958` 上是 `:21`，其后 #258 与 #262 的 banner 编辑各加一行） |
 | 5 | 第 2 步 §4 C2 | `#50 #52 #53` **不写** `closedReason:'merged'` | 它们是 `FAILED_UNWRITTEN + ORPHAN_MERGE`，写 merged = 把「不知道」写成「已落地」；§7 验收本身允许 3 条常驻告警 |
 | 6 | 第 2 步 方案 §5 面板 | web 面板不单独显示 `closedReason` | 面板按 `status` 染色，看理由走 `code_state`；加渲染要碰 `web/`，超出「不改闸」的收口范围 |
 | 7 | 第 2 步 §7 第 5 条 | `lib/studio-store.js` 不止改 `STATUSES` 一处：`:46-57` 注释与 `:850-852` demo 断言也改了 | 删 `PLANNING`/`AUDITING` 不改这两处会红（demo 断言写着「8 个状态」）；改动已在本表单列，审校可按文件名核。**#261 已还原**：三处都改回保护式（保留 8 值） |
