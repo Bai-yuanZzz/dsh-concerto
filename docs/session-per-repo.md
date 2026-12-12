@@ -2,7 +2,8 @@
 
 > 行号按 main `98394ee` 取（#250 全篇重取；本文件里的 `path:line` 均按该树）。
 
-**状态：只记方案，未实现（2026-12-02）。**
+**状态：A/B 档未实现**（2026-12-02 记方案，2026-12-12 按 main 复核）；常驻 root 会话由人在 GUI 里创建、插件可绑定并按项目投递
+（`directorSession`：`lib/studio-projects.js`、`lib/tools-studio-messenger.js`）。
 
 ## 结论
 
@@ -45,6 +46,9 @@ async ensure(id, cwd, title, role) {
 | A | `lib/studio-sessions.js` 加 `ensureRepoSession(dir, title)`，`repoSessions[dir]` 落 `.coordinate/sessions.json`；面板可「在哪个仓开/切会话」。派单仍走子会话 | ~120 行 | 两个仓各开一个会话，断言 sessionId 不同、cwd 各自正确、重启插件后复用同一 sessionId |
 | B | A + 派单投进常驻会话（`sessions.prompt` + `whenIdle` 回收 + `work` 继承自 cwd） | ~350 行 | 两个仓并发各派一单，两边 `issues.json` 只有自己那单；会话空闲后结算回写成功 |
 | C | 只留本备忘 | 0 | — |
+
+**实测证据（按 main `41e2c04`）**：`git grep -n -E 'ensureRepoSession|repoSessions'` 全仓只命中本文件上表的方案描述
+（A 档要新加的函数名/字段名本身），`lib/` 下零命中 —— A/B 两档确实没有实现，别按本文件当现状用。
 
 ## 风险
 

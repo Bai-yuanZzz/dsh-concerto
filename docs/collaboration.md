@@ -1,7 +1,7 @@
 # 协作与合并规范（code-studio）
 
 > 本文是开发规则：多人协作、GitHub 同步、PR 合并、CI 红处理、预防措施的定稿。
-> 2026-11-27 与用户讨论定稿。SKILL.md 的开工五阶段是「怎么开发」，本文是「怎么合流」。行号按 main `98394ee` 取（#250 全篇重取；跨 commit 会漂，引用前先重 grep）。
+> 2026-11-27 与用户讨论定稿。SKILL.md 的开工五阶段是「怎么开发」，本文是「怎么合流」。行号按 main `41e2c04` 取（#266 全篇重取并补 6.5 节；跨 commit 会漂，引用前先重 grep）。
 
 ## 0. 总原则
 
@@ -155,9 +155,23 @@
 ```
 
 - tag 段只在 issue 有显式 tags 时出现；folders 不进标题。
-- **报告里的提交号必须可解析**（#227）：`settleIssue`（`lib/studio-dispatch-land.js:232`，判定在 `lib/report-sha-check.js:109` 的 `unresolvedReportShas`）把报告里每个像提交号的 token 逐个在「副本 → 主仓」两级里 `git cat-file` 验（大小写不敏感，比对前归一为小写）。副本已合完被拆掉时先试主仓 —— 引用主干 merge commit 照常放行；两级都解析不出来 ⇒ 结算拒绝（`REPORT_SHA_UNVERIFIED`，status 不前移），报告正文与幽灵 sha 照录进 `reportUnverified` 留证，且这一轮**不回写 GitHub 评论**（幽灵 sha 不对外发）。出口只有一条：把报告里的号换成 `git -C <副本> log --oneline -1` 的真值，再 `code_op set id=N status=REVIEW report='<修正后的报告>'` 重落（`reportUnverified` 由这次重算清掉）。外部仓库的提交写 `owner/repo@<sha>`：`@` 后的 sha 不纳入本仓校验，但结算与 `set report=` 的回执会列出「豁免了哪几个 token」。纯十进制 7–39 位（日期 `20261211`、单号 `#1234567`、计数）不算提交号形态；`executed=21/24`、`VERDICT:` 协议行同理不误判。行号按 main 431d75c 取（`settleIssue` 与 `unresolvedReportShas` 两处已按该树核对）。
+- **报告里的提交号必须可解析**（#227）：`settleIssue`（`lib/studio-dispatch-land.js:233`，判定在 `lib/report-sha-check.js:109` 的 `unresolvedReportShas`）把报告里每个像提交号的 token 逐个在「副本 → 主仓」两级里 `git cat-file` 验（大小写不敏感，比对前归一为小写）。副本已合完被拆掉时先试主仓 —— 引用主干 merge commit 照常放行；两级都解析不出来 ⇒ 结算拒绝（`REPORT_SHA_UNVERIFIED`，status 不前移），报告正文与幽灵 sha 照录进 `reportUnverified` 留证，且这一轮**不回写 GitHub 评论**（幽灵 sha 不对外发）。出口只有一条：把报告里的号换成 `git -C <副本> log --oneline -1` 的真值，再 `code_op set id=N status=REVIEW report='<修正后的报告>'` 重落（`reportUnverified` 由这次重算清掉）。外部仓库的提交写 `owner/repo@<sha>`：`@` 后的 sha 不纳入本仓校验，但结算与 `set report=` 的回执会列出「豁免了哪几个 token」。纯十进制 7–39 位（日期 `20261211`、单号 `#1234567`、计数）不算提交号形态；`executed=21/24`、`VERDICT:` 协议行同理不误判。行号按 main `41e2c04` 取（`settleIssue` 与 `unresolvedReportShas` 两处已按该树核对）。
 - reviewer 报告的发现表放在「做法」，「需人工确认」写进「遗留」，`- [经验]` 行在 `VERDICT:` 之前，`VERDICT:` 仍是最后一行。
 - 面板渲染只把 `问题/做法/验证/遗留` 四个标签行加粗换色，正文与段落顺序不动（不引 markdown 渲染库）。
+
+## 6.5 状态是阶段，关单理由是为什么结束
+
+`status` 只答「到哪一步」，`closedReason` 只答「为什么结束」——两件事两个字段，谁也不能顶替谁（#256 / #257 / #260）。
+
+- **`status`**：8 值，来自 `lib/studio-store.js` 的 `STATUSES` —— `READY / RUNNING / PLANNING / AUDITING / APPROVING / REVIEW / DONE / FAILED`。
+  它只说「还没结束 / 已结束」（`DONE`、`FAILED`），说不出「怎么结束的」；`PLANNING` / `AUDITING` 保留但零写点（#261）。
+- **`closedReason`**：5 值，来自 `lib/studio-outcome.js` 的 `CLOSED_REASONS` —— `merged / abandoned / superseded / blocked / failed`。
+  三种典型组合：`DONE + merged` 正常合入、`DONE + abandoned` 人工中止（判了不做）、`FAILED + failed` 异常结局（跑挂）。
+- **闸只认 `closedReason`**：合并闸见 `lib/studio-gates-merge.js:195`，`closedReason === 'abandoned'` 直接拒合（`ISSUE_ABANDONED`）——
+  你的 `status` 写成什么都不影响这条判定。反向也一样：读模型（`lib/studio-outcome.js`）只看这两个字段的组合，说不出理由的组合挂 `⚠ GAP`。
+- **规矩：别用 `status` 表达结局**，结局写 `closedReason`，再附 `closedReasonBy` / `closedReasonAt` / `reason`（谁、何时、为什么）。
+  现存两种错法都违反这条：把人工中止记成 `FAILED`（借义，读模型报 `FAILED_BORROWED`）、自造 `CANCELLED` 第九状态（#256 已撤，两端都不再产出）。
+- 写点、判据与存量回填的细节见 §1 的「终态与关单理由（#256）」；本节只立一条规矩：**两种东西别混**。
 
 ## 7. 合并：单人 vs 协作是两种模式，不是并存
 
@@ -219,7 +233,7 @@
 | 判据引擎不判 FAIL | `CONSTRAINT_FAILED` | 修掉越界/删未声明/密钥等命中项。判据规则只从**合并目标**读，副本里改 `docs/constraints.md` 不会给自己降级（只会多一条 `constraint-rules-modified` 告警） |
 | 判据引擎判得动 | `CONSTRAINT_UNVERIFIED` | 副本里 `git diff` 跑不动、或基分支（main/master）解析不出（判不了≠通过）：人工确认后 `skipAudit=true` 留痕 |
 | 人工级高危 / 敏感 WARN 已由人确认 | `APPROVAL_REQUIRED` | 审校/审计报告（台账 `review.report` / `audit.report`）表格里有 `高`/`严重`/`high` 行，或判据 `WARN` 命中 `data-migration`/`secret-in-code`/`auth-weakened`：issue 转 `APPROVING`，看过风险表后由**主 Agent** 调 `code_merge id=N approve=true` 重试（放行身份由插件判，实现者/子会话调用被拒 `APPROVAL_IDENTITY_UNKNOWN`）；一旦停在 `APPROVING`，没有 `approve=true` 就不会自动放行 |
-| 审校 PASS 的验证覆盖率够 | `REVIEW_PARTIAL` | 审校报告要有 `TEST-COVERAGE: executed=<n>/<m>`：`m=0` 或 `n=0`（一条验证都没跑成）一律拒，与沙箱无关。`n<m` 只有在**插件证明**了审校沙箱跑不动子进程时才不拒 —— 派单时插件把钉住的档位落进台账 `issue.reviewSandbox`（事实带本轮 `sessionId`，结算时按它精确绑本轮，不再按时间戳挑「最近一条」：钉不住的那一轮写 `null`，落账失败的那一轮写 `NO_LEDGER:<会话id>` 占位 → 结算判「本轮事实不可判」，不继承上一轮；结算后是 `review.sandbox.spawnBlocked=true`），此时剩余覆盖交给测试闸：测试闸在**合并树**上跑绿才合并，并记台账 `reviewPartial{executed,total,satisfiedBy:'merge-tree-test-gate',tests}`（#189 前是副本上的 `'test-gate'`）；测试闸没跑（`skipTest` / 副本无 test 脚本）仍拒。报告里自称「我也 spawn EPERM 了」不算证明。`spawnBlocked` 是**查档位表**得出的结论（`sandboxBlocksSpawn`：两档受限沙箱都拦 named pipes，Node `child_process` 默认 `stdio:'pipe'` 故必然 EPERM），**不是**「这一轮运行时观测到了一次 EPERM」—— 台账里 `reviewSkip.sandboxFact.source='tier-lookup'` 就是这个意思；缺事实时 `review.sandbox` 不会消失，而是 `{mode, spawnBlocked:null, source:'unknown', why}`（#187）。没有 `TEST-COVERAGE` 行只在「写报告时还没有这条要求」的旧台账上算 legacy（`review.at` 早于 `TEST_COVERAGE_SINCE = 2026-12-09T04:28:00Z` —— 取的是**最早一次真被这道闸拦下**的现场记录：`code_merge id=178` 于 2026-12-09 12:28 +0800 被 `REVIEW_PARTIAL` 拒，见 `docs/plugin-reload-2026-12-09.md:11`；不是宿主重启时刻，重启只是让新代码进内存）；之后再交没有这行、但有正文的 PASS 判 `REVIEW_NO_COVERAGE` 拒。想直接接受部分覆盖：`skipReview=true` 留痕（`reviewSkip.reason=partial-coverage`，并记 `cov` 与 `sandboxFact`）。**两条 `reviewSkip` 留痕（审校 FAIL/缺席、PASS 被跳过）同形状**：都由 `reviewSkipTrace` 产出 `{at, cov, sandboxFact}`（#225；此前 FAIL/缺席那条跑在覆盖率解析之前，只写 `at/reason/overrode`，读台账的人无从判断「这条 skip 有没有记沙箱结论」），回执也会说清这次跳过记了什么 |
+| 审校 PASS 的验证覆盖率够 | `REVIEW_PARTIAL` | 审校报告要有 `TEST-COVERAGE: executed=<n>/<m>`：`m=0` 或 `n=0`（一条验证都没跑成）一律拒，与沙箱无关。`n<m` 只有在**插件证明**了审校沙箱跑不动子进程时才不拒 —— 派单时插件把钉住的档位落进台账 `issue.reviewSandbox`（事实带本轮 `sessionId`，结算时按它精确绑本轮，不再按时间戳挑「最近一条」：钉不住的那一轮写 `null`，落账失败的那一轮写 `NO_LEDGER:<会话id>` 占位 → 结算判「本轮事实不可判」，不继承上一轮；结算后是 `review.sandbox.spawnBlocked=true`），此时剩余覆盖交给测试闸：测试闸在**合并树**上跑绿才合并，并记台账 `reviewPartial{executed,total,satisfiedBy:'merge-tree-test-gate',tests}`（#189 前是副本上的 `'test-gate'`）；测试闸没跑（`skipTest` / 副本无 test 脚本）仍拒。报告里自称「我也 spawn EPERM 了」不算证明。`spawnBlocked` 是**查档位表**得出的结论（`sandboxBlocksSpawn`：两档受限沙箱都拦 named pipes，Node `child_process` 默认 `stdio:'pipe'` 故必然 EPERM），**不是**「这一轮运行时观测到了一次 EPERM」—— 台账里 `reviewSkip.sandboxFact.source='tier-lookup'` 就是这个意思；缺事实时 `review.sandbox` 不会消失，而是 `{mode, spawnBlocked:null, source:'unknown', why}`（#187）。没有 `TEST-COVERAGE` 行只在「写报告时还没有这条要求」的旧台账上算 legacy（`review.at` 早于 `TEST_COVERAGE_SINCE = 2026-12-09T04:28:00Z` —— 取的是**最早一次真被这道闸拦下**的现场记录：`code_merge id=178` 于 2026-12-09 12:28 +0800 被 `REVIEW_PARTIAL` 拒，见 `docs/plugin-reload-2026-12-09.md:13`；不是宿主重启时刻，重启只是让新代码进内存）；之后再交没有这行、但有正文的 PASS 判 `REVIEW_NO_COVERAGE` 拒。想直接接受部分覆盖：`skipReview=true` 留痕（`reviewSkip.reason=partial-coverage`，并记 `cov` 与 `sandboxFact`）。**两条 `reviewSkip` 留痕（审校 FAIL/缺席、PASS 被跳过）同形状**：都由 `reviewSkipTrace` 产出 `{at, cov, sandboxFact}`（#225；此前 FAIL/缺席那条跑在覆盖率解析之前，只写 `at/reason/overrode`，读台账的人无从判断「这条 skip 有没有记沙箱结论」），回执也会说清这次跳过记了什么 |
 | 审校报告带覆盖率声明 | `REVIEW_NO_COVERAGE` | 结论盖于 `TEST_COVERAGE_SINCE` 之后、报告**有正文**却没有 `TEST-COVERAGE` 行：判不出「全跑过」还是「只跑了几条」，按漏写拒（#187）。没有正文的结论（只盖了 `verdict`）不在此列：它不是报告，没有声明可漏，按 legacy 放行并在 note 里提示。重新审并在报告末尾补这行，或 `skipReview=true` 留痕 |
 | 合并树 npm test 绿 | `TEST_FAILED` | 合并闸把测试跑在**合并树**上（`merge --no-commit` 之后、`commit` 之前，即主工作树；#189 前是副本里跑）：非 0 退出拒合并，闸码 + `exitCode` + 失败的用例名 + 输出尾部（截 1500 字符）落台账 `issue.gate`。副本改写 `scripts.test` 时由闸接管（目标三段原文 + npm 系拒）；测试子进程注入临时 `HOME`/`USERPROFILE`（它跑在开发者的真实树上，#208）。拒后回滚现场：只有 tracked 脏文件**全属本次合并**才 `reset --hard`，否则保留手改并在回执写明「未硬回退」+ 人工处置命令。没有 `test` 脚本 → 跳过不拒（`TEST_SKIPPED`）；超时（上限 10 分钟）或跑不动 → `TEST_UNVERIFIED` 拒（判不了≠通过）。真要跳过：`code_merge id=N skipTest=true` 留痕（账本记 `testSkip`） |
 | 主工作树干净 | `USER_DRIFT` | 先提交或确认主目录改动 |
@@ -300,4 +314,4 @@ flowchart TD
 
 人只出现在三点：修两轮还红、普通功能确认、核心/安全审查。
 
-行号按 main 431d75c 取（本文件中的 path:line 引用；合并 main 时该提交即主干 tip）。
+行号按 main `41e2c04` 取（本文件中的 path:line 引用；#266 全篇重取，合并 main 时该提交即主干 tip）。
