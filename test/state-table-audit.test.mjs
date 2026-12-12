@@ -1,11 +1,13 @@
 // #268 状态表对账的机器闸：三块现场都要有「不是自证」的那一条。
 //
-// 六条用例，两两成对：
+// 九条用例，三块各自成对（锚体检多出两条 #271 的分母/定位口径）：
 //   1/2 写守卫差分：`transitionTo`（表侧）与 `applyIssuePatch`（真守卫）全枚举零不一致；
 //       注掉表里 `opts?.source === 'remote'` 那半句 → 必须当场报差异。
 //   3/4 合并闸差分：`deriveState` 给的 blocker 与 `mergeWorkspace` 回的 code 相同；
 //       把 #265 修掉的那处改回去（中止单只认 `status === 'DONE'`）→ 必须报不一致。
-//   5/6 锚体检：`STATE_ROWS` 每行尾注 `path:line` 零失效；锚到 `:9999` → 必须报锚失效。
+//   5/6 锚体检：整张表（含 8 行 `code: null`）每行 `path:line` 零失效；锚到 `:9999` → 必须报锚失效。
+//   7/8 #271 分母与定位：无码行进分母且只验锚；裸锚的段落归属猜错时按同一行号跨文件命中。
+//   9   体检结果的分母口径字段（total / withCode / withoutCode / noAnchorNotCounted）必须都在。
 //
 // 为什么注入而不是真去改 `lib/`：本单写域不含 `lib/`，测试进程也不该改被审代码。
 // 注入 = 在**临时目录**里改一份副本（`lib/studio-state.js` 零 import，单文件搬过去就能跑），
@@ -19,9 +21,10 @@ import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { deriveState, STATE_ROWS } from '../lib/studio-state.js';
-import { buildCases, runAudit, diffWriteGuard, checkAnchors, parseAnchors } from '../scripts/audit-state-table.mjs';
+import { buildCases, runAudit, diffWriteGuard, checkAnchors, parseAnchors, audit } from '../scripts/audit-state-table.mjs';
 
 const STATE_FILE = fileURLToPath(new URL('../lib/studio-state.js', import.meta.url));
+const readRepo = (rel) => readFileSync(fileURLToPath(new URL(`../${rel}`, import.meta.url)), 'utf8');
 
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'cs-state-table-'));
@@ -109,15 +112,60 @@ test('对账不是自证：把中止单那行改回 status==="DONE" 必须报不
 // 5/6. 锚体检
 // ---------------------------------------------------------------------------
 
-test('锚体检：STATE_ROWS 每行 path:line 零失效（锚处无码/无锚只是告警）', () => {
+test('锚体检：整张表 41 行都进分母（无码行只验锚，没有锚记「无锚（不计）」）', () => {
   const rows = checkAnchors();
-  assert.ok(rows.length >= 30, `体检应覆盖整张表（实得 ${rows.length} 行；STATE_ROWS 有 ${STATE_ROWS.length} 条）`);
+  // #271：分母是**整张表**，不是「带码的那 33 行」。
+  assert.equal(rows.length, STATE_ROWS.length, `体检必须覆盖整张表 ${STATE_ROWS.length} 行（#271 之前只查带码行）`);
+  const noCodeRows = STATE_ROWS.filter((r) => r.code === null);
+  assert.ok(noCodeRows.length >= 8, `表里应有 8 行 code:null，实得 ${noCodeRows.length}`);
+  assert.equal(rows.filter((r) => r.code === null).length, noCodeRows.length, '无码行必须进分母');
 
   const failed = rows.filter((r) => r.verdict === '锚失效' || r.verdict === '码不存在');
   assert.deepEqual(failed.map((r) => `${r.code}@:${r.rowLine} ${r.detail}`), [], `锚失效 ${failed.length} 条`);
+  // 无码行有锚就必须真验锚（判 ok 并点名现场）；没锚才允许「不计」。
+  const noCodeWithAnchors = rows.filter((r) => r.code === null && r.anchors.length);
+  assert.ok(noCodeWithAnchors.length >= 1, '无码行里应当有带锚的（否则「无码行只验锚」根本没被覆盖）');
+  assert.ok(noCodeWithAnchors.every((r) => r.verdict === 'ok'), `无码行的锚也必须过：${JSON.stringify(noCodeWithAnchors.map((r) => [r.rowLine, r.verdict, r.detail]))}`);
+  const skipped = rows.filter((r) => r.verdict === '无锚（不计）');
+  assert.ok(skipped.length >= 1, '无码且无锚的行应单列「无锚（不计）」');
+  assert.ok(skipped.every((r) => r.code === null), '只有无码行才允许不计');
   // 至少绝大多数锚要真命中，否则「零失效」可能只是解析没抽出锚来。
-  assert.ok(rows.filter((r) => r.verdict === 'ok').length >= rows.length - 6,
+  assert.ok(rows.filter((r) => r.verdict === 'ok').length >= rows.length - 9,
     `命中数偏少，解析可能已经抽不出锚了：${rows.map((r) => r.verdict).join(',')}`);
+});
+
+test('锚体检不是自证：裸锚的段落归属猜错时按同一行号跨文件定位（#271）', () => {
+  // 现场取真实行号：`lib/studio-store.js` 里 'ISSUE_ALREADY_CLOSED' 那一行，不复制会漂的常量。
+  const storeLines = readRepo('lib/studio-store.js').split('\n');
+  const line = storeLines.findIndex((l) => l.includes("'ISSUE_ALREADY_CLOSED'")) + 1;
+  assert.ok(line > 0, 'lib/studio-store.js 里找不到 ISSUE_ALREADY_CLOSED，现场变了先修用例');
+  // 前置条件：默认归属文件（gates-merge）里没有这个码，否则用例根本没走到跨文件那条路。
+  assert.ok(!readRepo('lib/studio-gates-merge.js').includes("'ISSUE_ALREADY_CLOSED'"),
+    'gates-merge 里已有该码，这条用例不再能证明跨文件定位');
+
+  const text = [
+    'export const STATE_ROWS = [',
+    '  // ---- 入场（段头不点名文件 → 裸锚默认归属 lib/studio-gates-merge.js） ----',
+    `  { when: { status: 'FAILED' }, state: null, code: 'ISSUE_ALREADY_CLOSED', blocker: null }, // :${line}`,
+    '];',
+  ].join('\n');
+
+  const rows = checkAnchors({ sourceText: text });
+  // 旧写法：只拿段落归属文件（gates-merge）当搜索空间 → 判「码不存在」假 FAIL。
+  assert.equal(rows[0].verdict, 'ok', `裸锚应跨文件命中 studio-store.js:${line}，实得 ${rows[0].verdict}（${rows[0].detail}）`);
+  assert.ok(rows[0].detail?.includes(`lib/studio-store.js:${line}`),
+    `detail 应点名跨文件现场 lib/studio-store.js:${line}，实得 ${rows[0].detail}`);
+});
+
+test('体检结果带分母口径：total / withCode / withoutCode / noAnchorNotCounted', async (t) => {
+  const { root, cases } = fixture(t);
+  const result = await audit({ root, cases });
+  assert.equal(result.ok, true, '整张表（含无码行）零 FAIL');
+  assert.equal(result.anchors.total, STATE_ROWS.length);
+  assert.equal(result.anchors.withCode + result.anchors.withoutCode, result.anchors.total);
+  assert.equal(result.anchors.withoutCode, STATE_ROWS.filter((r) => r.code === null).length);
+  assert.equal(result.anchors.noAnchorNotCounted.length,
+    result.anchors.rows.filter((r) => r.verdict === '无锚（不计）').length);
 });
 
 test('锚体检不是自证：锚到 lib/studio-state.js:9999 必须报锚失效', () => {

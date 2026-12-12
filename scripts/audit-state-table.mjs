@@ -7,6 +7,9 @@
 //   3. 锚体检：`STATE_ROWS` 每行尾注的 `path:line` 锚是不是还指着那个码（文件/行越界 = 锚失效，
 //      锚周边 ±3 行找不到该码 = 码不存在，行上根本没锚 = 无锚）。注释里的行号会随主干漂移 ——
 //      这块就是把「还能不能顺着注释找回现场」变成机器可判的东西。
+//      #271：整张表 41 行都进分母（此前只抽 `code: '<大写码>'`，8 行 `code: null` 整行跳过）；
+//      无码行只验锚目标存在与行号合法，没锚记 `无锚（不计）`；「码还在吗」在**整份 lib/*.js** 里查，
+//      裸锚在段落归属文件里找不到时按同一行号跨文件定位 —— 归属是启发式，猜错不该判「码不存在」假红。
 //
 // 只读纪律：
 //   - 不碰仓库台账：合并闸那组在 mkdtemp 出来的空目录里建夹具，闸的写回全落在那里，跑完即删。
@@ -14,7 +17,7 @@
 //
 // 用法：node scripts/audit-state-table.mjs [--json]   （有 FAIL 则 exit 1）
 
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -147,14 +150,17 @@ function defaultFileAt(lines, upto) {
 
 /**
  * 从表源码里抽出「码 → 它带的锚」。纯文本解析，不 import 表。
+ *
+ * `code: null` 的行同样进结果（`code: null`）：它们不验码，只验锚本身 —— 漏掉这 8 行会让
+ * 「41 行表零失效」读成「整张表零失效」（#271）。
  * @param {string} sourceText `lib/studio-state.js` 的全文
- * @returns {Array<{code:string, rowLine:number, anchors:Array<{file:string, line:number, raw:string}>}>}
+ * @returns {Array<{code:string|null, rowLine:number, anchors:Array<{file:string, line:number, end:number, raw:string, bare:boolean}>}>}
  */
 export function parseAnchors(sourceText) {
   const { lines, start, end } = stateRowsText(sourceText);
   const rows = [];
   for (let i = start; i < end; i += 1) {
-    const m = /code:\s*'([A-Z_]+)'/.exec(lines[i]);
+    const m = /code:\s*(?:'([A-Z_]+)'|(null))/.exec(lines[i]);
     if (!m) continue;
     const block = anchorLinesOf(lines, i);
     const anchors = [];
@@ -166,10 +172,10 @@ export function parseAnchors(sourceText) {
         if (/\.js$/.test(prefix)) file = prefix.includes('/') ? prefix.replace(/^\.\//, '') : `lib/${prefix}`;
         else if (prefix) file = `lib/studio-${prefix}.js`;
         else file = defaultFileAt(lines, idx);
-        anchors.push({ file, line: Number(a[2]), end: a[3] ? Number(a[3]) : Number(a[2]), raw: a[0] });
+        anchors.push({ file, line: Number(a[2]), end: a[3] ? Number(a[3]) : Number(a[2]), raw: a[0], bare: prefix === '' });
       }
     }
-    rows.push({ code: m[1], rowLine: i + 1, anchors: dedupeAnchors(anchors) });
+    rows.push({ code: m[1] ?? null, rowLine: i + 1, anchors: dedupeAnchors(anchors) });
   }
   return rows;
 }
@@ -185,21 +191,25 @@ function dedupeAnchors(list) {
 }
 
 /**
- * 逐行判锚。四类结论：
+ * 逐行判锚。五类结论：
  *   - `锚失效`（FAIL）：文件不存在，或行号越界 —— 注释指到了不存在的地方（本仓栽过多次的那种漂移）；
- *   - `码不存在`（FAIL）：该码在**整张表锚到的所有文件**里都 grep 不到 —— 码改名/删了，注释彻底失效；
- *   - `锚处无码`（WARN）：锚的 ±3 行内没有该码，但码还在（锚多半指着谓词/上限说明，不是 return 那行）。
+ *   - `码不存在`（FAIL）：该码在**整份 `lib/*.js`** 里都 grep 不到 —— 码改名/删了，注释彻底失效；
+ *   - `锚处无码`（WARN）：锚的 ±3 行内没有该码，但码还在 lib/ 里（锚多半指着谓词/上限说明，不是 return 那行）。
  *     附「最近一次出现」，人是照着它决定要不要改注释的，机器不替你判这是错；
- *   - `无锚`（WARN）：该行一个 `path:line` 注释都没有 —— 没有可体检的现场。
+ *   - `无锚`（WARN）：带码行一个 `path:line` 注释都没有 —— 有码却指不回现场；
+ *   - `无锚（不计）`：`code: null` 的行本来就没有码，也没锚 —— 没有可验的东西，**不计 FAIL**（#271）。
  *
  * 多锚行（如 `:891 / :900`）只要求「有一个锚命中」：同一行的不同锚常为不同事实取的，
  * 要求每个锚都出现 `code` 会把 `:900`（判 `spawnBlocked`，本就不含码）误报。
+ *
+ * 行号只在**同一个文件内**比较：裸 `:NNN` 的段落归属是启发式，归属文件里没有该码时，
+ * 拿同一个行号去其余 `lib/*.js` 找（找到唯一现场就算命中）—— 不能拿 A 文件的行号去 B 文件量距离（#271）。
  *
  * @param {object} [opts]
  * @param {string} [opts.sourceText] 表源码，默认读 `<root>/lib/studio-state.js`
  * @param {string} [opts.root] 仓库根，默认本文件所在仓库
  * @param {Array} [opts.rows] 直接给解析结果（用例注入），给了就不解析 sourceText
- * @returns {Array<{code:string, rowLine:number, verdict:'ok'|'锚失效'|'码不存在'|'锚处无码'|'无锚', anchors:Array, detail:string}>}
+ * @returns {Array<{code:string|null, rowLine:number, verdict:'ok'|'锚失效'|'码不存在'|'锚处无码'|'无锚'|'无锚（不计）', anchors:Array, detail:string}>}
  */
 export function checkAnchors({ sourceText, root = REPO, rows } = {}) {
   const text = rows ? null : (sourceText ?? readFileSync(join(root, STATE_FILE), 'utf8'));
@@ -213,8 +223,8 @@ export function checkAnchors({ sourceText, root = REPO, rows } = {}) {
     return cache.get(file);
   };
   const has = (lines, code) => lines.some((l) => l.includes(`'${code}'`) || l.includes(`"${code}"`));
-  /** 码在文件里最近的一次出现（给 WARN 指路）。 */
-  const nearest = (file, code, line) => {
+  /** 码在文件里最近的一次出现（给 WARN 指路）。`line` 必须是**该文件**的行号；缺省 = 不按距离挑，取第一次出现。 */
+  const nearest = (file, code, line = Number.POSITIVE_INFINITY) => {
     const lines = fileLines(file);
     if (!lines) return null;
     let best = null;
@@ -225,12 +235,29 @@ export function checkAnchors({ sourceText, root = REPO, rows } = {}) {
     });
     return best;
   };
-  // 整张表锚到的文件全集：判「码还在不在」时不限本行的锚文件（有的行故意锚在谓词所在文件）。
-  const allFiles = [...new Set(list.flatMap((r) => r.anchors.map((a) => a.file)))];
+  // 查「码还在不在」的文件全集 = 整份 lib/*.js（不只是「表锚到的那些」）：锚到的文件是手写注释猜出来的，
+  // 拿它当搜索空间会把「段落归属猜错」判成「码不存在」假 FAIL（#271 实证：studio-state.js:63 的 :580）。
+  let libCache = null;
+  const libFiles = () => {
+    if (!libCache) {
+      try {
+        libCache = readdirSync(join(root, 'lib')).filter((f) => f.endsWith('.js')).map((f) => `lib/${f}`);
+      } catch {
+        libCache = [];
+      }
+    }
+    return libCache;
+  };
+  /** 该文件里的参照行：文件有自己的锚就用自己的，没有就不按距离挑。 */
+  const refLineIn = (row, file) => row.anchors.find((a) => a.file === file)?.line;
 
   return list.map((row) => {
     const base = { code: row.code, rowLine: row.rowLine, anchors: row.anchors };
-    if (!row.anchors.length) return { ...base, verdict: '无锚', detail: '行上（含紧邻注释）没有 path:line 锚' };
+    if (!row.anchors.length) {
+      return row.code === null
+        ? { ...base, verdict: '无锚（不计）', detail: '无码行，行上（含紧邻注释）也没有 path:line 锚' }
+        : { ...base, verdict: '无锚', detail: '行上（含紧邻注释）没有 path:line 锚' };
+    }
 
     const broken = [];
     let hit = null;
@@ -241,6 +268,7 @@ export function checkAnchors({ sourceText, root = REPO, rows } = {}) {
         broken.push(`${a.file}:${a.line} 越界（该文件 ${lines.length} 行）`);
         continue;
       }
+      if (row.code === null) continue; // 无码行只验锚目标存在与行号合法
       // 现场取值：锚指向的那一段（含 `:219-235` 这种范围）±3 行内出现该行的码字面量即算命中。
       const lo = Math.max(0, a.line - 4);
       const hi = Math.min(lines.length, a.end + 3);
@@ -248,19 +276,45 @@ export function checkAnchors({ sourceText, root = REPO, rows } = {}) {
     }
     // 有命中的锚，但同行的另一个锚越界 —— 也算锚失效（那条注释同样指不到现场）。
     if (broken.length) return { ...base, verdict: '锚失效', detail: broken.join('；') };
+    if (row.code === null) {
+      return { ...base, verdict: 'ok', detail: `锚在 ${row.anchors.map((a) => `${a.file}:${a.line}`).join('、')}（无码行，只验锚目标存在与行号合法）` };
+    }
     if (hit) return { ...base, verdict: 'ok', detail: `命中 ${hit.file}:${hit.line}` };
+
+    // 裸锚（注释里只写 `:NNN`，文件靠段落归属猜）在归属文件里 find 不到码时，拿**同一个行号**去其余
+    // `lib/*.js` 找：归属猜错只是注释归属问题，不该判成「码不存在」。唯一命中才算，多个现场视为模糊不猜。
+    for (const a of row.anchors) {
+      if (a.bare !== true) continue;
+      if (nearest(a.file, row.code, a.line)) continue; // 归属文件本身有该码 → 是 WARN 口径（锚没指着 return 那行）
+      const found = libFiles()
+        .filter((f) => f !== a.file)
+        .map((f) => nearest(f, row.code, a.line))
+        .filter((n) => n && n.distance <= 3); // 只认「同一行号 ±3」的真现场，避免别的文件里同名的码充数
+      if (found.length === 1) {
+        const n = found[0];
+        return { ...base, verdict: 'ok', detail: `命中 ${n.file}:${n.line}（裸锚按同一行号跨文件定位；段落归属 ${a.file} 里没有该码）` };
+      }
+    }
 
     const here = row.anchors.map((a) => nearest(a.file, row.code, a.line)).filter(Boolean);
     if (here.length) {
       const n = here.sort((x, y) => x.distance - y.distance)[0];
       return { ...base, verdict: '锚处无码', detail: `最近 ${n.file}:${n.line}（距锚 ${n.distance} 行），本行锚都没指着 return 那行` };
     }
-    const elsewhere = allFiles.map((f) => nearest(f, row.code, row.anchors[0].line)).filter(Boolean);
-    if (elsewhere.length) {
-      const n = elsewhere.sort((x, y) => x.distance - y.distance)[0];
-      return { ...base, verdict: '锚处无码', detail: `锚文件里没有该码；码在 ${n.file}:${n.line}` };
+    // 码还在 lib/ 里，只是离锚不近（或锚归属猜错）：码不存在 才算 FAIL。
+    // 报哪个现场：本行的锚文件 > 表里别处锚到的文件 > 其它 lib 文件；距离只用**同一个文件内**的行号算。
+    const tableFiles = [...new Set(list.flatMap((r) => r.anchors.map((a) => a.file)))];
+    const rank = (f) => (refLineIn(row, f) !== undefined ? 0 : (tableFiles.includes(f) ? 1 : 2));
+    const anywhere = libFiles()
+      .map((f) => nearest(f, row.code, refLineIn(row, f)))
+      .filter(Boolean)
+      .sort((x, y) => rank(x.file) - rank(y.file) || x.distance - y.distance);
+    if (anywhere.length) {
+      const n = anywhere[0];
+      const dist = Number.isFinite(n.distance) ? `（距锚 ${n.distance} 行）` : '（该文件没有本行的锚）';
+      return { ...base, verdict: '锚处无码', detail: `锚文件里没有该码；码在 ${n.file}:${n.line}${dist}` };
     }
-    return { ...base, verdict: '码不存在', detail: `整张表锚到的文件里都 grep 不到 '${row.code}'` };
+    return { ...base, verdict: '码不存在', detail: `lib/ 里都 grep 不到 '${row.code}'` };
   });
 }
 
@@ -399,19 +453,24 @@ function renderGate(rows) {
   return lines.join('\n');
 }
 
-/** 锚体检里算 FAIL 的两类（其余是「人看」的 WARN）。 */
+/** 锚体检里算 FAIL 的两类（其余是「人看」的 WARN / 不计项）。 */
 const ANCHOR_FAIL = new Set(['锚失效', '码不存在']);
+/** 无码行且没有锚：没有可验的码，也没有可验的锚 —— 不进 FAIL，也不进告警（#271）。 */
+const ANCHOR_SKIP = '无锚（不计）';
 
 function renderAnchors(rows) {
   const bad = rows.filter((r) => ANCHOR_FAIL.has(r.verdict));
-  const warn = rows.filter((r) => !ANCHOR_FAIL.has(r.verdict) && r.verdict !== 'ok');
+  const skipped = rows.filter((r) => r.verdict === ANCHOR_SKIP);
+  const warn = rows.filter((r) => !ANCHOR_FAIL.has(r.verdict) && r.verdict !== 'ok' && r.verdict !== ANCHOR_SKIP);
+  const withCode = rows.filter((r) => r.code !== null).length;
+  const hit = rows.filter((r) => r.verdict === 'ok').length;
   const lines = [
-    `锚体检 ${rows.length} 行：命中 ${rows.length - bad.length - warn.length}，锚失效/码不存在 ${bad.length}，告警（锚处无码/无锚）${warn.length}。`,
+    `锚体检 ${rows.length} 行（带码 ${withCode}，无码 ${rows.length - withCode}）：命中 ${hit}，锚失效/码不存在 ${bad.length}，告警（锚处无码/无锚）${warn.length}，${ANCHOR_SKIP} ${skipped.length}。`,
   ];
-  for (const [title, list] of [['锚失效/码不存在', bad], ['告警（锚处无码 / 无锚）', warn]]) {
+  for (const [title, list] of [['锚失效/码不存在', bad], ['告警（锚处无码 / 无锚）', warn], [`${ANCHOR_SKIP}（无码行本来就没锚，不判）`, skipped]]) {
     if (!list.length) continue;
     lines.push('', `**${title}**`, '', '| 行 | 码 | 判定 | 现场 |', '| --- | --- | --- | --- |');
-    for (const r of list) lines.push(`| ${STATE_FILE}:${r.rowLine} | ${r.code} | ${r.verdict} | ${r.detail} |`);
+    for (const r of list) lines.push(`| ${STATE_FILE}:${r.rowLine} | ${r.code ?? '（无码）'} | ${r.verdict} | ${r.detail} |`);
   }
   return lines.join('\n');
 }
@@ -430,8 +489,11 @@ export async function audit({ root, cases, tableOf = deriveState, transitionOf =
     gate: { total: gate.length, mismatches: gateBad, rows: gate },
     anchors: {
       total: anchors.length,
+      withCode: anchors.filter((r) => r.code !== null).length,
+      withoutCode: anchors.filter((r) => r.code === null).length,
       failures: anchorBad,
-      warnings: anchors.filter((r) => !ANCHOR_FAIL.has(r.verdict) && r.verdict !== 'ok'),
+      warnings: anchors.filter((r) => !ANCHOR_FAIL.has(r.verdict) && r.verdict !== 'ok' && r.verdict !== ANCHOR_SKIP),
+      noAnchorNotCounted: anchors.filter((r) => r.verdict === ANCHOR_SKIP),
       rows: anchors,
     },
   };
@@ -447,7 +509,14 @@ async function main() {
         ok: result.ok,
         write: { total: result.write.total, mismatches: result.write.mismatches },
         gate: { total: result.gate.total, mismatches: result.gate.mismatches },
-        anchors: { total: result.anchors.total, failures: result.anchors.failures, warnings: result.anchors.warnings },
+        anchors: {
+          total: result.anchors.total,
+          withCode: result.anchors.withCode,
+          withoutCode: result.anchors.withoutCode,
+          failures: result.anchors.failures,
+          warnings: result.anchors.warnings,
+          noAnchorNotCounted: result.anchors.noAnchorNotCounted.length,
+        },
       }, null, 2));
     } else {
       console.log('## 2. 写守卫差分（`transitionTo` vs 真 `applyIssuePatch`）\n');
