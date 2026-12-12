@@ -57,6 +57,11 @@ test('ALREADY_MERGED 只认「sha 且 DONE」（gates-merge:182），空副本�
 
   const atMerge = deriveState({ id: '50', status: 'REVIEW', mergeCommit: 'c5f0761' }, { worktree: 'missing' });
   assert.equal(atMerge.code, 'NO_WORKSPACE', '合并阶段先答空副本，不答 ALREADY_MERGED');
+
+  // DONE 但没有 sha（旧台账遗留）+ 无副本：闸在 :213 答 NO_WORKSPACE，不是 ALREADY_MERGED。
+  const legacyDone = deriveState({ id: '114', status: 'DONE' }, { worktree: 'missing' });
+  assert.equal(legacyDone.state, 'DONE');
+  assert.equal(legacyDone.code, 'NO_WORKSPACE');
 });
 
 test('空壳副本（gates-merge:223）→ ALREADY_MERGED，状态不动', () => {
@@ -114,6 +119,21 @@ test('全通 → DONE；高危 → APPROVING（APPROVING 不是新状态，是�
   assert.equal(approving.state, 'APPROVING');
   assert.equal(approving.code, 'APPROVAL_REQUIRED');
   assert.ok(STATES.includes(approving.state));
+});
+
+test('APPROVING 粘滞与人工放行：approve 行排在高危之前，hasMark 缺省照抄 decideReuse', () => {
+  const base = { worktree: 'present', review: { verdict: 'PASS' }, audit: { verdict: 'PASS' }, constraints: { verdict: 'PASS' } };
+  // gates-merge:625-638：alreadyApproving → needsApproval，没 approve=true 就再拒一次并写回 APPROVING。
+  const sticky = deriveState({ id: '261', status: 'APPROVING' }, base);
+  assert.equal(sticky.state, 'APPROVING');
+  assert.equal(sticky.code, 'APPROVAL_REQUIRED');
+  // :631 因 approve === true 跳过这道拒绝，继续合并 → 表必须给 DONE（放行身份闸见 docs/state-machine.md §6）。
+  assert.equal(deriveState({ id: '261', status: 'APPROVING' }, { ...base, approve: true }).state, 'DONE');
+  assert.equal(deriveState({ id: '261', status: 'REVIEW' }, { ...base, high: true, approve: true }).state, 'DONE');
+  // lib/studio-dispatch-decide.js:186 的缺省是 hasMark = true（保守拒）：没传 ≠ 无登记。
+  assert.equal(deriveState({ id: '244', status: 'RUNNING' }, { child: 'UNKNOWN' }).code, 'CHILD_LIVENESS_UNKNOWN');
+  assert.equal(deriveState({ id: '244', status: 'RUNNING' }, { child: 'UNKNOWN', hasMark: false }).code, null,
+    '显式 false 才是 #244 的孤儿换绑');
 });
 
 test('状态表只出六个值：任何事实组合都不许发明第七个', () => {
