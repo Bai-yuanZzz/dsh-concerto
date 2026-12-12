@@ -1,6 +1,6 @@
 # 状态表对账：`lib/studio-state.js` 的两张镜像表（#268）
 
-> **行号按哪棵树取**：`17c7f58`（本单副本的基线提交，等于开工时的 `main` tip）。
+> 行号按 main `17c7f58` 取（本单副本的基线提交，也是开工时的 `main` tip）。
 > 本单**只读体检**：不改 `lib/`、不改台账；发现的不一致只记录并让命令红（要改表另开单）。
 > 因为 `lib/` 一个字节没动，上面这些 `path:line` 合并后仍然成立。
 
@@ -146,7 +146,7 @@ node --import ./test/helpers/coordinate-home.mjs --test test/state-table-audit.t
 | 闸差分零不一致 | — | 7 条一致（副证：五组 `code` 缺一个就红） |
 | 闸差分不是自证 | 注入「倒退的表」：中止单改回要求 `status === 'DONE'` | 恰好 1 条不一致，点名 `ISSUE_ABANDONED` |
 | 锚体检零 FAIL | — | 33 行零 `锚失效`/`码不存在`（副证：命中数不得少于「行数 − 6」） |
-| 锚体检不是自证 | 一行锚改成 `lib/studio-state.js:9999` | 报 `锚失效`，`detail` 含「9999 越界」 |
+| 锚体检不是自证 | 一行锚改成 `lib/studio-state.js` 的第 `9999` 行 | 报 `锚失效`，`detail` 含「9999 越界」 |
 
 注入全部发生在 `mkdtemp` 的临时副本里（`lib/studio-state.js` 零 `import`，单文件搬过去就能跑），
 真文件一个字节都没动：跑完 `git status` 只剩本单三个文件。
