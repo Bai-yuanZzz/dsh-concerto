@@ -17,7 +17,7 @@
 | S5 | 执行器桥 adapters 化 | S4（派单路径要能换执行器） | 五动作 + 能力清单 + 适配器 | 退回 `lib/executor.js` 单实现 | 已落（`lib/adapters/`） |
 | S6 | 信件层 + 信使锚点 | S4/S5 | `code_mail` + `messenger/state.json` | 信使不启用，lead 直接对话 | 已落（`lib/studio-letters.js`，工具名 `code_letter`） |
 | S7 | 双项目并行 + 心跳 | 全部 | 定时心跳 + 隔离验证 | 关定时器 | 已落（`lib/studio-heartbeat.js`） |
-| S7a | 计划视图（前端数据接口） | S7b | `code_op plan action=view` 的 stages/lanes | 面板退回列表 | 未落（`lib/` 下无 `planView`/`action:'view'` 实现，#267 在飞） |
+| S7a | 计划视图（前端数据接口） | S7b | `code_op plan action=view` 的 stages/lanes | 面板退回列表 | 已落（`code_op plan action=view`，`lib/studio-plan.js` + `lib/tools-op.js` 的 `planOp`；面板未画） |
 | S7b | 子会话进度上报 | S7 | `issue.progress` 三里程碑 | 不写 progress 即退化 | 已落（`lib/studio-store.js` 的 `progress`，`lib/ops.js` 的 `set progress`） |
 
 **S1/S2 可并行**（不同文件），S3 起串行。
@@ -183,11 +183,8 @@ risk 1：#30 无进度超 30m
   - `主线` → 阶段安排（每个阶段做什么、进行到哪、验收状态）
   - `支线` → 支线单明细（单号、标题、状态、所属线）
   - `项目树` → 现在的内容不变
-- **现状**：`项目树` 已有；`主线计划` 与 `支线` 缺失。
-
-**数据缺口（开工前要定）**
-1. 支线：`issue.lane`（自由字符串，默认 `main`）——`lib/studio-intake.js:28` 归一化 + `lib/ops.js:144` `set` 参数表加一项。
-2. 主线：阶段的来源。当前只在 `docs/implementation-plan.md`（人写 Markdown），要么前端解析它，要么落一份结构化的 `stages`（`{id,title,goal,state,issues[]}`）。**待定**：倾向前端只读解析 Markdown 的 `## S` 标题 + 勾选，避免第二份真相。
+- **现状**：`项目树` 已有；`主线计划` 与 `支线` 的画法未做（数据接口已落地：`code_op plan action=view`，`lib/studio-plan.js`）。
+- **数据缺口（已补）**：`issue.lane` / `issue.stage` 归一化在 `lib/studio-intake.js:130`（规则住 `lib/studio-plan.js` 的 `normalizeLane`/`normalizeStage`），`set` 的 `lane`/`stage` 走普通字段写入（`lib/ops.js:179`、`lib/tools-studio-set.js:49-53`）；阶段**只**从本文件的 `## S…` 标题解析（`parseStageHeadings`，`lib/studio-plan.js:43`），不落第二份结构化副本 —— 前端不解析 Markdown 这件事改由后端一次读出。
 
 **不做**：独立计划文档体系（lanes.json / PLAN.md 派生快照）、进度条组件、只读渲染器。
 
@@ -212,7 +209,7 @@ risk 1：#30 无进度超 30m
 ```
 
 - `lanes`：由 `issue.lane` 分组，未知 lane 归到 `main`；`lastProgress` 取 `issue.progress` 尾部一条。
-- `stages`：解析本文件（`docs/implementation-plan.md`）的 `## S\d+[a-z]?` 标题得 `id/title`；`state` 由关联单推——有关联单 `RUNNING/REVIEW/APPROVING` → `doing`，全部 `DONE` 且有单 → `done`，否则 `todo`。
+- `stages`：解析本文件（`docs/implementation-plan.md`）的 `## S\d+[a-z]?` 标题得 `id/title`；`state` 由关联单推——有关联单 `RUNNING/REVIEW/APPROVING` → `doing`，全部 `DONE` 且有单 → `done`，否则 `todo`。**父阶段汇总子阶段**：纯父阶段（如 `S4`）把 `<id><小写字母>` 子阶段（`S4a`/`S4b`…）的关联单一起算进 `state` 与 `issues`，子阶段条目本身仍各自出现。
 - 关联方式（按优先级）：`issue.stage` 字段 → 其次从 `issue.title` 开头抽 `S\d+[a-z]?`（如 "S7b 子会话进度上报…"）→ 都没有则不进任何阶段。
 - `tree` 原样返回现有生长树数据，`项目树` 档位行为不变。
 
@@ -228,7 +225,7 @@ risk 1：#30 无进度超 30m
 
 **做什么**
 1. `issue.progress = [{ at, text }]`，追加式，保留最近 20 条（`lib/studio-store.js` 落盘、`lib/studio-intake.js` 归一化）。
-2. `code_op set id=N progress="..."` 只追加，不覆盖 `report`/`status` 等任何其它字段（`lib/ops.js:144` 参数表加一项，走独立分支）。
+2. `code_op set id=N progress="..."` 只追加，不覆盖 `report`/`status` 等任何其它字段（`lib/ops.js:61` 定字段、`:179` 进 `set` 参数表，走独立分支）。
 3. 任务书写死三个里程碑必须上报（只写进 worker/实现者任务书，reviewer/auditor 不写，避免污染）：
    - 开工：打算改哪些文件、走哪条路径
    - 第一个 commit：sha + 一句话
