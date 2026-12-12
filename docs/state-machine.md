@@ -1,6 +1,6 @@
 # 状态机：一张表、一份写点清单、一份拒码清单
 
-> 行号按本单提交 `4b27618` 取（#265 的代码提交，基于 `main` 的 `2356076`；本单没碰的文件在这两棵树上同值）—— 一份文档只按一棵树取。`lib/studio-state.js` 是本单新增的，`main` 上根本没有这个文件，所以 banner 不能写 `main`。
+> 行号按本单提交 `4bcc626` 取（#274 落地后的树，基于 main 的合并点 `28c531c`；本单没碰的文件在这两棵树上同值）—— 一份文档只按一棵树取。`lib/studio-state.js` 是本单新增的，`main` 上根本没有这个文件，所以 banner 不能写 `main`。
 > `main` 前移后这些 `path:line` 会整体漂移，要重取得按「合并后会落地的那棵树」重新 `grep -n`，别对旧值做加减。
 
 本文件配 `lib/studio-state.js`（纯数据 + 纯函数）与 `test/studio-state.test.mjs`（24 个用例）。
@@ -49,7 +49,7 @@
 
 写入侧两个码：`ISSUE_ALREADY_CLOSED`（`lib/studio-store.js:584`）、`ISSUE_STATUS_REGRESSION`（`:594`）。
 
-其余零散码（不进状态表，属各自模块的失败）：`REVIEW_WRITE_FAILED`（`lib/index-child-end.js:224`）、`REPORT_SHA_UNVERIFIED`（`lib/studio-dispatch-land.js:271`、`:276`）、`LETTER_WRITE_FAILED`（`lib/studio-letters.js:130`、`:193`）、`PR_LOOKUP_FAILED`/`PR_IDENTITY_FAILED`/`CHECKOUT_FAILED`/`PUSH_FAILED`/`HEAD_SHA_FAILED`/`PR_FAILED`（`lib/studio-pr-create.js`）、`WORKTREE_FAILED`（`lib/studio-worktree.js:306`）、`ADOPT_FAILED`（`lib/studio-child-adopt.js:34`、`:65`）、`WORKTREE_COMMIT_FAILED`/`START_FAILED`（`lib/studio-dispatch-send.js:176`、`:336`）、`FS_WRITE_FAILED`（`lib/fs-lock.js:318`）、`LEDGER_WRITE_FAILED`（`lib/index.js:95`）、`RECONCILE_FAILED`（`lib/remote-outbox.js:219`）。
+其余零散码（不进状态表，属各自模块的失败）：`REVIEW_WRITE_FAILED`（`lib/index-child-end.js:224`）、`REPORT_SHA_UNVERIFIED`（`lib/studio-dispatch-land.js:271`、`:276`）、`LETTER_WRITE_FAILED`（`lib/studio-letters.js:130`、`:193`）、`PR_LOOKUP_FAILED`/`PR_IDENTITY_FAILED`/`CHECKOUT_FAILED`/`PUSH_FAILED`/`HEAD_SHA_FAILED`/`PR_FAILED`（`lib/studio-pr-create.js`）、`WORKTREE_FAILED`（`lib/studio-worktree.js:306`）、`ADOPT_FAILED`（`lib/studio-child-adopt.js:34`、`:65`）、`WORKTREE_COMMIT_FAILED`/`START_FAILED`（`lib/studio-dispatch-send.js:176`、`:336`）、`FS_WRITE_FAILED`（`lib/fs-lock.js:353`，按 #274 合并后的树取）、`LEDGER_WRITE_FAILED`（`lib/index.js:95`）、`RECONCILE_FAILED`（`lib/remote-outbox.js:219`）。
 
 ## 3. 事实行表（`STATE_ROWS`，`lib/studio-state.js:49`）
 
