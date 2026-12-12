@@ -121,7 +121,7 @@ test('全通 → DONE；高危 → APPROVING（APPROVING 不是新状态，是�
   assert.ok(STATES.includes(approving.state));
 });
 
-test('APPROVING 粘滞与人工放行：approve 行排在高危之前，hasMark 缺省照抄 decideReuse', () => {
+test('APPROVING 粘滞与人工放行：approve 只解除放行拒绝，不给终态；hasMark 缺省照抄 decideReuse', () => {
   const base = { worktree: 'present', review: { verdict: 'PASS' }, audit: { verdict: 'PASS' }, constraints: { verdict: 'PASS' } };
   // gates-merge:625-638：alreadyApproving → needsApproval，没 approve=true 就再拒一次并写回 APPROVING。
   const sticky = deriveState({ id: '261', status: 'APPROVING' }, base);
@@ -134,6 +134,30 @@ test('APPROVING 粘滞与人工放行：approve 行排在高危之前，hasMark 
   assert.equal(deriveState({ id: '244', status: 'RUNNING' }, { child: 'UNKNOWN' }).code, 'CHILD_LIVENESS_UNKNOWN');
   assert.equal(deriveState({ id: '244', status: 'RUNNING' }, { child: 'UNKNOWN', hasMark: false }).code, null,
     '显式 false 才是 #244 的孤儿换绑');
+});
+
+test('approve 不是终态：放行后的现场闸照跑（MERGE_CONFLICT / DIRTY_COPY / TEST_FAILED）', () => {
+  // 审校实测的阻断项：曾写成 `approve:true → DONE`，排在现场段之前，把整段现场闸吞掉——
+  // 真闸只让 :631 那道拒绝不再命中（:647 起继续），现场闸 :657-:1166 无条件跑。
+  const base = {
+    worktree: 'present', review: { verdict: 'PASS' }, audit: { verdict: 'PASS' },
+    constraints: { verdict: 'PASS' }, high: false, approve: true,
+  };
+  assert.equal(deriveState({ id: '261', status: 'REVIEW' }, { ...base, conflict: true }).code, 'MERGE_CONFLICT',
+    'approve:true + conflict → MERGE_CONFLICT，不是 DONE');
+  assert.equal(deriveState({ id: '261', status: 'REVIEW' }, { ...base, copyDirty: true }).code, 'DIRTY_COPY');
+  assert.equal(deriveState({ id: '261', status: 'REVIEW' }, { ...base, testsFailed: true }).code, 'TEST_FAILED');
+  assert.deepEqual(deriveState({ id: '261', status: 'REVIEW' }, base), { state: 'DONE', code: null, blocker: null },
+    '全通 + approve:true → 由末尾 status:AT_MERGE 兜底成 DONE');
+});
+
+test('读不出副本 HEAD 只在审校结论绑了 sha 时才拒（gates-merge:477-:489）', () => {
+  const base = { worktree: 'present', review: { verdict: 'PASS' }, audit: { verdict: 'PASS' }, constraints: { verdict: 'PASS' } };
+  const bound = deriveState({ id: '261', status: 'REVIEW' },
+    { ...base, review: { verdict: 'PASS', sha: 'abc1234' }, headUnreadable: true });
+  assert.equal(bound.code, 'REVIEW_UNVERIFIED', '有 sha + 读不出 HEAD → 拒，不猜');
+  const legacy = deriveState({ id: '261', status: 'REVIEW' }, { ...base, headUnreadable: true });
+  assert.equal(legacy.state, 'DONE', '没有 sha 的老 PASS 走 legacy 放行（:478-:479），不误报 REVIEW_UNVERIFIED');
 });
 
 test('状态表只出六个值：任何事实组合都不许发明第七个', () => {
