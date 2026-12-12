@@ -5,11 +5,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createTools } from '../lib/tools.js';
 import { createScheduler } from '../lib/studio-scheduler.js';
+import { createScheduling } from '../lib/studio-scheduling.js';
 
 function makeTools({ scheduler, botSlug = 'b1', ctx }) {
   return createTools({
     workDir: () => '/repo',
-    getScheduler: () => scheduler,
+    // 消费侧拿到的就是 #269 的归一包装（lib/index.js 在接线处包一层）。
+    getScheduler: () => (scheduler ? createScheduling({ scheduler }) : null),
     config: { botSlug },
     ctx,
   });
