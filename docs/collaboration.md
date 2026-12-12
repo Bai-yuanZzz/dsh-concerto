@@ -1,7 +1,7 @@
 # 协作与合并规范（code-studio）
 
 > 本文是开发规则：多人协作、GitHub 同步、PR 合并、CI 红处理、预防措施的定稿。
-> 2026-11-27 与用户讨论定稿。SKILL.md 的开工五阶段是「怎么开发」，本文是「怎么合流」。行号按本单提交 `7b29849` 取（#276 读即归档后按落地树重取；跨 commit 会漂，引用前先重 grep）。
+> 2026-11-27 与用户讨论定稿。SKILL.md 的开工五阶段是「怎么开发」，本文是「怎么合流」。行号按本单提交 `f381a57` 取（#277 轮询唤醒后按落地树重取；跨 commit 会漂，引用前先重 grep）。
 
 ## 0. 总原则
 
@@ -146,6 +146,14 @@
 - **信件（`code_letter`）不进台账**：落 `<工作区根>/.coordinate/letters/letters.jsonl`（只追加，从不重写）；「已读」也不靠改写这行，而是 `code_letter action=inbox` **读即归档**（`lib/tools-letter.js:56`）：把本批正文落进 `.coordinate/letters/archive.md`，同时在 `.moved.jsonl` 追加 `{"id":…}`，两次追加在同一把 `withFileLock` 目录锁里（`lib/studio-letters.js:196` 的 `archiveLetters`）。回看历史用 `all=true` 或带 `since`，这两条只读不归档。
 - 系统提示的「信箱：N 封未读 + 最新一封」段（`lib/preset.js` 的 `code-studio: letters pending`）读 `lib/studio-letters.js:162` 的 `pendingLetters`：全集是 `letters.jsonl` 派生 `state` 后减 `.moved.jsonl`，**不按 limit 截断、不按 `state` 判未读**（`replied` 只是展示用的派生值，回过信不等于读过信）。注入只显示计数与最新一封，**没注入到不等于没人写过信**。
 - **读即归档的失效场景（必须记住）**：主管取完信还没处理就断（宿主重启 / 429 / 会话被中止），信已经搬出信箱 —— 注入段计数直接归零、下个会话看不到这封信，但事并没办。此时 `archive.md` 里那条的 `- archivedAt` / `- archivedBy` 与 `.moved.jsonl` 的 id 是唯一痕迹，按 `## <id>` 或 grep 找回；**信箱空了 ≠ 事办了**。归档失败（`LETTER_ARCHIVE_FAILED`）时回执带「归档失败：…」，信留在 pending 里，下次读会重试，不会静默丢信。
+
+### 信件方案 C：轮询唤醒（#277）
+
+- `lib/watcher-poll.js:77` 的 tick 每 `intervalMs` 判一次 **boolean**：读 `lib/studio-letters.js:162` 的 `pendingLetters(dir,{to:'director'})`，只判 `letters.length > 0`（有/无）。N 只用于显示「信箱有 N 封未读」，不拿数量做判据；**判定周期就是节流**，不另设冷却窗口、去重表或 `noWake` 标记。轮询节拍仍由 `lib/studio-watch.js:41` 的 `normalizeWatch` 与会话 GitHub 配置取较快的一档夹到 `MIN_INTERVAL_MS`，轮询器 key 仍是 `lib/watcher-poll.js:52` 的 `canonicalWorkspace(dir) + '::' + sid`。
+- 与注入段**同源的 pending 集合**：`lib/preset.js:95` 的 `code-studio: letters pending` 读同一份 `pendingLetters`，所以系统提示里的 N 与唤醒投出的 N 不会打架；C 只读，不重写 `letters.jsonl`、不改归档语义。
+- 消息**只报事实**：`lib/watcher-poll.js:112` 的 `letterWakeText` 输出首行「信箱有 N 封未读：」，之后每封一行 `- <id> <from>：<一行摘要>`（摘要压平换行、按码点截 80 加 `…`）。不含「请回信 / 请处理 / 回复」等要求回应的措辞、`code_letter reply` / `send` 之类指令，也没有任何自动回信动作。**唤醒不等于必须回信**，回不回由收信方按场景判断。
+- 「读没读」与「回没回」分开：前者是 `.moved.jsonl` 归档，后者只是读取时派生的 `state:'replied'`，**不参与唤醒**；已归档的信即便派生了 replied 也不再投。
+- 投递复用 GitHub 唤醒那条 `env.promptText(sid,text)` 路径（`lib/watcher-poll.js:98` 的 `deliver`）：拿不到 sid、或 `promptText` 抛错，静默跳过，单次失败不打断 `entry.busy` 保护的轮询，下一轮照判。
 
 **报告格式**（worker 与 reviewer 任务书共用同一份要求，第一行是标题）：
 
@@ -324,4 +332,4 @@ flowchart TD
 
 人只出现在三点：修两轮还红、普通功能确认、核心/安全审查。
 
-行号按本单提交 `7b29849` 取（本文件中的 path:line 引用；#276 读即归档后按落地树重取，banner 与取值同源）。
+行号按本单提交 `f381a57` 取（本文件中的 path:line 引用；#277 轮询唤醒后按落地树重取，banner 与取值同源）。
