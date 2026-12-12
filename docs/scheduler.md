@@ -52,7 +52,30 @@ code_op op=bindAssignments work="<仓库路径或名字>" [dryRun=true]
 
 两者都拿不到时如实返回 `NO_BOT_SLUG`，不猜、不崩。能力探测本身失败（`capabilities()` 抛错）返回 `CAPABILITIES_FAILED`；适配器没建起来、或当前档本来就没有 `discover` 能力时返回 `UNAVAILABLE`，回执里写明 `kind` 是哪种档——这几种原因不再并成一句「没有 botharness 服务（或未初始化）」。
 
-## 4. 已知天花板
+## 4. 形状契约与失败码（#272）
+
+`getScheduler()` 给消费侧的东西有两种合法形状，`bindAssignments` 都收：
+
+- `lib/studio-scheduling.js` 的归一包装（`lib/index.js` 接线处给的正是它）；
+- 裸适配器（`createScheduler(...)` 的返回值，或手写的同形对象——`capabilities()` 返回裸 caps 而非 `{ ok, value }`）。
+
+`asScheduling()` 按包装标记（`Symbol.for('code-studio.scheduling')`）认：已是包装就原样返回，不重复包；裸对象就地包一层。所以「消费侧必须拿到包装实例」不再是隐含契约，裸 `capabilities()` 也不会被误读成 `CAPABILITIES_FAILED`。
+
+包装层的失败码：
+
+| 码 | 含义 |
+| --- | --- |
+| `AVAILABLE_FAILED` | `available()` 探测抛错（宿主服务半初始化） |
+| `AVAILABLE_UNSUPPORTED` | 适配器没有 `available()` 方法 |
+| `CAPABILITIES_FAILED` | `capabilities()` 探测抛错 |
+| `CAPABILITIES_UNSUPPORTED` | 适配器没有 `capabilities()` 方法 |
+| `DISCOVER_FAILED` | `discover()` 抛错（服务炸了，不是没活） |
+| `SPAWN_UNSUPPORTED` / `BIND_UNSUPPORTED` / `STOP_UNSUPPORTED` | 相应方法抛错或没给方法（能力不支持） |
+| `BIND_FAILED` | `bind()` 回了个没说清原因的 `ok:false` |
+
+**没有 `UNKNOWN_KIND` 这个码**，明写在此：`createScheduler` 在构造期就为未知 kind 抛错，包装层收不到未知档；`kind` 读不到（没适配器、裸对象没给）时是 `null`，回执展示成「未知」——那是展示回落，不是失败码。
+
+## 5. 已知天花板
 
 - **一次性扫描**：`bindAssignments` 不常驻轮询，需要人去调（或由主管 Agent 在收件扫描后调）。要自动跟单，把 `bindAssignments` 挂到 watcher tick 里（`ponytail:` 注释已标出位置）。
 - 绑定只补登记，不改 issue 状态：状态流转仍由执行方 `code_op set status=...` 决定。

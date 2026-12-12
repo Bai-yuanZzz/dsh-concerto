@@ -9,7 +9,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import './helpers/coordinate-home.mjs';
-import { createScheduling } from '../lib/studio-scheduling.js';
+import { createScheduling, describeStartup } from '../lib/studio-scheduling.js';
 import { createScheduler } from '../lib/studio-scheduler.js';
 import { createTools } from '../lib/tools.js';
 
@@ -63,6 +63,77 @@ test('#269 bind：能力不支持与业务拒绝分开；成功时 value 带原�
   assert.equal(bound.ok, true);
   assert.equal(bound.value.reused, true);
   assert.match(bound.value.worktree, /issue-1$/);
+});
+
+// 活证：把 lib/studio-scheduling.js 的 available() 改回直调适配器、不归一，这条必红。
+test('#272 ctx.get 抛错时 available() 不抛 → AVAILABLE_FAILED，启动日志不报「初始化失败」', () => {
+  const exploding = { get: () => { throw new Error('ctx.get 炸了'); } };
+  const scheduling = createScheduling({
+    scheduler: createScheduler({ kind: 'botharness', ctx: exploding, dispatch: {} }),
+  });
+  let probe;
+  assert.doesNotThrow(() => { probe = scheduling.available(); });
+  assert.deepEqual(probe, { ok: false, code: 'AVAILABLE_FAILED', reason: 'ctx.get 炸了' });
+  const line = describeStartup(scheduling);
+  assert.match(line, /available=AVAILABLE_FAILED/);
+  assert.doesNotMatch(line, /初始化失败/);
+});
+
+test('#272 没有 available() 的适配器 → AVAILABLE_UNSUPPORTED（缺方法不是探测故障）', () => {
+  assert.deepEqual(
+    createScheduling({ scheduler: { discover: () => [] } }).available(),
+    { ok: false, code: 'AVAILABLE_UNSUPPORTED', reason: 'scheduler has no available()' },
+  );
+});
+
+// 活证：把 lib/tools-studio-bind.js 的 asScheduling 去掉（直接调 scheduler.capabilities()），
+// 裸对象这条必红（TypeError 或误报 CAPABILITIES_FAILED）。
+test('#272 传裸调度器进 createTools：按包装归位，不误报 CAPABILITIES_FAILED', async () => {
+  // 裸适配器：capabilities() 返回裸 caps（不是 { ok, value }），也没有 available()。
+  const bare = {
+    kind: 'agent',
+    capabilities: () => ({ spawn: true, discover: false, bind: false, stop: false }),
+    spawn: () => {},
+    discover: () => [],
+  };
+  const { opRegistry } = createTools({
+    workDir: () => '/repo',
+    getScheduler: () => bare,
+    config: { botSlug: 'b1' },
+    ctx: fakeCtx({}),
+  });
+  const res = await opRegistry.run('bindAssignments', {}, { dir: '/repo', exec: {} });
+  assert.equal(res.ok, false);
+  assert.equal(res.data?.code, 'UNAVAILABLE', res.text);
+  assert.match(res.text, /kind=agent/);
+  assert.doesNotMatch(res.text, /CAPABILITIES_FAILED/);
+});
+
+test('#272 裸对象连 capabilities() 都没有 → CAPABILITIES_UNSUPPORTED，不是 TypeError', async () => {
+  const { opRegistry } = createTools({
+    workDir: () => '/repo',
+    getScheduler: () => ({ discover: () => [] }),
+    config: { botSlug: 'b1' },
+    ctx: fakeCtx({}),
+  });
+  const res = await opRegistry.run('bindAssignments', {}, { dir: '/repo', exec: {} });
+  assert.equal(res.ok, false);
+  assert.equal(res.data?.code, 'CAPABILITIES_UNSUPPORTED');
+  assert.match(res.text, /no capabilities\(\)/);
+});
+
+// #272 的口径：不设 UNKNOWN_KIND。kind 读不到时是 null → 展示成「未知」，不是失败码。
+test('#272 调度器没给 kind → 回执展示「未知」，不发明 UNKNOWN_KIND', async () => {
+  const { opRegistry } = createTools({
+    workDir: () => '/repo',
+    getScheduler: () => ({ capabilities: () => ({ spawn: false, discover: false, bind: false, stop: false }) }),
+    config: { botSlug: 'b1' },
+    ctx: fakeCtx({}),
+  });
+  const res = await opRegistry.run('bindAssignments', {}, { dir: '/repo', exec: {} });
+  assert.equal(res.data?.code, 'UNAVAILABLE');
+  assert.match(res.text, /kind=未知/);
+  assert.doesNotMatch(res.text, /UNKNOWN_KIND/);
 });
 
 // 活证：把 lib/tools-studio-bind.js 的发现期改回 `catch { rows = [] }`，这条必红。
