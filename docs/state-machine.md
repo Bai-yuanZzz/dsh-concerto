@@ -49,7 +49,7 @@
 
 写入侧两个码：`ISSUE_ALREADY_CLOSED`（`lib/studio-store.js:584`）、`ISSUE_STATUS_REGRESSION`（`:594`）。
 
-其余零散码（不进状态表，属各自模块的失败）：`REVIEW_WRITE_FAILED`（`lib/index-child-end.js:224`）、`REPORT_SHA_UNVERIFIED`（`lib/studio-dispatch-land.js:271`、`:276`）、`LETTER_WRITE_FAILED`（`lib/studio-letters.js:130`、`:193`）、`PR_LOOKUP_FAILED`/`PR_IDENTITY_FAILED`/`CHECKOUT_FAILED`/`PUSH_FAILED`/`HEAD_SHA_FAILED`/`PR_FAILED`（`lib/studio-pr-create.js`）、`WORKTREE_FAILED`（`lib/studio-worktree.js:306`）、`ADOPT_FAILED`（`lib/studio-child-adopt.js:34`、`:65`）、`WORKTREE_COMMIT_FAILED`/`START_FAILED`（`lib/studio-dispatch-send.js:176`、`:336`）、`FS_WRITE_FAILED`（`lib/fs-lock.js:318`）、`LEDGER_WRITE_FAILED`（`lib/index.js:95`）、`RECONCILE_FAILED`（`lib/remote-outbox.js:219`）。
+其余零散码（不进状态表，属各自模块的失败）：`REVIEW_WRITE_FAILED`（`lib/index-child-end.js:224`）、`REPORT_SHA_UNVERIFIED`（`lib/studio-dispatch-land.js:271`、`:276`）、`LETTER_WRITE_FAILED`（`lib/studio-letters.js:130`、`:193`）、`PR_LOOKUP_FAILED`/`PR_IDENTITY_FAILED`/`CHECKOUT_FAILED`/`PUSH_FAILED`/`HEAD_SHA_FAILED`/`PR_FAILED`（`lib/studio-pr-create.js`）、`WORKTREE_FAILED`（`lib/studio-worktree.js:306`）、`ADOPT_FAILED`（`lib/studio-child-adopt.js:34`、`:65`）、`WORKTREE_COMMIT_FAILED`/`START_FAILED`（`lib/studio-dispatch-send.js:176`、`:336`）、`FS_WRITE_FAILED`（`lib/fs-lock.js:353`，按 #274 合并后的树取）、`LEDGER_WRITE_FAILED`（`lib/index.js:95`）、`RECONCILE_FAILED`（`lib/remote-outbox.js:219`）。
 
 ## 3. 事实行表（`STATE_ROWS`，`lib/studio-state.js:49`）
 

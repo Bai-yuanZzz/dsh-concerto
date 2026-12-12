@@ -96,7 +96,7 @@ test('#252：自检式跑法不写 cwd 的 .coordinate/runtime —— 新进程�
   // 生产落点会被守卫拒（PRODUCTION_WRITE_REFUSED），与本单无关。
   const coord = await mkdtemp(join(tmpdir(), 'cs-252-coord-'));
   // 预建 runtime 只是给下面的 readdir 一个可读目录；写盘不依赖它 ——
-  // `writeFileAtomic` 自建父目录（lib/fs-lock.js:292），真正的缺陷是不传 cwd。
+  // `writeFileAtomic` 自建父目录（lib/fs-lock.js:327，按 #274 合并后的树取），真正的缺陷是不传 cwd。
   await mkdir(join(cwd, '.coordinate', 'runtime'), { recursive: true });
   try {
     const script = join(dirname(fileURLToPath(import.meta.url)), '..', 'lib', 'executor.js');

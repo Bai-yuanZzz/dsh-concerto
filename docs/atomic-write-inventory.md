@@ -1,11 +1,11 @@
 # 原子写盘点：哪些写点走原语、哪些是搬家
 
-一句话：**活文件被原地改写，一律走 `lib/fs-lock.js`；裸 `rename` 只保留在「搬家/留档」**——那里没有「把新内容换进活文件」这回事。**行号基准**：按 main `4aba7a9` 取（2026-12-11 `git show 4aba7a9:<path>` 逐处核过函数名与句子），跨 commit 会漂，核现状按符号名重 grep。
+一句话：**活文件被原地改写，一律走 `lib/fs-lock.js`；裸 `rename` 只保留在「搬家/留档」**——那里没有「把新内容换进活文件」这回事。**行号基准**：按 #274 落地后的树取（2026-12-12 逐处核过函数名与句子；旧基线 main `4aba7a9` 的行号已被本单下移 35 行，不再沿用），跨 commit 会漂，核现状按符号名重 grep。
 
 ## 原语
 
-- `lib/fs-lock.js:285` `writeFileAtomic(file, content)`（同步）
-- `lib/fs-lock.js:257` `writeFileAtomicAsync(file, content, { budgetMs, retryMs })`（异步）
+- `lib/fs-lock.js:324` `writeFileAtomic(file, content, { renameBudgetMs })`（同步）
+- `lib/fs-lock.js:293` `writeFileAtomicAsync(file, content, { budgetMs, retryMs })`（异步）
 
 机制都是「同目录 tmp → `rename` → 读回比对」。两版都在预算内重试 rename 的共享冲突（`EPERM`/`EACCES`/`EBUSY`），但等法不同：异步版 500ms 且 `await` 让出事件循环（冲突可能是**同进程**里还没关掉的读句柄，#199）；同步版（#274 起）120ms 原地短退避，要解的是**别的进程**的读者，而这段时间调用方多半正持着锁 —— 等太久会把等锁的一侧推成 `MARKS_LOCK_TIMEOUT`。超预算才抛，tmp 由原语自己清。读回不一致带 `readbackMismatch`，调用方按并发冲突处理（#158）。
 

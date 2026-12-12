@@ -200,9 +200,11 @@ const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 
 const fd = openSync(process.env.CS_274_FILE, 'r');
 writeFileSync(process.env.CS_274_HELD, 'held');
 const stop = Date.now() + 10_000;
-while (!existsSync(process.env.CS_274_RELEASE) && Date.now() < stop) sleep(2);
-// 看到 release 后再拖 40ms：保证等待方至少撞上一次冲突（不然这段就绿得没意义）。
-if (existsSync(process.env.CS_274_RELEASE)) sleep(40);
+// 等写方**走到 rename** 再关句柄。原先「看到 release 就睡固定 40ms」在慢机器上会翻车：
+// 句柄早于首次 rename 就关掉 → 一次共享冲突都没撞上，第②段照样绿（#274 审校指出的假绿窗口）。
+while (!existsSync(process.env.CS_274_ATTEMPTED) && Date.now() < stop) sleep(2);
+// 已撞上 rename，再拖 40ms 让重试循环真自旋几圈：不然「等开了」和「压根没冲突」分不开。
+if (existsSync(process.env.CS_274_ATTEMPTED)) sleep(40);
 closeSync(fd);
 writeFileSync(process.env.CS_274_DONE, 'closed');
 `;
@@ -213,10 +215,10 @@ test('同步 writeFileAtomic：别的进程持着读句柄时，rename 的共享
   const target = join(dir, 'marks.json');
   writeFileSync(target, '{}', 'utf8');
   const held = join(dir, 'held');
-  const release = join(dir, 'release');
+  const attempted = join(dir, 'attempted');
   const done = join(dir, 'done');
   const holder = spawn(process.execPath, ['--input-type=module', '-e', HOLDER], {
-    env: { ...process.env, CS_274_FILE: target, CS_274_HELD: held, CS_274_RELEASE: release, CS_274_DONE: done },
+    env: { ...process.env, CS_274_FILE: target, CS_274_HELD: held, CS_274_ATTEMPTED: attempted, CS_274_DONE: done },
   });
   t.after(() => holder.kill());
   await waitForFile(held, 'holder 没拿到读句柄');
@@ -232,12 +234,29 @@ test('同步 writeFileAtomic：别的进程持着读句柄时，rename 的共享
   assert.equal(conflict.verifyFailed, undefined, '没提交的失败不许带 verifyFailed（不许冒充未知态）');
   assert.deepEqual(fs.readdirSync(dir).filter((f) => f.endsWith('.tmp')), [], '失败后 tmp 必须清掉');
 
-  // ② 句柄会在 40ms 后关掉：默认预算（120ms）内必须等开并真落盘。
-  writeFileSync(release, 'go', 'utf8');
+  // ② 时序由握手决定而不是由睡眠赌：每笔 rename 都记账，**首次** rename 之前先落 `attempted`，
+  // holder 看见它才关句柄（并在 40ms 后关，让重试循环真自旋）→ 首次 rename 必定撞上冲突。
+  // 默认预算（120ms）内必须等开并真落盘。
+  const realRename = fs.renameSync;
+  let attempts = 0;
+  fs.renameSync = (from, to, ...rest) => {
+    if (String(to) === target) {
+      attempts += 1;
+      if (attempts === 1) writeFileSync(attempted, 'attempted');
+    }
+    return realRename(from, to, ...rest);
+  };
+  t.after(() => { fs.renameSync = realRename; });
   const started = Date.now();
-  writeFileAtomic(target, '{"after":true}');
+  try {
+    writeFileAtomic(target, '{"after":true}');
+  } finally {
+    fs.renameSync = realRename;
+  }
   const elapsed = Date.now() - started;
   assert.equal(readFileSync(target, 'utf8'), '{"after":true}');
+  assert.ok(attempts >= 2, `只 rename 了 ${attempts} 次：一次共享冲突都没撞上，这段没有区分力（别靠加睡眠盖住它）`);
+  assert.ok(elapsed >= 20, `只等了 ${elapsed}ms：没在共享冲突上真的等过，别假装测过`);
   assert.ok(elapsed < 2000, `不该等成「预算无上限」（等了 ${elapsed}ms）`);
   await waitForFile(done, 'holder 没关掉句柄');
 });
