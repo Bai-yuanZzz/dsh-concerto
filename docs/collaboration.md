@@ -1,7 +1,7 @@
 # 协作与合并规范（code-studio）
 
 > 本文是开发规则：多人协作、GitHub 同步、PR 合并、CI 红处理、预防措施的定稿。
-> 2026-11-27 与用户讨论定稿。SKILL.md 的开工五阶段是「怎么开发」，本文是「怎么合流」。行号按 main `41e2c04` 取（#266 全篇重取并补 6.5 节；跨 commit 会漂，引用前先重 grep）。
+> 2026-11-27 与用户讨论定稿。SKILL.md 的开工五阶段是「怎么开发」，本文是「怎么合流」。行号按本单提交 `7b29849` 取（#276 读即归档后按落地树重取；跨 commit 会漂，引用前先重 grep）。
 
 ## 0. 总原则
 
@@ -143,7 +143,9 @@
 - 本地执行产物（报告/日志/childId/worktree）→ 只存本地，远程只收摘要评论
 - 规则层（`.coordinate/memory/rules.json`）是 **per-workspace** 的：`code_op` / `code_studio` 的 `rule` 回执会给出 `root=…（…/rules.json）`、`现共 N 条`、`注入 X/2000`（带 role 时标「role=… 视角」，注入量按该视角算）；跨工作区比较规则前先对 `root`，两个 root 不同就不是同一份规则层（#181）。
 - GitHub 评论 → 不落地，面板给「GitHub 原单」链接
-- **信件（`code_letter`）不进台账**：落 `<工作区根>/.coordinate/letters/letters.jsonl`（只追加）。系统提示的「信箱：N 封未读 + 最新一封」段（`lib/preset.js` 的 `code-studio: letters pending`，判据是 `lib/studio-letters.js:142` 的 `readLetters` 派生后的 `state`）**只显示计数与最新一封**，将来的「已读」靠显式存档（`.moved.jsonl`，B 单落地后）——**没注入到不等于没人写过信**。
+- **信件（`code_letter`）不进台账**：落 `<工作区根>/.coordinate/letters/letters.jsonl`（只追加，从不重写）；「已读」也不靠改写这行，而是 `code_letter action=inbox` **读即归档**（`lib/tools-letter.js:56`）：把本批正文落进 `.coordinate/letters/archive.md`，同时在 `.moved.jsonl` 追加 `{"id":…}`，两次追加在同一把 `withFileLock` 目录锁里（`lib/studio-letters.js:196` 的 `archiveLetters`）。回看历史用 `all=true` 或带 `since`，这两条只读不归档。
+- 系统提示的「信箱：N 封未读 + 最新一封」段（`lib/preset.js` 的 `code-studio: letters pending`）读 `lib/studio-letters.js:162` 的 `pendingLetters`：全集是 `letters.jsonl` 派生 `state` 后减 `.moved.jsonl`，**不按 limit 截断、不按 `state` 判未读**（`replied` 只是展示用的派生值，回过信不等于读过信）。注入只显示计数与最新一封，**没注入到不等于没人写过信**。
+- **读即归档的失效场景（必须记住）**：主管取完信还没处理就断（宿主重启 / 429 / 会话被中止），信已经搬出信箱 —— 注入段计数直接归零、下个会话看不到这封信，但事并没办。此时 `archive.md` 里那条的 `- archivedAt` / `- archivedBy` 与 `.moved.jsonl` 的 id 是唯一痕迹，按 `## <id>` 或 grep 找回；**信箱空了 ≠ 事办了**。归档失败（`LETTER_ARCHIVE_FAILED`）时回执带「归档失败：…」，信留在 pending 里，下次读会重试，不会静默丢信。
 
 **报告格式**（worker 与 reviewer 任务书共用同一份要求，第一行是标题）：
 
@@ -322,4 +324,4 @@ flowchart TD
 
 人只出现在三点：修两轮还红、普通功能确认、核心/安全审查。
 
-行号按 main `41e2c04` 取（本文件中的 path:line 引用；#266 全篇重取，合并 main 时该提交即主干 tip）。
+行号按本单提交 `7b29849` 取（本文件中的 path:line 引用；#276 读即归档后按落地树重取，banner 与取值同源）。
