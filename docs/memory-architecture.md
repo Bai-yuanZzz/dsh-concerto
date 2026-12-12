@@ -1,6 +1,10 @@
-# 记忆与知识架构（设计稿，未实现）
+# 记忆与知识架构（设计稿 · S1/S2/S3 已落地）
 
 > 行号按 main `98394ee` 取（#250 全篇重取；本文件里的 `path:line` 均按该树）。
+
+> 落地状态（#21 / #22 / #23）：S1 `lib/studio-memory-events.js`（events 写入 + 热冷下沉 + `code_memory query`）、
+> S2 `lib/studio-knowledge.js`（`knowledge.json` + 三处采集 + 派单注入）、S3 `lib/studio-roles.js`（角色锚点 + 轮换注入）
+> 均已落地；**本文其余仍是设计描述**，与代码冲突时以代码为准。
 
 > 状态：设计记录。用户在设计过程中逐步修正，本文件是当前共识，实现前可继续改。
 > 取代：`lib/studio-memory.js` 现有 `appendSessionMemory` / `appendAgentMemory` / `appendWorkspaceMemory` 三函数与 `memory.md` 落盘方式。
