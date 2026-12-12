@@ -1,21 +1,23 @@
 /**
- * #264：`lib/studio-state.js` 的 deriveState / TRANSITIONS 用真场景钉住。
+ * #264：`lib/studio-state.js` 的 deriveState / transitionTo 用真场景钉住。
  *
- * 期望值不是"我觉得应该"，而是从既有测试里原样抄来的真实结论：
+ * 期望值不是"我觉得应该"，而是从既有测试和其它模块的真实守卫里原样抄来的结论：
  *   - test/child-liveness-exit.test.mjs:90  → #244-1 无登记孤儿换绑（rebind.orphan=true）
  *   - test/child-liveness-exit.test.mjs:430 → #244-4 登记不在但执行器说活着 → CHILD_CONFLICT
  *   - test/child-liveness-exit.test.mjs:441 → #251 墓碑键 → CHILD_TOMBSTONED
  *   - test/studio-dispatch-reuse.test.mjs:179 → CHILD_TOMBSTONED
- *   - lib/studio-gates-merge.js:431 / :951 → REVIEW_REQUIRED / USER_DRIFT
+ *   - lib/studio-gates-merge.js:172/:182/:195/:213/:431/:951 → 入场与合并闸的码与顺序
+ *   - lib/studio-store.js:930-932 → 锁内已是 DONE + merged：reopen:true 不再是越狱钥匙
  * 另加：纯函数性、表完整性、以及"状态只能用台账六个值"这条纪律。
  */
 import './helpers/coordinate-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { STATE_ROWS, STATES, TRANSITIONS, WRITE_REFUSALS, demo, deriveState, transitionTo } from '../lib/studio-state.js';
+import { applyIssuePatch } from '../lib/studio-store.js';
+import { STATE_ROWS, STATES, WRITE_REFUSALS, demo, deriveState, transitionTo } from '../lib/studio-state.js';
 
-test('#264 demo 自检通过（历史场景六条 + 表完整性）', () => {
+test('#264 demo 自检通过（历史场景 + 表完整性 + 写守卫）', () => {
   demo();
 });
 
@@ -43,10 +45,34 @@ test('判不出死活且有登记 → CHILD_LIVENESS_UNKNOWN（三拒之一）',
   assert.equal(out.code, 'CHILD_LIVENESS_UNKNOWN');
 });
 
-test('mergeCommit 在册 = 已落地，哪怕状态还停在 REVIEW（#257 isLanded）', () => {
-  const out = deriveState({ id: '86', status: 'REVIEW', mergeCommit: 'abc1234' }, {});
+test('ALREADY_MERGED 只认「sha 且 DONE」（gates-merge:182），空副本先给 NO_WORKSPACE（:213）', () => {
+  const done = deriveState({ id: '86', status: 'DONE', mergeCommit: 'abc1234' }, { worktree: 'present' });
+  assert.equal(done.state, 'DONE');
+  assert.equal(done.blocker, 'ALREADY_MERGED');
+
+  // #50 现场：FAILED + 悬挂 sha + worktree:"" —— 旧口径算成 DONE/ALREADY_MERGED，闸根本不会这么说。
+  const dangling = deriveState({ id: '50', status: 'FAILED', mergeCommit: 'c5f0761' }, { worktree: 'missing' });
+  assert.equal(dangling.state, 'FAILED', 'FAILED 是终态，不被悬挂的 mergeCommit 抬成 DONE');
+  assert.equal(dangling.code, null);
+
+  const atMerge = deriveState({ id: '50', status: 'REVIEW', mergeCommit: 'c5f0761' }, { worktree: 'missing' });
+  assert.equal(atMerge.code, 'NO_WORKSPACE', '合并阶段先答空副本，不答 ALREADY_MERGED');
+});
+
+test('空壳副本（gates-merge:223）→ ALREADY_MERGED，状态不动', () => {
+  const out = deriveState({ id: '123', status: 'REVIEW' }, { worktree: 'shell' });
+  assert.equal(out.code, 'ALREADY_MERGED');
+  assert.equal(out.state, 'REVIEW', '空壳只能证明副本被拆了，不能替台账把状态写成 DONE');
+});
+
+test('合并窗口（REVIEW + sha + 审校全通）走到 :377 rereadMerged → ALREADY_MERGED', () => {
+  const facts = {
+    worktree: 'present', review: { verdict: 'PASS' }, audit: { verdict: 'PASS' },
+    constraints: { verdict: 'PASS' },
+  };
+  const out = deriveState({ id: '86', status: 'REVIEW', mergeCommit: 'abc1234' }, facts);
+  assert.equal(out.code, 'ALREADY_MERGED');
   assert.equal(out.state, 'DONE');
-  assert.equal(out.blocker, 'ALREADY_MERGED');
 });
 
 test('中止单是 DONE + ISSUE_ABANDONED，不会被当成合并落地', () => {
@@ -97,6 +123,7 @@ test('状态表只出六个值：任何事实组合都不许发明第七个', ()
     { child: 'DEAD', tombstoned: true },
     { child: 'UNKNOWN' },
     { worktree: 'missing' },
+    { worktree: 'shell' },
     { review: { verdict: 'PASS' } },
     { conflict: true },
     { testsFailed: true },
@@ -120,17 +147,55 @@ test('纯函数：不读盘、不改入参、同参两次深相等', () => {
   assert.equal(facts.review.verdict, 'PASS');
 });
 
-test('写守卫镜像：终态普通写被拒，RUNNING 不许回 READY，reopen 才放行', () => {
+test('写守卫镜像：终态普通写被拒，RUNNING 不许回 READY，reopen 只对可重开的单有效', () => {
   assert.equal(transitionTo({ status: 'DONE' }, 'REVIEW').code, WRITE_REFUSALS.CLOSED);
   assert.equal(transitionTo({ status: 'RUNNING' }, 'READY').code, WRITE_REFUSALS.REGRESSION);
   assert.equal(transitionTo({ status: 'RUNNING' }, 'REVIEW').ok, true);
-  assert.equal(transitionTo({ status: 'DONE' }, 'READY', { reopen: true }).ok, true);
+  // #258 七审 + studio-store.js:930-932：DONE（非中止）reopen:true 也翻不动。
+  assert.equal(transitionTo({ status: 'DONE' }, 'READY', { reopen: true }).code, WRITE_REFUSALS.CLOSED);
+  assert.equal(transitionTo({ status: 'DONE', closedReason: 'abandoned' }, 'READY', { reopen: true }).ok, true);
+  assert.equal(transitionTo({ status: 'FAILED' }, 'RUNNING', { reopen: true }).ok, true);
 });
 
-test('迁移表与行表自洽：目标状态合法、行 state 合法', () => {
-  for (const row of STATE_ROWS) assert.ok(row.state === null || STATES.includes(row.state), `行 ${row.code} state 非法`);
-  for (const [from, dests] of Object.entries(TRANSITIONS)) {
-    assert.ok(STATES.includes(from), `源状态非法 ${from}`);
-    for (const [event, to] of Object.entries(dests)) assert.ok(STATES.includes(to), `${from}.${event} → ${to} 非法`);
+test('写守卫逐格对照真函数：applyIssuePatch 怎么答，transitionTo 就怎么答', () => {
+  const records = [
+    { id: '1', status: 'READY' },
+    { id: '1', status: 'RUNNING' },
+    { id: '1', status: 'REVIEW' },
+    { id: '1', status: 'APPROVING' },
+    { id: '1', status: 'DONE' },
+    { id: '1', status: 'FAILED' },
+    { id: '1', status: 'DONE', closedReason: 'abandoned' },
+    { id: '1', status: 'DONE', closedReason: 'merged' },
+    { id: '1', status: 'REVIEW', mergeCommit: 'abc1234' },
+    { id: '1', status: 'DONE', mergeCommit: 'abc1234' },
+    { id: '1' },
+  ];
+  const nexts = [undefined, 'READY', 'RUNNING', 'REVIEW', 'APPROVING', 'DONE', 'FAILED'];
+  const optsList = [
+    {},
+    { reopen: true },
+    { force: true },
+    { reopen: true, source: 'remote' },
+    { origin: 'rollback' },
+    { reopen: true, origin: 'rollback' },
+  ];
+  for (const record of records) {
+    for (const next of nexts) {
+      for (const opts of optsList) {
+        // 台账快照每次给一份新的：applyIssuePatch 是就地改。
+        const data = { issues: [{ ...record }] };
+        const patch = next === undefined ? { id: record.id } : { id: record.id, status: next };
+        const real = applyIssuePatch(data, patch, opts);
+        const mirror = transitionTo(record, next, opts);
+        const scene = `${record.status ?? '(无)'}${record.closedReason ? `+${record.closedReason}` : ''}${record.mergeCommit ? '+sha' : ''} → ${next ?? '(不带 status)'} ${JSON.stringify(opts)}`;
+        assert.equal(mirror.ok, real.ok === true, `ok 不一致：${scene}`);
+        assert.equal(mirror.code, real.ok ? null : real.code, `码不一致：${scene}`);
+      }
+    }
   }
+});
+
+test('迁移/行表自洽：行 state 合法', () => {
+  for (const row of STATE_ROWS) assert.ok(row.state === null || STATES.includes(row.state), `行 ${row.code} state 非法`);
 });
