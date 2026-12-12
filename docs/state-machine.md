@@ -1,6 +1,6 @@
 # 状态机：一张表、一份写点清单、一份拒码清单
 
-> 行号按 `1e4bdc1`（= `main` tip，也是 `issue-264` 副本基线）的树取；本单新增/改写的 `lib/studio-state.js`、`test/studio-state.test.mjs` 按本文件所在提交的树取（同一次 `grep -n` 取，不做加减）。
+> 行号按本单提交 `67863c6` 取（`issue-264` 的第二个提交，已含 `main` 的 `1e4bdc1`；本单没碰的文件在这两棵树上同值）—— 一份文档只按一棵树取。`lib/studio-state.js` 是本单新增的，`main` 上根本没有这个文件，所以 banner 不能写 `main`。
 > `main` 前移后这些 `path:line` 会整体漂移，要重取得按「合并后会落地的那棵树」重新 `grep -n`，别对旧值做加减。
 
 本文件配 `lib/studio-state.js`（纯数据 + 纯函数）与 `test/studio-state.test.mjs`（18 条断言）。
