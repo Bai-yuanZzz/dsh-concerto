@@ -6,6 +6,7 @@
 import './helpers/coordinate-home.mjs'; // 必须第一行：#147 把 marks.json 落盘目录挪到临时目录
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -70,7 +71,7 @@ test('信封规范：schema/id/at/from/to/body/state 齐全，from 不接受空�
   assert.equal(isEnvelope(null), false);
 }));
 
-test('文件名形态 <safe-from>__<at-UTC紧凑>.json；撞名加 -1；同目录 tmp 原子落地不留痕', () => withFixture({}, ({ root }) => {
+test('文件名形态 <safe-from>__<at-UTC紧凑>.json；撞名加 -1；同目录 tmp 排他落地不留痕', () => withFixture({}, ({ root }) => {
   assert.equal(compactAt('2026-12-13T07:37:09.123Z'), '20261213T073709Z');
   assert.equal(letterFileName('worker/甲', '2026-12-13T07:37:09.123Z'), 'worker-__20261213T073709Z.json');
   const a = writeLetter(root, { from: 'u1', body: '第一封', at: '2026-12-13T07:37:09.123Z' });
@@ -85,6 +86,54 @@ test('文件名形态 <safe-from>__<at-UTC紧凑>.json；撞名加 -1；同目�
     assert.equal(isEnvelope(row), true, `${name} 必须是完整信封，不能是半截文件`);
   }
 }));
+
+test('同秒同 from 连写两封：已有文件绝不被覆盖（renameSync 会静默丢一封）', () => withFixture({}, ({ root }) => {
+  const AT = '2026-12-13T07:37:09.123Z';
+  const a = writeLetter(root, { from: 'u1', body: '甲', at: AT });
+  const b = writeLetter(root, { from: 'u1', body: '乙', at: AT });
+  assert.equal(a.ok, true);
+  assert.equal(b.ok, true);
+  const files = jsonNames(inboxDir(root)).sort();
+  assert.deepEqual(files, ['u1__20261213T073709Z-1.json', 'u1__20261213T073709Z.json']);
+  const rows = files.map((name) => JSON.parse(text(join(inboxDir(root), name))));
+  assert.deepEqual(new Set(rows.map((r) => r.id)), new Set([a.id, b.id]), '两个 id 都落盘');
+  assert.deepEqual(new Set(rows.map((r) => r.body)), new Set(['甲', '乙']), '两个正文都落盘');
+  assert.equal(JSON.parse(text(join(inboxDir(root), 'u1__20261213T073709Z.json'))).id, a.id, '先落的那封仍是原件');
+}));
+
+/** 起一个真子进程写同一封信：只有跨进程才能撞上「同时看见目标为空」的窗口。 */
+function runWriter(root, at, body) {
+  const url = new URL('../lib/letter-mailbox.js', import.meta.url).href;
+  const script = `import { writeLetter } from ${JSON.stringify(url)};\n`
+    + `const out = writeLetter(${JSON.stringify(root)}, { from: 'u1', body: ${JSON.stringify(body)}, at: ${JSON.stringify(at)} });\n`
+    + 'if (!out.ok) { console.error(out.code); process.exit(1); }\n'
+    + 'console.log(out.id);\n';
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', script], { stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '';
+    let err = '';
+    child.stdout.on('data', (chunk) => { out += chunk; });
+    child.stderr.on('data', (chunk) => { err += chunk; });
+    child.on('error', (error) => resolve({ code: -1, out, err: String(error?.code ?? error) }));
+    child.on('close', (code) => resolve({ code, out: out.trim(), err }));
+  });
+}
+
+test('两个进程同秒同 from 直投：两封都落盘（排他占名，不靠预检）', async (t) => {
+  const { root } = fixture();
+  try {
+    const AT = '2026-12-13T07:37:09.123Z';
+    const [a, b] = await Promise.all([runWriter(root, AT, '甲'), runWriter(root, AT, '乙')]);
+    if (a.code === -1) { t.skip(`本机起不了子进程（${a.err}），跨进程覆盖由上面同秒连写用例承担`); return; }
+    assert.equal(a.code, 0, `写者 A 失败：${a.err}`);
+    assert.equal(b.code, 0, `写者 B 失败：${b.err}`);
+    assert.notEqual(a.out, b.out, '两个进程必须拿到不同 id');
+    const files = jsonNames(inboxDir(root));
+    assert.equal(files.length, 2, `两封都要落盘：${files}`);
+    const bodies = files.map((name) => JSON.parse(text(join(inboxDir(root), name))).body).sort();
+    assert.deepEqual(bodies, ['乙', '甲'].sort(), '两封正文都在');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
 
 test('坏文件跳过并计 bad，绝不删文件；老 letters.jsonl 只读兼容不重写不删除', () => withFixture({}, ({ root }) => {
   const a = writeLetter(root, { from: 'u1', body: '新信', at: at(1) });

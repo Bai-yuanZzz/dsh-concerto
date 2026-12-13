@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createPoller } from '../lib/watcher-poll.js';
 import { archiveLetters, pendingLetters, readLetters, replyLetter, sendLetter } from '../lib/studio-letters.js';
+import { scanMailbox } from '../lib/letter-mailbox.js';
+import { buildLetterTool } from '../lib/tools-letter.js';
 
 // 信件方案 C 的轮询唤醒：不起真定时器，用 createPoller 的依赖注入把 tick 抓出来手动跑。
 const PARENT = { id: 'sid-277' };
@@ -154,5 +156,48 @@ test('多封信：每封一行，N 只用于显示、不做判据', async () => 
     assert.ok(lines[1].startsWith(`- ${a.id} alice：`) || lines[1].startsWith(`- ${b.id} bob：`));
     assert.ok(text.includes(`${a.id} alice：A 的摘要`));
     assert.ok(text.includes(`${b.id} bob：B 的摘要`));
+  });
+});
+
+// #281 审校阻断项：按 `to=<会话 id>` 投的信，收件人必须自己读得到 —— 否则信永不归档，
+// tick 每轮重复唤醒同一组直到会话结束。判据是「读侧缺省 = 调用者自己的会话 id」。
+test('⑦ 收件人唤醒后不带 to 读 inbox：读到寄给自己的信、归档、下一轮不再唤醒', async () => {
+  await withFixture({}, async (f) => {
+    const sent = sendLetter(f.root, { from: 'alice', to: 'sid-a', body: '寄给会话 sid-a 的信' });
+    assert.equal(sent.ok, true, sent.reason ?? '');
+    const tick = await f.start();
+    await tick();
+    assert.equal(f.calls.length, 1);
+
+    const tool = buildLetterTool({ workDir: () => f.root });
+    const exec = { agent: { session: { header: { id: 'sid-a' } } } };
+    const { report } = await tool.execute({ action: 'inbox' }, exec);
+    assert.match(report, /收件箱 1 封/, report);
+    assert.match(report, /本次归档 1 封/, report);
+    assert.equal(pendingLetters(f.root, { to: 'sid-a' }).letters.length, 0, '读过即归档，不再 pending');
+
+    await tick();
+    assert.equal(f.calls.length, 1, '归档后这一组不该再被唤醒');
+  });
+});
+
+test('⑧ 读侧缺省按会话身份给键：子会话读不到 director 的信，主 Agent 两把键都认', async () => {
+  await withFixture({}, async (f) => {
+    sendLetter(f.root, { from: 'alice', to: 'sid-a', body: '给子会话的' });
+    sendLetter(f.root, { from: 'bob', body: '给主管的' });
+    const tool = buildLetterTool({ workDir: () => f.root });
+
+    const worker = await tool.execute(
+      { action: 'inbox' },
+      { agent: { session: { header: { id: 'sid-a', parentSession: 'sid-root' } } } },
+    );
+    assert.match(worker.report, /收件箱 1 封/, '子会话只读自己的信');
+    assert.ok(worker.report.includes('给子会话的') && !worker.report.includes('给主管的'));
+    assert.equal(pendingLetters(f.root, { to: 'director' }).letters.length, 1, '主管的信没被子会话归档');
+
+    const main = await tool.execute({ action: 'inbox' }, { agent: { session: { header: { id: 'sid-root' } } } });
+    assert.match(main.report, /收件箱 1 封/, '主 Agent 另含缺省收件键 director');
+    assert.ok(main.report.includes('给主管的'));
+    assert.equal(scanMailbox(f.root).letters.length, 0, '两封都归档');
   });
 });
