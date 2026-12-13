@@ -127,8 +127,10 @@ test('⑥ state:replied 但已归档的信不触发唤醒', async () => {
     const sent = letter(f.root);
     const replied = replyLetter(f.root, { id: sent.id, by: 'director', body: '已阅' });
     assert.equal(replied.ok, true, `回信失败：${replied.reason ?? ''}`);
-    const archived = archiveLetters(f.root, [sent], { by: 'director' });
+    // 回信本身也是一封 to:alice 的未读信；#281 起轮询按 to 分组唤醒，得连它一起归档才能测「已归档不唤醒」。
+    const archived = archiveLetters(f.root, [sent, replied], { by: 'director' });
     assert.equal(archived.ok, true, `归档失败：${archived.reason ?? ''}`);
+    assert.equal(archived.archived, 2);
     const derived = readLetters(f.root, { to: 'director' }).letters.find((it) => it.id === sent.id);
     assert.equal(derived?.state, 'replied', '夹具应先造出派生 replied');
     assert.equal(pendingLetters(f.root, { to: 'director' }).letters.length, 0, '归档后 pending 应为空');

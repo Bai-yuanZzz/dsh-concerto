@@ -143,17 +143,18 @@
 - 本地执行产物（报告/日志/childId/worktree）→ 只存本地，远程只收摘要评论
 - 规则层（`.coordinate/memory/rules.json`）是 **per-workspace** 的：`code_op` / `code_studio` 的 `rule` 回执会给出 `root=…（…/rules.json）`、`现共 N 条`、`注入 X/2000`（带 role 时标「role=… 视角」，注入量按该视角算）；跨工作区比较规则前先对 `root`，两个 root 不同就不是同一份规则层（#181）。
 - GitHub 评论 → 不落地，面板给「GitHub 原单」链接
-- **信件（`code_letter`）不进台账**：落 `<工作区根>/.coordinate/letters/letters.jsonl`（只追加，从不重写）；「已读」也不靠改写这行，而是 `code_letter action=inbox` **读即归档**（`lib/tools-letter.js:56`）：把本批正文落进 `.coordinate/letters/archive.md`，同时在 `.moved.jsonl` 追加 `{"id":…}`，两次追加在同一把 `withFileLock` 目录锁里（`lib/studio-letters.js:215` 的 `archiveLetters`）。回看历史用 `all=true` 或带 `since`，这两条只读不归档。
-- 系统提示的「信箱：N 封未读 + 最新一封」段（`lib/preset.js` 的 `code-studio: letters pending`）读 `lib/studio-letters.js:181` 的 `pendingLetters`：未读 = `letters.jsonl` 减 `.moved.jsonl`，**不按 limit 截断、不按 `state` 判未读**（`replied` 只是展示用的派生值，回过信不等于读过信）。注入只显示计数与最新一封，**没注入到不等于没人写过信**。
-- **读即归档的失效场景（必须记住）**：主管取完信还没处理就断（宿主重启 / 429 / 会话被中止），信已经搬出信箱 —— 注入段计数直接归零、下个会话看不到这封信，但事并没办。此时 `archive.md` 里那条的 `- archivedAt` / `- archivedBy` 与 `.moved.jsonl` 的 id 是唯一痕迹，按 `## <id>` 或 grep 找回；**信箱空了 ≠ 事办了**。归档失败（`LETTER_ARCHIVE_FAILED`）时回执带「归档失败：…」，信留在 pending 里，下次读会重试，不会静默丢信。
+- **信件（`code_letter`）不进台账**：一信一文件，落 `<工作区根>/.coordinate/letters/inbox/<safe-from>__<at-UTC紧凑>.json`（`lib/letter-mailbox.js` 的 `letterFileName`，如 `u1__20261213T073709Z.json`，撞名加 `-1`）；信封规范 `dsh-letter/v1`（同文件 `LETTER_SCHEMA`）= `{schema,id,at,from,to,body,state,re?,project?}`，`from` 由插件按会话身份判、`to` 可填会话 id（缺省 `director`）。同目录 tmp + `renameSync` 原子落地（`writeLetter`）；缺字段/坏 JSON 跳过并计 `bad`，绝不删文件。老 `letters.jsonl` / `.moved.jsonl` 只读兼容（`scanMailbox`），不重写不删除、不做存量迁移。`lib/studio-letters.js` 是兼容门面，导出名/入参/返回形状不变。
+- 系统提示的「信箱：N 封未读 + 最新一封」段（`lib/preset.js:99` 的 `code-studio: letters pending`）读 `lib/studio-letters.js:36` 的 `pendingLetters`：未读 = `inbox/` 里的信文件 + 老 jsonl 未归档行，按 `to` 精确过滤，**不按 limit 截断、不按 `state` 判未读**（`replied` 只是展示用的派生值，回过信不等于读过信）。注入只显示计数与最新一封，**没注入到不等于没人写过信**。
+- **读即归档**：`code_letter action=inbox`（`lib/tools-letter.js:56`）把本批信文件 `renameSync` 进 `.coordinate/letters/archive/`，并在 `.coordinate/letters/archive.md` 按 `## <id>` 幂等追加完整正文，两步在同一把 `withFileLock` 目录锁里（`lib/letter-mailbox.js` 的 `archiveLetters`）；**文件位置就是已读状态**，不再写 `.moved.jsonl`。回看历史用 `all=true` 或带 `since`，这两条只读不归档。
+- **读即归档的失效场景（必须记住）**：主管取完信还没处理就断（宿主重启 / 429 / 会话被中止），信已经搬出 `inbox/` —— 注入段计数直接归零、下个会话看不到这封信，但事并没办。此时 `archive/` 里那份信封与 `archive.md` 那条的 `- archivedAt` / `- archivedBy` 是唯一痕迹，按 `## <id>` 或 grep 找回；**信箱空了 ≠ 事办了**。归档失败（`LETTER_ARCHIVE_FAILED`）时回执带「归档失败：…」，信文件留在 `inbox/`，下次读会重试（只补没写过的 `## <id>` 摘录），不会静默丢信。
 
 ### 信件方案 C：轮询唤醒（#277）
 
-- `lib/watcher-poll.js:77` 的 tick 每 `intervalMs` 判一次 **boolean**：读 `lib/studio-letters.js:181` 的 `pendingLetters(dir,{to:'director'})`，只判 `letters.length > 0`（有/无）。N 只用于显示「信箱有 N 封未读」，不拿数量做判据；**判定周期就是节流**，不另设冷却窗口、去重表或 `noWake` 标记。轮询节拍仍由 `lib/studio-watch.js:41` 的 `normalizeWatch` 与会话 GitHub 配置取较快的一档夹到 `MIN_INTERVAL_MS`，轮询器 key 仍是 `lib/watcher-poll.js:52` 的 `canonicalWorkspace(dir) + '::' + sid`。
-- 与注入段**同源的 pending 集合**：`lib/preset.js:95` 的 `code-studio: letters pending` 读同一份 `pendingLetters`，所以系统提示里的 N 与唤醒投出的 N 不会打架；C 只读，不重写 `letters.jsonl`、不改归档语义。
-- 消息**只报事实**：`lib/watcher-poll.js:112` 的 `letterWakeText` 输出首行「信箱有 N 封未读：」，之后每封一行 `- <id> <from>：<一行摘要>`（摘要压平换行、按码点截 80 加 `…`）。不含「请回信 / 请处理 / 回复」等要求回应的措辞、`code_letter reply` / `send` 之类指令，也没有任何自动回信动作。**唤醒不等于必须回信**，回不回由收信方按场景判断。
-- 「读没读」与「回没回」分开：前者是 `.moved.jsonl` 归档，后者只是读取时派生的 `state:'replied'`，**不参与唤醒**；已归档的信即便派生了 replied 也不再投。
-- 投递复用 GitHub 唤醒那条 `env.promptText(sid,text)` 路径（`lib/watcher-poll.js:98` 的 `deliver`）：拿不到 sid、或 `promptText` 抛错，静默跳过，单次失败不打断 `entry.busy` 保护的轮询，下一轮照判。
+- `lib/watcher-poll.js:80` 的 tick 每 `intervalMs` 判一次 **boolean**：读 `lib/letter-mailbox.js` 的 `scanMailbox(dir)` 取全部未读，只判 `letters.length > 0`（有/无），再按 `groupByTo` 分组、每组一次 `wakeOnLetters`。N 只用于显示「信箱有 N 封未读」，不拿数量做判据；**判定周期就是节流**，不另设冷却窗口、去重表或 `noWake` 标记。轮询节拍仍由 `lib/studio-watch.js:41` 的 `normalizeWatch` 与会话 GitHub 配置取较快的一档夹到 `MIN_INTERVAL_MS`，轮询器 key 仍是 `lib/watcher-poll.js:55` 的 `canonicalWorkspace(dir) + '::' + sid`。
+- 与注入段**同源的 pending 集合**：`lib/preset.js:99` 的 `code-studio: letters pending` 也走 `pendingLetters`（同一份 `scanMailbox`），只是注入按 `to:'director'` 过滤、唤醒按 `to` 分组；C 只读，不动信文件、不改归档语义。
+- 消息**只报事实**：`lib/watcher-poll.js:122` 的 `letterWakeText` 输出首行「信箱有 N 封未读：」，之后每封一行 `- <id> <from>：<一行摘要>`（摘要压平换行、按码点截 80 加 `…`）；每组只报本组信件，别组正文不外泄。不含「请回信 / 请处理 / 回复」等要求回应的措辞、`code_letter reply` / `send` 之类指令，也没有任何自动回信动作。**唤醒不等于必须回信**，回不回由收信方按场景判断。
+- 「读没读」与「回没回」分开：前者是 `inbox/` → `archive/` 的文件搬运，后者只是读取时派生的 `state:'replied'`，**不参与唤醒**；已归档的信即便派生了 replied 也不再投。
+- 投递复用 GitHub 唤醒那条 `env.promptText(sid,text)` 路径（`lib/watcher-poll.js:105` 的 `deliver(parent,text,to)`）：sid 由 `to` 经 `lib/watcher-poll.js:22` 的可替换钩子 `env.resolveRecipient` 解析，默认恒等（`to` 原样当 session id），`to:'director'` 或解析不出时退回 `sessionIdOf(parent)`；拿不到 sid 或 `promptText` 抛错静默跳过，单次失败不打断 `entry.busy` 保护的轮询，下一轮照判。#282 换钩子去查 `.coordinate/projects.json` 的 `directorSessionId` 即可，不动 `deliver`。
 
 **报告格式**（worker 与 reviewer 任务书共用同一份要求，第一行是标题）：
 
