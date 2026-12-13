@@ -78,7 +78,7 @@
 
 ## 档②（17 条）：判据 id + 触发条件 + 反向用例设计
 
-- **17 条实际来源（#280 已落地）**：本表 17 行对应台账规则序号 1、4、5、7、8、10、12、13、14、19、21、23、25、31、38、39、44；判据代码落在 `lib/constraint-defs-rules.js` 的 `RULES_DEFS`，经 `lib/constraint-defs.js` 的 `DEFS` 数组 + `DEF_BY_ID` + `BUILTIN` 接线；第 4 列每条反向用例在 `test/constraint-defs-rules.test.mjs` 各有一个对应用例（19 用例全绿，含「摘掉该 def 必红」）。
+- **17 条实际来源（#280 已落地）**：本表 17 行对应台账规则序号 1、4、5、7、8、10、12、13、14、19、21、23、25、31、38、39、44；判据代码落在 `lib/constraint-defs-rules.js` 的 `RULES_DEFS`，经 `lib/constraint-defs.js` 的 `DEFS` 数组 + `DEF_BY_ID` + `BUILTIN` 接线；第 4 列每条反向用例在 `test/constraint-defs-rules.test.mjs` 各有一个对应用例（20 用例全绿，含「摘掉该 def 必红」）。
 - #280 已把这 17 条落进 `lib/constraint-defs-rules.js`，全部 WARN、不设 `unknown`。每条第 4 列的「反向用例」即改回现状就红的证明，与 `test/constraint-rule-derived.test.mjs` 同一夹具形状（临时 git 仓 + 未跟踪文件算全新增行 + `checkDiff`），已在 `test/constraint-defs-rules.test.mjs` 逐条实现。
 
 | 判据 id | 规则 | 触发条件 | 反向用例设计 |
