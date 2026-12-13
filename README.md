@@ -51,7 +51,7 @@ code_op { op: "messenger", sessionId: "session-xxxx", text: "结论与证据" }
 | `code_check` | 自动机器门：按给定命令逐条跑，全过才 PASS（主管跑命令的唯一窄通道） |
 | `code_state` | 账本视图：任务按状态分组，看下一步该派谁 |
 | `code_review` | 静态审校扫描：待办标记 / console.log / debugger / any / 空 catch / 超长函数 / 硬编码密钥 |
-| `code_constraints` | 审计判据引擎：三层判据（内置 23 条 + `docs/constraints.md` + `rules.json`）合并；`action=check` 跑 diff 出 `VERDICT: PASS\|FAIL\|WARN\|UNKNOWN`（跑不动/基分支解析不出就是 UNKNOWN，不静默放行）。合并闸**不静态 import 引擎**，每次起 `lib/constraint-cli.mjs` 子进程现读盘上代码（否则引擎改动合进 main 后，运行中的闸仍跑旧模块）。判据规则在合并闸里只从**合并目标**读，副本内改规则只产生 `constraint-rules-modified` 告警 |
+| `code_constraints` | 审计判据引擎：三层判据（内置 40 条 + `docs/constraints.md` + `rules.json`）合并；`action=check` 跑 diff 出 `VERDICT: PASS\|FAIL\|WARN\|UNKNOWN`（跑不动/基分支解析不出就是 UNKNOWN，不静默放行）。合并闸**不静态 import 引擎**，每次起 `lib/constraint-cli.mjs` 子进程现读盘上代码（否则引擎改动合进 main 后，运行中的闸仍跑旧模块）。判据规则在合并闸里只从**合并目标**读，副本内改规则只产生 `constraint-rules-modified` 告警 |
 | `code_map` | 依赖图：扫各包清单建内部依赖有向图、列外部依赖、找循环依赖 |
 | `code_kb` | 代码范例库：按语义（bge-m3 向量，退词法）沉淀/检索「写对了的代码」范例 |
 | `code_studio` | 工作室规格化操作入口：18 个 op（submit/dispatch/pending/merge/mergeStatus/cancel/issues/set/repos/messenger/pr/autoMerge/publish/linkRemote/rule/watch/authorize/unauthorize），备单、合并、台账、监听、授权、传话都在这 |
