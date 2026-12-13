@@ -9,21 +9,25 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { buildLetterTool } from '../lib/tools-letter.js';
 import { installPreset } from '../lib/preset.js';
-import { archivePath, lettersPath, movedPath, pendingLetters, replyLetter, sendLetter } from '../lib/studio-letters.js';
+import { archivePath, lettersPath, lettersRoot, movedPath, pendingLetters, replyLetter, sendLetter } from '../lib/studio-letters.js';
 
 const SECTION = 'code-studio: letters pending';
 const SESSION = 'session-abc';
 
 function fixture() {
+  // 两个真实目录：root 在临时目录 A（主仓，信箱在这），cwd 在 A 的 .coordinate/worktrees 副本 B。
+  // 把 cwd 与 root 设成同一目录时，「读侧按 cwd / 写侧按 root」的根不一致缺陷全绿（#278）。
   const root = mkdtempSync(join(tmpdir(), 'cs-letters-archive-'));
-  mkdirSync(join(root, '.coordinate'), { recursive: true }); // 让 lettersRoot 钉在这个根，不上溯
-  const tool = buildLetterTool({ workDir: () => root });
+  const cwd = join(root, '.coordinate', 'worktrees', 'issue-278');
+  mkdirSync(cwd, { recursive: true }); // 建 B 的同时给 A 立起 .coordinate，lettersRoot(A) 才不上溯
+  const tool = buildLetterTool({ workDir: () => cwd });
   const exec = { agent: { session: { header: { id: SESSION } } } };
   return {
     root,
+    cwd,
     inbox: (args = {}) => tool.execute({ action: 'inbox', ...args }, exec).then((v) => v.report),
     inboxNoSession: (args = {}) => tool.execute({ action: 'inbox', ...args }, {}).then((v) => v.report),
   };
@@ -32,6 +36,8 @@ function fixture() {
 const text = (p) => (existsSync(p) ? readFileSync(p, 'utf8') : '');
 const movedIds = (root) => text(movedPath(root)).split(/\r?\n/).filter((l) => l.trim())
   .map((l) => (l.trim().startsWith('{') ? JSON.parse(l.trim()).id : l.trim()));
+const headingCount = (root, id) => text(archivePath(root)).split(/\r?\n/)
+  .filter((l) => l.trim() === `## ${id}`).length;
 
 function lettersSection() {
   const sections = new Map();
@@ -214,6 +220,62 @@ test('拿不到归档会话 id 时写 unknown（测试夹具没有会话头）',
     sendLetter(root, { from: 'u1', body: '没会话头', at: at(0) });
     assert.match(await inboxNoSession(), /本次归档 1 封/);
     assert.ok(text(archivePath(root)).includes('archivedBy: unknown'));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('归档失败回执只带一个「归档失败：」前缀（reason 自带前缀，tools-letter 不再叠一层）', async () => {
+  const { root, inbox } = fixture();
+  try {
+    sendLetter(root, { from: 'u1', body: '归档不了', at: at(0) });
+    mkdirSync(archivePath(root), { recursive: true }); // 真 EISDIR：第一次 append 就失败，不走测试替身
+    const report = await inbox();
+    assert.equal((report.match(/归档失败：/g) ?? []).length, 1, '回执里「归档失败：」只出现一次');
+    assert.match(report, /归档失败：EISDIR/);
+    assert.equal(pendingLetters(root, {}).letters.length, 1, '失败不静默丢信');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('归档重试幂等：archive.md 写成功、.moved.jsonl 写失败后，再读不重复写 ## 摘录', async () => {
+  const { root, inbox } = fixture();
+  try {
+    const sent = sendLetter(root, { from: 'u1', body: '要归档的', at: at(0) });
+    mkdirSync(movedPath(root), { recursive: true }); // 第二步 append 吃真 EISDIR，第一步照常写 archive.md
+    const first = await inbox();
+    assert.equal((first.match(/归档失败：/g) ?? []).length, 1);
+    assert.equal(headingCount(root, sent.id), 1, '第一次已把摘录落进 archive.md');
+    assert.equal(pendingLetters(root, {}).letters.length, 1, '台账没写成，信仍 pending');
+    rmSync(movedPath(root), { recursive: true, force: true }); // 故障排除，重试要能补上台账
+    assert.match(await inbox(), /本次归档 1 封/);
+    assert.equal(headingCount(root, sent.id), 1, '重试不重复写摘录');
+    assert.deepEqual(movedIds(root), [sent.id], '重试把 id 补进台账');
+    assert.equal(pendingLetters(root, {}).letters.length, 0);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('夹具根分离：cwd 在副本、root 在主仓，两侧 pending 与归档落点相同；replied 不参与注入判据', async () => {
+  const { root, cwd, inbox } = fixture();
+  try {
+    assert.notEqual(root, cwd);
+    assert.equal(resolve(lettersRoot(cwd)), resolve(lettersRoot(root)), '写侧按 root、读侧按 cwd 都归一到同一个信件根');
+    const first = sendLetter(root, { from: 'u1', body: '要回的', at: at(0) });
+    sendLetter(root, { from: 'u2', body: '还在的', at: at(1) });
+    assert.equal(replyLetter(root, { id: first.id, by: 'director', body: '收到' }).ok, true);
+    assert.deepEqual(
+      pendingLetters(cwd, { to: 'director' }).letters.map((r) => r.id),
+      pendingLetters(root, { to: 'director' }).letters.map((r) => r.id),
+      '在 B 里读 pending 得到的集合与 A 一致',
+    );
+    assert.equal(pendingLetters(cwd, {}).letters.find((r) => r.id === first.id)?.state, 'replied');
+    assert.match(textOf(lettersSection(), cwd), /信箱：2 封未读/, 'replied 不是注入段判据：回过仍算未读');
+    assert.match(await inbox(), /本次归档 2 封/);
+    assert.ok(text(archivePath(root)).includes(`## ${first.id}`), '归档落到主仓信箱');
+    assert.equal(textOf(lettersSection(), cwd), '', '归档后副本侧注入段也空');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
