@@ -3,9 +3,9 @@
 ## 现场与口径
 
 - 主仓 `.coordinate/memory/rules.json`（运行时台账）现场 **44 条**：43 条 `scope.kind='all'`、1 条 `roles`、**0 条 `constraint`**；`code_op rule list` 注入 **5372/2000 字**，角色过滤形同虚设。
-- 内置判据 **23 条**（`code_constraints action=list` / `lib/constraint-defs.js`）：`outside-write-scope`、`delete-not-declared`、`dependency-added`、`data-migration`、`secret-in-code`、`auth-weakened`、`outbound-network`、`ci-or-hook-changed`、`irreversible`、`test-removed-idle`、`contract-key-added`、`marks-ttl-in-write-path`、`constraint-rules-modified`、`shell-template-injection`、`state-probe-failopen`、`gate-engine-no-static-import`、`test-double-always-success`、`changelog-fragment-only`、`changelog-fragment-bullet`、`changelog-fragment-name`、`blame-code-mapped`、`doc-line-ref-basis`、`doc-line-ref-targets`。
+- 内置判据 **40 条**（`code_constraints action=list` / `lib/constraint-defs.js`）：`outside-write-scope`、`delete-not-declared`、`dependency-added`、`data-migration`、`secret-in-code`、`auth-weakened`、`outbound-network`、`ci-or-hook-changed`、`irreversible`、`test-removed-idle`、`contract-key-added`、`marks-ttl-in-write-path`、`constraint-rules-modified`、`shell-template-injection`、`state-probe-failopen`、`gate-engine-no-static-import`、`test-double-always-success`、`changelog-fragment-only`、`changelog-fragment-bullet`、`changelog-fragment-name`、`blame-code-mapped`、`doc-line-ref-basis`、`doc-line-ref-targets`，加档② 落地 17 条 `report-on-disk`、`lesson-declare-home`、`fix-root-mechanism`、`flatten-evidence-args`、`diff-shared-fields`、`sweep-dead-selfrefs`、`state-root-parity`、`lesson-gate-exists`、`plugin-name-threeway`、`plan-deviation-declared`、`report-line-ref-live`、`stamp-receiver-side`、`docs-exit-run-verified`、`review-coverage-denominator`、`test-process-dual-signal`、`npm-test-no-prod-marks`、`main-merge-only`（#280，`lib/constraint-defs-rules.js`，全部 WARN）。
 - 本单只落**代码层四处小改 + 这份清单 + 测试 + 碎片**；分类数据属运行时状态，由主管在合并后用 `code_op rule add/remove` 执行，本单不碰 `.coordinate/memory/rules.json`（施工单显式列为不在写域）。
-- 三档口径：**①** 已有 builtin 判据能兜住 → 标 `@gate:<id>`，`addRuleCore` 派生 `constraint={id,level:'WARN'}` 且 `scope.kind='gate'`，退出提示词注入，判据走 `def.run`；**②** 可新写机器判据 → 给判据 id + 触发条件 + 反向用例设计，交后续单落 `lib/constraint-defs-*.js`，暂留注入块但按 phase tag 收窄；**③** 判不了（流程/身份/归因/环境经验）→ 给 phase tag 与 `scope.roles`，仍靠提示词但按 issue/role 收窄。
+- 三档口径：**①** 已有 builtin 判据能兜住 → 标 `@gate:<id>`，`addRuleCore` 派生 `constraint={id,level:'WARN'}` 且 `scope.kind='gate'`，退出提示词注入，判据走 `def.run`；**②** 可新写机器判据 → #280 已落 `lib/constraint-defs-rules.js` 17 条（全部 WARN），规则台账退出注入待主管合并后按 `@gate:<id>` 收口，收口前暂留注入块但按 phase tag 收窄；**③** 判不了（流程/身份/归因/环境经验）→ 给 phase tag 与 `scope.roles`，仍靠提示词但按 issue/role 收窄。
 - 本文**不写 `path:line` 引用**，一律按函数/模块名指认：文档成批坐标引用的 banner 与取值同源纪律见 `lib/constraint-doc-line-ref.js`，避免本文自己成为需要按某棵树重取行号的对象。
 
 ## 逐条分类（44 条，按台账顺序）
@@ -78,7 +78,8 @@
 
 ## 档②（17 条）：判据 id + 触发条件 + 反向用例设计
 
-后续单把这些落进 `lib/constraint-defs-*.js`（`DEFS` 数组 + `DEF_BY_ID`）。每条的「反向用例」即改回现状就红的证明，与 `test/constraint-rule-derived.test.mjs` 同一夹具形状（临时 git 仓 + 未跟踪文件算全新增行 + `checkDiff`）。
+- **17 条实际来源（#280 已落地）**：本表 17 行对应台账规则序号 1、4、5、7、8、10、12、13、14、19、21、23、25、31、38、39、44；判据代码落在 `lib/constraint-defs-rules.js` 的 `RULES_DEFS`，经 `lib/constraint-defs.js` 的 `DEFS` 数组 + `DEF_BY_ID` + `BUILTIN` 接线；第 4 列每条反向用例在 `test/constraint-defs-rules.test.mjs` 各有一个对应用例（21 用例全绿：17 条反向用例 + 清单/出口/作用域/空 diff 四条断言，反向用例含「摘掉该 def 必红」）。
+- #280 已把这 17 条落进 `lib/constraint-defs-rules.js`，全部 WARN、不设 `unknown`。每条第 4 列的「反向用例」即改回现状就红的证明，与 `test/constraint-rule-derived.test.mjs` 同一夹具形状（临时 git 仓 + 未跟踪文件算全新增行 + `checkDiff`），已在 `test/constraint-defs-rules.test.mjs` 逐条实现。
 
 | 判据 id | 规则 | 触发条件 | 反向用例设计 |
 |---|---|---|---|
@@ -90,7 +91,7 @@
 | sweep-dead-selfrefs | 10 | 删文件后 CHANGELOG/README 仍引用该路径的「可跑」命令 | 删文件并在 README 留死命令应 FAIL；只扫 docs/ 则漏判 |
 | state-root-parity | 12 | 状态机制测试夹具把 cwd 与 root 设成同一目录 | 该夹具应 FAIL；改回不查 cwd 的判据则根不一致缺陷全绿 |
 | lesson-gate-exists | 13 | 报告写「教训已修」但 diff 无 `lib/constraint-defs-*.js` 变化 | 只写文档的单应 FAIL；把 id 清单硬编码进判据则新增模块被漏判 |
-| plugin-name-threeway | 14 | 改包名只动一处（junction / profile package.json / patch.yml） | 三处缺一应 FAIL；只查 patch.yml 时另两处缺失全绿 |
+| plugin-name-threeway | 14 | 新增行命中三处真实形态（`insert name:` / `dependencies`·`dsh.bundles` 键 / `junction` 路径片段），叙述性文字不算 | 三处形态缺一应 FAIL；只查 patch.yml 时另两处缺失全绿 |
 | plan-deviation-declared | 19 | 施工单有 N 步，报告未出现「偏离第 N 步」字样却存在偏离 | 构造已知偏离单应 FAIL；`code_op dispatch` 返工豁免分支需单独钉住不误伤 |
 | report-line-ref-live | 21 | 报告/任务书里的坐标不是当场 grep -n 出的现场值 | 放一条按 diff 偏移推算的坐标应 FAIL；只查格式不查目标文件则全绿 |
 | stamp-receiver-side | 23 | 跨会话模板里拼调用方传入的身份字段 | 构造模板拼 `${from}` 形态应 FAIL；只查 `byRole` 一处则换个入口全绿 |
@@ -98,7 +99,7 @@
 | review-coverage-denominator | 31 | 审校报告 TEST-COVERAGE 分母把读文件/grep 计成未执行 | 构造 executed=0 的假报告应 FAIL；只看 `VERDICT:` 行则分母缺陷全绿 |
 | test-process-dual-signal | 38 | 判「是否测试进程」只读 argv 或只看 NODE_TEST_CONTEXT | `--test-isolation=none` 夹具应 FAIL；只看单一信号时该夹具全绿 |
 | npm-test-no-prod-marks | 39 | 测试命令形态是裸 `node --test x.mjs` 且未设 isolate 环境变量 | 该形态应 FAIL；只查 `npm test` 字符串则裸跑被漏判 |
-| main-merge-only | 44 | 主干新增 commit 的 subject 不是合并闸产生的 merge commit | 构造一条直改 docs 的 commit 应 FAIL；只查文件存在性则漏判 |
+| main-merge-only | 44 | 正在审主干（HEAD 属 main/master）时，主干新增 commit 的 subject 不是合并闸产生的 merge commit；副本分支不判 | 在 main 上构造一条直改 docs 的 commit 应 FAIL，副本分支提交 feat subject 不命中；只查文件存在性则漏判 |
 
 ## 档③（16 条）：phase tag 与 `scope.roles`
 
@@ -119,7 +120,7 @@
 
 用临时 git 仓复制当前 44 条台账，按上表把 ① 落 `scope.kind='gate'` + `constraint`、②/③ 落 phase tag 与 roles，再对 `rulesReceipt(root, opts)` 实测（与 `code_op rule list` 的 `injectedChars` 同一函数）：
 
-| 场景 | 分类前 | 本单分类落地后 | 档②判据也落地后（后续单） |
+| 场景 | 分类前 | 本单分类落地后 | 档②规则退出注入后（主管收口，预计值） |
 |---|---|---|---|
 | 主管 preset（role=tech-lead + 固定 tags） | 5372 | **1393** | 1007 |
 | worker / 典型 lib 单（8 个 tags） | 5372 | 2272 | 712 |
@@ -128,6 +129,6 @@
 | worker / 窄标签单（4 个 tags） | 5372 | **1793** | 451 |
 | 不给 tags（向后兼容口径） | 5372 | 2931 | — |
 
-- 2000 字预算：主管侧、审校侧、窄标签单、文档单已达标；**典型 lib 单（tags 覆盖 8 个 phase）仍 2272 字**，超出 272 字。收口路径是档②的 17 条判据在后续单落地后一并退出注入（实测降到 712 字）；在那之前可把该单的 `issue.tags` 收窄到实际涉及的 phase，或按 ② 表优先落 `plan-deviation-declared`、`npm-test-no-prod-marks` 两条。
+- 2000 字预算：主管侧、审校侧、窄标签单、文档单已达标；**典型 lib 单（tags 覆盖 8 个 phase）仍 2272 字**，超出 272 字。#280 已落档② 17 条判据，但**判据落地 ≠ 规则退出注入**：第三列是主管合并后按 `@gate:<id>` 收口台账（本单不碰 `.coordinate/memory/rules.json`）的预计值、非本单实测；收口前可把该单的 `issue.tags` 收窄到实际涉及的 phase。
 - 「不给 tags」2931 字是 `opts.tags` 缺省的向后兼容口径，不是派单路径（派单走 `lib/watcher-prompt.js` 的 `rulesForRole` 与 `lib/preset.js`，两者都传 tags）。
 - `ruleLineOf` 会把 tags 与 scope 注记拼进行尾，故 phase tag 越多单行略长；实测已含这部分开销。

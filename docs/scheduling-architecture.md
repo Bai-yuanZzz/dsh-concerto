@@ -397,7 +397,7 @@ export function resume?(childId)       // 可选：dsh 有（常驻会话按 id 
 
 **人怎么参与**：不懂技术的用户只维护 `constraints.md` 里的话术条目，甚至不写也行（内置集先兜底）；想加约束就说一句话，主管把它转成条目。审计者不判断「这个功能是否合理」——那是主管的活，审计只判「是否踩了已知红线」。
 
-**附录 A：内置默认判据集（v1，23 条）**
+**附录 A：内置默认判据集（v1，40 条）**
 
 | id | 层级 | 判据 | 动作 |
 |---|---|---|---|
@@ -424,6 +424,23 @@ export function resume?(childId)       // 可选：dsh 有（常驻会话按 id 
 | `marks-ttl-in-write-path` | FAIL | `lib/session-roles.js` 的 `updateMarksFile` **函数体内**新增行出现基于 `at` / 墙钟的过期判定或删除（命中 `isExpired` / `MARK_TTL_MS` / `Date.now(` / `Date.parse(` / `expired`）。从 head 版本按 `function updateMarksFile(` 定位再括号配平取函数体；定位不到写进 warnings 报「未判」，不静默放行。来历（#196）：写盘路径曾按 `at` 直接删过期键，于是注册一个新会话就把别人 25h 前登记的活写者清掉——`at` 只在重写登记时刷新，长跑会话没有续期路径。已知上限：不追被调函数（包一层 helper 在别处按时间删判不出），这是形状闸不是无害证明 | 打回：写盘路径不许读时间、不许删任何键；清理只能走 `sweepSettledMarks()`（「过期 + 结算墓碑」双条件、显式触发、每次留痕） |
 | `doc-line-ref-basis` | FAIL | 本次 diff 改动的 `.md`（新增/修改，删除文件不算）里命中 `path:line` 引用（`*.<js\|ts\|json\|md\|yml\|sh\|ps1\|py\|sql\|html\|css>:<数字>`）时，文中必须有基准 banner。banner 两路认：**(a) 声明行** —— 整行是引用块（`> …`）或该行出现「行号」二字，**全文任意位置**；**(b) 裸句** `按 [main] <sha> 取` —— **只认文首 12 行**（打回文案教的就是这句；正文深处的裸句是叙述，不算声明）。「按」与 sha 之间的限定词（`main` / `本单提交` / `本单改动后的树`）可省，sha 两侧允许反引号/加粗/下划线，sha 后同一行内还要有「取」（#242 放宽措辞：副本改了被引用的文件时，只有「按本单提交 <sha> 取」才是诚实 banner，行号在 main 上根本不成立；#239/#241 实测被旧口径误判。放宽的只是措辞，sha 仍要过祖先检查，写一条不是祖先的 sha 照样 FAIL）。判据引擎先跑 `git merge-base --is-ancestor <banner> <head>`：退出 0（是本条 head 的祖先）即通过；不是 head 祖先时再问一次 `main`/`master` tip，任一是祖先也通过——副本落后 main 时规则要求按 `git show main:<path>` 取值、banner 与取值同源，那种 banner 写的就是 main tip，它必然不是副本 head 的祖先（#237 审校实测 `--is-ancestor 50a2bfd origin/issue-229` exit=1，按 head 一刀切会打死诚实取值的单）。两者都不是、或不是本仓提交判 FAIL。`changelog.d/*.md` **整类豁免**（发版脚本的原料，不承载文档坐标）。存档文档（`docs/review-*.md`、`docs/implementation-plan.md`）只要有 banner 或写明「存档 / 当时那棵树 / 历史快照」即通过，不比对 sha、也不查祖先：它们记的是当时的事实，sha 落后才对。取不到 merge-base 时整轮判 UNKNOWN（判不了 ≠ 通过）。来历（#235）：`docs/scheduling-architecture.md` 按 `aa3f28b` 取的行号在 #233 合入后整段 +3，同一批数字一落地就错；规则层两条纪律（按哪棵树取、改动后重取）全靠人记，记不住。已知上限：banner 是合法祖先但已过期时判过（行号是否仍准确靠人工抽样）；不解析行号是否真指向某个函数（做不到），只扫本单改动的文件不扫存量（全仓数百处引用会把闸变成噪音源） | 打回：**取值基准必须是会落地的那棵树，别为过闸写假 banner** —— 本单改了被引用的文件就写「行号按本单提交 <sha> 取」，没改就写「行号按 main <sha> 取」（sha 取本单分支起点或 main tip），或在文首写「按 main <sha> 取」；或把引用改到当前树上重取。一份文档只按一棵树取，banner 与取值同源（`doc-line-ref-targets` 拿 banner 当真树核对每个引用） |
 | `doc-line-ref-targets` | FAIL | 改动的 `.md` 里 `path:NNN` / `path#LNNN` / `path:NNN-NNN` 引用的文件在 banner 声明的那棵树里读不到（`doc-line-ref-unresolvable`），或行号越过那棵树里该文件的行数（`doc-line-ref-out-of-range`；区间 `a-b` 的 `b` 越界、或反序也算）。树取自 `doc-line-ref-basis` 认的 banner（`按 main <sha> 取` / `按本单提交 <sha> 取`），无 banner 取本次 diff 的 head 侧；目标按 `<sha>:<path>` 现读 `git show`，行数按文本行算（末尾换行不多算一行，CRLF 同口径）。引用前紧挨 `/` 的是 URL/绝对路径，跳过；`changelog.d/*.md` 整类豁免；`.js` 注释不扫。存档文档没有 banner、或声明的树不在本仓时不判（它记的是当时的事实）。git 跑不动 → UNKNOWN（判不了 ≠ 通过）。已知上限：只判「文件在、行号在范围内」，不判这一行是不是那段代码（语义仍靠审校抽样）；目录/二进制行数无意义；只扫改动文件、不扫存量；示例占位路径会被当成真引用判 unresolvable —— 写示例用 `path:NNN` 这种不带扩展名的占位，就不会命中。来历：旧判据只查「声明了哪棵树」（#235/#237），banner 诚实但数字抄错照样过：#239 把 `:164-172` 写到一个 171 行的文件上 | 打回：把引用改到**会落地的那棵树**上重取 —— 本单改了被引用的文件就写「行号按本单提交 <sha> 取」，没改就写「行号按 main <sha> 取」；越界时当场 `grep -n` 重数；文件改名或删除就改引用或删掉它 |
+| `report-on-disk` | WARN | 新增报告文案出现「验证：跑过 / 实测：/ 已跑：/ 报告已发会话」而 diff 里没有 `docs/` 或台账落盘（档②规则 1，#280） | 记录并确认报告当场落盘 |
+| `lesson-declare-home` | WARN | 新增 `- [经验]` 行缺 `@gate:` 与 `@nongate:` 归宿（档②规则 4，#280） | 记录并补归宿 |
+| `fix-root-mechanism` | WARN | 多处 `if (!x) return` 症状式守卫而共享判据文件未改（档②规则 5，#280） | 记录并确认堵在机制上 |
+| `flatten-evidence-args` | WARN | 证据日志写入函数签名出现可被覆盖的字段对象、多参数形态（档②规则 7，#280） | 记录并压平为单个 JSON 字符串 |
+| `diff-shared-fields` | WARN | 改了共享函数导出但调用点未同步新字段（档②规则 8，#280） | 记录并逐字段对照 |
+| `sweep-dead-selfrefs` | WARN | 删文件后文档仍引用该路径的「可跑」命令（档②规则 10，#280） | 记录并清死命令 |
+| `state-root-parity` | WARN | 状态机制测试夹具把 cwd 与 root 设成同一目录（档②规则 12，#280） | 记录并让两侧各自找根 |
+| `lesson-gate-exists` | WARN | 报告写「教训已修」但 diff 无 `lib/constraint-defs-` 模块变化（档②规则 13，#280） | 记录并把教训落成机器闸 |
+| `plugin-name-threeway` | WARN | 新增行命中三处真实形态（`insert name:` / `dependencies`·`dsh.bundles` 键 / `junction` 路径片段），叙述性文字不算（档②规则 14，#280） | 记录并三同步 |
+| `plan-deviation-declared` | WARN | 报告存在偏离却未写「偏离第 N 步」（档②规则 19，#280） | 记录并显式声明偏离 |
+| `report-line-ref-live` | WARN | 报告/任务书里的坐标按 diff 偏移或记忆推算（档②规则 21，#280） | 记录并当场 `grep -n` 重取 |
+| `stamp-receiver-side` | WARN | 跨会话模板里拼调用方传入的身份字段（档②规则 23，#280） | 记录并由收到投递那侧盖章 |
+| `docs-exit-run-verified` | WARN | 文档承诺面写「出口」但无对应错误场景用例（档②规则 25，#280） | 记录并真跑一遍出口 |
+| `review-coverage-denominator` | WARN | 审校报告 TEST-COVERAGE 出现 `executed=0` 的分母口径（档②规则 31，#280） | 记录并复核分母 |
+| `test-process-dual-signal` | WARN | 判测试进程只读 argv 或只看 `NODE_TEST_CONTEXT`（档②规则 38，#280） | 记录并同看 execArgv |
+| `npm-test-no-prod-marks` | WARN | 裸跑测试文件且未设 isolate 环境变量（档②规则 39，#280） | 记录并走 `npm test` |
+| `main-merge-only` | WARN | 正在审主干（HEAD 属 main/master）时，主干新增 commit 的 subject 不是合并闸产生的 merge commit；副本分支不判（档②规则 44，#280） | 记录并走副本 + 合并闸 |
 
 
 **四条防自证规则**（判据是合并闸的执法依据，不能由被审对象自己改写，也不能让闸跑旧代码）：
@@ -539,7 +556,7 @@ export function resume?(childId)       // 可选：dsh 有（常驻会话按 id 
 
 **仍待定**
 - **实施阶段计划**：本节偏设计稿，落地需要一份可执行的阶段计划（依赖排序、每阶段的验收物、可回滚点）。待设计稿定稿后单独出 `docs/implementation-plan.md`。
-- ~~安全审计判据从哪来~~ → **已定**：三层判据（内置 23 条 + `docs/constraints.md` + `rules.json` 派生），格式与判定顺序见 §6.7，用户不需要懂技术，内置集先兜底。
+- ~~安全审计判据从哪来~~ → **已定**：三层判据（内置 40 条 + `docs/constraints.md` + `rules.json` 派生），格式与判定顺序见 §6.7，用户不需要懂技术，内置集先兜底。
 - ~~信使角色卡是否单独成节~~ → **已定**：§6.8 独立成卡，含禁则与最小工具集。
 
 ## 11. 约束反推
