@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createPoller } from '../lib/watcher-poll.js';
+import { resolveRecipient } from '../lib/studio-projects.js';
 import { archiveLetters, pendingLetters, readLetters, replyLetter, sendLetter } from '../lib/studio-letters.js';
 import { scanMailbox } from '../lib/letter-mailbox.js';
 import { buildLetterTool } from '../lib/tools-letter.js';
@@ -12,18 +13,22 @@ import { buildLetterTool } from '../lib/tools-letter.js';
 // 信件方案 C 的轮询唤醒：不起真定时器，用 createPoller 的依赖注入把 tick 抓出来手动跑。
 const PARENT = { id: 'sid-277' };
 
-function fixture({ throws = false } = {}) {
+function fixture({ throws = false, fail = false, projects = null } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'cs-letters-wake-'));
   mkdirSync(join(root, '.coordinate'), { recursive: true });
   writeFileSync(join(root, '.coordinate', 'watch.json'), JSON.stringify({ enabled: true, intervalMs: 10000 }), 'utf8');
+  // #282：projects.json 清单只落在夹具自己的临时目录，opts 经 createPoller 的 env 传给真钩子。
+  const projectsFile = join(root, 'projects.json');
+  if (projects !== null) writeFileSync(projectsFile, JSON.stringify({ version: 1, projects }), 'utf8');
   const calls = [];
   const env = {
     ctx: { get: () => undefined }, // runScan 早返回，不派单、不碰生产台账
     promptText: async (sid, text) => {
       calls.push({ sid, text });
       if (throws) throw new Error('投递失败');
-      return { ok: true };
+      return fail ? { ok: false, error: 'gone' } : { ok: true };
     },
+    ...(projects !== null ? { resolveRecipient, resolveRecipientOpts: { file: projectsFile, workspaces: [] } } : {}),
   };
   const poll = createPoller({ env, ensureStudio: async () => {}, runGithubSync: async () => ({}) });
   let tick;
@@ -199,5 +204,67 @@ test('⑧ 读侧缺省按会话身份给键：子会话读不到 director 的信
     assert.match(main.report, /收件箱 1 封/, '主 Agent 另含缺省收件键 director');
     assert.ok(main.report.includes('给主管的'));
     assert.equal(scanMailbox(f.root).letters.length, 0, '两封都归档');
+  });
+});
+
+// --- #282：地址稳定化 + 投递失败退避 ---------------------------------------
+
+test('⑨ #282 resolveRecipient 命中：to=director 投给 projects.json 登记的 sid', async () => {
+  const registered = 'sid-director-registered';
+  await withFixture({ projects: [{ name: '本项目', path: process.cwd(), directorSessionId: registered }] }, async (f) => {
+    letter(f.root);
+    const tick = await f.start();
+    await tick();
+    assert.equal(f.calls.length, 1);
+    assert.equal(f.calls[0].sid, registered, '应投给登记值，不是恒等钩子吐回的 director');
+    assert.notEqual(f.calls[0].sid, PARENT.id, '不等于 parent 的 sid');
+  });
+});
+
+test('⑩ #282 未登记项目回落 parent；其它 to 原样当会话 id', async () => {
+  await withFixture({ projects: [] }, async (f) => {
+    letter(f.root);
+    sendLetter(f.root, { from: 'alice', to: 'sid-a', body: '给 A 的' });
+    const tick = await f.start();
+    await tick();
+    assert.equal(f.calls.length, 2);
+    const sids = new Set(f.calls.map((c) => c.sid));
+    assert.ok(sids.has(PARENT.id), '拿不到登记值（\u2018\u2019）时退回 sessionIdOf(parent)');
+    assert.ok(sids.has('sid-a'), 'director 之外的 to 原样当会话 id');
+  });
+});
+
+test('⑪ #282 wakeOnLetters 返回按 to 分组的结果（含 ok / error）', async () => {
+  await withFixture({ fail: true }, async (f) => {
+    letter(f.root);
+    sendLetter(f.root, { from: 'alice', to: 'sid-a', body: '给 A 的' });
+    const results = await f.poll.wakeOnLetters(PARENT, scanMailbox(f.root).letters);
+    assert.ok(results instanceof Map, '按 to 分组');
+    assert.deepEqual([...results.keys()].sort(), ['director', 'sid-a']);
+    assert.equal(results.get('director').ok, false);
+    assert.equal(results.get('director').error, 'gone');
+  });
+});
+
+test('⑫ #282 投递失败：信留 inbox，冷却内不重投，冷却过后可再投', async () => {
+  await withFixture({ fail: true }, async (f) => {
+    const sent = letter(f.root);
+    const tick = await f.start();
+    await tick();
+    assert.equal(f.calls.length, 1);
+    assert.equal(pendingLetters(f.root, { to: 'director' }).letters.length, 1, '失败不归档、不删信');
+    const entry = f.poll.WATCHERS.values().next().value;
+    assert.ok(entry.letterBackoffUntil > Date.now(), '失败后应设退避（与 ghBackoffUntil 同形状）');
+
+    await tick();
+    assert.equal(f.calls.length, 1, '冷却内不应重复投递');
+    assert.equal(pendingLetters(f.root, { to: 'director' }).letters.length, 1);
+
+    // 冷却到达等价于 Date.now() >= letterBackoffUntil；直接清零避免改全局时钟。
+    entry.letterBackoffUntil = 0;
+    await tick();
+    assert.equal(f.calls.length, 2, '冷却过后应再试一次');
+    assert.ok(f.calls[1].text.includes(sent.id));
+    assert.equal(pendingLetters(f.root, { to: 'director' }).letters.length, 1, '补投失败仍留信');
   });
 });

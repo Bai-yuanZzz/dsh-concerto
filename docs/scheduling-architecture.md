@@ -1,6 +1,6 @@
 # 调度架构（金字塔模型，设计稿，未实现）
 
-> 行号引用基准：`按 main 628856d 取`（本文件所有 `path:line` 均为该树的坐标；#165 合并后的树与它只差本单改动，被引用的三个文件未改，见 #235）。
+> 行号引用基准：行号按本单提交 d335276 取（本文件所有 `path:line` 均为该树的坐标；#282 改了被引用的 `lib/watcher-poll.js`，按会落地的本单提交重取三处引用，banner 与取值同源，见 #235/#239）。
 >
 > 状态：设计记录。用户口述定型于 2026-11-30，本文件为当前共识。
 > 与 `docs/memory-architecture.md` 配套：记忆/知识是该架构的上下文供给层。
@@ -169,7 +169,7 @@ flowchart TD
 
 **约束**：信件里不放代码、不放 diff、不放方案——那些走 issue 台账。信使永远只看摘要，这是它上下文不膨胀的原因。
 
-**落盘（#281 起一信一文件，`lib/letter-mailbox.js`；`lib/studio-letters.js` 是兼容门面）**：`<工作区根>/.coordinate/letters/inbox/<safe-from>__<at-UTC紧凑>.json`，一封一个信封（规范 `dsh-letter/v1`，`letterFileName`）；同目录 tmp + `renameSync` 原子落地，撞名加 `-1`。`lettersRoot()` 把路径钉在主工作区：子会话 cwd 是 `.coordinate/worktrees/issue-N`，在副本里投信也会上溯到主仓信箱——副本合并完就清掉，信不能跟着陪葬。回信同样是写一封新文件（`re` 指回原信），原信的 `state=replied` 由读路径派生（有信 `re===id` 即视为已回），所以**没有读-改-写**：不会吞并发来信，也不会把坏文件顺手删掉。**读即归档**：`code_letter action=inbox` 把本批信文件 `renameSync` 进 `letters/archive/`，并把完整正文按 `## <id>` 幂等追加到 `letters/archive.md`；文件位置就是已读状态，不再维护 `.moved.jsonl`。老 `letters.jsonl` / `.moved.jsonl` 只读兼容（`scanMailbox`），不重写不删除、不做存量迁移。
+**落盘（#281 起一信一文件，`lib/letter-mailbox.js`；`lib/studio-letters.js` 是兼容门面）**：`<工作区根>/.coordinate/letters/inbox/<safe-from>__<at-UTC紧凑>.json`，一封一个信封（规范 `dsh-letter/v1`，`letterFileName`）；同目录 tmp + `linkSync` 排他占名（`EEXIST` 才试 `-1`），不会覆盖同名文件。`lettersRoot()` 把路径钉在主工作区：子会话 cwd 是 `.coordinate/worktrees/issue-N`，在副本里投信也会上溯到主仓信箱——副本合并完就清掉，信不能跟着陪葬。回信同样是写一封新文件（`re` 指回原信），原信的 `state=replied` 由读路径派生（有信 `re===id` 即视为已回），所以**没有读-改-写**：不会吞并发来信，也不会把坏文件顺手删掉。**读即归档**：`code_letter action=inbox` 把本批信文件 `renameSync` 进 `letters/archive/`，并把完整正文按 `## <id>` 幂等追加到 `letters/archive.md`；文件位置就是已读状态，不再维护 `.moved.jsonl`。老 `letters.jsonl` / `.moved.jsonl` 只读兼容（`scanMailbox`），不重写不删除、不做存量迁移。
 
 | 字段 | 说明 |
 |---|---|
@@ -181,7 +181,7 @@ flowchart TD
 | `state` | `open`（未回）/ `replied`（原信被回）/ `closed`（回信本身） |
 | `re` | 仅回信：原信 id；回信的 `to` 自动对齐原信 `from` |
 
-上面那份 `intent`/`constraints`/`priority` 是信使归纳后的语义字段，今天先由正文承载（`body` 就是用户原话的一段），等语义抽取真需要时再加列——不预先长字段。读坏信封/坏行只跳过并计 `bad`，不让一封信写坏整个信箱读不出来，也绝不删文件。对外工具是 `code_letter`（`send` / `inbox` / `reply`），`from`/`by` 由插件按会话身份判，不收调用方填的值；`to` 可以填会话 id，缺省 `director`，#282 由 `lib/watcher-poll.js:22` 的 `env.resolveRecipient` 钩子把它解析成真正的 sid（现默认恒等，director 退回主管会话）。
+上面那份 `intent`/`constraints`/`priority` 是信使归纳后的语义字段，今天先由正文承载（`body` 就是用户原话的一段），等语义抽取真需要时再加列——不预先长字段。读坏信封/坏行只跳过并计 `bad`，不让一封信写坏整个信箱读不出来，也绝不删文件。对外工具是 `code_letter`（`send` / `inbox` / `reply`），`from`/`by` 由插件按会话身份判，不收调用方填的值；`to` 可以填会话 id，缺省 `director`，#282 起 `lib/watcher-poll.js:22` 的 `env.resolveRecipient` 由 `lib/index.js` 注入：`director` 查 `projects.json` 登记的 `directorSessionId`，其它 `to` 原样当会话 id；拿不到登记值才退回主管会话（`createPoller` 缺省仍是恒等钩子）。
 
 ### 6.1 终审卡点问题（用户指出：同项目任务连发时，主管终审是串行瓶颈）
 
