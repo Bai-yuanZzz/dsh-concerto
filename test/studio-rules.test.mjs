@@ -2,11 +2,12 @@
 // 每条断言都选「改回旧写法就红」的量：旧实现没有 constraint 派生、也没有 tags 过滤。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   addRule, loadRules, listRules, rulesSectionText, rulesReceipt, ruleAppliesTo, gateIdOf,
+  isAutoRule, rulesPath, AUTO_RULES_MAX, MAX_RULES,
 } from '../lib/studio-rules.js';
 import { issueTagsOf } from '../lib/watcher-prompt.js';
 
@@ -101,6 +102,96 @@ test('⑥ issueTagsOf：角色 + issue.tags + issue.folders 去重/trim/小写',
     tags: ['GATE', ' gate ', 'test'],
     folders: ['lib', 'TEST', 'docs/'],
   });
-  assert.deepEqual(tags, ['worker', 'gate', 'test', 'lib', 'docs/']);
+  // #284：folder 是写域 glob，当 tag 前要剥掉尾斜杠/**，否则永远命中不了 [docs] 规则。
+  assert.deepEqual(tags, ['worker', 'gate', 'test', 'lib', 'docs']);
   assert.deepEqual(issueTagsOf('reviewer', null), ['reviewer']);
+});
+
+test('⑦ #284 写入期校验 @gate id：拼错/大小写不符都拒写，台账不变，回执带候选', async () => {
+  const ws = tmpWs();
+  try {
+    const typo = await addRule(ws, { text: '文档坐标 @gate:doc-line-ref-bass' });
+    // 反证：改回「不查 DEF_BY_ID 只派生 scope=gate」的旧实现，ok 会是 true、台账会多一条。
+    assert.equal(typo.ok, false, '拼错的 id 必须拒写');
+    assert.equal(typo.error, 'UNKNOWN_GATE_ID');
+    assert.equal(typo.gateId, 'doc-line-ref-bass', '回执带回传的 id');
+    assert.ok(typo.candidates.includes('doc-line-ref-basis'), '回执给相近候选');
+    assert.ok(typo.message.includes('doc-line-ref-bass'));
+    const casing = await addRule(ws, { text: '写域纪律 @gate:OUTSIDE-WRITE-SCOPE' });
+    assert.equal(casing.error, 'UNKNOWN_GATE_ID', '大小写不符同样按未知 id 拒');
+    assert.ok(casing.candidates.includes('outside-write-scope'), '候选给出小写的真实 id');
+    assert.equal(loadRules(ws).rules.length, 0, '拒写后台账一条都不多');
+    assert.equal(rulesReceipt(ws).total, 0);
+    const ok = await addRule(ws, { text: '文档坐标 @gate:doc-line-ref-basis' });
+    assert.equal(ok.ok, true, '真 id 照常写入');
+    assert.deepEqual(ok.rule.constraint, { id: 'doc-line-ref-basis', level: 'WARN' });
+  } finally { rmSync(ws, { recursive: true, force: true }); }
+});
+
+test('⑧ #284 legacy 通道（去重命中的老条目）同样拒未知 id，且不改老条目', async () => {
+  const ws = tmpWs();
+  try {
+    // 手改 rules.json 留下的老形态：文本里带着拼错的 @gate，scope 还是 all。
+    writeFileSync(rulesPath(ws), JSON.stringify({
+      version: 1,
+      rules: [{ id: 'r-legacy', text: '老规则 @gate:doc-line-ref-bass', scope: { kind: 'all' }, tags: [], createdAt: '2026-01-01T00:00:00.000Z' }],
+      updatedAt: '',
+    }));
+    // 反证：改回「只在新加分支校验」的旧实现，去重分支会把它刷成 gate + 未知 constraint。
+    const res = await addRule(ws, { text: '老规则 @gate:doc-line-ref-bass', tags: ['docs'] });
+    assert.equal(res.error, 'UNKNOWN_GATE_ID');
+    const old = loadRules(ws).rules[0];
+    assert.equal(old.scope.kind, 'all');
+    assert.equal(old.constraint, undefined);
+    assert.deepEqual(old.tags, [], '拒写时不顺手改 tags/scope');
+  } finally { rmSync(ws, { recursive: true, force: true }); }
+});
+
+test('⑨ #284 滚档口径排除 gate：gate 永不被挤掉，auto 仍按原上限滚', async () => {
+  const ws = tmpWs();
+  try {
+    for (let i = 0; i < AUTO_RULES_MAX; i++) {
+      assert.equal((await addRule(ws, { text: `教训 ${i}`, source: `lesson:${i}` })).ok, true);
+    }
+    for (let i = 0; i < 6; i++) {
+      assert.equal((await addRule(ws, { text: `判据规则 ${i} @gate:doc-line-ref-basis` })).ok, true);
+    }
+    // 反证：改回「autos/rest 都数 doc.rules 全量」的旧实现，这里会挤掉 gate 或让 auto 少滚。
+    const added = await addRule(ws, { text: '教训 溢出', source: 'lesson:999' });
+    assert.equal(added.rotated, 1, 'AUTO_RULES_MAX 仍触发滚档');
+    const doc = loadRules(ws);
+    assert.equal(doc.rules.filter((r) => r.scope.kind === 'gate').length, 6, '6 条 gate 一条不少');
+    assert.equal(doc.rules.filter(isAutoRule).length, AUTO_RULES_MAX, 'auto 子集仍按原上限');
+    assert.ok(!doc.rules.some((r) => r.text === '教训 0'), '滚掉的是最老的 auto');
+  } finally { rmSync(ws, { recursive: true, force: true }); }
+});
+
+test('⑩ #284 MAX_RULES 只数可注入规则：50 手工 + gate 不互相挤', async () => {
+  const ws = tmpWs();
+  try {
+    for (let i = 0; i < MAX_RULES; i++) await addRule(ws, { text: `手工 ${i}` });
+    for (let i = 0; i < 10; i++) await addRule(ws, { text: `判据 ${i} @gate:doc-line-ref-basis` });
+    // 反证：改回「rest.length 数全量」的旧实现，这次会滚掉 11 条（含 gate）。
+    const added = await addRule(ws, { text: '手工 50' });
+    assert.equal(added.rotated, 1);
+    const doc = loadRules(ws);
+    assert.equal(doc.rules.filter((r) => r.scope.kind === 'gate').length, 10, 'gate 一条不被挤掉');
+    assert.equal(doc.rules.filter((r) => r.scope.kind !== 'gate').length, MAX_RULES);
+    assert.ok(!doc.rules.some((r) => r.text === '手工 0'), '滚掉的是最老的手工规则');
+  } finally { rmSync(ws, { recursive: true, force: true }); }
+});
+
+test('⑪ #284 folders 当 tag 归一：docs/ 与 lib/** 分别命中 [docs] / [lib] 规则', async () => {
+  const ws = tmpWs();
+  try {
+    const tags = issueTagsOf('worker', { folders: ['docs/', 'lib/**'] });
+    assert.deepEqual(tags, ['worker', 'docs', 'lib']);
+    await addRule(ws, { text: '文档纪律', tags: ['docs'] });
+    await addRule(ws, { text: 'lib 纪律', tags: ['lib'] });
+    await addRule(ws, { text: '合并纪律', tags: ['merge'] });
+    const sec = rulesSectionText(ws, { role: 'worker', tags });
+    // 反证：改回「folders 只小写不归一」的旧实现，docs/ 与 lib/** 都命中不了，下面两条必红。
+    assert.ok(sec.includes('文档纪律') && sec.includes('lib 纪律'));
+    assert.ok(!sec.includes('合并纪律'));
+  } finally { rmSync(ws, { recursive: true, force: true }); }
 });
