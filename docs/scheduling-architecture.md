@@ -432,7 +432,7 @@ export function resume?(childId)       // 可选：dsh 有（常驻会话按 id 
 | `sweep-dead-selfrefs` | WARN | 删文件后文档仍引用该路径的「可跑」命令（档②规则 10，#280） | 记录并清死命令 |
 | `state-root-parity` | WARN | 状态机制测试夹具把 cwd 与 root 设成同一目录（档②规则 12，#280） | 记录并让两侧各自找根 |
 | `lesson-gate-exists` | WARN | 报告写「教训已修」但 diff 无 `lib/constraint-defs-` 模块变化（档②规则 13，#280） | 记录并把教训落成机器闸 |
-| `plugin-name-threeway` | WARN | 改插件包名只动 junction / profile package.json / patch.yml 一处（档②规则 14，#280） | 记录并三同步 |
+| `plugin-name-threeway` | WARN | 新增行命中三处真实形态（`insert name:` / `dependencies`·`dsh.bundles` 键 / `junction` 路径片段），叙述性文字不算（档②规则 14，#280） | 记录并三同步 |
 | `plan-deviation-declared` | WARN | 报告存在偏离却未写「偏离第 N 步」（档②规则 19，#280） | 记录并显式声明偏离 |
 | `report-line-ref-live` | WARN | 报告/任务书里的坐标按 diff 偏移或记忆推算（档②规则 21，#280） | 记录并当场 `grep -n` 重取 |
 | `stamp-receiver-side` | WARN | 跨会话模板里拼调用方传入的身份字段（档②规则 23，#280） | 记录并由收到投递那侧盖章 |
@@ -440,7 +440,7 @@ export function resume?(childId)       // 可选：dsh 有（常驻会话按 id 
 | `review-coverage-denominator` | WARN | 审校报告 TEST-COVERAGE 出现 `executed=0` 的分母口径（档②规则 31，#280） | 记录并复核分母 |
 | `test-process-dual-signal` | WARN | 判测试进程只读 argv 或只看 `NODE_TEST_CONTEXT`（档②规则 38，#280） | 记录并同看 execArgv |
 | `npm-test-no-prod-marks` | WARN | 裸跑测试文件且未设 isolate 环境变量（档②规则 39，#280） | 记录并走 `npm test` |
-| `main-merge-only` | WARN | 主干新增 commit 的 subject 不是合并闸产生的 merge commit（档②规则 44，#280） | 记录并走副本 + 合并闸 |
+| `main-merge-only` | WARN | 正在审主干（HEAD 属 main/master）时，主干新增 commit 的 subject 不是合并闸产生的 merge commit；副本分支不判（档②规则 44，#280） | 记录并走副本 + 合并闸 |
 
 
 **四条防自证规则**（判据是合并闸的执法依据，不能由被审对象自己改写，也不能让闸跑旧代码）：

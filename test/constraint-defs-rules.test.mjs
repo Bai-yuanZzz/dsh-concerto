@@ -22,7 +22,7 @@ const write = (dir, path, lines) => {
 };
 
 /** baseline 文件与规则台账都进基线提交，让 diff 里只有本次用例造出的改动。 */
-async function fixture({ files = [], baseline = [], deletePaths = [], commitSubject }) {
+async function fixture({ files = [], baseline = [], deletePaths = [], commitSubject, commitBranch }) {
   const dir = mkdtempSync(join(tmpdir(), 'cs-rulesdefs-'));
   try {
     mkdirSync(join(dir, '.coordinate', 'memory'), { recursive: true });
@@ -33,17 +33,19 @@ async function fixture({ files = [], baseline = [], deletePaths = [], commitSubj
     for (const b of baseline) write(dir, b.path, b.lines);
     git(dir, ['add', '-A']);
     git(dir, ['commit', '-q', '--allow-empty', '-m', 'base']);
+    const base = git(dir, ['rev-parse', 'HEAD']).trim();
+    if (commitBranch) git(dir, ['checkout', '-q', '-b', commitBranch]);
     if (commitSubject) {
-      // main 停在基线，HEAD 走一条非 merge subject 的提交：resolveBase 取 merge-base(main,HEAD)=base，
-      // git log base..HEAD 才有内容，main-merge-only 的 subjects 分支才判得出来。
-      git(dir, ['checkout', '-q', '-b', 'issue-280']);
+      // 默认就在 main 上提交（HEAD 属主干才该被 main-merge-only 判）；显式给 commitBranch
+      // 时走副本分支，验证守卫不咬副本自己的 feat(...)。base 显式传给 checkDiff：
+      // main 上的新提交会让默认 resolveBase 取 merge-base(main,HEAD)=HEAD，区间反而为空。
       for (const f of files) write(dir, f.path, f.lines);
       git(dir, ['add', '-A']);
       git(dir, ['commit', '-q', '-m', commitSubject]);
     }
     for (const f of files.slice(commitSubject ? files.length : 0)) write(dir, f.path, f.lines);
     for (const path of deletePaths) rmSync(join(dir, path));
-    return { dir, items: loadConstraints(dir).items };
+    return { dir, items: loadConstraints(dir).items, base };
   } catch (error) {
     rmSync(dir, { recursive: true, force: true });
     throw error;
@@ -85,22 +87,22 @@ const CASES = [
   { id: 'npm-test-no-prod-marks', files: [{ path: 'docs/cmds.md', lines: ['node --test-isolation=none --test test/x.mjs'] }] },
   {
     id: 'main-merge-only',
-    commitSubject: 'docs: 直改 main 的一条',
+    commitSubject: 'docs: 直改',
     files: [{ path: 'docs/direct.md', lines: ['直改的一条说明'] }],
   },
 ];
 
 for (const c of CASES) {
   test(`${c.id}：反向用例命中且摘掉 def 必红`, async () => {
-    const { dir, items } = await fixture(c);
+    const { dir, items, base } = await fixture(c);
     try {
-      const res = checkDiff(dir, { scope: [], constraints: items });
+      const res = checkDiff(dir, { scope: [], constraints: items, base });
       const hit = res.hits.find((h) => h.id === c.id);
       assert.ok(hit, `${c.id} 的反向用例没命中（hits: ${res.hits.map((h) => h.id).join(',') || '空'}）`);
       assert.equal(hit.level, 'WARN', '档② 一律 WARN');
       assert.ok(!res.warnings.some((w) => w.includes(c.id) && w.includes('已跳过')), 'def.run 抛异常被跳过');
       // 把该 def 从数组里摘掉：同一夹具下这个 id 必须消失。
-      const without = checkDiff(dir, { scope: [], constraints: RULES_DEFS.filter((d) => d.id !== c.id) });
+      const without = checkDiff(dir, { scope: [], constraints: RULES_DEFS.filter((d) => d.id !== c.id), base });
       assert.ok(!without.hits.some((h) => h.id === c.id), `摘掉 ${c.id} 后仍出现，说明命中的不是这条 def`);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
@@ -122,18 +124,30 @@ test('stamp-receiver-side 出口：消毒器赋值与 gate: safe 都不误杀', 
     ['const from = normalizeIssueId(args.from);', 'return `git log --grep="^merge issue-${from}$"`;'],
     ['const body = `来自 ${from} 的信`; // gate: safe 模板样本'],
   ]) {
-    const { dir, items } = await fixture({ files: [{ path: 'lib/app.js', lines }] });
+    const { dir, items, base } = await fixture({ files: [{ path: 'lib/app.js', lines }] });
     try {
-      const res = checkDiff(dir, { scope: [], constraints: items });
+      const res = checkDiff(dir, { scope: [], constraints: items, base });
       assert.ok(!res.hits.some((h) => h.id === 'stamp-receiver-side'), JSON.stringify(res.hits));
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }
 });
 
-test('空 diff 不误报：17 个 id 一个都不出现', async () => {
-  const { dir, items } = await fixture({});
+test('main-merge-only 作用域：副本分支上提交 feat subject 不命中', async () => {
+  const { dir, items, base } = await fixture({
+    commitBranch: 'issue-x',
+    commitSubject: 'feat: 副本实现',
+    files: [{ path: 'lib/x.js', lines: ['export const x = 1;'] }],
+  });
   try {
-    const res = checkDiff(dir, { scope: [], constraints: items });
+    const res = checkDiff(dir, { scope: [], constraints: items, base });
+    assert.ok(!res.hits.some((h) => h.id === 'main-merge-only'), JSON.stringify(res.hits));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('空 diff 不误报：17 个 id 一个都不出现', async () => {
+  const { dir, items, base } = await fixture({});
+  try {
+    const res = checkDiff(dir, { scope: [], constraints: items, base });
     assert.deepEqual(res.hits.filter((h) => CASES.some((c) => c.id === h.id)).map((h) => h.id), []);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

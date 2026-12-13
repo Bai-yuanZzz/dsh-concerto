@@ -12,6 +12,7 @@ import { DEFS_CORE } from '../lib/constraint-defs-core.js';
 import { INJECTION_DEFS } from '../lib/constraint-defs-injection.js';
 import { CHANGELOG_DEFS } from '../lib/constraint-defs-changelog.js';
 import { BLAME_DEFS } from '../lib/constraint-defs-blame.js';
+import { RULES_DEFS } from '../lib/constraint-defs-rules.js';
 import { DOCS_DEFS } from '../lib/constraint-defs-docs.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -63,10 +64,11 @@ test('#165 分类条数注释：模块头部与 lib/constraint-defs.js 汇总层
     ['lib/constraint-defs-injection.js', INJECTION_DEFS],
     ['lib/constraint-defs-changelog.js', CHANGELOG_DEFS],
     ['lib/constraint-defs-blame.js', BLAME_DEFS],
+    ['lib/constraint-defs-rules.js', RULES_DEFS],
     ['lib/constraint-defs-docs.js', DOCS_DEFS],
   ];
   // 头部自带条数的模块（docs 模块头只写来历，不写条数，只查汇总层）。
-  for (const [file, defs] of modules.slice(0, 4)) {
+  for (const [file, defs] of modules.slice(0, 5)) {
     const text = readFileSync(join(ROOT, ...file.split('/')), 'utf8');
     assert.ok(
       text.includes(`${defs.length} 条`),

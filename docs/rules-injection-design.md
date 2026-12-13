@@ -91,7 +91,7 @@
 | sweep-dead-selfrefs | 10 | 删文件后 CHANGELOG/README 仍引用该路径的「可跑」命令 | 删文件并在 README 留死命令应 FAIL；只扫 docs/ 则漏判 |
 | state-root-parity | 12 | 状态机制测试夹具把 cwd 与 root 设成同一目录 | 该夹具应 FAIL；改回不查 cwd 的判据则根不一致缺陷全绿 |
 | lesson-gate-exists | 13 | 报告写「教训已修」但 diff 无 `lib/constraint-defs-*.js` 变化 | 只写文档的单应 FAIL；把 id 清单硬编码进判据则新增模块被漏判 |
-| plugin-name-threeway | 14 | 改包名只动一处（junction / profile package.json / patch.yml） | 三处缺一应 FAIL；只查 patch.yml 时另两处缺失全绿 |
+| plugin-name-threeway | 14 | 新增行命中三处真实形态（`insert name:` / `dependencies`·`dsh.bundles` 键 / `junction` 路径片段），叙述性文字不算 | 三处形态缺一应 FAIL；只查 patch.yml 时另两处缺失全绿 |
 | plan-deviation-declared | 19 | 施工单有 N 步，报告未出现「偏离第 N 步」字样却存在偏离 | 构造已知偏离单应 FAIL；`code_op dispatch` 返工豁免分支需单独钉住不误伤 |
 | report-line-ref-live | 21 | 报告/任务书里的坐标不是当场 grep -n 出的现场值 | 放一条按 diff 偏移推算的坐标应 FAIL；只查格式不查目标文件则全绿 |
 | stamp-receiver-side | 23 | 跨会话模板里拼调用方传入的身份字段 | 构造模板拼 `${from}` 形态应 FAIL；只查 `byRole` 一处则换个入口全绿 |
@@ -99,7 +99,7 @@
 | review-coverage-denominator | 31 | 审校报告 TEST-COVERAGE 分母把读文件/grep 计成未执行 | 构造 executed=0 的假报告应 FAIL；只看 `VERDICT:` 行则分母缺陷全绿 |
 | test-process-dual-signal | 38 | 判「是否测试进程」只读 argv 或只看 NODE_TEST_CONTEXT | `--test-isolation=none` 夹具应 FAIL；只看单一信号时该夹具全绿 |
 | npm-test-no-prod-marks | 39 | 测试命令形态是裸 `node --test x.mjs` 且未设 isolate 环境变量 | 该形态应 FAIL；只查 `npm test` 字符串则裸跑被漏判 |
-| main-merge-only | 44 | 主干新增 commit 的 subject 不是合并闸产生的 merge commit | 构造一条直改 docs 的 commit 应 FAIL；只查文件存在性则漏判 |
+| main-merge-only | 44 | 正在审主干（HEAD 属 main/master）时，主干新增 commit 的 subject 不是合并闸产生的 merge commit；副本分支不判 | 在 main 上构造一条直改 docs 的 commit 应 FAIL，副本分支提交 feat subject 不命中；只查文件存在性则漏判 |
 
 ## 档③（16 条）：phase tag 与 `scope.roles`
 
