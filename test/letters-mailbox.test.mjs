@@ -207,12 +207,12 @@ test('唤醒按 to 分组：固定文案只报「来信」，sid 不是 parent�
     assert.deepEqual(new Set(calls.map((c) => c.sid)), new Set(['sid-a', 'sid-b', 'sid-director']));
     assert.ok(!calls.every((c) => c.sid === PARENT.id), '至少一组投给非 parent 会话');
     const bySid = new Map(calls.map((c) => [c.sid, c.text]));
-    assert.equal(bySid.get('sid-a'), '你有来信。', '改回「信箱有 N 封未读」+ 明细必红');
+    assert.equal(bySid.get('sid-a'), '[code-studio] 你有来信。', '改回「信箱有 N 封未读」+ 明细必红');
     assert.ok(!bySid.get('sid-a').includes(a.id) && !bySid.get('sid-a').includes('A 的正文'), '不带逐封明细');
     assert.ok(!bySid.get('sid-a').includes('B 的正文') && !bySid.get('sid-a').includes('主管的正文'), '别组正文不许外泄');
-    assert.equal(bySid.get('sid-b'), '你有来信。');
+    assert.equal(bySid.get('sid-b'), '[code-studio] 你有来信。');
     assert.ok(!bySid.get('sid-b').includes(b.id) && !bySid.get('sid-b').includes('A 的正文'));
-    assert.equal(bySid.get('sid-director'), '你有来信。', 'to=director 恒等钩子退回 parent 会话');
+    assert.equal(bySid.get('sid-director'), '[code-studio] 你有来信。', 'to=director 恒等钩子退回 parent 会话');
     assert.ok(!bySid.get('sid-director').includes(c.id));
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
@@ -227,7 +227,7 @@ test('换掉 resolveRecipient 后投递目标跟着变（#282 接 projects.json 
     const tick = await tickOf(poll, f.root);
     await tick();
     assert.equal(calls.length, 2);
-    assert.ok(calls.every((c) => c.text === '你有来信。'));
+    assert.ok(calls.every((c) => c.text === '[code-studio] 你有来信。'));
     assert.deepEqual(new Set(calls.map((c) => c.sid)), new Set(['sid-remapped', 'sid-director']), '解析不出时退回 parent');
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
