@@ -85,12 +85,6 @@
   },
   {
     "path": "lib/studio-gates-merge.js",
-    "line": 371,
-    "snippet": "const stash = await runCommand(`git -C \"${dir}\" stash push -u -m \"concerto backup before issue-${id}\"`, { cwd: dir, timeoutMs: 60000 });",
-    "reason": "dir 是仓库根；id 过 normalizeIssueId，且只在 commit message 里。#89 从 lib/studio-dispatch.js:1790 原样搬来"
-  },
-  {
-    "path": "lib/studio-gates-merge.js",
     "line": 384,
     "snippet": "try { await runCommand(`git -C \"${dir}\" merge --abort`, { cwd: dir, timeoutMs: 30000 }); } catch { /* 没冲突态时 abort 会失败，忽略 */ }",
     "reason": "dir 是仓库根，双引号包裹。#89 从 lib/studio-dispatch.js:1802 原样搬来"
