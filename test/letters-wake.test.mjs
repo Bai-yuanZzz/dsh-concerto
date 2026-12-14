@@ -12,6 +12,7 @@ import { buildLetterTool } from '../lib/tools-letter.js';
 
 // 信件方案 C 的轮询唤醒：不起真定时器，用 createPoller 的依赖注入把 tick 抓出来手动跑。
 const PARENT = { id: 'sid-277' };
+const WAKE = '你有来信。'; // #285 固定文案：不含封数、逐封明细与回应要求
 
 function fixture({ throws = false, fail = false, projects = null } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'cs-letters-wake-'));
@@ -21,12 +22,13 @@ function fixture({ throws = false, fail = false, projects = null } = {}) {
   const projectsFile = join(root, 'projects.json');
   if (projects !== null) writeFileSync(projectsFile, JSON.stringify({ version: 1, projects }), 'utf8');
   const calls = [];
+  const state = { fail };
   const env = {
     ctx: { get: () => undefined }, // runScan 早返回，不派单、不碰生产台账
     promptText: async (sid, text) => {
       calls.push({ sid, text });
       if (throws) throw new Error('投递失败');
-      return fail ? { ok: false, error: 'gone' } : { ok: true };
+      return state.fail ? { ok: false, error: 'gone' } : { ok: true };
     },
     ...(projects !== null ? { resolveRecipient, resolveRecipientOpts: { file: projectsFile, workspaces: [] } } : {}),
   };
@@ -36,6 +38,7 @@ function fixture({ throws = false, fail = false, projects = null } = {}) {
     root,
     calls,
     poll,
+    state,
     async start() {
       const original = globalThis.setInterval;
       globalThis.setInterval = (fn) => { tick = fn; return { unref() {} }; };
@@ -59,17 +62,17 @@ function letter(root, { from = 'alice', body = '轮询节拍已核对' } = {}) {
   return sent;
 }
 
-test('① pending 非空：promptText 恰好一次，文本含 id/from/一行摘要', async () => {
+test('① pending 非空：promptText 恰好一次，固定文案只报「来信」', async () => {
   await withFixture({}, async (f) => {
     const sent = letter(f.root, { from: 'bob', body: '第一行摘要\n第二行细节' });
     const tick = await f.start();
     await tick();
     assert.equal(f.calls.length, 1);
     assert.equal(f.calls[0].sid, 'sid-277');
-    assert.ok(f.calls[0].text.includes(sent.id), '文本应含信件 id');
-    assert.ok(f.calls[0].text.includes('bob'), '文本应含发信人');
-    assert.ok(f.calls[0].text.includes('第一行摘要 第二行细节'), '摘要应压平成一行');
-    assert.match(f.calls[0].text, /信箱有 1 封未读/);
+    assert.equal(f.calls[0].text, WAKE, '改回「信箱有 N 封未读」+ 明细必红');
+    const text = f.calls[0].text;
+    assert.ok(!text.includes(sent.id) && !text.includes('bob') && !text.includes('第一行摘要'), '不带逐封明细');
+    assert.doesNotMatch(text, /[0-9]|封|未读/, '不含量词/封数');
   });
 });
 
@@ -88,20 +91,25 @@ test('③ 反向断言：文本只报事实，不含要求回应字样或信件�
     await tick();
     assert.equal(f.calls.length, 1);
     const text = f.calls[0].text;
+    assert.equal(text, WAKE, '固定一句，改回「信箱有 N 封未读」必红');
     assert.doesNotMatch(text, /请回信|请处理|请确认|请查看|回复|回信|code_letter|VERDICT/);
     // 反向证明：把实现改回「带要求回信措辞」时必有红。
     assert.ok(!text.includes('code_letter reply') && !text.includes('code_letter send'));
   });
 });
 
-test('④ 连续两轮 tick 各投一次：间隔本身就是节流，没有额外冷却窗口', async () => {
+test('④ #285 同一未读周期连续 N 轮 tick 只投一次（不是靠冷却窗口）', async () => {
   await withFixture({}, async (f) => {
-    const sent = letter(f.root);
+    letter(f.root);
     const tick = await f.start();
     await tick();
     await tick();
-    assert.equal(f.calls.length, 2, '按数量去重/另设冷却会把第二轮吞掉');
-    assert.ok(f.calls.every((c) => c.text.includes(sent.id)));
+    await tick();
+    assert.equal(f.calls.length, 1, '「有未读」boolean 轮询会把同一批信每轮投一次');
+    assert.equal(f.calls[0].text, WAKE);
+    const entry = f.poll.WATCHERS.values().next().value;
+    assert.equal(entry.letterBackoffUntil, 0, '去重不是靠 letterBackoffUntil 拉长冷却');
+    assert.ok(entry.letterWakeSent.has('director'), '成功的组才记进已提醒集合');
     assert.equal(f.poll.WATCHERS.size, 1);
   });
 });
@@ -147,20 +155,17 @@ test('⑥ state:replied 但已归档的信不触发唤醒', async () => {
   });
 });
 
-test('多封信：每封一行，N 只用于显示、不做判据', async () => {
+test('多封信只报固定一句：不带数量与逐封明细，一组仍只投一条', async () => {
   await withFixture({}, async (f) => {
     const a = letter(f.root, { from: 'alice', body: 'A 的摘要' });
     const b = letter(f.root, { from: 'bob', body: 'B 的摘要' });
     const tick = await f.start();
     await tick();
-    assert.equal(f.calls.length, 1, 'N 不参与判据：两封也只投一条消息');
+    assert.equal(f.calls.length, 1, '两封也只投一条消息');
     const text = f.calls[0].text;
-    assert.match(text, /信箱有 2 封未读/);
-    const lines = text.split('\n');
-    assert.equal(lines.length, 3);
-    assert.ok(lines[1].startsWith(`- ${a.id} alice：`) || lines[1].startsWith(`- ${b.id} bob：`));
-    assert.ok(text.includes(`${a.id} alice：A 的摘要`));
-    assert.ok(text.includes(`${b.id} bob：B 的摘要`));
+    assert.equal(text, WAKE, '改回「信箱有 2 封未读」+ 每封一行必红');
+    assert.equal(text.split('\n').length, 1, '固定一句，没有逐封行');
+    assert.ok(!text.includes(a.id) && !text.includes(b.id) && !text.includes('alice') && !text.includes('A 的摘要'));
   });
 });
 
@@ -248,7 +253,7 @@ test('⑪ #282 wakeOnLetters 返回按 to 分组的结果（含 ok / error）', 
 
 test('⑫ #282 投递失败：信留 inbox，冷却内不重投，冷却过后可再投', async () => {
   await withFixture({ fail: true }, async (f) => {
-    const sent = letter(f.root);
+    letter(f.root);
     const tick = await f.start();
     await tick();
     assert.equal(f.calls.length, 1);
@@ -264,7 +269,66 @@ test('⑫ #282 投递失败：信留 inbox，冷却内不重投，冷却过后�
     entry.letterBackoffUntil = 0;
     await tick();
     assert.equal(f.calls.length, 2, '冷却过后应再试一次');
-    assert.ok(f.calls[1].text.includes(sent.id));
+    assert.equal(f.calls[1].text, WAKE, '补投仍是 #285 固定文案');
     assert.equal(pendingLetters(f.root, { to: 'director' }).letters.length, 1, '补投失败仍留信');
+  });
+});
+
+// --- #285：唤醒去重（未读周期的开始） ---------------------------------------
+
+test('⑬ #285 短期来两封：同一未读周期只占一次唤醒', async () => {
+  await withFixture({}, async (f) => {
+    letter(f.root, { body: '第一封' });
+    const tick = await f.start();
+    await tick();
+    assert.equal(f.calls.length, 1);
+    letter(f.root, { from: 'bob', body: '第二封' });
+    await tick();
+    await tick();
+    assert.equal(f.calls.length, 1, '第二封落在同一未读周期，不另占一次唤醒');
+    assert.ok(f.calls.every((c) => c.text === WAKE));
+  });
+});
+
+test('⑭ #285 读侧归档清空 pending 后复位：新信再唤醒一次', async () => {
+  await withFixture({}, async (f) => {
+    letter(f.root);
+    const tick = await f.start();
+    await tick();
+    assert.equal(f.calls.length, 1);
+    const entry = f.poll.WATCHERS.values().next().value;
+    assert.ok(entry.letterWakeSent.has('director'));
+    // 读侧归档：根会话头（无 parentSession）含缺省收件键 director，读到的就是这组 pending。
+    const tool = buildLetterTool({ workDir: () => f.root });
+    const exec = { agent: { session: { header: { id: 'sid-root' } } } };
+    const { report } = await tool.execute({ action: 'inbox' }, exec);
+    assert.match(report, /本次归档 1 封/, report);
+    assert.equal(pendingLetters(f.root, { to: 'director' }).letters.length, 0);
+    await tick();
+    assert.equal(f.calls.length, 1, 'pending 空时复位，但不该凭空再投');
+    assert.equal(entry.letterWakeSent.size, 0, 'pending 空 → 从已提醒集合删掉');
+    letter(f.root, { from: 'carol', body: '新信' });
+    await tick();
+    assert.equal(f.calls.length, 2, '复位后新信才再唤醒一次');
+    assert.equal(f.calls[1].text, WAKE);
+  });
+});
+
+test('⑮ #285 投递失败不计入已提醒：冷却后补投成功才算本周期已唤醒', async () => {
+  await withFixture({ fail: true }, async (f) => {
+    letter(f.root);
+    const tick = await f.start();
+    await tick();
+    assert.equal(f.calls.length, 1);
+    const entry = f.poll.WATCHERS.values().next().value;
+    assert.equal(entry.letterWakeSent.size, 0, '失败的组不许记进已提醒集合');
+    assert.ok(entry.letterBackoffUntil > Date.now());
+    entry.letterBackoffUntil = 0;
+    f.state.fail = false;
+    await tick();
+    assert.equal(f.calls.length, 2, '冷却后应补投');
+    assert.equal(entry.letterWakeSent.size, 1, '只有成功的组才算已提醒');
+    await tick();
+    assert.equal(f.calls.length, 2, '补投成功后同一未读周期不再唤醒');
   });
 });
