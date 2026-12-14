@@ -179,7 +179,7 @@ async function withRepo(fn) {
     // gate: safe dir 由上一行 mkdtempSync 现建，命令是本文件写死的字面量
     const init = await runCommand(`git init -q -b main "${dir}"`, { cwd: tmpdir(), timeoutMs: 60000 });
     assert.equal(init.code, 0, `git 不可用：${init.stderr}`);
-    writeFileSync(join(dir, '.gitignore'), '.coordinate/\n');
+    writeFileSync(join(dir, '.gitignore'), '.Concerto/\n');
     writeFileSync(join(dir, 'README.md'), 'BASE\n');
     // gate: safe dir 来自本函数 mkdtempSync 的绝对路径，是测试夹具，不含外部输入；双引号包裹
     const add = await runCommand(`git -C "${dir}" add -A`, { cwd: dir, timeoutMs: 60000 });

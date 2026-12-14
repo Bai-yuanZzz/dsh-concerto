@@ -81,7 +81,7 @@ test('其它关单理由不许借重开口子：merged / failed / superseded / b
   });
 });
 
-// #258：watcher 的中止（/code-studio-watch cancel）也走 settleIssue —— cancel 入口的直接拒只盖住 code_op cancel。
+// #258：watcher 的中止（/concerto-watch cancel）也走 settleIssue —— cancel 入口的直接拒只盖住 code_op cancel。
 // 机制层兜底在这里：理由被锁（已终结且已写理由）时 status 也不许被改，否则同样落成 DONE + 旧理由 failed。
 test('已结束且已写理由的单：迟到的 abandoned 结算不改状态也不改理由', async () => {
   await withLedger(async (dir) => {

@@ -2,7 +2,7 @@
 /**
  * derive-constraints —— 从台账里已结案的审校/审计报告反推候选约束。
  *
- * 输入只有 `<repo>/.coordinate/issues.json` 的 `review.report` / `audit.report` 正文；
+ * 输入只有 `<repo>/.Concerto/issues.json` 的 `review.report` / `audit.report` 正文；
  * `progress[]` 格式太自由，不吃（#87 边界）。
  *
  * 只认三种行首形态：`1. **高** …` / `- **高** …` / `| 高 | … |`。抽不到的行整行跳过，
@@ -116,7 +116,7 @@ export function deriveConstraints(issues) {
 }
 
 function parseArgs(argv) {
-  const opts = { dir: '.', out: '.coordinate/constraints-candidates.json' };
+  const opts = { dir: '.', out: '.Concerto/constraints-candidates.json' };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--dir') opts.dir = argv[++i];
@@ -127,7 +127,7 @@ function parseArgs(argv) {
 
 function main() {
   const opts = parseArgs(process.argv.slice(2));
-  const ledger = path.resolve(opts.dir, '.coordinate/issues.json');
+  const ledger = path.resolve(opts.dir, '.Concerto/issues.json');
   if (!fs.existsSync(ledger)) {
     console.error(`找不到台账：${ledger}（--dir 指向仓库根）`);
     process.exit(1);

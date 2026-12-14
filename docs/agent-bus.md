@@ -35,7 +35,7 @@
 
 ## 存储
 
-先文件（`.coordinate/` 下的 JSONL + 台账），后加 HTTP daemon。理由：跨机器只要共享盘，可审计可回放，零依赖。
+先文件（`.Concerto/` 下的 JSONL + 台账），后加 HTTP daemon。理由：跨机器只要共享盘，可审计可回放，零依赖。
 
 ## 不采用
 
@@ -49,9 +49,9 @@
 2. **唤起失败怎么记**：`spawn` 失败、进程崩、超时无回写，都得回落到「人处理」并把状态标出来，不能静默卡住。
 3. **重复唤起**：看门狗轮询和人工认领可能同时命中同一单 → 认领必须原子（文件锁或 `claim` 立即改状态）。
 
-## 与现有 code-studio 的关系
+## 与现有 concerto 的关系
 
-bus 的 `claim/complete/thread` = code-studio 台账的 `READY → RUNNING → REPORT`。所以不是新体系，是把现有台账 + `dispatch` 开放给非 DSH 执行器。看门狗 ≈ `code_op watch` 已有的轮询骨架 + 主动唤起。
+bus 的 `claim/complete/thread` = concerto 台账的 `READY → RUNNING → REPORT`。所以不是新体系，是把现有台账 + `dispatch` 开放给非 DSH 执行器。看门狗 ≈ `code_op watch` 已有的轮询骨架 + 主动唤起。
 
 ## 下一步（等前一项做完再开）
 

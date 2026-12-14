@@ -13,7 +13,7 @@ import { getIssue, loadIssues } from '../lib/studio-store.js';
 
 function tmpWs() {
   const root = mkdtempSync(join(tmpdir(), 'promote-op-'));
-  mkdirSync(join(root, '.coordinate', 'memory'), { recursive: true });
+  mkdirSync(join(root, '.Concerto', 'memory'), { recursive: true });
   return root;
 }
 

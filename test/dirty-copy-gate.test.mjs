@@ -27,7 +27,7 @@ async function makeRepo(tag) {
   assert.equal(init.code, 0, `git 不可用：${init.stderr}`);
   // gate: safe dir 是 mkdtempSync 现建的临时目录、双引号包裹；args 只接收本文件里写死的 git 子命令字面量，不接外部输入
   const git = (args) => runCommand(`git -C "${dir}" ${args}`, { cwd: dir, timeoutMs: 60000 });
-  writeFileSync(join(dir, '.gitignore'), '.coordinate/\n');
+  writeFileSync(join(dir, '.gitignore'), '.Concerto/\n');
   writeFileSync(join(dir, 'README.md'), 'BASE\n');
   await git('add -A');
   const commit = await git('-c user.name=t -c user.email=t@t commit -q -m base');
@@ -176,7 +176,7 @@ test('③ 写域内改动已提交 → 合并照常走通（防回归）', async
 test('⑤ 台账锁被占 → 拒绝照旧发生，回执明说闸码未写入（gateWriteFailed / LEDGER_LOCK_TIMEOUT）', async () => {
   const { dir } = await makeRepo('lockfail');
   const id = '9204';
-  const lockFile = join(dir, '.coordinate', LEDGER_LOCK_FILE);
+  const lockFile = join(dir, '.Concerto', LEDGER_LOCK_FILE);
   try {
     const prepared = await preparedIssue(dir, id);
     writeFileSync(join(prepared.worktree, 'src', 'a.txt'), 'HALF-WRITTEN\n');

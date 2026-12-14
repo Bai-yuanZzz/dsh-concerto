@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import { installPreset } from '../lib/preset.js';
 import { lettersPath, replyLetter, sendLetter } from '../lib/studio-letters.js';
 
-const SECTION = 'code-studio: letters pending';
+const SECTION = 'concerto: letters pending';
 
 /** 用假 ctx 装一遍预设，取回该段的注册规格（配一个能跑的 systemPrompt 服务）。 */
 function lettersSection() {
@@ -32,7 +32,7 @@ function textOf(section, cwd) {
 
 function tempRoot() {
   const root = mkdtempSync(join(tmpdir(), 'cs-preset-letters-'));
-  mkdirSync(join(root, '.coordinate'), { recursive: true }); // 让 lettersRoot 钉在这个根，不上溯
+  mkdirSync(join(root, '.Concerto'), { recursive: true }); // 让 lettersRoot 钉在这个根，不上溯
   return root;
 }
 
@@ -105,7 +105,7 @@ test('根不存在 / 信箱文件坏 / 没有会话头 → 空串不抛', () => 
 
   const root = tempRoot();
   try {
-    mkdirSync(join(root, '.coordinate', 'letters'), { recursive: true });
+    mkdirSync(join(root, '.Concerto', 'letters'), { recursive: true });
     writeFileSync(lettersPath(root), '{not json}\n', 'utf8');
     assert.equal(textOf(section, root), '');
   } finally {

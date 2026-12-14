@@ -35,9 +35,9 @@ function makeRepoWithCopy() {
 test('#240 副本里的收敛被根闸拒：进 stats.refused，不静默吞', async () => {
   const repo = makeRepoWithCopy();
   try {
-    // 真实现场：副本是整棵树的拷贝，`.coordinate` 跟着来（.gitignore 不进版本库，但会话会写进去）。
+    // 真实现场：副本是整棵树的拷贝，`.Concerto` 跟着来（.gitignore 不进版本库，但会话会写进去）。
     // 手写一份 RUNNING 行 —— upsertIssue 在副本里本身就被根闸拒，造不出夹具。
-    const issuesDir = join(repo.copy, '.coordinate', 'issues');
+    const issuesDir = join(repo.copy, '.Concerto', 'issues');
     mkdirSync(issuesDir, { recursive: true });
     writeFileSync(join(issuesDir, '1.json'), JSON.stringify({
       id: '1', status: 'RUNNING', childId: 'cs-240-old', createdAt: '2026-01-01T00:00:00.000Z',

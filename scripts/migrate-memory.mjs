@@ -3,8 +3,8 @@
  * migrate-memory.mjs —— 把旧 md 记忆流水迁成 JSONL 事件（#21 / docs §9）。
  *
  * 迁移源（**只迁这两处**）：
- *   <root>/.coordinate/sessions/<sid>/memory.md
- *   <root>/.coordinate/memory/workspace.md（若存在）
+ *   <root>/.Concerto/sessions/<sid>/memory.md
+ *   <root>/.Concerto/memory/workspace.md（若存在）
  * 不迁 `sessions/<sid>/agents/<child>.md`：旧结算把同一段 block 同时写进 memory.md 与 agents/<child>.md，
  * 两处都迁会让每条历史变成两条。agents/*.md 只改名 `.migrated` 归档，不计数。
  *
@@ -18,7 +18,7 @@ import { join } from 'node:path';
 import { appendEvent } from '../lib/studio-memory-events.js';
 
 const root = process.argv[2] ? join(process.argv[2]) : process.cwd();
-const sessionRoot = join(root, '.coordinate', 'sessions');
+const sessionRoot = join(root, '.Concerto', 'sessions');
 let migrated = 0;
 let archivedDupes = 0;
 
@@ -76,7 +76,7 @@ function walk() {
       }
     }
   } catch { /* 无 sessions 目录 */ }
-  const ws = join(root, '.coordinate', 'memory', 'workspace.md');
+  const ws = join(root, '.Concerto', 'memory', 'workspace.md');
   if (existsSync(ws)) targets.push({ file: ws });
   return targets;
 }

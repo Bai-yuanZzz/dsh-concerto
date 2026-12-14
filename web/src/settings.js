@@ -1,6 +1,6 @@
-/* 界面偏好：唯一存储点 localStorage `code-studio.settings`。
+/* 界面偏好：唯一存储点 localStorage `concerto.settings`。
    读写一律不抛（无痕模式 / 坏 JSON / 手改出脏值都回默认），跨面板用 storage 事件跟随。 */
-const KEY = 'code-studio.settings';
+const KEY = 'concerto.settings';
 
 export const DEFAULTS = Object.freeze({
   todoFloat: Object.freeze({ enabled: false, autostart: false }),

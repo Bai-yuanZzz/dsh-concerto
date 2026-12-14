@@ -7,9 +7,9 @@
 
 | 文件 | 作用 |
 | --- | --- |
-| `.coordinate/open.json` | 待办条目 + 上次机器比对结果 |
-| `.coordinate/open-archive.json` | 清掉的条目（留痕，不真删） |
-| `.coordinate/open-config.json` | 可选：`{ "intervalHours": 6, "enabled": true }`（面板改这个文件） |
+| `.Concerto/open.json` | 待办条目 + 上次机器比对结果 |
+| `.Concerto/open-archive.json` | 清掉的条目（留痕，不真删） |
+| `.Concerto/open-config.json` | 可选：`{ "intervalHours": 6, "enabled": true }`（面板改这个文件） |
 
 ## 条目
 

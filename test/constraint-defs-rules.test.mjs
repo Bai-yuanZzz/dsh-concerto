@@ -25,7 +25,7 @@ const write = (dir, path, lines) => {
 async function fixture({ files = [], baseline = [], deletePaths = [], commitSubject, commitBranch }) {
   const dir = mkdtempSync(join(tmpdir(), 'cs-rulesdefs-'));
   try {
-    mkdirSync(join(dir, '.coordinate', 'memory'), { recursive: true });
+    mkdirSync(join(dir, '.Concerto', 'memory'), { recursive: true });
     git(dir, ['init', '-q', '-b', 'main']);
     git(dir, ['config', 'user.email', 't@e.com']);
     git(dir, ['config', 'user.name', 't']);
@@ -77,7 +77,7 @@ const CASES = [
   },
   { id: 'state-root-parity', files: [{ path: 'test/state.test.mjs', lines: ['const fixture = { cwd: dir, root: dir };'] }] },
   { id: 'lesson-gate-exists', files: [{ path: 'docs/report.md', lines: ['教训已修，见本报告'] }] },
-  { id: 'plugin-name-threeway', files: [{ path: 'patch.yml', lines: ['insert name: code-studio-next'] }] },
+  { id: 'plugin-name-threeway', files: [{ path: 'patch.yml', lines: ['insert name: concerto-next'] }] },
   { id: 'plan-deviation-declared', files: [{ path: 'docs/report.md', lines: ['未按第 3 步，改了做法'] }] },
   { id: 'report-line-ref-live', files: [{ path: 'docs/report.md', lines: ['坐标按 diff 偏移推算'] }] },
   { id: 'stamp-receiver-side', files: [{ path: 'lib/letter.js', lines: ['const body = `来自 ${from} 的信`;'] }] },

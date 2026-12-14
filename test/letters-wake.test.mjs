@@ -16,8 +16,8 @@ const WAKE = '[工作室] 你有来信。'; // #285 固定文案 + #286 方括�
 
 function fixture({ throws = false, fail = false, projects = null } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'cs-letters-wake-'));
-  mkdirSync(join(root, '.coordinate'), { recursive: true });
-  writeFileSync(join(root, '.coordinate', 'watch.json'), JSON.stringify({ enabled: true, intervalMs: 10000 }), 'utf8');
+  mkdirSync(join(root, '.Concerto'), { recursive: true });
+  writeFileSync(join(root, '.Concerto', 'watch.json'), JSON.stringify({ enabled: true, intervalMs: 10000 }), 'utf8');
   // #282：projects.json 清单只落在夹具自己的临时目录，opts 经 createPoller 的 env 传给真钩子。
   const projectsFile = join(root, 'projects.json');
   if (projects !== null) writeFileSync(projectsFile, JSON.stringify({ version: 1, projects }), 'utf8');

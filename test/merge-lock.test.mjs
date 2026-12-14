@@ -30,7 +30,7 @@ async function makeRepo(tag) {
   assert.equal(init.code, 0, `git 不可用：${init.stderr}`);
   // gate: safe dir 是 mkdtempSync 现建的临时目录
   const git = (args) => runCommand(`git -C "${dir}" ${args}`, { cwd: dir, timeoutMs: 60000 });
-  writeFileSync(join(dir, '.gitignore'), '.coordinate/\n');
+  writeFileSync(join(dir, '.gitignore'), '.Concerto/\n');
   writeFileSync(join(dir, 'README.md'), 'BASE\n');
   await git('add -A');
   const commit = await git('-c user.name=t -c user.email=t@t commit -q -m base');
@@ -71,7 +71,7 @@ test('锁：同根（大小写/尾斜杠不同）串行执行，且 index.js 的
   }
 });
 
-test('锁：仓根与 .coordinate/worktrees/<id> 必须是同一把锁（否则手动路径仍绕开自动合并）', async () => {
+test('锁：仓根与 .Concerto/worktrees/<id> 必须是同一把锁（否则手动路径仍绕开自动合并）', async () => {
   // lettersRoot 对两种入参返回两种分隔符（根：existsSync 循环 → `\`；副本：正则 cut → `/`），
   // 键不归一就会开出两条队，而手动 code_merge 的 dir 取自会话 cwd —— 在副本里发起正是副本路径。
   const dir = mkdtempSync(join(tmpdir(), 'cs-lock-wt-'));
@@ -80,7 +80,7 @@ test('锁：仓根与 .coordinate/worktrees/<id> 必须是同一把锁（否则�
   const gate = new Promise((r) => { release = r; });
   try {
     const first = withMergeLock(dir, async () => { order.push('root-start'); await gate; order.push('root-end'); });
-    const second = withMergeLock(join(dir, '.coordinate', 'worktrees', 'issue-1'), async () => { order.push('wt-start'); });
+    const second = withMergeLock(join(dir, '.Concerto', 'worktrees', 'issue-1'), async () => { order.push('wt-start'); });
     await new Promise((r) => setImmediate(r));
     assert.deepEqual(order, ['root-start'], '副本路径没排到仓根那条队上 → 同一棵副本会被两条路同时动');
     release();

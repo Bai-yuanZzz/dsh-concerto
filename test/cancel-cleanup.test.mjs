@@ -125,7 +125,7 @@ async function sendMessenger(h, work, sessionId) {
 test('messenger issue:<id> 投给台账 childId；真实 sessionId 原样投', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'cs-msg-'));
   try {
-    mkdirSync(join(dir, '.coordinate'), { recursive: true });
+    mkdirSync(join(dir, '.Concerto'), { recursive: true });
     await seedWriter(dir, { id: '74', title: 'x', childId: 'child-9', status: 'RUNNING' });
     const controller = fakeController();
     const h = messengerHarness(dir, controller);

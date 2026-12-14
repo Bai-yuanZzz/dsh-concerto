@@ -36,11 +36,11 @@ function stubRename(t, behaviours) {
 }
 
 const eperm = () => { const e = new Error('EPERM: operation not permitted, rename'); e.code = 'EPERM'; throw e; };
-const recoveryFiles = (root) => readdirSync(join(root, '.coordinate')).filter((f) => f.includes('.recovery-'));
+const recoveryFiles = (root) => readdirSync(join(root, '.Concerto')).filter((f) => f.includes('.recovery-'));
 
 test('① 抛一次 EPERM → 退避后重试成功，无 recovery 文件', async (t) => {
   const root = makeRoot(t);
-  fs.mkdirSync(join(root, '.coordinate'), { recursive: true });
+  fs.mkdirSync(join(root, '.Concerto'), { recursive: true });
   stubRename(t, [eperm]);
   await upsertIssue(root, { id: '7', title: '撞一次 EPERM' });
   const row = await getIssue(root, '7');
@@ -50,7 +50,7 @@ test('① 抛一次 EPERM → 退避后重试成功，无 recovery 文件', asyn
 
 test('② 共享冲突整段预算不散 → 抛 LEDGER_WRITE_FAILED，recovery 文件可解析且含待写 id', async (t) => {
   const root = makeRoot(t);
-  fs.mkdirSync(join(root, '.coordinate'), { recursive: true });
+  fs.mkdirSync(join(root, '.Concerto'), { recursive: true });
   // #203：撞两次 EPERM 不再等于放弃 —— 原语会让出事件循环、在预算内一直重试（那正是 #199/#203 的修复）。
   // 「写不进去」只剩一种形状：整段预算都解不开。所以这里让 rename 从头到尾抛 EPERM。
   fs.renameSync = eperm;
@@ -76,7 +76,7 @@ test('③ 正常路径 → ok，且不留 recovery 文件', async (t) => {
 
 test('④ rename 返回了但文件是空的（复核失败）→ 同样抛错并落 recovery', async (t) => {
   const root = makeRoot(t);
-  fs.mkdirSync(join(root, '.coordinate'), { recursive: true });
+  fs.mkdirSync(join(root, '.Concerto'), { recursive: true });
   // rename 真做完了，却把目标写成空文件：模拟「rename 返回 ≠ 内容已就位」。
   const renameThenTruncate = (from, to) => { origRename(from, to); writeFileSync(to, ''); };
   stubRename(t, [renameThenTruncate, renameThenTruncate]);

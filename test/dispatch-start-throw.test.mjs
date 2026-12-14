@@ -34,7 +34,7 @@ async function makeRepo(label) {
   // gate: safe dir 由上一行 mkdtempSync 现建，其余是写死字面量
   const init = await runCommand(`git init -q -b main "${dir}"`, { cwd: tmpdir(), timeoutMs: 60000 });
   assert.equal(init.code, 0, `git 不可用：${init.stderr}`);
-  writeFileSync(join(dir, '.gitignore'), '.coordinate/\n');
+  writeFileSync(join(dir, '.gitignore'), '.Concerto/\n');
   writeFileSync(join(dir, 'README.md'), 'BASE\n');
   await git(dir, 'add -A');
   await git(dir, '-c user.name=t -c user.email=t@t commit -q -m base');
@@ -94,7 +94,7 @@ test('#154 直派：ex.start 抛异常 → 结构化 START_FAILED 且 childId �
 
 test('#154/#182 落账失败：结构化回执，且会话压根不起（写者位领不到就不许先起会话）', async () => {
   const dir = await makeRepo('ledger');
-  const lock = join(dir, '.coordinate', 'issues.json.lock');
+  const lock = join(dir, '.Concerto', 'issues.json.lock');
   try {
     await upsertIssue(dir, { id: '15403', title: 't', folders: ['lib'], status: 'READY' });
     clearMarks();

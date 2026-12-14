@@ -38,7 +38,7 @@ async function makeRepo() {
   // gate: safe dir 由上一行 mkdtempSync 现建，其余是写死字面量
   const init = await runCommand(`git init -q -b main "${dir}"`, { cwd: tmpdir(), timeoutMs: 60000 });
   assert.equal(init.code, 0, `git 不可用：${init.stderr}`);
-  writeFileSync(join(dir, '.gitignore'), '.coordinate/\n');
+  writeFileSync(join(dir, '.gitignore'), '.Concerto/\n');
   writeFileSync(join(dir, 'README.md'), 'BASE\n');
   await git(dir, 'add -A');
   await git(dir, '-c user.name=t -c user.email=t@t commit -q -m base');
@@ -82,7 +82,7 @@ async function runBounce(issueId, { taken, trackFails, seedReview, dirtyCopy, st
   const newChildId = `cs-taken-${issueId}`;
   if (taken) {
     // 把将建出的 childId 预先登记给另一张单 → bounce 里的 markChild 必抛 MARK_NAME_TAKEN
-    markChild(newChildId, { role: 'worker', label: 'issue:9999', worktree: join(dir, '.coordinate', 'worktrees', 'issue-9999') });
+    markChild(newChildId, { role: 'worker', label: 'issue:9999', worktree: join(dir, '.Concerto', 'worktrees', 'issue-9999') });
   }
   const REVIEWER = `rev-${issueId}`;
   const parent = { id: `p-${issueId}`, session: { header: { cwd: dir } } };
@@ -178,8 +178,8 @@ test('#227 结算被拒（幽灵 sha）⇒ 不把报告回写 GitHub 评论', as
   try {
     const prepared = await prepareIssue({ dir, issue: { id: issueId, title: 't', folders: ['src'] }, runCommand });
     assert.equal(prepared.ok, true, JSON.stringify(prepared));
-    // 工作区级 GitHub 源：loadSessionGithub 会回退读 <dir>/.coordinate/github.json。
-    writeFileSync(join(dir, '.coordinate', 'github.json'), JSON.stringify({ repo: 'o/r' }));
+    // 工作区级 GitHub 源：loadSessionGithub 会回退读 <dir>/.Concerto/github.json。
+    writeFileSync(join(dir, '.Concerto', 'github.json'), JSON.stringify({ repo: 'o/r' }));
     markChild(WORKER, { role: 'worker', issue: issueId, repo: dir, worktree: prepared.worktree });
     await upsertIssue(dir, {
       id: issueId, title: 't', folders: ['src'], status: 'RUNNING', worktree: prepared.worktree,

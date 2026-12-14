@@ -32,7 +32,7 @@ function makeRepo(prefix, id) {
   writeFileSync(join(dir, 'f.txt'), 'BASE\n');
   git(['add', '-A'], dir);
   commit(['commit', '-q', '-m', 'base'], dir);
-  const wt = join(dir, `.coordinate`, 'worktrees', `issue-${id}`);
+  const wt = join(dir, `.Concerto`, 'worktrees', `issue-${id}`);
   mkdirSync(wt, { recursive: true });
   git(['worktree', 'add', '-q', '-b', `issue-${id}`, wt], dir);
   return { dir, wt };

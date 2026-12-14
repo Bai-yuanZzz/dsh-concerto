@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { DEFAULTS, loadSettings, onSettingsChange, saveSettings } from './settings.js';
 
-const KEY = 'code-studio.settings';
+const KEY = 'concerto.settings';
 const mem = new Map();
 globalThis.localStorage = {
   getItem: (k) => (mem.has(k) ? mem.get(k) : null),

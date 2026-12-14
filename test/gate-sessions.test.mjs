@@ -14,7 +14,7 @@ const BOT = { session: { header: { id: 'botharness-82d03e76-2cb5-453d-8b03-a436e
 
 function makeGate(issues, agent = BOT) {
   const dir = mkdtempSync(join(tmpdir(), 'gate-bot-'));
-  mkdirSync(join(dir, '.coordinate'));
+  mkdirSync(join(dir, '.Concerto'));
   // agent 可以是函数：需要拿 dir（例如把会话 cwd 设成仓库根）时用。
   const who = typeof agent === 'function' ? agent(dir) : agent;
   let handler;
@@ -30,7 +30,7 @@ function makeGate(issues, agent = BOT) {
 
 /** 日志行拆成字段；没生成文件就是空数组。 */
 function logLines(dir) {
-  const file = join(dir, '.coordinate', 'tool-gate.log');
+  const file = join(dir, '.Concerto', 'tool-gate.log');
   if (!existsSync(file)) return [];
   return readFileSync(file, 'utf8').split('\n').filter(Boolean).map((line) => line.split('\t'));
 }
@@ -57,7 +57,7 @@ test('文档 → allow', async () => {
 
 test('台账目录 → allow', async () => {
   const { dir, run } = makeGate([]);
-  const out = await run('write', { file_path: join(dir, '.coordinate/live.json'), content: '{}' });
+  const out = await run('write', { file_path: join(dir, '.Concerto/live.json'), content: '{}' });
   assert.notEqual(out.kind, 'deny');
 });
 

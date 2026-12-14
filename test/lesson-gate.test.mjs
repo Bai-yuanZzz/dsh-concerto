@@ -11,7 +11,7 @@ import { createTools } from '../lib/tools.js';
 
 function tmpWs() {
   const root = mkdtempSync(join(tmpdir(), 'lesson-gate-'));
-  mkdirSync(join(root, '.coordinate', 'memory'), { recursive: true });
+  mkdirSync(join(root, '.Concerto', 'memory'), { recursive: true });
   return root;
 }
 
@@ -177,9 +177,9 @@ test('注入预算：只有手工规则且自己就超预算 → 显式告警「
 });
 
 test('记忆根归一：仓库是工作区子目录时，知识条目与自动规则都落在工作区根（不是子仓）', async () => {
-  // 场景：<ws>/.coordinate 存在，<ws>/sub 自己没有 .coordinate。
+  // 场景：<ws>/.Concerto 存在，<ws>/sub 自己没有 .Concerto。
   // addKnowledge 内部会 resolveMemoryRootDir，addRule 不会 —— 采集入口不统一就会分叉：
-  // 自动规则写进 <sub>/.coordinate，工作区根的注入路径永远读不到，@nongate 静默空转。
+  // 自动规则写进 <sub>/.Concerto，工作区根的注入路径永远读不到，@nongate 静默空转。
   const ws = tmpWs();
   try {
     const sub = join(ws, 'sub');
@@ -195,19 +195,19 @@ test('记忆根归一：仓库是工作区子目录时，知识条目与自动�
     assert.equal(r.rulesAdded, 1);
 
     // 1) 规则落在工作区根
-    const ruleDoc = JSON.parse(readFileSync(join(ws, '.coordinate', 'memory', 'rules.json'), 'utf8'));
+    const ruleDoc = JSON.parse(readFileSync(join(ws, '.Concerto', 'memory', 'rules.json'), 'utf8'));
     assert.equal(ruleDoc.rules.filter(isAutoRule).length, 1);
     assert.equal(ruleDoc.rules[0].source, 'lesson:72');
     assert.equal(loadRules(ws).rules.filter(isAutoRule).length, 1);
 
-    // 2) 子仓没被凭空造出 .coordinate
-    assert.equal(existsSync(join(sub, '.coordinate')), false, '子仓不该长出 .coordinate');
+    // 2) 子仓没被凭空造出 .Concerto
+    assert.equal(existsSync(join(sub, '.Concerto')), false, '子仓不该长出 .Concerto');
 
     // 3) 知识条目也落在工作区根
-    const kDoc = JSON.parse(readFileSync(join(ws, '.coordinate', 'memory', 'knowledge.json'), 'utf8'));
+    const kDoc = JSON.parse(readFileSync(join(ws, '.Concerto', 'memory', 'knowledge.json'), 'utf8'));
     assert.equal(kDoc.items.length, 1);
     assert.equal(kDoc.items[0].nongate, '机器判不了');
-    assert.equal(existsSync(join(sub, '.coordinate', 'memory', 'knowledge.json')), false);
+    assert.equal(existsSync(join(sub, '.Concerto', 'memory', 'knowledge.json')), false);
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
 
@@ -232,13 +232,13 @@ test('旧存量条目首次收到 @nongate：合并命中也要落规则，否�
     assert.equal(r.added, 0);
     assert.equal(r.rulesAdded, 1, '合并命中也必须落规则');
 
-    const ruleDoc = JSON.parse(readFileSync(join(ws, '.coordinate', 'memory', 'rules.json'), 'utf8'));
+    const ruleDoc = JSON.parse(readFileSync(join(ws, '.Concerto', 'memory', 'rules.json'), 'utf8'));
     const auto = ruleDoc.rules.filter(isAutoRule);
     assert.equal(auto.length, 1);
     assert.equal(auto[0].source, 'lesson:72');
     assert.equal(auto[0].text, '新旧条目合并时归宿必须一起生效');
     // 归宿确实回填到了条目上（合并分支的补挂逻辑）。
-    const kDoc = JSON.parse(readFileSync(join(ws, '.coordinate', 'memory', 'knowledge.json'), 'utf8'));
+    const kDoc = JSON.parse(readFileSync(join(ws, '.Concerto', 'memory', 'knowledge.json'), 'utf8'));
     assert.equal(kDoc.items.length, 1);
     assert.equal(kDoc.items[0].nongate, '机器判不了该不该合并');
   } finally { rmSync(ws, { recursive: true, force: true }); }

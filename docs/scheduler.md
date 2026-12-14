@@ -59,7 +59,7 @@ code_op op=bindAssignments work="<仓库路径或名字>" [dryRun=true]
 - `lib/studio-scheduling.js` 的归一包装（`lib/index.js` 接线处给的正是它）；
 - 裸适配器（`createScheduler(...)` 的返回值，或手写的同形对象——`capabilities()` 返回裸 caps 而非 `{ ok, value }`）。
 
-`asScheduling()` 按包装标记（`Symbol.for('code-studio.scheduling')`）认：已是包装就原样返回，不重复包；裸对象就地包一层。所以「消费侧必须拿到包装实例」不再是隐含契约，裸 `capabilities()` 也不会被误读成 `CAPABILITIES_FAILED`。
+`asScheduling()` 按包装标记（`Symbol.for('concerto.scheduling')`）认：已是包装就原样返回，不重复包；裸对象就地包一层。所以「消费侧必须拿到包装实例」不再是隐含契约，裸 `capabilities()` 也不会被误读成 `CAPABILITIES_FAILED`。
 
 包装层的失败码：
 

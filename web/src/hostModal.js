@@ -91,7 +91,7 @@ function ensureRoot(state, cssText) {
   const doc = state.host.document;
   const root = doc.createElement('div');
   const style = doc.createElement('style');
-  root.className = 'code-studio-host-modal-root';
+  root.className = 'concerto-host-modal-root';
   style.textContent = cssText;
   root.appendChild(style);
   doc.body.appendChild(root);

@@ -36,7 +36,7 @@ async function makeRepo() {
   // gate: safe dir 由上一行 mkdtempSync 现建，其余是写死字面量
   const init = await runCommand(`git init -q -b main "${dir}"`, { cwd: tmpdir(), timeoutMs: 60000 });
   assert.equal(init.code, 0, `git 不可用：${init.stderr}`);
-  writeFileSync(join(dir, '.gitignore'), '.coordinate/\n');
+  writeFileSync(join(dir, '.gitignore'), '.Concerto/\n');
   writeFileSync(join(dir, 'README.md'), 'BASE\n');
   await git(dir, 'add -A');
   await git(dir, '-c user.name=t -c user.email=t@t commit -q -m base');
@@ -144,7 +144,7 @@ test('#283 新进程冷恢复：只靠持久 marks.json 把 PASS 落进台账', 
     clearMarks();
     markChild(REVIEWER, {
       role: 'reviewer', parentId: `p-${issueId}`, label: `issue:${issueId}`,
-      worktree: join(dir, '.coordinate', 'worktrees', `issue-${issueId}`), repo: dir,
+      worktree: join(dir, '.Concerto', 'worktrees', `issue-${issueId}`), repo: dir,
     });
 
     const scriptDir = mkdtempSync(join(tmpdir(), 'cs-child-end-cold-'));

@@ -96,7 +96,7 @@ flowchart TD
 | `MERGEABLE` | 主管/合并闸 | → `DONE`（冲突 → `RUNNING`） |
 | `DONE` | 归档 | 写记忆/知识 |
 
-插件台账（`.coordinate/issues/`，一实体一文件 + `_meta.json`；#163 之前是单文件 `issues.json`）的状态白名单是 `READY` / `RUNNING` / `PLANNING` / `AUDITING` / `APPROVING` / `REVIEW` / `DONE` / `FAILED` 八个（`lib/studio-store.js:58` 的 `STATUSES`）。其中插件**自己只写** `READY` / `RUNNING` / `REVIEW` / `DONE` / `FAILED`，以及 `APPROVING`（合并闸判人工级高危时写入，等人 `approve=true`）。`PLANNING` / `AUDITING` 保留但零写点（#261 还原）：它们目前只是 §4 上图（角色流水线）里的规划/审计**阶段**，无人落盘，词表是给外部写入立据的 —— 零写点 ≠ 该删词表。账本状态宽松（未知值不抛），谁合法由工具层校验；存量单不动。
+插件台账（`.Concerto/issues/`，一实体一文件 + `_meta.json`；#163 之前是单文件 `issues.json`）的状态白名单是 `READY` / `RUNNING` / `PLANNING` / `AUDITING` / `APPROVING` / `REVIEW` / `DONE` / `FAILED` 八个（`lib/studio-store.js:58` 的 `STATUSES`）。其中插件**自己只写** `READY` / `RUNNING` / `REVIEW` / `DONE` / `FAILED`，以及 `APPROVING`（合并闸判人工级高危时写入，等人 `approve=true`）。`PLANNING` / `AUDITING` 保留但零写点（#261 还原）：它们目前只是 §4 上图（角色流水线）里的规划/审计**阶段**，无人落盘，词表是给外部写入立据的 —— 零写点 ≠ 该删词表。账本状态宽松（未知值不抛），谁合法由工具层校验；存量单不动。
 
 ## 5. 角色卡要点
 
@@ -129,7 +129,7 @@ flowchart TD
   - `>0`：`cleanupWorkspace` 返 `WORKTREE_UNMERGED`，**目录与分支都不动**（成果是唯一副本，拆掉就成孤儿提交，重派还会静默开一个空副本，审校审空 diff 也能给 PASS），回执点名未合并的 sha 与条数；保留成果走 `code_op merge`，确认不要了先人工 `git branch -D issue-<id>` 再拆。
   - **`force` 不豁免这条**（#241）：`code_op cancel removeCopy=true` 是真正的删除点，force 只丢弃**未提交改动**（先把 porcelain 摘要记进回执）；分支上还有未合并提交时拒拆。判不出（git 跑不动 / 找不到 `main`、`master`）时删除路径也拒（`WORKTREE_UNMERGED_UNKNOWN`）——判不了不等于没成果，非删除路径保持旧行为。
   - `removeWorktree` 自己再兜一层：删分支前重数一遍，还有未合并提交就只拆目录、保留分支并回报 `branchKept`。
-  - 「分支曾经存在」只认盘上证据（#238）：`logs/refs/heads/issue-<id>` 里还有行（`branch -D` 会连 log 一起删，手工删 ref 不会），或 `.coordinate/worktrees/issue-<id>` 目录还残留。**台账里有 progress/report/review 不算**——那只是「登记过」，分支可能从没建过（#188/#192 就是被这条误拒成 `WORKTREE_BRANCH_GONE`，只能人工 `git branch` 才过得去）。有证据才拒 `WORKTREE_BRANCH_GONE`，并把读到的 reflog 行/目录路径原样回执；没有证据就按新单建，回执写清 `branchBase`（派单时的 HEAD）与判定依据 `no-evidence`。
+  - 「分支曾经存在」只认盘上证据（#238）：`logs/refs/heads/issue-<id>` 里还有行（`branch -D` 会连 log 一起删，手工删 ref 不会），或 `.Concerto/worktrees/issue-<id>` 目录还残留。**台账里有 progress/report/review 不算**——那只是「登记过」，分支可能从没建过（#188/#192 就是被这条误拒成 `WORKTREE_BRANCH_GONE`，只能人工 `git branch` 才过得去）。有证据才拒 `WORKTREE_BRANCH_GONE`，并把读到的 reflog 行/目录路径原样回执；没有证据就按新单建，回执写清 `branchBase`（派单时的 HEAD）与判定依据 `no-evidence`。
   - 已经丢了（reflog 行里还有 sha）：`git fsck --lost-found` → `git branch issue-<id> <要接上的提交>`；插件不替你猜哪条是该留的成果。
 - 报告模板：改了什么 / 怎么验证 / 未做什么 / `- [经验]` 行（喂知识层）。
 
@@ -169,7 +169,7 @@ flowchart TD
 
 **约束**：信件里不放代码、不放 diff、不放方案——那些走 issue 台账。信使永远只看摘要，这是它上下文不膨胀的原因。
 
-**落盘（#281 起一信一文件，`lib/letter-mailbox.js`；`lib/studio-letters.js` 是兼容门面）**：`<工作区根>/.coordinate/letters/inbox/<safe-from>__<at-UTC紧凑>.json`，一封一个信封（规范 `dsh-letter/v1`，`letterFileName`）；同目录 tmp + `linkSync` 排他占名（`EEXIST` 才试 `-1`），不会覆盖同名文件。`lettersRoot()` 把路径钉在主工作区：子会话 cwd 是 `.coordinate/worktrees/issue-N`，在副本里投信也会上溯到主仓信箱——副本合并完就清掉，信不能跟着陪葬。回信同样是写一封新文件（`re` 指回原信），原信的 `state=replied` 由读路径派生（有信 `re===id` 即视为已回），所以**没有读-改-写**：不会吞并发来信，也不会把坏文件顺手删掉。**读即归档**：`code_letter action=inbox` 把本批信文件 `renameSync` 进 `letters/archive/`，并把完整正文按 `## <id>` 幂等追加到 `letters/archive.md`；文件位置就是已读状态，不再维护 `.moved.jsonl`。老 `letters.jsonl` / `.moved.jsonl` 只读兼容（`scanMailbox`），不重写不删除、不做存量迁移。
+**落盘（#281 起一信一文件，`lib/letter-mailbox.js`；`lib/studio-letters.js` 是兼容门面）**：`<工作区根>/.Concerto/letters/inbox/<safe-from>__<at-UTC紧凑>.json`，一封一个信封（规范 `dsh-letter/v1`，`letterFileName`）；同目录 tmp + `linkSync` 排他占名（`EEXIST` 才试 `-1`），不会覆盖同名文件。`lettersRoot()` 把路径钉在主工作区：子会话 cwd 是 `.Concerto/worktrees/issue-N`，在副本里投信也会上溯到主仓信箱——副本合并完就清掉，信不能跟着陪葬。回信同样是写一封新文件（`re` 指回原信），原信的 `state=replied` 由读路径派生（有信 `re===id` 即视为已回），所以**没有读-改-写**：不会吞并发来信，也不会把坏文件顺手删掉。**读即归档**：`code_letter action=inbox` 把本批信文件 `renameSync` 进 `letters/archive/`，并把完整正文按 `## <id>` 幂等追加到 `letters/archive.md`；文件位置就是已读状态，不再维护 `.moved.jsonl`。老 `letters.jsonl` / `.moved.jsonl` 只读兼容（`scanMailbox`），不重写不删除、不做存量迁移。
 
 | 字段 | 说明 |
 |---|---|
@@ -222,7 +222,7 @@ flowchart TD
 | mode | 谁写 | 存哪 | 适用 |
 |---|---|---|---|
 | `own` | Bot 自己 | 自有本地文件 + git | Bot Harness 等自带记忆的宿主 |
-| `hosted` | 插件记忆层 | `.coordinate/memory/`（插件统一管生命周期/归档/git 由仓库本身承担） | Agent 会话等无自有记忆的宿主 |
+| `hosted` | 插件记忆层 | `.Concerto/memory/`（插件统一管生命周期/归档/git 由仓库本身承担） | Agent 会话等无自有记忆的宿主 |
 
 - 默认值按宿主能力探测，可按角色覆盖（信使要常驻记忆 → 至少 `messenger` 强制非 `session`；一次性实现者无所谓）。
 - `hosted` 模式下角色卡里「把要点记下来」的指令一律改写成调记忆工具，不写文件——否则两套记忆并存必然漂移。
@@ -263,7 +263,7 @@ flowchart TD
 **③ 记忆跟角色走，不跟会话走**。这是②能成立的前提：主管的持久状态不放在 `sessions/<sid>/`（会话一换就丢），放在**角色层**锚点：
 
 ```
-<repo>/.coordinate/memory/roles/director/
+<repo>/.Concerto/memory/roles/director/
   state.md        项目状态锚点：阶段、未决、风险（心跳自动更新）
   decisions.md    拆单判据历史（验收判据复用：同类任务不再重想）
 ```
@@ -414,7 +414,7 @@ export function resume?(childId)       // 可选：dsh 有（常驻会话按 id 
 | `contract-key-added` | WARN | 改动的 `.json` / `.yml` / `.yaml` 里出现了基线没有的键名（新建/删除的文件不算，基线已有该键只是挪位置也不算） | 记录并确认：新增功能还是改了对外契约 |
 | `gate-engine-no-static-import` | FAIL（`fixed`） | 新增行里 `lib/studio-gates-merge.js` / `lib/studio-gate-policy.js` 静态 import（`import … from` / 副作用 `import '…'` / 动态 `import()` / `require(`）判据引擎 `studio-constraints`。判据必须由子进程现读盘上代码跑（`lib/constraint-cli.mjs`）；进程内静态引用拿到的是宿主启动那一刻的引擎，引擎改动合进 `main` 之后不重启就不生效 | 打回：改走 `constraint-cli.mjs` 子进程；确需静态引用则 `// gate: safe <理由>` 留痕。**这条不能被项目层降级** |
 | `state-probe-failopen` | FAIL（`fixed`） | 新增行把读现场状态的结果当布尔短路：`if (<x> && …)` / `if (<x>)` / `if (<x>.ok && …)`（成员形态按根标识符判），而 `x` 在同一文件里由 `worktreeState` / `patchIdOf` / `loadIssues` / `readLedger` / `gitHeadOf` 赋值（同名变量取用法之前最近的一次赋值）。这几个函数读不出时返回 `null`，含义是**判不了**，不是「没有变化」；没有 `if (!x)` / `x == null` / `!x.ok` 这类否定分支就等于把「判不了」静默当成「没问题」（#201 的现场：合并闸 `now && now.sha !== reviewedSha` 放行了一份绑在别的 commit 上的 PASS）。否定分支按**整文件**判（已知上限，见 §6.7）；搬家豁免与 `// gate: safe <理由>` 出口同 shell 规则 | 打回：读不出状态就显式拒（`REVIEW_UNVERIFIED` 这类结论），别用 `x &&` 跳过判据 |
-| `constraint-rules-modified` | WARN（`fixed`） | diff 里出现 `docs/constraints.md` 或 `.coordinate/memory/rules.json` | 人工确认规则变更；**这条不能被项目层降级** |
+| `constraint-rules-modified` | WARN（`fixed`） | diff 里出现 `docs/constraints.md` 或 `.Concerto/memory/rules.json` | 人工确认规则变更；**这条不能被项目层降级** |
 | `shell-template-injection` | FAIL（`fixed`） | 新增行把模板插值 `${…}` 拼进 shell / 正则 / eval 类 sink（认 sink 实参列表里任意位置的模板字面量，含数组元素与非首参、嵌套模板的内层插值；跨行实参列表与跨行模板、字符串拼接判不了，花括号未配平报人工）。三个出口：表达式自带消毒器 / 同函数内调用行之前该标识符由消毒器赋值 / 当前 sink 段内或上一行 `// gate: safe <理由>`。**搬家豁免**：新增行按空白归一化（连续空白压成单空格再去首尾）后与**本 diff 的 `-` 行**某行相同 → 旧位置已删、这是搬家，不是本单新引入的用法，不判（否则拆分/重命名文件会被逼着逐行补 `// gate: safe`，那是给误报打补丁）。归一化使函数搬去别的缩进层级（#110）也算搬家；行文本内容改一个字符（变量名/参数）仍不算。按 `-` 行而不是「基线任一文件的全部行」：后者会让源文件任意一次无关改动都成为「所有裸插值行可被复制到新上下文」的通行证（#90 审校实测）。 | 打回：插值先过白名单或加 `// gate: safe 理由` 留痕；**这条不能被项目层降级** |
 | `changelog-fragment-only` | FAIL | diff 里 `CHANGELOG.md` 出现新增行时按提交归属判：`git log base..head -- CHANGELOG.md` 取区间内真正改过该文件的提交 subject，全部命中 `/^chore\(release\)/` 才放行；工作区里还有未提交的 `+` 行 → FAIL（未提交的改动不可能是发版提交——合并闸的判据跑在 `commitWorktreePending` **之前**，副本 HEAD 还是分支起点，拿它的 subject 当证据会漏判）；一条归属提交都取不到 → FAIL（判不了按不通过）；只有 git 整体跑不动才降级 WARN 并写进 warnings。发版提交（`chore(release): …`）是唯一允许动 `CHANGELOG.md` 的路径 | 打回：这一单的条目写 `changelog.d/<单号>.md`（每条 `- ` 开头），发版时 `node scripts/changelog-release.mjs` 按单号升序拼装（#139） |
 | `changelog-fragment-bullet` | FAIL | 本次 diff 里**新增**（`status=A`）的 `changelog.d/<数字>.md`（`/^changelog\.d\/\d+\.md$/`，与发版脚本收的 `/^(\d+)\.md$/` 同名口径；非数字名（`162-fix.md`）归 `changelog-fragment-name` 管、`0` 开头的名字发版脚本在 `scripts/changelog-release.mjs:53-59` 直接抛 `FRAGMENT_NAME` 退出 1（硬拒，不是跳过））磁盘内容没有任何一行匹配 `/^\s*- \S/`。发版脚本 `scripts/changelog-release.mjs` 只收 `- ` 行，纯叙述段会被当空碎片跳过（退出码 0），条目永远进不了 CHANGELOG。存量碎片不回溯；碎片读不到降级 WARN 并写进 warnings（判不了不当有罪） | 打回：碎片正文至少要一条 `- ` bullet（#162） |
@@ -561,6 +561,6 @@ export function resume?(childId)       // 可选：dsh 有（常驻会话按 id 
 
 ## 11. 约束反推
 
-输入是 `<repo>/.coordinate/issues/` 下所有实体的 `review.report` / `audit.report` 正文（只认行首带 `高|中|低` 的列表项与表格行，抽不到的行跳过）。
-归一化抹掉会随时间变化的部分——路径行号、commit sha、单号、长反引号代码——再压成 ≤60 字符的一句话，按文本去重计数，输出 `.coordinate/constraints-candidates.json`（`npm run derive:constraints`）。
+输入是 `<repo>/.Concerto/issues/` 下所有实体的 `review.report` / `audit.report` 正文（只认行首带 `高|中|低` 的列表项与表格行，抽不到的行跳过）。
+归一化抹掉会随时间变化的部分——路径行号、commit sha、单号、长反引号代码——再压成 ≤60 字符的一句话，按文本去重计数，输出 `.Concerto/constraints-candidates.json`（`npm run derive:constraints`）。
 产物只是候选：人过一遍合并同义、判轻重，再 `code_op rule add` 落成规则；脚本不写 `rules.json`、不生成判据。

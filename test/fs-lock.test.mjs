@@ -3,7 +3,7 @@
 // ① 真并发：两个进程各 N 次读-改-写，最终值必须正好 2N（互斥真的互斥）；
 // ② 崩溃恢复：残留目录锁 mtime 超过 staleMs → 接管；没超龄 → 等，不抢；
 // ③ 升级兼容：旧版 `openSync('wx')` 留下的普通文件锁 → 超龄才清，未超龄只等；
-// ④ 空锁（目录刚建、owner.json 还没写）按 mtime 判 ≠ stale（.coordinate/memory/rules.json 那条）；
+// ④ 空锁（目录刚建、owner.json 还没写）按 mtime 判 ≠ stale（.Concerto/memory/rules.json 那条）；
 // ⑤ writeFileAtomic 的读回校验真能发现「rename 回来了但盘上是空的」；
 // ⑥ 同进程两个 async 持锁者串行不死锁（异步路径必须让出事件循环）；
 // ⑨ rename 自身抛 EPERM = 没提交，不许带 verifyFailed（静默降级策略不变）；

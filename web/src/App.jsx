@@ -77,7 +77,7 @@ function PixelBoard({ issues, sel, onSelect }) {
   // 时间轴缩放（Alt+滚轮，剪辑软件式）：z ∈ [0.35,3]，只拉伸水平几何，记忆在 localStorage
   const [zoom, setZoom] = useState(() => {
     try {
-      const v = Number(localStorage.getItem('code-studio.zoom'));
+      const v = Number(localStorage.getItem('concerto.zoom'));
       return v >= 0.35 && v <= 3 ? v : 1;
     } catch { return 1; }
   });
@@ -113,7 +113,7 @@ function PixelBoard({ issues, sel, onSelect }) {
       const anchor = Math.max(0, Math.min(wrap.clientWidth, e.clientX - rect.left));
       const px = wrap.scrollLeft + anchor;
       zoomRef.current = zNew;
-      try { localStorage.setItem('code-studio.zoom', String(zNew)); } catch { /* ignore */ }
+      try { localStorage.setItem('concerto.zoom', String(zNew)); } catch { /* ignore */ }
       pendingScroll.current = px * (zNew / zOld) - anchor;
       setZoom(zNew);
     };
@@ -227,8 +227,8 @@ const SOLO_SETTINGS = VIEW === 'settings';
 
 export default function App({ boot }) {
   const [snap, setSnap] = useState(null);
-  const [sel, setSel] = useState(() => { try { return localStorage.getItem('code-studio.sel') || undefined; } catch { return undefined; } });
-  const [repo, setRepo] = useState(() => { try { return localStorage.getItem('code-studio.repo') || ''; } catch { return ''; } });
+  const [sel, setSel] = useState(() => { try { return localStorage.getItem('concerto.sel') || undefined; } catch { return undefined; } });
+  const [repo, setRepo] = useState(() => { try { return localStorage.getItem('concerto.repo') || ''; } catch { return ''; } });
   const [expanded, setExpanded] = useState({});
   const [q, setQ] = useState('');
   /* 窄面板（DSH 右栏）默认分体：一次只显示一个窗格，rail 的窗格按钮切换 */
@@ -254,7 +254,7 @@ export default function App({ boot }) {
   const load = useCallback(async () => {
     const repoAt = repoRef.current;
     try {
-      const s = await api('/code-studio/api/state');
+      const s = await api('/concerto/api/state');
       if (repoAt === repoRef.current) { setSnap(s); setLoadErr(null); }
     }
     catch (e) {
@@ -266,7 +266,7 @@ export default function App({ boot }) {
   /* 待办只读列表：走规格化入口 op=run/name=openItems（后端 op 层已注册，不在 web-server 加分支） */
   const loadOpen = useCallback(async () => {
     try {
-      const r = await api('/code-studio/api/action', { op: 'run', name: 'openItems', args: {} });
+      const r = await api('/concerto/api/action', { op: 'run', name: 'openItems', args: {} });
       if (r && r.ok && r.data) setOpenItems(r.data);
     } catch { /* 待办读失败不打扰主流程（老宿主没这个 op 时也一样） */ }
   }, []);
@@ -277,8 +277,8 @@ export default function App({ boot }) {
   useEffect(() => {
     if (!SOLO_MONITOR && !SOLO_REPOS) return () => undefined;
     const on = (e) => {
-      if (e.key === 'code-studio.sel' && e.newValue) setSel(e.newValue);
-      if (e.key === 'code-studio.repo') setRepo(e.newValue || '');
+      if (e.key === 'concerto.sel' && e.newValue) setSel(e.newValue);
+      if (e.key === 'concerto.repo') setRepo(e.newValue || '');
     };
     window.addEventListener('storage', on);
     return () => window.removeEventListener('storage', on);
@@ -286,14 +286,14 @@ export default function App({ boot }) {
 
   const pickSel = (id) => {
     setSel(id);
-    try { localStorage.setItem('code-studio.sel', String(id)); } catch { /* 无痕模式忽略 */ }
+    try { localStorage.setItem('concerto.sel', String(id)); } catch { /* 无痕模式忽略 */ }
   };
 
-  /* 仓库列表 → 监控：写 code-studio.repo（+ 首个 issue 进 code-studio.sel），再让宿主打开监控面板；
+  /* 仓库列表 → 监控：写 concerto.repo（+ 首个 issue 进 concerto.sel），再让宿主打开监控面板；
      dir 为空（「仓库列表」按钮 / 看全部）= 只清选中、退出监控，不惊动宿主。 */
   const pickRepo = (dir, firstId) => {
     setRepo(dir || '');
-    try { localStorage.setItem('code-studio.repo', dir || ''); } catch { /* 无痕模式忽略 */ }
+    try { localStorage.setItem('concerto.repo', dir || ''); } catch { /* 无痕模式忽略 */ }
     /* 换仓库时清掉旧选中，报告不再串仓（除非调用方指定了该仓的首个 issue） */
     if (firstId) pickSel(firstId); else pickSel('');
     /* 视图切换由宿主（BH 侧栏）掌握：进监控、回列表都只发消息，iframe 自己不跳转 */
@@ -311,7 +311,7 @@ export default function App({ boot }) {
       if (op === 'run' && NEEDS_PANEL_TOKEN.has(body.name)) {
         body.args = { ...(body.args || {}), panelToken: PANEL_TOKEN() };
       }
-      const r = await api('/code-studio/api/action', body);
+      const r = await api('/concerto/api/action', body);
       if (r && r.text && (!(opts && opts.silent) || r.ok === false)) toast(r.text, r.ok === false);
       await load();
       return r;
@@ -720,7 +720,7 @@ function ReposView({ repos, workspaces, dir, act, toast, issues, onOpen, selRepo
   const removeBusyRef = useRef(false);
   const [expanded, setExpanded] = useState(() => {
     try {
-      const saved = JSON.parse(localStorage.getItem('code-studio.wsExpanded.v1') || '{}');
+      const saved = JSON.parse(localStorage.getItem('concerto.wsExpanded.v1') || '{}');
       return saved && typeof saved === 'object' && !Array.isArray(saved) ? saved : {};
     } catch { return {}; }
   });
@@ -747,7 +747,7 @@ function ReposView({ repos, workspaces, dir, act, toast, issues, onOpen, selRepo
   }, [repos, workspaces, dir]);
   const toggle = (key, open) => setExpanded((current) => {
     const next = { ...current, [key]: !open };
-    try { localStorage.setItem('code-studio.wsExpanded.v1', JSON.stringify(next)); } catch { /* 无痕模式忽略 */ }
+    try { localStorage.setItem('concerto.wsExpanded.v1', JSON.stringify(next)); } catch { /* 无痕模式忽略 */ }
     return next;
   });
   const metaOf = (its) => {
@@ -839,7 +839,7 @@ function ReposView({ repos, workspaces, dir, act, toast, issues, onOpen, selRepo
             </section>
           );
         })}
-        {!repos.length && <div className="empty">还没有仓库。粘贴一个工作区绝对路径授权，或让 bot 调 code_studio authorize。</div>}
+        {!repos.length && <div className="empty">还没有仓库。粘贴一个工作区绝对路径授权，或让 bot 调 concerto authorize。</div>}
       </div>
     </main>
     {removeGroup && <Modal.Root isOpen onOpenChange={(open) => { if (!open) closeRemove(); }}>

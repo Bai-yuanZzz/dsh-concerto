@@ -6,7 +6,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { HISTORICAL_COUNT_DOCS, countDriftIn } from '../scripts/self-check-constraints.mjs';
+import { HISTORICAL_COUNT_DOCS, SKIP_DIRS, countDriftIn } from '../scripts/self-check-constraints.mjs';
 import { BUILTIN } from '../lib/constraint-defs.js';
 import { DEFS_CORE } from '../lib/constraint-defs-core.js';
 import { INJECTION_DEFS } from '../lib/constraint-defs-injection.js';
@@ -17,6 +17,10 @@ import { DOCS_DEFS } from '../lib/constraint-defs-docs.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '..');
+
+test('#287 扫描排除项：历史/现行状态目录都要跳过扫描', () => {
+  assert.ok(SKIP_DIRS.has('.coordinate') && SKIP_DIRS.has('.Concerto'), '历史/现行状态目录都要跳过扫描');
+});
 
 test('#98 历史快照：真实 CHANGELOG 里的「内置 13 条」不算漂移', () => {
   const text = readFileSync(join(ROOT, 'CHANGELOG.md'), 'utf8');

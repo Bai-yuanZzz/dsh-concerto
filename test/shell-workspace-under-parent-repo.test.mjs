@@ -1,7 +1,7 @@
 /**
  * #134：空壳判定只看盘，不问 git。
  *
- * 副本路径 `.coordinate/worktrees/issue-<id>` 在主仓目录内部。副本被清空（且 git 登记被 prune）
+ * 副本路径 `.Concerto/worktrees/issue-<id>` 在主仓目录内部。副本被清空（且 git 登记被 prune）
  * 后，在这个路径里跑 git 会向上找到主仓：`ls-files` / `rev-parse` 回答的是主仓，不是这棵副本。
  * 于是「副本是不是空壳」被主仓的受控文件带偏，掉进后面的闸 → MODULE_NOT_FOUND → 假 TEST_FAILED。
  * 本文件把「真仓内部的残留目录」与「有文件的目录」两种现场钉住。
@@ -24,7 +24,7 @@ async function makeRepo(tag) {
   const commit = await runCommand('git -c user.name=t -c user.email=t@t commit -q -m base', { cwd: dir, timeoutMs: 60000 });
   assert.equal(commit.code, 0, `commit 失败：${commit.stderr}`);
   // 模拟副本路径：主仓内部、未登记为 worktree
-  const shell = join(dir, '.coordinate', 'worktrees', 'issue-x');
+  const shell = join(dir, '.Concerto', 'worktrees', 'issue-x');
   mkdirSync(shell, { recursive: true });
   return { dir, shell };
 }
@@ -57,7 +57,7 @@ test('清空后只剩空子目录骨架 → 仍是空壳（Windows 占用下顶�
   const { dir, shell } = await makeRepo('skeleton');
   try {
     mkdirSync(join(shell, 'lib', 'nested'), { recursive: true });
-    mkdirSync(join(shell, '.coordinate', 'memory'), { recursive: true });
+    mkdirSync(join(shell, '.Concerto', 'memory'), { recursive: true });
     assert.equal(isShellWorkspace(shell), true, '整棵树没有文件 = 空壳');
 
     writeFileSync(join(shell, 'lib', 'nested', 'left.js'), 'x\n');

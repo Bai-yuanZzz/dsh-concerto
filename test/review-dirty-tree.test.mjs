@@ -28,7 +28,7 @@ async function makeRepo(tag) {
   assert.equal(init.code, 0, `git 不可用：${init.stderr}`);
   // gate: safe 同上（临时目录 + 本文件写死的 git 子命令）
   const git = (args) => runCommand(`git -C "${dir}" ${args}`, { cwd: dir, timeoutMs: 60000 });
-  writeFileSync(join(dir, '.gitignore'), '.coordinate/\n');
+  writeFileSync(join(dir, '.gitignore'), '.Concerto/\n');
   writeFileSync(join(dir, 'README.md'), 'BASE\n');
   await git('add -A');
   const commit = await git('-c user.name=t -c user.email=t@t commit -q -m base');

@@ -25,9 +25,9 @@ const at = (i) => new Date(Date.parse('2026-01-01T00:00:00.000Z') + i * 1000).to
 
 function fixture({ extraEnv = {} } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'cs-letters-mailbox-'));
-  const cwd = join(root, '.coordinate', 'worktrees', 'issue-281');
-  mkdirSync(cwd, { recursive: true }); // 建 B 的同时给 A 立起 .coordinate，lettersRoot(A) 才不上溯
-  mkdirSync(join(root, '.coordinate', 'letters'), { recursive: true });
+  const cwd = join(root, '.Concerto', 'worktrees', 'issue-281');
+  mkdirSync(cwd, { recursive: true }); // 建 B 的同时给 A 立起 .Concerto，lettersRoot(A) 才不上溯
+  mkdirSync(join(root, '.Concerto', 'letters'), { recursive: true });
   return { root, cwd, extraEnv };
 }
 
@@ -38,7 +38,7 @@ function withFixture(opts, fn) {
 
 /** 造一个只跑 tick 的轮询器：不起真定时器、不派单、不碰生产台账。 */
 function pollerFixture(root, extraEnv = {}) {
-  writeFileSync(join(root, '.coordinate', 'watch.json'), JSON.stringify({ enabled: true, intervalMs: 10000 }), 'utf8');
+  writeFileSync(join(root, '.Concerto', 'watch.json'), JSON.stringify({ enabled: true, intervalMs: 10000 }), 'utf8');
   const calls = [];
   const env = { ctx: { get: () => undefined }, promptText: async (sid, t) => { calls.push({ sid, text: t }); return { ok: true }; }, ...extraEnv };
   const poll = createPoller({ env, ensureStudio: async () => {}, runGithubSync: async () => ({}) });

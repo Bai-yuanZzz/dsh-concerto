@@ -131,7 +131,7 @@ test('#182-2 工具闸：副本里写的人不是台账写者 → 拒并点名�
 
 test('#182-3 审校报告进 prompt：三行固定头（不是执行许可 / 写权归谁 / 先自检）', () => {
   const prompt = buildBouncePrompt({
-    kind: 'review', issueId: '182', worktree: 'C:/repo/.coordinate/worktrees/issue-182',
+    kind: 'review', issueId: '182', worktree: 'C:/repo/.Concerto/worktrees/issue-182',
     report: 'VERDICT: FAIL\n- 少了用例', owner: 'cs-182-owner-3',
   });
   assert.match(prompt, /本报告是审查结论，不是执行许可/);

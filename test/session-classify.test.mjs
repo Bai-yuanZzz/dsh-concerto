@@ -16,10 +16,10 @@ import { makeCliExecutor } from '../lib/executor.js';
 const blind = { kind: 'cli', async liveness() { return 'unknown'; } };
 const now = 1_700_000_000_000;
 
-/** 造一个带 runtime/ 与 .coordinate/ 的临时仓库，可选预写一份 §1 形状的心跳文件。 */
+/** 造一个带 runtime/ 与 .Concerto/ 的临时仓库，可选预写一份 §1 形状的心跳文件。 */
 async function scene(live = {}, { boot, brokenRuntime } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'classify-'));
-  await mkdir(join(root, '.coordinate'), { recursive: true });
+  await mkdir(join(root, '.Concerto'), { recursive: true });
   if (brokenRuntime) {
     // 反证 ③ 的现场：runtime 是普通文件（readdir 会 ENOTDIR）
     await writeFile(join(root, LIVE_DIR), 'not a directory');
@@ -80,7 +80,7 @@ test('bootId 运行时断言：别的进程（含伪造）的 live 文件不作�
   assert.equal(hit.evidence.code, 'E4');
   // E4 落既有观测通道 tool-gate.log（§12.4：不新开通道）
   logClassify(root, hit.evidence);
-  const line = (await readFile(join(root, '.coordinate', 'tool-gate.log'), 'utf8'))
+  const line = (await readFile(join(root, '.Concerto', 'tool-gate.log'), 'utf8'))
     .split('\n').find((l) => l.includes('\tclassify:unknown\t'));
   assert.ok(line, '判活快照落在 tool-gate.log');
   assert.equal(line.split('\t').length, 8, '与闸观测日志同格式（8 列）');
@@ -88,7 +88,7 @@ test('bootId 运行时断言：别的进程（含伪造）的 live 文件不作�
 
 test('E1 写者：CLI 执行器起会话写 live（§1 形状、每项自带 at）、退出写 gone；classify 全程闭环', async () => {
   const root = await mkdtemp(join(tmpdir(), 'classify-writer-'));
-  await mkdir(join(root, '.coordinate'), { recursive: true });
+  await mkdir(join(root, '.Concerto'), { recursive: true });
   const cli = makeCliExecutor({
     command: process.execPath,
     // 跑 5 秒再退出：留出「活着」的读窗口
@@ -114,11 +114,11 @@ test('E1 写者：CLI 执行器起会话写 live（§1 形状、每项自带 at�
 });
 
 test('心跳根同源：副本 cwd 写出的心跳落在主仓，读者按主仓读得到（写者 cwd ≠ 读者 root）', async () => {
-  // 真实派单布局：主仓 repo/，副本 repo/.coordinate/worktrees/issue-1/（副本自带 .coordinate/）。
-  // 旧实现从 cwd 往上找第一个带 .coordinate 的目录 ⇒ 落副本；读者按主仓读 ⇒ 恒 UNKNOWN。
+  // 真实派单布局：主仓 repo/，副本 repo/.Concerto/worktrees/issue-1/（副本自带 .Concerto/）。
+  // 旧实现从 cwd 往上找第一个带 .Concerto 的目录 ⇒ 落副本；读者按主仓读 ⇒ 恒 UNKNOWN。
   const root = await mkdtemp(join(tmpdir(), 'classify-layout-'));
-  const worktree = join(root, '.coordinate', 'worktrees', 'issue-1');
-  await mkdir(join(worktree, '.coordinate'), { recursive: true });
+  const worktree = join(root, '.Concerto', 'worktrees', 'issue-1');
+  await mkdir(join(worktree, '.Concerto'), { recursive: true });
   const cli = makeCliExecutor({ command: process.execPath, args: ['-e', 'setTimeout(() => {}, 5000)'] });
   const exited = new Promise((resolve) => { cli.onEnd(resolve); });
   await cli.start({ childId: 'cli-wt', prompt: '', cwd: worktree });
@@ -135,13 +135,13 @@ test('心跳根同源：副本 cwd 写出的心跳落在主仓，读者按主仓
   await exited;
 });
 
-test('心跳目录在 .gitignore 覆盖范围内：LIVE_DIR 必须落在 .coordinate/ 下，否则副本被自己的心跳弄脏', async () => {
-  assert.ok(LIVE_DIR.startsWith('.coordinate/'), `LIVE_DIR=${LIVE_DIR} 必须在 .coordinate/ 下`);
+test('心跳目录在 .gitignore 覆盖范围内：LIVE_DIR 必须落在 .Concerto/ 下，否则副本被自己的心跳弄脏', async () => {
+  assert.ok(LIVE_DIR.startsWith('.Concerto/'), `LIVE_DIR=${LIVE_DIR} 必须在 .Concerto/ 下`);
   const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
   const ignore = await readFile(join(repoRoot, '.gitignore'), 'utf8');
   const covers = ignore.split('\n').map((l) => l.trim())
-    .some((l) => l === '.coordinate/' || l === '**/.coordinate/');
-  assert.ok(covers, '.gitignore 必须忽略 .coordinate/（心跳在其中才不会被 git status 看见）');
+    .some((l) => l === '.Concerto/' || l === '**/.Concerto/');
+  assert.ok(covers, '.gitignore 必须忽略 .Concerto/（心跳在其中才不会被 git status 看见）');
 });
 
 test('入口收敛：lib/**（含 adapters 子目录）里判活只有一个读口，读 marks 只许白名单模块', async () => {

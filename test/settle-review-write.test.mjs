@@ -24,7 +24,7 @@ async function makeRepo() {
   // gate: safe dir 由上一行 mkdtempSync 现建，其余是写死字面量
   const init = await runCommand(`git init -q -b main "${dir}"`, { cwd: tmpdir(), timeoutMs: 60000 });
   assert.equal(init.code, 0, `git 不可用：${init.stderr}`);
-  writeFileSync(join(dir, '.gitignore'), '.coordinate/\n');
+  writeFileSync(join(dir, '.gitignore'), '.Concerto/\n');
   writeFileSync(join(dir, 'README.md'), 'BASE\n');
   for (const args of ['add -A', '-c user.name=t -c user.email=t@t commit -q -m base']) {
     // gate: safe cwd 是同目录 mkdtemp，args 是写死字面量

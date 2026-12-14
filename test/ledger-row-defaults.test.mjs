@@ -1,6 +1,6 @@
 import './helpers/coordinate-home.mjs';
 // #166 并入的判据：实体写盘必须带归一后的默认字段 —— 缺一个就是一条「读侧靠猜」的行。
-// 现场反例：`.coordinate/issues/188.json` 只有 id/title/body/folders/write_scope/createdAt/updatedAt/progress，
+// 现场反例：`.Concerto/issues/188.json` 只有 id/title/body/folders/write_scope/createdAt/updatedAt/progress，
 // **没有 status**（读侧默认成 READY 才没炸），说明建条目/改条目的路径不写默认值。
 // 三条：① 新条目落盘带全默认字段；② 老行（缺 status）被改一次就补齐；③ 默认值不是「读侧兜出来的」——
 // 直接读盘上的 JSON 断，读侧怎么归一不影响结论。④（#240）默认值的内层数组每行独立。
@@ -12,7 +12,7 @@ import { join } from 'node:path';
 
 import { upsertIssue } from '../lib/studio-store.js';
 
-const ENTITY = (root, id) => join(root, '.coordinate', 'issues', `${id}.json`);
+const ENTITY = (root, id) => join(root, '.Concerto', 'issues', `${id}.json`);
 
 test('① 新条目落盘带全默认字段（status/tags/folders/progress）', async () => {
   const root = mkdtempSync(join(tmpdir(), 'cs-row-defaults-'));

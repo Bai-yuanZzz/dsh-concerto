@@ -47,7 +47,7 @@ if (frame) {
     element.click();
   };
   const setOpen = (name, open) => document.getElementById(name).contentWindow.__setModalOpen(open);
-  const dialogs = () => [...document.querySelectorAll('.coordinate-host-modal-root [data-frame]')].map((el) => el.dataset.frame).sort();
+  const dialogs = () => [...document.querySelectorAll('.Concerto-host-modal-root [data-frame]')].map((el) => el.dataset.frame).sort();
   const waitFor = async (predicate, message) => {
     for (let i = 0; i < 100; i++) { if (predicate()) return; await sleep(30); }
     throw new Error(message);
@@ -75,7 +75,7 @@ if (frame) {
     setOpen('outer', false);
     await waitFor(() => dialogs().join(',') === 'inner', 'programmatic non-top close was blocked');
     setOpen('inner', false);
-    await waitFor(() => !document.querySelector('.coordinate-host-modal-root'), 'host root was not removed');
+    await waitFor(() => !document.querySelector('.Concerto-host-modal-root'), 'host root was not removed');
     const inline = document.documentElement.style;
     assert(inline.overflow === '' && inline.overflowY === 'scroll' && inline.overflowX === '', 'inline overflow-y was not restored exactly');
     assert(document.body.style.overflow === '' && document.body.style.overflowX === 'auto' && document.body.style.overflowY === '', 'inline overflow-x was not restored exactly');

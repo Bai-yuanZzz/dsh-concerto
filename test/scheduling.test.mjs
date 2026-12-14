@@ -58,7 +58,7 @@ test('#269 bind：能力不支持与业务拒绝分开；成功时 value 带原�
   assert.deepEqual(conflict, { ok: false, code: 'CHILD_CONFLICT', reason: '已绑 s0' });
 
   const bound = await wrap({ listAssignments: () => [] }, {
-    bindExisting: async () => ({ ok: true, reused: true, worktree: '/repo/.coordinate/worktrees/issue-1' }),
+    bindExisting: async () => ({ ok: true, reused: true, worktree: '/repo/.Concerto/worktrees/issue-1' }),
   }).bind({ id: 1, repoDir: '/repo' }, 's1');
   assert.equal(bound.ok, true);
   assert.equal(bound.value.reused, true);

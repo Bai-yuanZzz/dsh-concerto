@@ -198,7 +198,7 @@ test('#267 父阶段汇总子阶段：S4 吃 S4a/S4b 的单，子阶段条目仍
   assert.equal(doing.stages[0].state, 'doing');
 });
 
-test('#267 两入口一致：code_studio action=plan 与 code_op plan 对同一台账同长度', async () => {
+test('#267 两入口一致：concerto action=plan 与 code_op plan 对同一台账同长度', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'plan-both-'));
   await mkdir(join(dir, 'docs'), { recursive: true });
   await writeFile(join(dir, 'docs', 'implementation-plan.md'), '## S7a 计划视图\n## S7b 心跳\n', 'utf8');
@@ -206,11 +206,11 @@ test('#267 两入口一致：code_studio action=plan 与 code_op plan 对同一�
 
   const studio = buildStudioTool({ workDir: () => dir });
   const enumValues = studio.parameters.properties.action.enum;
-  assert.ok(enumValues.includes('plan'), `code_studio 参数表要收 plan：${JSON.stringify(enumValues)}`);
+  assert.ok(enumValues.includes('plan'), `concerto 参数表要收 plan：${JSON.stringify(enumValues)}`);
   assert.match(studio.description, /\*\*plan\*\*/, '操作表文案里要有 plan，否则模型不知道它能调');
 
   const viaStudio = await studio.execute({ action: 'plan' }, {});
-  assert.match(viaStudio.report, /计划视图/, `code_studio 路由可达：${viaStudio.report}`);
+  assert.match(viaStudio.report, /计划视图/, `concerto 路由可达：${viaStudio.report}`);
   const viaOp = await planOp({ action: 'view' }, { dir });
   assert.equal(viaStudio.data.lanes.length, viaOp.data.lanes.length);
   assert.equal(viaStudio.data.stages.length, viaOp.data.stages.length);

@@ -2,7 +2,7 @@ import './helpers/coordinate-home.mjs';
 // #166：台账根闸 —— 台账只落**主工作树**，副本（git linked worktree）里写一份就是假台账。
 // 六条：
 // ① 主工作树放行、副本当场拒（LEDGER_NOT_AT_ROOT，回执写明主工作树路径）；
-// ② 被拒时副本里**一个字都没落盘**，连 `.coordinate` 目录都不该出现（拿锁前就拒）；
+// ② 被拒时副本里**一个字都没落盘**，连 `.Concerto` 目录都不该出现（拿锁前就拒）；
 // ③ 同一道闸覆盖所有写者，不是只挡 `set`（appendProgress 同样被拒）；
 // ④ 非 git 目录放行（既有用例全在 mkdtemp 临时目录里跑，收紧会全红）；
 // ⑤ 已知上限：副本的**子目录**判不出来（不是登记过的工作树），刻意放行；
@@ -55,23 +55,23 @@ test('① 主工作树放行，副本被拒且回执给出主工作树路径', (
     // 路径来自 `git worktree list`（Windows 上是正斜杠），按分隔符/大小写归一后比。
     const flat = (p) => p.replace(/\\/g, '/').toLowerCase();
     assert.ok(flat(refused.message).includes(flat(`work=${repo.main}`)), `回执应含 work=${repo.main}：${refused.message}`);
-    assert.ok(flat(refused.message).includes(flat(`${repo.main}/.coordinate/issues/`)), '回执应指出真台账在哪');
+    assert.ok(flat(refused.message).includes(flat(`${repo.main}/.Concerto/issues/`)), '回执应指出真台账在哪');
     assert.match(refused.message, /一个字都没落盘/);
   } finally {
     repo.cleanup();
   }
 });
 
-test('② 被拒时副本里连 .coordinate 都不出现，主台账照常可写', async () => {
+test('② 被拒时副本里连 .Concerto 都不出现，主台账照常可写', async () => {
   const repo = makeRepoWithCopy();
   try {
     await assert.rejects(() => upsertIssue(repo.copy, { id: '166', status: 'DONE' }), (error) => error.code === 'LEDGER_NOT_AT_ROOT');
-    assert.equal(existsSync(join(repo.copy, '.coordinate')), false, '被拒的副本里不该凭空多出 .coordinate');
+    assert.equal(existsSync(join(repo.copy, '.Concerto')), false, '被拒的副本里不该凭空多出 .Concerto');
     // 主工作树一路正常：这才是真正的台账。
     await upsertIssue(repo.main, { id: '166', title: '台账根闸', status: 'REVIEW' });
     assert.equal((await getIssue(repo.main, '166')).status, 'REVIEW');
-    assert.equal(existsSync(join(repo.main, '.coordinate', 'issues', '166.json')), true);
-    assert.equal(existsSync(join(repo.copy, '.coordinate')), false);
+    assert.equal(existsSync(join(repo.main, '.Concerto', 'issues', '166.json')), true);
+    assert.equal(existsSync(join(repo.copy, '.Concerto')), false);
   } finally {
     repo.cleanup();
   }
@@ -82,7 +82,7 @@ test('③ 同一道闸覆盖所有写者：appendProgress 走副本同样被拒'
   try {
     await upsertIssue(repo.main, { id: '9', status: 'RUNNING' });
     await assert.rejects(() => appendProgress(repo.copy, '9', '在副本里刷进度'), (error) => error.code === 'LEDGER_NOT_AT_ROOT');
-    assert.equal(existsSync(join(repo.copy, '.coordinate')), false);
+    assert.equal(existsSync(join(repo.copy, '.Concerto')), false);
     assert.equal((await getIssue(repo.main, '9')).progress.length, 0);
   } finally {
     repo.cleanup();
