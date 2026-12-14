@@ -57,7 +57,7 @@ test('#233 反证：没有 helper 注入时，登记真的写进「生产」文�
   const probe = `
     const roles = await import(process.env.CS_MARKS_MODULE);
     roles.markChild('gate-probe', { role: 'worker', label: 'issue:233' });
-    console.log(roles.ConcertoHome());
+    console.log(roles.coordinateHome());
   `;
   const r = spawnSync(process.execPath, ['--input-type=module', '-e', probe], {
     cwd: repoRoot,

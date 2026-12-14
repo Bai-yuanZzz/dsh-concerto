@@ -68,7 +68,7 @@ function runProbe(body, env) {
 test('#234 isRelocated：DSH_HOME 指到别处才是 true，默认 / 同一目录是 false', () => {
   const probe = `
     const m = await import(${JSON.stringify(COORDINATE_HOME_URL)});
-    console.log(JSON.stringify({ rel: m.isRelocated(), home: m.ConcertoHome(), legacy: m.legacyCoordinateDir() }));
+    console.log(JSON.stringify({ rel: m.isRelocated(), home: m.coordinateHome(), legacy: m.legacyCoordinateDir() }));
   `;
   const legacyDirOfHome = join(home, '.dsh', 'coordinate');
 
