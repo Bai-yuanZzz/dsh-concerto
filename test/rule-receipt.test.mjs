@@ -11,7 +11,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { createRuntime } from '../lib/runtime.js';
 import { createTools } from '../lib/tools.js';
-import { addRule, loadRules, rulesPath, rulesSectionText, SECTION_MAX_CHARS } from '../lib/studio-rules.js';
+import { addRule, loadRules, rulesPath, rulesSectionText, rulesReceipt, SECTION_MAX_CHARS } from '../lib/studio-rules.js';
 
 const mkws = () => mkdtempSync(join(tmpdir(), 'cs-rule-receipt-'));
 
@@ -142,4 +142,46 @@ test('反证：回执里没有 file 字段时，第 1 条的「点名目标文�
     rmSync(tmp, { recursive: true, force: true });
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('#284 回执分开报「可注入条数」与「已落判据条数」，gate 范围显示为已落判据', async () => {
+  const dir = mkws();
+  try {
+    await addRule(dir, { text: '普通纪律' });
+    await addRule(dir, { text: '判据纪律 @gate:doc-line-ref-basis' });
+    const res = await runRule(makeStudioTool(createTools, dir), { action: 'rule', ruleOp: 'list' });
+    // 反证：改回 stats 印 res.total 的旧写法，这里会报「现共 2 条」且没有 gate 说明。
+    assert.match(res.report, /现共 1 条，另有 1 条已落判据（不进注入）/);
+    assert.match(res.report, /判据纪律 @gate:doc-line-ref-basis（已落判据）/, 'ruleScopeLabel 不该把 gate 说成全 Agent');
+    assert.equal(rulesReceipt(dir).total, 2, 'total 仍是文件真实条数');
+    assert.equal(rulesReceipt(dir).injectable, 1);
+    assert.equal(rulesReceipt(dir).gate, 1);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('#284 opts.tags 空值语义进回执：null/[] 是「只留无标签规则」，不给才是不收窄', async () => {
+  const dir = mkws();
+  try {
+    assert.equal(rulesReceipt(dir).tagFilter, 'off');
+    assert.equal(rulesReceipt(dir, { tags: ['docs'] }).tagFilter, 'intersection');
+    // 反证：改回「空 tags 与不给 tags 混为一谈」的旧写法，这两条会报 off。
+    assert.equal(rulesReceipt(dir, { tags: [] }).tagFilter, 'core-only');
+    assert.equal(rulesReceipt(dir, { tags: null }).tagFilter, 'core-only');
+    await addRule(dir, { text: '核心纪律', tags: [] });
+    await addRule(dir, { text: '文档纪律', tags: ['docs'] });
+    assert.ok(!rulesSectionText(dir, { tags: [] }).includes('文档纪律'), '空标签确实会挡掉有标签规则');
+    assert.ok(rulesSectionText(dir).includes('文档纪律'), '不给 tags 才不收窄');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('#284 预算告警的「共 N 条」排除已落判据规则', async () => {
+  const dir = mkws();
+  try {
+    for (let i = 0; i < 20; i++) await addRule(dir, { text: `手工 ${i} ${'填'.repeat(100)}` });
+    for (let i = 0; i < 3; i++) await addRule(dir, { text: `判据 ${i} @gate:doc-line-ref-basis` });
+    const sec = rulesSectionText(dir);
+    // 反证：改回「用 doc.rules.length」的旧写法，告警会说 23 条。
+    assert.match(sec, /工作区规则共 20 条，已超出每会话预算/, sec);
+    assert.match(sec, /已落判据 3 条不计入上述条数/, sec);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

@@ -7,6 +7,7 @@
 - 本单只落**代码层四处小改 + 这份清单 + 测试 + 碎片**；分类数据属运行时状态，由主管在合并后用 `code_op rule add/remove` 执行，本单不碰 `.coordinate/memory/rules.json`（施工单显式列为不在写域）。
 - 三档口径：**①** 已有 builtin 判据能兜住 → 标 `@gate:<id>`，`addRuleCore` 派生 `constraint={id,level:'WARN'}` 且 `scope.kind='gate'`，退出提示词注入，判据走 `def.run`；**②** 可新写机器判据 → #280 已落 `lib/constraint-defs-rules.js` 17 条（全部 WARN），规则台账退出注入待主管合并后按 `@gate:<id>` 收口，收口前暂留注入块但按 phase tag 收窄；**③** 判不了（流程/身份/归因/环境经验）→ 给 phase tag 与 `scope.roles`，仍靠提示词但按 issue/role 收窄。
 - 本文**不写 `path:line` 引用**，一律按函数/模块名指认：文档成批坐标引用的 banner 与取值同源纪律见 `lib/constraint-doc-line-ref.js`，避免本文自己成为需要按某棵树重取行号的对象。
+- #284 收口后的现场（本节第 1 行是 #279 分档**之前**的旧值，保留作基线）：同一份 `rules.json` 为 **44 条 / `scope.kind='gate'` 28 条 / `constraint` 28 条 / 可注入 16 条**；`code_op rule list` 的 `injectedChars` 为 2589/2000 字（不给 tags 的向后兼容口径）。`code_constraints action=list` 判据共 **40 条**（已含 #280 的 17 条，不是 40+17）；写入期校验另取 `loadConstraints` 三层合并后的 id 集合，项目层 `docs/constraints.md` 与 `rules.json` 规则层派生的自定义 id 同样算真判据。
 
 ## 逐条分类（44 条，按台账顺序）
 
@@ -116,19 +117,20 @@
 
 `scope.roles` 用 `ruleAppliesTo` 的既有数组口径（`roles` kind）；`rulesSectionText` 的 `opts.tags` 过滤只留交集命中的规则 + 无 tags 的 always-on 核心规则，缺省 opts.tags 行为不变（`test/studio-rules.test.mjs` 钉住）。
 
-## 预计注入字符数（实测量，非估算）
+## 注入字符数（#284 收口后实测，非估算）
 
-用临时 git 仓复制当前 44 条台账，按上表把 ① 落 `scope.kind='gate'` + `constraint`、②/③ 落 phase tag 与 roles，再对 `rulesReceipt(root, opts)` 实测（与 `code_op rule list` 的 `injectedChars` 同一函数）：
+取法：把收口后的运行时 `rules.json`（44 条 / gate 28）复制进临时工作区的 `.coordinate/memory/`，对每个场景调 `rulesSectionText(root, opts)` 取返回串的 `.length`（与 `rulesReceipt().injectedChars`、`code_op rule list` 同一函数），六个场景的 `role`/`tags` 与复算脚本逐字列在 `docs/rules-injection-classify.md`。表中字符数含标头、行尾 tags/scope 注记与预算告警行。
 
-| 场景 | 分类前 | 本单分类落地后 | 档②规则退出注入后（主管收口，预计值） |
+| 场景 | #279 分类前（全量 44 条） | #284 收口后实测 | 规则条数（`- ` 行） |
 |---|---|---|---|
-| 主管 preset（role=tech-lead + 固定 tags） | 5372 | **1393** | 1007 |
-| worker / 典型 lib 单（8 个 tags） | 5372 | 2272 | 712 |
-| reviewer / 审校单 | 5372 | **1575** | 240 |
-| worker / 文档单 | 5372 | **792** | 451 |
-| worker / 窄标签单（4 个 tags） | 5372 | **1793** | 451 |
-| 不给 tags（向后兼容口径） | 5372 | 2931 | — |
+| 主管 preset（role=tech-lead + 固定 tags） | 5372 | **1007** | 6 |
+| worker / 典型 lib 单（8 个 tags） | 5372 | **599** | 4 |
+| reviewer / 审校单 | 5372 | **747** | 4 |
+| worker / 文档单 | 5372 | **451** | 3 |
+| worker / 窄标签单（4 个 tags） | 5372 | **451** | 3 |
+| 不给 tags（向后兼容口径） | 5372 | **2589** | 17 |
 
-- 2000 字预算：主管侧、审校侧、窄标签单、文档单已达标；**典型 lib 单（tags 覆盖 8 个 phase）仍 2272 字**，超出 272 字。#280 已落档② 17 条判据，但**判据落地 ≠ 规则退出注入**：第三列是主管合并后按 `@gate:<id>` 收口台账（本单不碰 `.coordinate/memory/rules.json`）的预计值、非本单实测；收口前可把该单的 `issue.tags` 收窄到实际涉及的 phase。
-- 「不给 tags」2931 字是 `opts.tags` 缺省的向后兼容口径，不是派单路径（派单走 `lib/watcher-prompt.js` 的 `rulesForRole` 与 `lib/preset.js`，两者都传 tags）。
-- `ruleLineOf` 会把 tags 与 scope 注记拼进行尾，故 phase tag 越多单行略长；实测已含这部分开销。
+- 2000 字预算：五个真实派单场景全部达标（451–1007），最大降幅 5372→451（91.6%）。28 条 `@gate:` 规则退出注入、只剩 16 条可注入，同时 `SECTION_MAX_CHARS=2000` 与 `AUTO_BUDGET_CHARS=666` 未动；现在超限的只有「不给 tags」这一向后兼容口径（2589）。
+- 「不给 tags」不是派单路径（派单走 `lib/watcher-prompt.js` 的 `rulesForRole` 与 `lib/preset.js`，两者都传 tags）；`opts.tags=[]`/`null` 是显式交集口径，只留无 tags 的核心规则，不要和「不给 tags」混用，语义已写进 `rulesSectionText`/`rulesReceipt` 的注释与回执 `tagFilter`。
+- 参考值：只给 role 不给 tags 时 `worker` 1027 字、`tech-lead` 1948 字；`rulesReceipt` 回执为 `{total:44, injectable:16, gate:28, injectedChars:2589, tagFilter:'off'}`。
+- 表随运行时 `rules.json` 变化：改台账或改渲染后按 `docs/rules-injection-classify.md` 的复算口径重取，不对旧值做加减。
