@@ -1,4 +1,4 @@
-// #287 口径自检：现行口径里不许再出现三种旧名；反证 —— 把任一旧名改回去必须变红。
+// #287/#288 口径自检：现行口径里不许再出现三种旧名；反证 —— 把任一旧名改回去必须变红。
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -22,6 +22,7 @@ const SKIP_DIRS = new Set(['node_modules', '.git', '.Concerto', '.coordinate', '
 function inScope(path) {
   return path === 'cordis.patch.yml' || path === 'package.json'
     || (path.startsWith('lib/') && !path.startsWith('lib/web-dist/'))
+    || path.startsWith('design-preview/')
     || CURRENT_DOCS.includes(path);
 }
 
@@ -50,7 +51,7 @@ export function scanTree(root = ROOT) {
   return hits;
 }
 
-test('现行口径无旧名：lib/**（排除 lib/web-dist/**）、cordis.patch.yml、package.json、docs 现行口径段', () => {
+test('现行口径无旧名：lib/**（排除 lib/web-dist/**）、design-preview/**、cordis.patch.yml、package.json、docs 现行口径段', () => {
   assert.deepEqual(scanTree(ROOT), [], '三种旧名（code-studio / code_studio / .coordinate）不得出现在现行口径里');
 });
 
@@ -61,6 +62,7 @@ test('反证：任一旧名改回任一区域，扫描必须变红（干净副�
     'cordis.patch.yml': "- insert:\n    - id: concerto\n      name: 'concerto'\n",
     'package.json': '{\n  "name": "concerto",\n  "meta": { "title": "Concerto（协奏）" }\n}\n',
     'docs/collaboration.md': '# 协作\n\n工具名 concerto，状态目录 .Concerto。\n',
+    'design-preview/components/issues.js': "export const meta = '<span>副本 .Concerto/worktrees/issue-N</span>';\n",
   };
   const put = (path, text) => {
     const full = join(tmp, path);
