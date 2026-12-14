@@ -10,6 +10,8 @@ import {
   isAutoRule, rulesPath, AUTO_RULES_MAX, MAX_RULES,
 } from '../lib/studio-rules.js';
 import { issueTagsOf } from '../lib/watcher-prompt.js';
+import { DEF_BY_ID } from '../lib/constraint-defs.js';
+import { loadConstraints } from '../lib/constraint-load.js';
 
 function tmpWs() {
   const root = mkdtempSync(join(tmpdir(), 'cs-rules279-'));
@@ -193,5 +195,44 @@ test('⑪ #284 folders 当 tag 归一：docs/ 与 lib/** 分别命中 [docs] / [
     // 反证：改回「folders 只小写不归一」的旧实现，docs/ 与 lib/** 都命中不了，下面两条必红。
     assert.ok(sec.includes('文档纪律') && sec.includes('lib 纪律'));
     assert.ok(!sec.includes('合并纪律'));
+  } finally { rmSync(ws, { recursive: true, force: true }); }
+});
+
+test('⑫ #284 校验集合 = 三层合并 id：项目层/规则层自定义 @gate id 不再被误拒', async () => {
+  const ws = tmpWs();
+  try {
+    // 项目层判据：docs/constraints.md 表格里的自定义 id（不在 DEF_BY_ID 的 40 条内置里）。
+    mkdirSync(join(ws, 'docs'), { recursive: true });
+    writeFileSync(join(ws, 'docs', 'constraints.md'), [
+      '| id | level | when | check | action |',
+      '| --- | --- | --- | --- | --- |',
+      '| project-no-console | WARN | console.log | 禁调试输出 | 打回 |',
+      '',
+    ].join('\n'));
+    // 规则层判据：老台账里带 constraint 的自定义 id，loadConstraints 加载成 source=rule/regex=true。
+    writeFileSync(rulesPath(ws), JSON.stringify({
+      version: 1,
+      rules: [{
+        id: 'r-custom', text: '自定义 TODO 判据', scope: { kind: 'all' }, tags: [],
+        constraint: { id: 'custom-todo-check', level: 'WARN' }, createdAt: '2026-01-01T00:00:00.000Z',
+      }],
+      updatedAt: '',
+    }));
+    const ids = new Set(loadConstraints(ws).items.map((d) => String(d.id)));
+    assert.ok(!DEF_BY_ID.has('project-no-console') && !DEF_BY_ID.has('custom-todo-check'), '前置：两条自定义 id 都不在内置 40 条里');
+    assert.ok(ids.has('project-no-console') && ids.has('custom-todo-check'), '前置：三层合并集合含两条自定义 id');
+    // 反证：改回只查 DEF_BY_ID 的旧实现，下面两次 addRule 都会返回 UNKNOWN_GATE_ID。
+    const fromProject = await addRule(ws, { text: '调试输出按判据收口 @gate:project-no-console' });
+    assert.equal(fromProject.ok, true, '项目层判据 id 必须放行');
+    assert.deepEqual(fromProject.rule.constraint, { id: 'project-no-console', level: 'WARN' });
+    const fromRule = await addRule(ws, { text: 'TODO 判据收口 @gate:custom-todo-check' });
+    assert.equal(fromRule.ok, true, '规则层派生判据 id 必须放行');
+    assert.equal(fromRule.rule.scope.kind, 'gate');
+    assert.equal(loadConstraints(ws).items.find((d) => d.id === 'custom-todo-check').regex, true, '自定义 id 仍是真机器判据');
+    // 未知 id 仍拒；knownIds 与候选都来自合并集合，不是固定的 40 条内置。
+    const typo = await addRule(ws, { text: '不存在的 id @gate:project-no-consol' });
+    assert.equal(typo.error, 'UNKNOWN_GATE_ID');
+    assert.equal(typo.knownIds, ids.size, 'knownIds 报的是合并后条数');
+    assert.ok(typo.candidates.includes('project-no-console'), '相近候选也来自合并后的 id 集合');
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });

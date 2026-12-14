@@ -7,7 +7,7 @@
 - 本单只落**代码层四处小改 + 这份清单 + 测试 + 碎片**；分类数据属运行时状态，由主管在合并后用 `code_op rule add/remove` 执行，本单不碰 `.coordinate/memory/rules.json`（施工单显式列为不在写域）。
 - 三档口径：**①** 已有 builtin 判据能兜住 → 标 `@gate:<id>`，`addRuleCore` 派生 `constraint={id,level:'WARN'}` 且 `scope.kind='gate'`，退出提示词注入，判据走 `def.run`；**②** 可新写机器判据 → #280 已落 `lib/constraint-defs-rules.js` 17 条（全部 WARN），规则台账退出注入待主管合并后按 `@gate:<id>` 收口，收口前暂留注入块但按 phase tag 收窄；**③** 判不了（流程/身份/归因/环境经验）→ 给 phase tag 与 `scope.roles`，仍靠提示词但按 issue/role 收窄。
 - 本文**不写 `path:line` 引用**，一律按函数/模块名指认：文档成批坐标引用的 banner 与取值同源纪律见 `lib/constraint-doc-line-ref.js`，避免本文自己成为需要按某棵树重取行号的对象。
-- #284 收口后的现场（本节第 1 行是 #279 分档**之前**的旧值，保留作基线）：同一份 `rules.json` 为 **44 条 / `scope.kind='gate'` 28 条 / `constraint` 28 条 / 可注入 16 条**；`code_op rule list` 的 `injectedChars` 为 2589/2000 字（不给 tags 的向后兼容口径）。内置判据为 40 + #280 的 17 条，合计 57 条。
+- #284 收口后的现场（本节第 1 行是 #279 分档**之前**的旧值，保留作基线）：同一份 `rules.json` 为 **44 条 / `scope.kind='gate'` 28 条 / `constraint` 28 条 / 可注入 16 条**；`code_op rule list` 的 `injectedChars` 为 2589/2000 字（不给 tags 的向后兼容口径）。`code_constraints action=list` 判据共 **40 条**（已含 #280 的 17 条，不是 40+17）；写入期校验另取 `loadConstraints` 三层合并后的 id 集合，项目层 `docs/constraints.md` 与 `rules.json` 规则层派生的自定义 id 同样算真判据。
 
 ## 逐条分类（44 条，按台账顺序）
 
