@@ -27,8 +27,8 @@ const { runCommand } = await import('../lib/runner.js');
 
 beforeEach(() => { clearMarks(); });
 
-const WT_A = 'C:/repo-a/.coordinate/worktrees/issue-150';
-const WT_B = 'C:/repo-b/.coordinate/worktrees/issue-150';
+const WT_A = 'C:/repo-a/.Concerto/worktrees/issue-150';
+const WT_B = 'C:/repo-b/.Concerto/worktrees/issue-150';
 
 test('同一名字键换一个 issue 再登记 → MARK_NAME_TAKEN，原登记不被覆盖', () => {
   markChild('writer', { role: 'worker', label: 'issue:150', worktree: WT_A });
@@ -57,8 +57,8 @@ test('同一会话同 issue 重复登记 → 幂等更新，不抛', () => {
 test('跨仓同号：两个仓库各自的 issue-12 + 同名键 writer → 后登记抛 MARK_NAME_TAKEN，先登记者原样', () => {
   const repoA = mkdtempSync(join(tmpdir(), 'cross-repo-a-'));
   const repoB = mkdtempSync(join(tmpdir(), 'cross-repo-b-'));
-  const wtA = join(repoA, '.coordinate', 'worktrees', 'issue-12');
-  const wtB = join(repoB, '.coordinate', 'worktrees', 'issue-12');
+  const wtA = join(repoA, '.Concerto', 'worktrees', 'issue-12');
+  const wtB = join(repoB, '.Concerto', 'worktrees', 'issue-12');
   // 不显式给 repo：仓库根从副本路径回推，钉住回推这条路。
   markChild('writer', { role: 'worker', label: 'issue:12', worktree: wtA });
   assert.equal(markOf('writer')?.repo, repoA.replaceAll('\\', '/').toLowerCase());
@@ -81,7 +81,7 @@ test('跨仓同号：两个仓库各自的 issue-12 + 同名键 writer → 后�
 
 test('同仓同号换会话（不同名字键）→ 都放行；同键重登记幂等', () => {
   const repo = mkdtempSync(join(tmpdir(), 'same-repo-'));
-  const wt = join(repo, '.coordinate', 'worktrees', 'issue-12');
+  const wt = join(repo, '.Concerto', 'worktrees', 'issue-12');
   markChild('bot-old', { role: 'worker', label: 'issue:12', worktree: wt });
   markChild('bot-new', { role: 'worker', label: 'issue:12', worktree: wt });
   markChild('bot-old', { role: 'worker', label: 'issue:12', worktree: wt, writeScope: ['lib/**'] });
@@ -93,7 +93,7 @@ test('同仓同号换会话（不同名字键）→ 都放行；同键重登记�
 // #150 四审：同一张单被两个写入方各取各的仓库根（`set` 传工作区根、`dispatch` 传子仓目录），
 // 若先信调用方传的 repo，就会把同一张单判成两张、把正常重登记误拦成跨仓。
 test('同一张单：repo 传子仓目录 vs 工作区根（worktree 回推优先）→ 幂等，不误判跨仓', () => {
-  const wt = 'C:/ws/repoA/.coordinate/worktrees/issue-7';
+  const wt = 'C:/ws/repoA/.Concerto/worktrees/issue-7';
   markChild('writer', { role: 'worker', label: 'issue:7', repo: 'C:/ws/repoA', worktree: wt });
   markChild('writer', { role: 'worker', label: 'issue:7', repo: 'C:/ws', worktree: wt, writeScope: ['lib/**'] });
   assert.equal(markOf('writer')?.repo, 'c:/ws/repoa', '仓库根以 worktree 回推为准，不被调用方的工作区根带偏');
@@ -101,7 +101,7 @@ test('同一张单：repo 传子仓目录 vs 工作区根（worktree 回推优�
 });
 
 test('显式把副本路径当 repo 传（无 worktree）→ 与仓根判同一张单', () => {
-  markChild('bot-a', { role: 'worker', label: 'issue:12', repo: 'C:/repoA/.coordinate/worktrees/issue-12' });
+  markChild('bot-a', { role: 'worker', label: 'issue:12', repo: 'C:/repoA/.Concerto/worktrees/issue-12' });
   markChild('bot-a', { role: 'worker', label: 'issue:12', repo: 'C:/repoA', writeScope: ['lib/**'] });
   assert.equal(markOf('bot-a')?.repo, 'c:/repoa', '副本路径先剥回仓根再比');
   markChild('bot-b', { role: 'worker', label: 'issue:12', repo: 'C:/repoA' });
@@ -111,18 +111,18 @@ test('显式把副本路径当 repo 传（无 worktree）→ 与仓根判同一�
 // #150 四审·发现 1 的另一半：set 的预检（tools-studio-set 的 markNameTaken）不一定拿得到
 // 已解析的仓根，但它手上有台账里的副本路径 —— 有副本路径时以副本为准，工作区根不算跨仓。
 test('预检带副本路径、repo 传工作区根 → 同仓同号不误拦；跨仓同号仍拦', () => {
-  const wt = 'C:/ws/repoA/.coordinate/worktrees/issue-7';
+  const wt = 'C:/ws/repoA/.Concerto/worktrees/issue-7';
   markChild('cs-7-abc-1', { role: 'worker', label: 'issue:7', repo: 'C:/ws/repoA', worktree: wt });
   assert.equal(markNameTaken('cs-7-abc-1', { issue: '7', repo: 'C:/ws', worktree: wt }), undefined,
     '副本落在 repoA，工作区根只是调用方的视角，不是另一张单');
-  const other = 'C:/ws/repoB/.coordinate/worktrees/issue-7';
+  const other = 'C:/ws/repoB/.Concerto/worktrees/issue-7';
   assert.equal(markNameTaken('cs-7-abc-1', { issue: '7', repo: 'C:/ws/repoB', worktree: other })?.code,
     'MARK_NAME_TAKEN', '兄弟仓的同号单仍然是另一张单');
 });
 
 test('markFor 靠名字命中 → 证据日志第 8 列 name-only；靠 id 命中不带', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'mark-taken-gate-'));
-  mkdirSync(join(dir, '.coordinate'));
+  mkdirSync(join(dir, '.Concerto'));
   const NAME = 'writer';
   const UUID = '3f2504e0-4f89-41d3-9a0c-0305e82c3301';
   let handler;
@@ -135,7 +135,7 @@ test('markFor 靠名字命中 → 证据日志第 8 列 name-only；靠 id 命�
     loadIssues: async () => ({ issues: [] }),
     repoRoots: () => [tmpdir()],
   });
-  const logLines = () => readFileSync(join(dir, '.coordinate', 'tool-gate.log'), 'utf8')
+  const logLines = () => readFileSync(join(dir, '.Concerto', 'tool-gate.log'), 'utf8')
     .split('\n').filter(Boolean).map((line) => line.split('\t'));
   const agent = { session: { header: { id: UUID } } };
   const run = () => handler({ name: 'write', arguments: { file_path: 'report.md', content: '' }, agent }, () => ({ kind: 'allow' }));

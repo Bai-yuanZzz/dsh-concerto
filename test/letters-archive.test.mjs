@@ -15,16 +15,16 @@ import { installPreset } from '../lib/preset.js';
 import { archiveDir, inboxDir, letterFileName } from '../lib/letter-mailbox.js';
 import { archivePath, lettersPath, lettersRoot, movedPath, pendingLetters, replyLetter, sendLetter } from '../lib/studio-letters.js';
 
-const SECTION = 'code-studio: letters pending';
+const SECTION = 'concerto: letters pending';
 const SESSION = 'session-abc';
 
 function fixture() {
-  // 两个真实目录：root 在临时目录 A（主仓，信箱在这），cwd 在 A 的 .coordinate/worktrees 副本 B。
+  // 两个真实目录：root 在临时目录 A（主仓，信箱在这），cwd 在 A 的 .Concerto/worktrees 副本 B。
   // 把 cwd 与 root 设成同一目录时，「读侧按 cwd / 写侧按 root」的根不一致缺陷全绿（#278）。
   const root = mkdtempSync(join(tmpdir(), 'cs-letters-archive-'));
-  const cwd = join(root, '.coordinate', 'worktrees', 'issue-278');
-  mkdirSync(cwd, { recursive: true }); // 建 B 的同时给 A 立起 .coordinate，lettersRoot(A) 才不上溯
-  mkdirSync(join(root, '.coordinate', 'letters'), { recursive: true });
+  const cwd = join(root, '.Concerto', 'worktrees', 'issue-278');
+  mkdirSync(cwd, { recursive: true }); // 建 B 的同时给 A 立起 .Concerto，lettersRoot(A) 才不上溯
+  mkdirSync(join(root, '.Concerto', 'letters'), { recursive: true });
   const tool = buildLetterTool({ workDir: () => cwd });
   const exec = { agent: { session: { header: { id: SESSION } } } };
   return {

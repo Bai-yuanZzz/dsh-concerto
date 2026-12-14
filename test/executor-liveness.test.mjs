@@ -83,9 +83,9 @@ test('childLiveness 把 opts 透传给执行器；执行器没有 liveness → u
 
 // #252：demo() 以前不给 heartbeatRoot，startBeat(cwd) 里 cwd 为空的两次 start 就把心跳
 // 落到 process.cwd() —— 在仓库根跑 `node lib/executor.js` 一次就在真仓
-// `.coordinate/runtime/` 留下一个 live-cli-*.json（内容 sid:'same'，仓里已积 77 个）。
+// `.Concerto/runtime/` 留下一个 live-cli-*.json（内容 sid:'same'，仓里已积 77 个）。
 // 这里走真实执行边界（新进程 + 临时 cwd）钉住落点：真跑过 demo，且 cwd 下一份都不许有。
-test('#252：自检式跑法不写 cwd 的 .coordinate/runtime —— 新进程跑 node lib/executor.js', async () => {
+test('#252：自检式跑法不写 cwd 的 .Concerto/runtime —— 新进程跑 node lib/executor.js', async () => {
   const { execFile } = await import('node:child_process');
   const { mkdtemp, mkdir, readdir, rm } = await import('node:fs/promises');
   const { tmpdir } = await import('node:os');
@@ -97,7 +97,7 @@ test('#252：自检式跑法不写 cwd 的 .coordinate/runtime —— 新进程�
   const coord = await mkdtemp(join(tmpdir(), 'cs-252-coord-'));
   // 预建 runtime 只是给下面的 readdir 一个可读目录；写盘不依赖它 ——
   // `writeFileAtomic` 自建父目录（lib/fs-lock.js:327，按 #274 合并后的树取），真正的缺陷是不传 cwd。
-  await mkdir(join(cwd, '.coordinate', 'runtime'), { recursive: true });
+  await mkdir(join(cwd, '.Concerto', 'runtime'), { recursive: true });
   try {
     const script = join(dirname(fileURLToPath(import.meta.url)), '..', 'lib', 'executor.js');
     const stdout = await new Promise((resolve, reject) => {
@@ -108,7 +108,7 @@ test('#252：自检式跑法不写 cwd 的 .coordinate/runtime —— 新进程�
       });
     });
     assert.ok(stdout.includes('executor: demo OK'), '子进程真的跑完了 demo（否则「没文件」不算证据）');
-    assert.deepEqual(await readdir(join(cwd, '.coordinate', 'runtime')), [], '自检不得在 cwd 里留下心跳文件');
+    assert.deepEqual(await readdir(join(cwd, '.Concerto', 'runtime')), [], '自检不得在 cwd 里留下心跳文件');
   } finally {
     await rm(cwd, { recursive: true, force: true });
     await rm(coord, { recursive: true, force: true });
@@ -147,7 +147,7 @@ test('#252：启动清理只删 >7 天的 live-*.json（按 mtime，不解析内
   const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');
   const root = await mkdtemp(join(tmpdir(), 'cs-252-sweep-'));
-  const dir = join(root, '.coordinate', 'runtime');
+  const dir = join(root, '.Concerto', 'runtime');
   await mkdir(dir, { recursive: true });
   const stale = join(dir, 'live-cli-1-111.json');
   const fresh = join(dir, 'live-cli-2-222.json');

@@ -1,21 +1,21 @@
 /* 所有规则均限定在本地 body 或宿主专用 root；?inline 复用同一产物。 */
-:where(.coordinate-host-modal-root):not(body){pointer-events:none}
-:where(body,.coordinate-host-modal-root) {
+:where(.Concerto-host-modal-root):not(body){pointer-events:none}
+:where(body,.Concerto-host-modal-root) {
   .gh-gear{font-family:var(--px);font-size:15px;line-height:1;min-width:28px}
   .gh-modal-backdrop{
     display:flex;flex-direction:row;align-items:center;justify-content:center;
     position:fixed!important;inset:0!important;width:100vw!important;height:100dvh!important;box-sizing:border-box;
     z-index:var(--z-index-overlay,100000);background:rgba(8,10,16,.46);pointer-events:auto;
-    &[data-entering=true]{animation:code-studio-host-modal-fade-in 150ms var(--ease-out)}
-    &[data-exiting=true]{animation:code-studio-host-modal-fade-out 100ms var(--ease-out)}
+    &[data-entering=true]{animation:concerto-host-modal-fade-in 150ms var(--ease-out)}
+    &[data-exiting=true]{animation:concerto-host-modal-fade-out 100ms var(--ease-out)}
   }
   .gh-modal-container{
     display:flex;flex-direction:column;align-items:center;min-width:0;pointer-events:none;
     position:fixed!important;inset:0!important;width:100vw!important;height:100dvh!important;box-sizing:border-box;
     align-items:center;justify-content:center;padding:12px;
-    &[data-entering=true]{animation:code-studio-host-modal-enter-105 250ms var(--ease-out-quad)}
-    &[data-entering=true][data-placement=auto]{animation-name:code-studio-host-modal-enter-105-y}
-    &[data-exiting=true]{animation:code-studio-host-modal-exit 100ms var(--ease-out-quad)}
+    &[data-entering=true]{animation:concerto-host-modal-enter-105 250ms var(--ease-out-quad)}
+    &[data-entering=true][data-placement=auto]{animation-name:concerto-host-modal-enter-105-y}
+    &[data-exiting=true]{animation:concerto-host-modal-exit 100ms var(--ease-out-quad)}
   }
   .gh-dialog{
     position:relative;display:flex;width:100%;flex-direction:column;outline:none;pointer-events:auto;
@@ -138,8 +138,8 @@
   }
 }
 
-@keyframes code-studio-host-modal-fade-in{from{opacity:0}}
-@keyframes code-studio-host-modal-fade-out{to{opacity:0}}
-@keyframes code-studio-host-modal-exit{from{opacity:1;transform:translate3d(0,0,0) scale(1)}to{opacity:0;transform:translate3d(0,0,0) scale(.95)}}
-@keyframes code-studio-host-modal-enter-105{from{opacity:0;transform:translate3d(0,0,0) scale(1.05)}}
-@keyframes code-studio-host-modal-enter-105-y{from{opacity:0;transform:translate3d(0,.25rem,0) scale(1.05)}}
+@keyframes concerto-host-modal-fade-in{from{opacity:0}}
+@keyframes concerto-host-modal-fade-out{to{opacity:0}}
+@keyframes concerto-host-modal-exit{from{opacity:1;transform:translate3d(0,0,0) scale(1)}to{opacity:0;transform:translate3d(0,0,0) scale(.95)}}
+@keyframes concerto-host-modal-enter-105{from{opacity:0;transform:translate3d(0,0,0) scale(1.05)}}
+@keyframes concerto-host-modal-enter-105-y{from{opacity:0;transform:translate3d(0,.25rem,0) scale(1.05)}}

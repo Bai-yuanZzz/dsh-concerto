@@ -7,13 +7,13 @@
 ## 一、拓扑与归属
 
 - 默认用法：一个 Bot 主管一个项目/仓库，由它自己派子会话干活。不是多个专职 Agent 平级协作——那种切分反而更慢。
-- **一个主管只管一个仓库项目**（不论它是 Bot 还是 Agent）：一个仓一个 `.coordinate/`，不需要全局共享记忆层。要管第二个仓，就再起一个主管，而不是让一个主管横跨多个仓——横跨会让 `live.json`、`state.md`、锚点读取的「当前项目」全部失去唯一性。
+- **一个主管只管一个仓库项目**（不论它是 Bot 还是 Agent）：一个仓一个 `.Concerto/`，不需要全局共享记忆层。要管第二个仓，就再起一个主管，而不是让一个主管横跨多个仓——横跨会让 `live.json`、`state.md`、锚点读取的「当前项目」全部失去唯一性。
 - 记忆的分区单位是**仓库**，第二轴是**角色**（director / worker / reviewer），不是 Agent 个体。
 
 ## 二、三层记忆
 
 ```
-<repo>/.coordinate/memory/
+<repo>/.Concerto/memory/
   state.md          主管自述：项目现在什么状态、下一步（已有）
   decisions.md      我拍过什么、为什么，防反复（已有）
   live.json         现场：在飞、待拍板、挂了的单（**缺**）
@@ -107,7 +107,7 @@
 |---|---|---|
 | 主管身份与项目根 | `lib/studio-director.js` | `directorKeyOf(workspaceRoot, header, env)`：agent 模式取 `resolveMemoryRootSync` 的 rootSid，bot 模式取 `bot:<slug>`（`CS_DIRECTOR_MODE=bot`）；`studioRootOf` 同理，bot 模式读 `~/.dsh/coordinate/bindings.json` 的 `repo` |
 | 记忆按主管归 | `lib/studio-workspace.js` + `lib/studio-memory.js` | 目录从 `sessions/<sid>` 改为 `directors/<directorKey>`；旧目录首次访问自动 `renameSync` 搬过来，搬不动退回旧目录（不丢历史） |
-| 现场 | `lib/studio-live.js` | `<repo>/.coordinate/memory/live.json`，`{updatedAt,inFlight,awaitingMe,stuck,open}`；由 `deriveLive` 从台账派生，挂在台账唯一写口 `mutateLedger`（#160 起 `saveIssues` 是其内部的模块私有落盘动作）之后——所以派单/结算/失败/审校自动都算进去 |
+| 现场 | `lib/studio-live.js` | `<repo>/.Concerto/memory/live.json`，`{updatedAt,inFlight,awaitingMe,stuck,open}`；由 `deriveLive` 从台账派生，挂在台账唯一写口 `mutateLedger`（#160 起 `saveIssues` 是其内部的模块私有落盘动作）之后——所以派单/结算/失败/审校自动都算进去 |
 | 锚点注入 | `lib/preset.js` | 主管段的 `state.md` 后面追加 `liveSummaryText(...)`（≤6 行，空现场不追加） |
 | 跨会话投递 | `lib/studio-sessions.js` | `promptSession(ctx, sid, text, {mode:'queue'})` 走宿主 `sessions.prompt`；默认 `queue` 不打断；`steer` 需要显式传 |
 | 多项目清单 | `lib/studio-projects.js` | `~/.dsh/coordinate/projects.json`＝发现（授权工作区本身或其**一级**子仓）+ 覆盖（name/blurb/directorSessionId）；不含它仓库里任何东西 |

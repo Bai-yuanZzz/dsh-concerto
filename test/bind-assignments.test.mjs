@@ -84,7 +84,7 @@ test('dryRun 不绑；正式绑定把 repoDir + sessionId 转给 scheduler.bind'
       binds.push({ issue, sessionId });
       return sessionId === 's2'
         ? { ok: false, code: 'CHILD_CONFLICT', reason: '已绑别的会话' }
-        : { ok: true, reused: true, worktree: '/repo/.coordinate/worktrees/issue-21' };
+        : { ok: true, reused: true, worktree: '/repo/.Concerto/worktrees/issue-21' };
     },
   };
   const { opRegistry } = makeTools({ scheduler });

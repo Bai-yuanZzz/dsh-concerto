@@ -1,10 +1,10 @@
-# 工作区状态目录架构（`.coordinate`）
+# 工作区状态目录架构（`.Concerto`）
 
 > 状态：**已基本落地**（`lib/studio-workspace.js` / `studio-repo.js` / `studio-rules.js` 等；个别细节以 lib 实现为准）。设计与落地对照见文末「落地清单」。
 
 ## 为什么有这个目录
 
-旧版所有状态都塞在 `<仓库>/.coordinate/`，隐含假设「一个工作区就是一个仓库」。真实情况有两种：
+旧版所有状态都塞在 `<仓库>/.Concerto/`，隐含假设「一个工作区就是一个仓库」。真实情况有两种：
 
 1. 工作区**本身就是一个仓库**（最常见，比如 `default-workspace` 是某个项目的 clone）；
 2. 工作区是个**壳**，里面放了好几个仓库（比如 `D:\projects` 下有 `my-repo`、还有别的项目）。
@@ -13,15 +13,15 @@
 
 ## 两条铁律
 
-1. **`.coordinate/` 只放索引和记忆，不放代码、不重复仓库的工作状态。**
-   仓库的工作状态（issues / regions / worktree / inbox）仍在 `<仓库>/.coordinate/`，原样不动。
+1. **`.Concerto/` 只放索引和记忆，不放代码、不重复仓库的工作状态。**
+   仓库的工作状态（issues / regions / worktree / inbox）仍在 `<仓库>/.Concerto/`，原样不动。
 2. **除 `memory/workspace.md` 外，所有记忆按会话隔离。**
    删掉一个会话目录 = 它的会话记忆、子Agent记忆、region记忆一起干净消失，不污染别的会话。
 
 ## 目录树
 
 ```
-<工作区根>/.coordinate/
+<工作区根>/.Concerto/
 ├── index.json                        ← 总账：本工作区有哪些仓库、哪些会话、各自指针
 ├── sessions/
 │   └── <sessionId>/                  ← 一个会话一个文件夹，自成一体
@@ -58,7 +58,7 @@
       "boundRepo": "someone/astrbot",
       "prRepo": "someone/astrbot",
       "prHeadOwner": "white-gamerzzz",
-      "stateDir": "D:/projects/my-repo/.coordinate",
+      "stateDir": "D:/projects/my-repo/.Concerto",
       "activeRegions": ["auth-api"],
       "updatedAt": "2026-11-15T01:12:00+08:00"
     }
@@ -77,7 +77,7 @@
   "boundRepo": "someone/astrbot",
   "prRepo": "someone/astrbot",
   "prHeadOwner": "white-gamerzzz",
-  "stateDir": "D:/projects/my-repo/.coordinate",
+  "stateDir": "D:/projects/my-repo/.Concerto",
   "children": { "cs-auth-api-xxxx": "region:auth-api" },
   "createdAt": "…", "updatedAt": "…"
 }
@@ -89,9 +89,9 @@
 
 | | 位置 | 作用域 |
 |---|---|---|
-| **台账** issues/（一实体一文件 + `_meta.json`）/ regions.json | `<仓库>/.coordinate/` | **按仓库共享**（两个会话绑同一仓库看到同一批 issue，不各记一份） |
-| **记忆** memory.md / agents/ / regions/ | `.coordinate/sessions/<sid>/` | **按会话隔离**（A 的经验不自动灌进 B） |
-| **工作区记忆** workspace.md | `.coordinate/memory/` | 跨会话共享（唯一共享的一层） |
+| **台账** issues/（一实体一文件 + `_meta.json`）/ regions.json | `<仓库>/.Concerto/` | **按仓库共享**（两个会话绑同一仓库看到同一批 issue，不各记一份） |
+| **记忆** memory.md / agents/ / regions/ | `.Concerto/sessions/<sid>/` | **按会话隔离**（A 的经验不自动灌进 B） |
+| **工作区记忆** workspace.md | `.Concerto/memory/` | 跨会话共享（唯一共享的一层） |
 
 ## 四层记忆
 
@@ -102,7 +102,7 @@
 | 子Agent | `sessions/<sid>/agents/<childId>.md` | 该持久子会话结算时追加 | 该子会话冷恢复时注入 |
 | region | `sessions/<sid>/regions/<slug>__<region>.md` | 本会话该 region 的 issue 结算时追加 | 本会话该 region 再派单时注入 |
 
-读回统一走 `systemPrompt.section`：根从「会话 cwd」换成 `.coordinate/`，按层拼接、各取尾部 ≤40 行防撑爆（照旧用现有的滚动/归档机制）。
+读回统一走 `systemPrompt.section`：根从「会话 cwd」换成 `.Concerto/`，按层拼接、各取尾部 ≤40 行防撑爆（照旧用现有的滚动/归档机制）。
 
 ## 工作区规则（rules）—— 可运行时增改、按对象生效
 
@@ -110,7 +110,7 @@
 
 ### 存放与结构
 
-`<工作区根>/.coordinate/memory/rules.json`（结构化，便于按对象过滤；不塞进 workspace.md 那种纯文本）。
+`<工作区根>/.Concerto/memory/rules.json`（结构化，便于按对象过滤；不塞进 workspace.md 那种纯文本）。
 
 ```json
 {
@@ -152,11 +152,11 @@
 
 ### Agent 自己写（工具入口）
 
-扩 `code_studio` 工具，加 `action:"rule"`：
+扩 `concerto` 工具，加 `action:"rule"`：
 
-- `code_studio action=rule op=add text="…" scope=all|tech-lead,reviewer tags=工具,停滞`
-- `code_studio action=rule op=list [scope=…]`
-- `code_studio action=rule op=remove id=r-001`
+- `concerto action=rule op=add text="…" scope=all|tech-lead,reviewer tags=工具,停滞`
+- `concerto action=rule op=list [scope=…]`
+- `concerto action=rule op=remove id=r-001`
 
 写入前做轻规范化：压成一行、限长（≤200 字）、去重（同 text 已存在不重复加）、scope 解析成结构化对象。返回 `{ok,id,scope}`。这全是纯数据操作，可单测。
 
@@ -192,7 +192,7 @@
 - 对每个候选仓库跑 `git remote -v`，把**每个** remote 的 URL `parseRepoSlug` 成 `owner/repo`，得到 slug 集合。
 - 绑定 `someone/astrbot` 时，slug 集合里命中即算（`origin` 是 fork、`upstream` 是上游，两者都认）。
 - 命中多个仓库（撞车）→ **报出来让用户选**，不自动挑。
-- 一个都没命中 → clone 到 `.coordinate/repos/<owner>__<repo>/`（`kind:"cloned"`）。
+- 一个都没命中 → clone 到 `.Concerto/repos/<owner>__<repo>/`（`kind:"cloned"`）。
 
 PR 目的地独立于 issue 来源：
 
@@ -214,34 +214,34 @@ PR 目的地独立于 issue 来源：
 
 - `dispatchIssue`：先探目标目录是不是 git 仓库。是 → 建 worktree 隔离；不是 → **跳过 worktree，就地改目录**（子会话 cwd 指向该目录）。
 - `studio-pr.js`：保持 `git rev-parse --is-inside-work-tree` 校验，错误话术改人话。
-- `ensureWatcher`：**只在绑了 GitHub（`sessions[sid].boundRepo` 有值）时才自动轮询**；本地 inbox 保留给手动 `/code-studio-watch scan`。
+- `ensureWatcher`：**只在绑了 GitHub（`sessions[sid].boundRepo` 有值）时才自动轮询**；本地 inbox 保留给手动 `/concerto-watch scan`。
 
 ## 一次绑定发生什么
 
 ```
-用户: /code-studio-watch github someone/astrbot --pr someone/astrbot --head white-gamerzzz
+用户: /concerto-watch github someone/astrbot --pr someone/astrbot --head white-gamerzzz
   ↓ studio-repo 发现仓库（工作区本身 or 子目录扫描；按 remotes→slug 匹配，多义报错）
-  ↓ 本地没有 → clone 到 .coordinate/repos/someone__astrbot/  (kind:"cloned")
+  ↓ 本地没有 → clone 到 .Concerto/repos/someone__astrbot/  (kind:"cloned")
   ↓ 写 sessions/<sid>/session.json + index.json.sessions[sid]
   ↓ 开轮询（只有绑了 GitHub 才自动跑）
-返回: 绑定成功，状态目录 = …/my-repo/.coordinate
+返回: 绑定成功，状态目录 = …/my-repo/.Concerto
 ```
 
 ## 兼容 & 迁移
 
-- 工作区本身就是单仓库的场景**行为完全不变**：`.coordinate/` 只是额外多一份索引+记忆，台账也在 `.coordinate/`。
-- 工作区级记忆落在 `<仓库>/.coordinate/editor/`，会话记忆落在 `<仓库>/.coordinate/directors/<directorKey>/`。
-- `.coordinate/.gitignore` 默认忽略 `repos/` 与 token 类文件。
+- 工作区本身就是单仓库的场景**行为完全不变**：`.Concerto/` 只是额外多一份索引+记忆，台账也在 `.Concerto/`。
+- 工作区级记忆落在 `<仓库>/.Concerto/editor/`，会话记忆落在 `<仓库>/.Concerto/directors/<directorKey>/`。
+- `.Concerto/.gitignore` 默认忽略 `repos/` 与 token 类文件。
 
 ## 落地清单（已核对 lib 实现）
 
-- [x] `lib/studio-workspace.js`：读写 `.coordinate/index.json` + `sessions/<sid>/session.json`，原子写。
+- [x] `lib/studio-workspace.js`：读写 `.Concerto/index.json` + `sessions/<sid>/session.json`，原子写。
 - [x] `lib/studio-repo.js`：发现仓库（本体/子目录）、`git remote -v` 收集所有 slug、按 slug 匹配、缺失 clone、解析 issue 归属、算 PR 目的地。
 - [x] `lib/studio-rules.js`：读写 `memory/rules.json`、`addRule/listRules/removeRule` 纯函数、`rulesForRole(rules, role)` 过滤、归一化+去重+超限归档。
-- [x] `code_studio` 工具加 `action:"rule"`（op=add/list/remove，带 scope/tags）。
-- [x] `code_role_heartbeat` 工具：写 `.coordinate/memory/roles/<role>/state.md`（delta/state/risk/next）并可选追加 `decisions.md`；`lib/preset.js` 在 system prompt 里注入主管锚点 + 台账摘要（`lib/studio-roles.js`）。
+- [x] `concerto` 工具加 `action:"rule"`（op=add/list/remove，带 scope/tags）。
+- [x] `code_role_heartbeat` 工具：写 `.Concerto/memory/roles/<role>/state.md`（delta/state/risk/next）并可选追加 `decisions.md`；`lib/preset.js` 在 system prompt 里注入主管锚点 + 台账摘要（`lib/studio-roles.js`）。
 - [x] `lib/studio-constraints.js` + `code_constraints` 工具：三层判据合并（内置 40 条 / `docs/constraints.md` / `rules.json` 派生），`collectDiff`/`checkDiff`/`formatReport` 纯函数，git 与文件失败不抛、返回 `verdict:'UNKNOWN'` 并在 `reason` 写原因（**判不了 ≠ 通过**；早期版本写成「降级 WARN」是把跑不动当合格）。判据层已可调用（审校会话直接用）；合并闸自动接线在 S4b，且**不静态 import 引擎**——每次起 `lib/constraint-cli.mjs` 子进程现读盘上代码。
-- [x] 记忆四层迁到 `.coordinate`（`studio-memory.js` 扩展根路径 + 分层注入）；规则段也在这里注入（按 `markOf` 的 role 过滤）。
+- [x] 记忆四层迁到 `.Concerto`（`studio-memory.js` 扩展根路径 + 分层注入）；规则段也在这里注入（按 `markOf` 的 role 过滤）。
 - [x] `dispatchIssue` 探 git → 非仓库就地改、不做 worktree。
 - [x] `lib/executor.js` 对外签名不变，内部委派到 `lib/adapters/*`（`dsh` / `cli` 两个适配器、手写 caps 清单、`normalizeOutcome` / `checkCaps`）；派单层接线留到 S6。
 - [x] `ensureWatcher` 只在绑了 GitHub 时自动轮询。

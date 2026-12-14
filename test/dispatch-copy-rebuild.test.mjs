@@ -35,7 +35,7 @@ async function makeRepo(label) {
   // gate: safe dir 由上一行 mkdtempSync 现建，其余是写死字面量
   const init = await runCommand(`git init -q -b main "${dir}"`, { cwd: tmpdir(), timeoutMs: 60000 });
   assert.equal(init.code, 0, `git 不可用：${init.stderr}`);
-  writeFileSync(join(dir, '.gitignore'), '.coordinate/\n');
+  writeFileSync(join(dir, '.gitignore'), '.Concerto/\n');
   writeFileSync(join(dir, 'README.md'), 'BASE\n');
   await git(dir, 'add -A');
   await git(dir, '-c user.name=t -c user.email=t@t commit -q -m base');
@@ -143,7 +143,7 @@ test('#220 ③ spawn 必失败（会话没建出来）→ 目录拆掉、分支�
     assert.equal(r.code, 'START_FAILED', '既有失败码不动（#154 的对外契约）');
     assert.equal(r.copyCode, 'SPAWN_FAILED', `回执要能分出「副本缺」还是「spawn 死」：${JSON.stringify(r)}`);
     assert.equal(r.rolledBack, true, '会话没建出来');
-    const wt = join(dir, '.coordinate', 'worktrees', `issue-${id}`);
+    const wt = join(dir, '.Concerto', 'worktrees', `issue-${id}`);
     assert.equal(existsSync(wt), false, '启动失败的副本目录已拆掉');
     const branches = (await git(dir, `branch --list "issue-${id}"`)).stdout.trim();
     assert.ok(branches.split('\n').some((l) => l.trim() === `issue-${id}`), '分支必须保留（下次重建的依据）');
@@ -161,7 +161,7 @@ test('#220 ④ 副本目录在、但挂在别的分支上 → 仍判不可用并
   const other = '22005';
   try {
     await seed(dir, other, 'cs-220-o1'); // 另一条单的活副本
-    const otherWt = join(dir, '.coordinate', 'worktrees', `issue-${other}`);
+    const otherWt = join(dir, '.Concerto', 'worktrees', `issue-${other}`);
     // 把这单的台账指到别人的副本上（帧外手改台账的形态）
     markChild('cs-220-a4', { role: 'worker', parentId: 'p-1', label: `issue:${id}`, issue: id, repo: dir });
     await upsertIssue(dir, {
@@ -173,7 +173,7 @@ test('#220 ④ 副本目录在、但挂在别的分支上 → 仍判不可用并
     const r = await dispatch(dir, id, ex);
     assert.equal(r.ok, true, JSON.stringify(r));
     assert.equal(r.copyCode, 'COPY_REBUILT', `挂在别的分支上的副本不算可用：${JSON.stringify(r)}`);
-    const own = join(dir, '.coordinate', 'worktrees', `issue-${id}`);
+    const own = join(dir, '.Concerto', 'worktrees', `issue-${id}`);
     assert.equal(r.worktree, own, '重建回本单自己的路径');
     assert.ok(existsSync(join(own, '.git')));
     const row = await getIssue(dir, id);

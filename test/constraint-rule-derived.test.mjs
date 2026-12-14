@@ -17,14 +17,14 @@ function git(dir, args) {
 }
 
 function rulesFile(root) {
-  return join(root, '.coordinate', 'memory', 'rules.json');
+  return join(root, '.Concerto', 'memory', 'rules.json');
 }
 
 /** 空提交当基线；规则台账与夹具文件都作为未跟踪文件（collectDiff 算成全新增行）。 */
 async function fixture({ text, addedLines = [], file = 'docs/case.md', spec }) {
   const dir = mkdtempSync(join(tmpdir(), 'cs-rulederived-'));
   try {
-    mkdirSync(join(dir, '.coordinate', 'memory'), { recursive: true });
+    mkdirSync(join(dir, '.Concerto', 'memory'), { recursive: true });
     git(dir, ['init', '-q', '-b', 'main']);
     git(dir, ['config', 'user.email', 't@e.com']);
     git(dir, ['config', 'user.name', 't']);

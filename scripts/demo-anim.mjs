@@ -4,7 +4,7 @@
 //   --delay  开跑前倒计时秒数（给你切到面板的时间）
 //   --step   每步状态推进间隔秒数（面板 6s 轮询，>=7 才保证每步被看到）
 //   --clean  只清理演示 issue 后退出
-// 只写 .coordinate/issues.json，不动 git、不起子会话。Ctrl+C 中止。
+// 只写 .Concerto/issues.json，不动 git、不起子会话。Ctrl+C 中止。
 import { readFileSync, writeFileSync, renameSync, mkdirSync, existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
@@ -15,7 +15,7 @@ if (!dirArg) { console.error('缺少 --dir <仓库路径>'); process.exit(2); }
 const DIR = resolve(dirArg);
 const DELAY = Number(arg('--delay', '60'));
 const STEP = Number(arg('--step', '8'));
-const FILE = join(DIR, '.coordinate', 'issues.json');
+const FILE = join(DIR, '.Concerto', 'issues.json');
 const MARK = '演示·';
 
 const load = () => JSON.parse(readFileSync(FILE, 'utf8'));

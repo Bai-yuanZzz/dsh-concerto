@@ -1,16 +1,16 @@
-# 台账写链（`.coordinate/issues/`，一实体一文件）
+# 台账写链（`.Concerto/issues/`，一实体一文件）
 
 实现见 `lib/studio-store.js`；合并闸的闸码写入见 `lib/studio-gates-merge.js` 的 `recordGate`。
 
 ## 文件形态（#163 起一实体一文件）
 
 ```
-.coordinate/issues/
+.Concerto/issues/
   _meta.json          { version, queue, seq, revision, tombstones }
   <实体文件名>.json   一条 issue 对象本身（就是旧的 issues[] 里的一行）
 ```
 
-- 写口粒度 = 一条 issue。#163 之前 `.coordinate/issues.json` 是**单文件整表**（生产 1.5MB / 160 条，每条带
+- 写口粒度 = 一条 issue。#163 之前 `.Concerto/issues.json` 是**单文件整表**（生产 1.5MB / 160 条，每条带
   审校报告正文），改一个字段要「整表读 → 整表序列化 → 整表原子替换」：写放大、所有写者抢同一个字节、
   整表覆盖类事故（#140/#152/#155/#157/#160 修的都是它的变体）的温床。现在改哪条落哪条，不同单的写不碰
   同一个文件，整表覆盖在物理上不可能。
@@ -20,13 +20,13 @@
 - `revision`（#152 新增）在 `_meta.json` 里：每次真正落盘 +1。**拒绝的写不 bump** —— 回执和 revision 至少有一个
   说真话。它不是锁，只是「盘上的版本号」。
 - 只有 `issues.json`（老布局）时**只读回退**（沿用旧解析，含裸数组），不迁移、不建目录；第一次**写**才在锁内迁移
-  （`ensureLayout`）：写 `.coordinate/issues.migrating-<ts>/` → `rename` 成 `issues/` → 老文件改名
+  （`ensureLayout`）：写 `.Concerto/issues.migrating-<ts>/` → `rename` 成 `issues/` → 老文件改名
   `issues.json.migrated-<ts>` 保留（**永不删除**）。下次遇到残留 `.migrating-*` 直接删掉重建；
   `issues/` 与 `issues.json` 并存 → 以 `issues/` 为准 + `console.warn` 一次。
 - 坏实体文件 → 改名 `<name>.bad-<ts>` 留档 + `console.warn`（**不许静默跳过**），其它条目照常。
 - 顺序：读回按 `createdAt` 升序、相同按 id 自然序（数字段按数值比）。这是 #163 唯一的可见行为变更
   （旧布局是插入顺序）。
-- `.coordinate/issues.json.lock/`（#152 新增，**#157 起是目录**）：目录本身在盘上 = 有人持锁；目录里 `owner.json`
+- `.Concerto/issues.json.lock/`（#152 新增，**#157 起是目录**）：目录本身在盘上 = 有人持锁；目录里 `owner.json`
   记 `{pid, at, token}`（只用于超时回执与「这把锁还是不是我的」）。**锁名不变**（迁移不改锁路径）。进版本库前请当它不存在。
 - `<实体文件>.recovery-<ts>`（或 `issues/_meta.json.recovery-<ts>`）：原子写复核失败时的待写内容（#149），补写后删——
   内容是**那一个文件**的原文（#163 之前是整表 wrapper）。
@@ -40,9 +40,9 @@
 revision+1 → 每条改动条目原子写一个实体文件 → 删除只删本次差集 → 写 _meta.json → 刷新 live.json → 释放锁
 ```
 
-- 台账只落**主工作树**（#166）：`repoRoot` 落在某个仓库的非主工作树（副本 `.coordinate/worktrees/issue-N`）上时，
+- 台账只落**主工作树**（#166）：`repoRoot` 落在某个仓库的非主工作树（副本 `.Concerto/worktrees/issue-N`）上时，
   写之前就抛 `LEDGER_NOT_AT_ROOT`，回执写明主工作树路径与 `work=<主工作树>` 的改法。断言排在**拿锁之前**——
-  拿锁会 `mkdir .coordinate`，排后面就等于在被拒的副本里凭空留下一个空台账目录。`code_op` / `code_studio` /
+  拿锁会 `mkdir .Concerto`，排后面就等于在被拒的副本里凭空留下一个空台账目录。`code_op` / `concerto` /
   `code_merge` 把这条拒绝转成 `{ok:false, code, report}` 回执（别的错误照旧上抛）。
   为什么不悄悄改写成主工作树根：调用方以为自己在写副本，实际动了主台账、静默改掉别人看的账，比报错危险。
   已知上限：只认「`repoRoot` 自己就是副本工作树的根」，`work=<副本>/lib` 这类子目录与非 git 目录都放行（子仓根是合法布局）。
@@ -67,7 +67,7 @@ revision+1 → 每条改动条目原子写一个实体文件 → 删除只删本
   100ms 再重试一次，持锁方一次写入就能占住 200ms 量级。
 - 超龄接管**只看锁自身的 mtime**（60s）：持锁进程崩了、锁留在盘上，别人按 mtime 接管并留一行 `console.warn`。
   空锁（目录刚建、`owner.json` 还没写进）的 mtime 就是创建时刻 → 年龄≈0 → 不会被当成 stale；按「缺 `at` 即 stale」
-  判会让两个同时起跑的进程互抢锁、各写一版（`.coordinate/memory/rules.json` 有这条）。
+  判会让两个同时起跑的进程互抢锁、各写一版（`.Concerto/memory/rules.json` 有这条）。
 - 升级兼容：升级前留下的普通文件 `issues.json.lock` 仍能认 —— 文件 mtime 超龄就清掉再抢，没超龄就照旧等；
   不会因为路径上是文件而永久卡死，也不会立刻抢掉别人还没写完的旧锁。
 - 覆盖依据（都在 `test/` 里跑）：`ledger-mutate` ⑥（mkdir 报 EACCES → 毫秒级 `LEDGER_WRITE_FAILED`）、⑦（ENOSPC

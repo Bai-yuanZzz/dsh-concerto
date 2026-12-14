@@ -47,7 +47,7 @@ test('授权根本身 true', () => {
 });
 
 test('根下子目录（副本）true', () => {
-  assert.equal(isAuthorizedWorkspaceOrChild(join(root, '.coordinate', 'worktrees', 'issue-140')), true);
+  assert.equal(isAuthorizedWorkspaceOrChild(join(root, '.Concerto', 'worktrees', 'issue-140')), true);
   assert.equal(isAuthorizedWorkspaceOrChild(join(root, 'sub', 'deeper')), true);
 });
 

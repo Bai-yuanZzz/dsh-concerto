@@ -193,7 +193,7 @@ test('B 墓碑（已结算会话）写盘 → deny + code=MARK_SETTLED（不许�
   clearMarks();
   const dir = mkdtempSync(join(tmpdir(), 'cs-175-gate-'));
   try {
-    mkdirSync(join(dir, '.coordinate'), { recursive: true });
+    mkdirSync(join(dir, '.Concerto'), { recursive: true });
     const sid = '9f1c2b3a-1750-4c00-9aaa-0123456789ab';
     appendSettledTombstone(sid, { issue: '17503', executor: 'fake' });
     let handler;

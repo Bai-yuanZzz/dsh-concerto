@@ -95,7 +95,7 @@ test('审校任务书含偏离判据，并引用计划原文', async () => {
     dir: process.cwd(),
     issueId: '96',
     issue: { title: 't', body: `## 问题\nx\n\n${PLAN}` },
-    worktree: join(process.cwd(), '.coordinate', 'worktrees', 'issue-96'),
+    worktree: join(process.cwd(), '.Concerto', 'worktrees', 'issue-96'),
   });
   assert.match(prompt, /偏离/, prompt);
   assert.match(prompt, /## 怎么做/);

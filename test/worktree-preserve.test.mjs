@@ -16,13 +16,13 @@ const git = (args, cwd) =>
   execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 const commit = (args, cwd) => git(['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], cwd);
 
-/** 空仓库 + 一个 base 提交。`.coordinate/` 进 .gitignore：生产布局里副本就落在那里，不算脏。 */
+/** 空仓库 + 一个 base 提交。`.Concerto/` 进 .gitignore：生产布局里副本就落在那里，不算脏。 */
 function makePlainRepo(prefix) {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   git(['init', '-q'], dir);
   const current = git(['symbolic-ref', '--short', 'HEAD'], dir).trim();
   if (current !== 'main') git(['branch', '-m', current, 'main'], dir);
-  writeFileSync(join(dir, '.gitignore'), '.coordinate/\n');
+  writeFileSync(join(dir, '.gitignore'), '.Concerto/\n');
   writeFileSync(join(dir, 'f.txt'), 'BASE\n');
   git(['add', '-A'], dir);
   commit(['commit', '-q', '-m', 'base'], dir);
@@ -142,7 +142,7 @@ test('④ 台账登记过但分支从未建过 → 按新单建，回执给出 b
     assert.equal(res.branchBasis, 'no-evidence');
     assert.equal(res.branchBase, git(['rev-parse', 'HEAD'], dir).trim(), 'base = 派单时的 HEAD');
     assert.match(git(['branch', '--list', 'issue-96'], dir), /issue-96/, '分支建出来了');
-    assert.ok(existsSync(join(dir, '.coordinate', 'worktrees', 'issue-96', '.git')), '副本建出来了');
+    assert.ok(existsSync(join(dir, '.Concerto', 'worktrees', 'issue-96', '.git')), '副本建出来了');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -164,7 +164,7 @@ test('⑥ 分支 ref 被手工删掉但 reflog 文件还在 → 拒 GONE，并�
     assert.match(res.reason, /logs[\\/]refs[\\/]heads[\\/]issue-93/, '引的是实际读到的路径');
     assert.match(res.reason, /:\s*the work|Created from/, '引的是实际 reflog 行，不是「可能」');
     assert.match(res.reason, /[0-9a-f]{7,40}/, '带着能找回的 sha');
-    assert.ok(!existsSync(join(dir, '.coordinate', 'worktrees', 'issue-93')), '没有新建空副本');
+    assert.ok(!existsSync(join(dir, '.Concerto', 'worktrees', 'issue-93')), '没有新建空副本');
   } finally {
     rmSync(dir, { recursive: true, force: true });
     rmSync(wt, { recursive: true, force: true });
@@ -174,13 +174,13 @@ test('⑥ 分支 ref 被手工删掉但 reflog 文件还在 → 拒 GONE，并�
 test('⑦ 只剩空副本目录（分支与 reflog 都没了）→ 报 GONE 但不说「孤儿」', async () => {
   const dir = makePlainRepo('cs-residue-');
   try {
-    mkdirSync(join(dir, '.coordinate', 'worktrees', 'issue-97'), { recursive: true });
+    mkdirSync(join(dir, '.Concerto', 'worktrees', 'issue-97'), { recursive: true });
     const res = await ensureWorktree(dir, '97', rc, { reuseIfExists: true });
     assert.equal(res.ok, false, JSON.stringify(res));
     assert.equal(res.code, 'WORKTREE_BRANCH_GONE', '分支也没了：按分支丢失报，别报成「副本被占用」');
     assert.match(res.reason, /残留/);
     assert.doesNotMatch(res.reason, /孤儿/, '查不到任何提交证据，不许暗示成果可能丢了');
-    assert.ok(existsSync(join(dir, '.coordinate', 'worktrees', 'issue-97')), '插件不替人删目录');
+    assert.ok(existsSync(join(dir, '.Concerto', 'worktrees', 'issue-97')), '插件不替人删目录');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

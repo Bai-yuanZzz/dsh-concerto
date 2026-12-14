@@ -43,7 +43,7 @@ async ensure(id, cwd, title, role) {
 
 | 档 | 内容 | 改动量 | 验收 |
 |---|---|---|---|
-| A | `lib/studio-sessions.js` 加 `ensureRepoSession(dir, title)`，`repoSessions[dir]` 落 `.coordinate/sessions.json`；面板可「在哪个仓开/切会话」。派单仍走子会话 | ~120 行 | 两个仓各开一个会话，断言 sessionId 不同、cwd 各自正确、重启插件后复用同一 sessionId |
+| A | `lib/studio-sessions.js` 加 `ensureRepoSession(dir, title)`，`repoSessions[dir]` 落 `.Concerto/sessions.json`；面板可「在哪个仓开/切会话」。派单仍走子会话 | ~120 行 | 两个仓各开一个会话，断言 sessionId 不同、cwd 各自正确、重启插件后复用同一 sessionId |
 | B | A + 派单投进常驻会话（`sessions.prompt` + `whenIdle` 回收 + `work` 继承自 cwd） | ~350 行 | 两个仓并发各派一单，两边 `issues.json` 只有自己那单；会话空闲后结算回写成功 |
 | C | 只留本备忘 | 0 | — |
 

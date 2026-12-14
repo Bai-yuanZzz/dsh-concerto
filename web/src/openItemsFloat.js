@@ -3,10 +3,10 @@
    view = { settings, issueLinks }；settings 是 settings.js 归一后的整份偏好。 */
 
 const LS = {
-  pos: 'code-studio.float.pos',
-  badgePos: 'code-studio.float.badgePos',
-  collapsed: 'code-studio.float.collapsed',
-  order: 'code-studio.float.order',
+  pos: 'concerto.float.pos',
+  badgePos: 'concerto.float.badgePos',
+  collapsed: 'concerto.float.collapsed',
+  order: 'concerto.float.order',
 };
 
 const readJson = (key) => { try { return JSON.parse(localStorage.getItem(key) || 'null'); } catch { return null; } };

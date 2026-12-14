@@ -19,7 +19,7 @@ import { createTools } from '../lib/tools.js';
 
 function tmpWs() {
   const root = mkdtempSync(join(tmpdir(), 'blame-'));
-  mkdirSync(join(root, '.coordinate', 'memory'), { recursive: true });
+  mkdirSync(join(root, '.Concerto', 'memory'), { recursive: true });
   return root;
 }
 const line = (s) => `- [经验] ${s}`;

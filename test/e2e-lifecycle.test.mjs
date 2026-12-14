@@ -38,7 +38,7 @@ test('issue 全生命周期：真 git 副本 → 提交 → 审校绑定 → 合
     // gate: safe dir 是 mkdtempSync 现建的临时目录，不接用户输入
     const init = await runCommand(`git init -q -b main "${dir}"`, { cwd: tmpdir(), timeoutMs: 60000 });
     assert.equal(init.code, 0, `git 不可用（init exit ${init.code}）：${init.stderr}`);
-    writeFileSync(join(dir, '.gitignore'), '.coordinate/\n');
+    writeFileSync(join(dir, '.gitignore'), '.Concerto/\n');
     writeFileSync(join(dir, 'README.md'), 'BASE\n');
     await git(dir, 'add -A');
     await git(dir, '-c user.name=t -c user.email=t@t commit -q -m base');
@@ -47,7 +47,7 @@ test('issue 全生命周期：真 git 副本 → 提交 → 审校绑定 → 合
     const prepared = await prepareIssue({ dir, issue: { id: ID, title: 'e2e', folders: ['src'] }, runCommand });
     assert.equal(prepared.ok, true, JSON.stringify(prepared));
     const worktree = prepared.worktree;
-    assert.equal(worktree, join(dir, '.coordinate', 'worktrees', `issue-${ID}`));
+    assert.equal(worktree, join(dir, '.Concerto', 'worktrees', `issue-${ID}`));
     assert.equal(existsSync(worktree), true);
     assert.ok((await git(dir, `branch --list issue-${ID}`)).stdout.includes(`issue-${ID}`), '分支已建');
 

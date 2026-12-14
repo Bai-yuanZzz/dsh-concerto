@@ -15,7 +15,7 @@ import { loadConstraints } from '../lib/constraint-load.js';
 
 function tmpWs() {
   const root = mkdtempSync(join(tmpdir(), 'cs-rules279-'));
-  mkdirSync(join(root, '.coordinate', 'memory'), { recursive: true });
+  mkdirSync(join(root, '.Concerto', 'memory'), { recursive: true });
   return root;
 }
 

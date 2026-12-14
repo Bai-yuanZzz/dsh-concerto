@@ -10,7 +10,7 @@ import { harvestAndStore } from '../lib/studio-experience.js';
 
 function tmpWs() {
   const root = mkdtempSync(join(tmpdir(), 'rule-precedence-'));
-  mkdirSync(join(root, '.coordinate', 'memory'), { recursive: true });
+  mkdirSync(join(root, '.Concerto', 'memory'), { recursive: true });
   return root;
 }
 

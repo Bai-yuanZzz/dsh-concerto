@@ -6,7 +6,7 @@ import './helpers/coordinate-home.mjs';
  * 没拿到结论（会话崩了 / 没写 VERDICT / 写了解析不出）只落 `reviewGaps[]`，
  * 合并闸与回执说「审校未完成，重派审校」，不许说「审校未通过」。
  *
- * 现场样本是 `.coordinate/issues/198.json`：审校会话 `cs-198-mxgb7ukj-r` 的 run 直接失败，
+ * 现场样本是 `.Concerto/issues/198.json`：审校会话 `cs-198-mxgb7ukj-r` 的 run 直接失败，
  * 台账却留下 `verdict:"FAIL"` + `note:"审校会话失败：子 Agent 的 run 失败了"`。
  * 第二个用例就是把它重放一遍（stopReason=error、助理没有任何输出）。
  */
@@ -34,7 +34,7 @@ async function makeRepo() {
   // gate: safe dir 由上一行 mkdtempSync 现建，其余是写死字面量
   const init = await runCommand(`git init -q -b main "${dir}"`, { cwd: tmpdir(), timeoutMs: 60000 });
   assert.equal(init.code, 0, `git 不可用：${init.stderr}`);
-  writeFileSync(join(dir, '.gitignore'), '.coordinate/\n');
+  writeFileSync(join(dir, '.gitignore'), '.Concerto/\n');
   writeFileSync(join(dir, 'README.md'), 'BASE\n');
   await git(dir, 'add -A');
   await git(dir, '-c user.name=t -c user.email=t@t commit -q -m base');

@@ -495,7 +495,7 @@ test('#146①：真并发 —— 第一路挂在合并树的 npm test、第二�
     assert.equal(firstRes.code, 'TEST_FAILED', `第一路的闸结论是 TEST_FAILED：${firstRes.code}`);
     // 合并树红就该撤净：没有合并提交、没有 MERGE_HEAD、工作区干净（台账目录不算漂移）。
     const afterAbort = await rc(`git -C "${repo}" status --porcelain`, { timeoutMs: 30000 });
-    const strayLines = String(afterAbort.stdout ?? '').split('\n').map((l) => l.trim()).filter(Boolean).filter((l) => !l.includes('.coordinate'));
+    const strayLines = String(afterAbort.stdout ?? '').split('\n').map((l) => l.trim()).filter(Boolean).filter((l) => !l.includes('.Concerto'));
     assert.deepEqual(strayLines, [], `abort 之后工作区应干净：${String(afterAbort.stdout)}`);
     const headLine = await rc(`git -C "${repo}" rev-parse --verify -q MERGE_HEAD`, { timeoutMs: 30000 });
     assert.notEqual(headLine.code, 0, 'MERGE_HEAD 应已消失');
@@ -669,7 +669,7 @@ test('测试闸⑯（#189）：两侧各自绿、合并后红 → 合并树上�
     const mergeHead = await rc(`git -C "${repo}" rev-parse --verify -q MERGE_HEAD`, { timeoutMs: 30000 });
     assert.notEqual(mergeHead.code, 0, 'MERGE_HEAD 应已消失');
     const status = await rc(`git -C "${repo}" status --porcelain`, { timeoutMs: 30000 });
-    const stray = String(status.stdout ?? '').split('\n').map((l) => l.trim()).filter(Boolean).filter((l) => !l.includes('.coordinate'));
+    const stray = String(status.stdout ?? '').split('\n').map((l) => l.trim()).filter(Boolean).filter((l) => !l.includes('.Concerto'));
     assert.deepEqual(stray, [], `abort 之后工作区应干净：${String(status.stdout)}`);
     assert.ok(!existsInRepo(repo, 'b.txt'), '副本的文件不该被合进来');
     // 证据落账：拒因 + 合并树 + 失败的用例名。
@@ -749,7 +749,7 @@ test('#210②：两侧改同一行 → 仍落 MERGE_CONFLICT，主干回到合�
     assert.ok(readFileSync(join(repo, 'src.txt'), 'utf8').includes('MAIN'), '冲突时主干应回到自己的版本（abort 生效）');
     assert.notEqual((await rc(`git -C "${repo}" rev-parse --verify -q MERGE_HEAD`, { timeoutMs: 30000 })).code, 0, 'abort 后 MERGE_HEAD 应消失');
     const status = await rc(`git -C "${repo}" status --porcelain`, { timeoutMs: 30000 });
-    const stray = String(status.stdout ?? '').split('\n').map((l) => l.trim()).filter(Boolean).filter((l) => !l.includes('.coordinate'));
+    const stray = String(status.stdout ?? '').split('\n').map((l) => l.trim()).filter(Boolean).filter((l) => !l.includes('.Concerto'));
     assert.deepEqual(stray, [], `abort 之后工作区应干净：${String(status.stdout)}`);
   } finally {
     cleanup(repo);
@@ -825,7 +825,7 @@ async function makeHandEditCase(label) {
 /** 主工作树的未提交改动（台账目录不算）。 */
 async function strayStatus(repo) {
   const res = await rc(`git -C "${repo}" status --porcelain`, { timeoutMs: 30000 });
-  return String(res.stdout ?? '').split('\n').map((l) => l.trim()).filter(Boolean).filter((l) => !l.includes('.coordinate'));
+  return String(res.stdout ?? '').split('\n').map((l) => l.trim()).filter(Boolean).filter((l) => !l.includes('.Concerto'));
 }
 
 test('测试闸⑰（#208）：测试跑动期间出现合并之外的手改 → 不 reset --hard，手改留在盘上', async () => {
@@ -1085,7 +1085,7 @@ test('#212①：调用方快照是 REVIEW、盘上已 DONE → 空操作，不�
 test('#212②：台账读不出来 → 不回退跑落地序列（一条命令都不发、副本不动）', async () => {
   const { repo, wt, issue } = await makeRepo('unreadable-ledger');
   try {
-    // 没有台账（.coordinate/issues 不存在）→ getIssue 现读为空。
+    // 没有台账（.Concerto/issues 不存在）→ getIssue 现读为空。
     const sha = String((await rc(`git -C "${repo}" rev-parse HEAD`, { timeoutMs: 30000 })).stdout ?? '').trim();
     const seen = [];
     const runner = async (command, opts) => {

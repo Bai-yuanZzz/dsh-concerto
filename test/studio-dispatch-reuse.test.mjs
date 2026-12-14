@@ -38,7 +38,7 @@ async function makeRepo(label) {
   // gate: safe dir 由上一行 mkdtempSync 现建、双引号包裹，其余是本文件写死的字面量
   const init = await runCommand(`git init -q -b main "${dir}"`, { cwd: tmpdir(), timeoutMs: 60000 });
   assert.equal(init.code, 0, `git 不可用：${init.stderr}`);
-  writeFileSync(join(dir, '.gitignore'), '.coordinate/\n');
+  writeFileSync(join(dir, '.gitignore'), '.Concerto/\n');
   writeFileSync(join(dir, 'README.md'), 'BASE\n');
   // gate: safe dir 是 mkdtemp 现建的临时仓库绝对路径、双引号包裹，参数是写死的 git 子命令
   await runCommand(`git -C "${dir}" add -A`, { timeoutMs: 60000 });

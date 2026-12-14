@@ -11,7 +11,7 @@
 
 ## 1. 为什么要拆
 
-现在 `.coordinate/sessions/<sid>/memory.md` 存的是**结算报告截断成一行**，同时 `agents/*.md` 存同一份。结果是：
+现在 `.Concerto/sessions/<sid>/memory.md` 存的是**结算报告截断成一行**，同时 `agents/*.md` 存同一份。结果是：
 
 - 8 条记录全是「#9 完成…」「#11 审校…」的流水，读不出经验；
 - 同一条报告存两份；
@@ -58,7 +58,7 @@
 ## 5. 落盘结构
 
 ```
-.coordinate/
+.Concerto/
   memory/
     rules.json                     硬规则（现状，不动）
     knowledge.json                 知识条目（新增）
@@ -79,7 +79,7 @@
 
 `roles/director/` **已实现**（`lib/studio-roles.js`，issue #23）：
 
-- `state.md`：主管心跳时整份覆盖（≤200 行，只留最后 200 行）；换会话后由 `lib/preset.js` 的 `code-studio: director anchor` 段自动注入。
+- `state.md`：主管心跳时整份覆盖（≤200 行，只留最后 200 行）；换会话后由 `lib/preset.js` 的 `concerto: director anchor` 段自动注入。
 - `decisions.md`：拆单/取舍判据追加一行（换行压成空格）；超 500 行轮转到 `decisions.md.1`。
 - 读取时机：每次构建 system prompt 时读 `state.md` + 台账摘要（`code_role_heartbeat` 写，`roleStateSectionText` 读）；文件缺失/读失败返回 `''`，不阻塞派单。
 - 台账摘要：状态计数 + 未决单（REVIEW / FAILED / RUNNING 优先，最多 30 行）。
@@ -98,8 +98,8 @@
 | 角色锚点路径 / 读 / 原子写 / 决策追加 | `roleDir` / `readRoleState` / `writeRoleState` / `appendDecision` | `lib/studio-roles.js` |
 | 台账摘要 + 注入文本 | `ledgerDigest` / `roleStateSectionText` | `lib/studio-roles.js` |
 | 主管心跳工具 | `code_role_heartbeat` | `lib/tools-introspect.js` |
-| 主管锚点注入 | `installPreset` 的 `code-studio: director anchor` 段 | `lib/preset.js` |
-| 信箱未读注入（未读 = `pendingLetters`（`lib/letter-mailbox.js` 的 `scanMailbox` 读 `letters/inbox/` 一信一文件 + 老 `letters.jsonl` 减 `.moved.jsonl`）；只报计数 + 最新一封。`state:'replied'` 不参与） | `installPreset` 的 `code-studio: letters pending` 段 | `lib/preset.js` |
+| 主管锚点注入 | `installPreset` 的 `concerto: director anchor` 段 | `lib/preset.js` |
+| 信箱未读注入（未读 = `pendingLetters`（`lib/letter-mailbox.js` 的 `scanMailbox` 读 `letters/inbox/` 一信一文件 + 老 `letters.jsonl` 减 `.moved.jsonl`）；只报计数 + 最新一封。`state:'replied'` 不参与） | `installPreset` 的 `concerto: letters pending` 段 | `lib/preset.js` |
 
 
 ### 5.1 memory 事件（JSONL 一行一条）
@@ -133,7 +133,7 @@
 
 子 Agent 的记忆按 role×repo 隔离已有方案；**信使不落在其中任何一个格子里**——它是唯一跨项目的常驻角色，而记忆层现有落盘锚点是「仓库」（repo-scoped）。给信使单独定锚：
 
-**锚点 = 工作区级，不是仓库级**。放 `<宿主工作区根>/.coordinate/messenger/`，与各项目仓库的 `.coordinate/` 平级。理由：信使服务所有项目，挂进任一仓库的记忆树，删/重建那个仓库就会弄丢信使状态。
+**锚点 = 工作区级，不是仓库级**。放 `<宿主工作区根>/.Concerto/messenger/`，与各项目仓库的 `.Concerto/` 平级。理由：信使服务所有项目，挂进任一仓库的记忆树，删/重建那个仓库就会弄丢信使状态。
 
 **信使记忆是「状态」不是「知识」**。它要记住的不是经验，是三样东西：
 
@@ -176,14 +176,14 @@ messenger/
 
 **其它入口：**
 
-- lead：`code_studio action:"memory"` / 未来的 `knowledge add`，口述入库。
+- lead：`concerto action:"memory"` / 未来的 `knowledge add`，口述入库。
 - 子会话：`code_memory` 从只读升级为可 `add`（标来源）。
 
 报告里没有 `[经验]` 行 → 只写 memory，不动 knowledge。**不自动从报告里猜经验**（猜出来的都是噪音）。
 
 ### 6.2 仓库维度（#33）
 
-多仓工作区共用一个 `.coordinate/`（`resolveMemoryRootDir` 向上找），不收窄的话 A 仓的活动与经验会灌进 B 仓的派单。口径：
+多仓工作区共用一个 `.Concerto/`（`resolveMemoryRootDir` 向上找），不收窄的话 A 仓的活动与经验会灌进 B 仓的派单。口径：
 
 - **标识**：`repoIdentity(issue, dir)`（`lib/studio-repo.js`）——优先 `issue.repo`，否则仓库目录名；两者都没有返回 `[]`。写入与注入两侧共用它，同一 issue 算出的标识必须稳定。
 - **事件**：`appendEvent` 的 ev 可带可选 `repos: string[]`；写入方（worker 结算、watcher 派单注入、code_memory）统一传 `repoIdentity`。`readRecentEvents` / `queryEvents` 收 `{ repos }`，不传 = 不过滤（单仓行为零差异）；传了则按交集收窄，**事件 `repos` 为空 = 「通用」，仍命中**。
@@ -234,7 +234,7 @@ messenger/
 
 ## 9. 迁移
 
-1. 现有 `.coordinate/sessions/<sid>/memory.md` 8 条 → 转 `events/workspace.jsonl`（保留历史）。
+1. 现有 `.Concerto/sessions/<sid>/memory.md` 8 条 → 转 `events/workspace.jsonl`（保留历史）。
 2. 人工从中提炼 3~5 条进 `knowledge.json` 做初始值。
 3. 删 `agents/*.md`。
 4. `memory/workspace.md`（若存在）内容并入 knowledge 后删。

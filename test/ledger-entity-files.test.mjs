@@ -1,5 +1,5 @@
 import './helpers/coordinate-home.mjs';
-// #163 台账一实体一文件：issues.json 拆成 .coordinate/issues/_meta.json + <id>.json，写口只落被改动的条目。
+// #163 台账一实体一文件：issues.json 拆成 .Concerto/issues/_meta.json + <id>.json，写口只落被改动的条目。
 // 七条用例各自钉一个机制：
 // ① 迁移：建 3 条 → _meta.json + 3 个实体文件；老 issues.json 改名保留且内容逐字相等；
 // ② 核心收益：只改 #1 → 只有 #1 的文件变了，另两个文件字节与 mtime 都不变；

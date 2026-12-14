@@ -54,7 +54,7 @@ test('① 台账：实体文件被读句柄持有 → 进度仍写入（不落�
   const root = makeRoot();
   try {
     await upsertIssue(root, { id: '7', title: 'held', status: 'READY' });
-    const dir = join(root, '.coordinate', 'issues');
+    const dir = join(root, '.Concerto', 'issues');
     const entity = fs.readdirSync(dir).filter((n) => n.endsWith('.json') && n !== '_meta.json')[0];
     assert.ok(entity, '台账实体文件应已落盘');
     const held = holdOpen(join(dir, entity));
@@ -100,7 +100,7 @@ test('④ bindings.json 被读句柄持有 → 仍写入', async () => {
   const root = makeRoot();
   try {
     await saveBindings(root, { bindings: [{ repoId: 1, fullName: 'acme/app' }] });
-    const file = join(root, '.coordinate', 'bindings.json');
+    const file = join(root, '.Concerto', 'bindings.json');
     const held = holdOpen(file);
     await saveBindings(root, { bindings: [{ repoId: 1, fullName: 'acme/app' }, { repoId: 2, fullName: 'acme/lib' }] });
     await held;
@@ -113,7 +113,7 @@ test('⑤ github.json 被读句柄持有 → 仍写入', async () => {
   const root = makeRoot();
   try {
     await saveGithub(root, { repo: 'acme/app' });
-    const file = join(root, '.coordinate', 'github.json');
+    const file = join(root, '.Concerto', 'github.json');
     const held = holdOpen(file);
     await saveGithub(root, { labels: 'dsh' });
     await held;
@@ -125,7 +125,7 @@ test('⑥ watch.json 被读句柄持有 → 仍写入', async () => {
   const root = makeRoot();
   try {
     await saveWatch(root, { enabled: true });
-    const file = join(root, '.coordinate', 'watch.json');
+    const file = join(root, '.Concerto', 'watch.json');
     const held = holdOpen(file);
     await saveWatch(root, { intervalMs: 45000 });
     await held;
@@ -289,7 +289,7 @@ test('⑯ session-cwds.json 被读句柄持有 → 仍写入（web 会话 cwd �
 });
 
 /**
- * saveGithubTo 是同一个写盘函数的另一条入口（绑定目录而不是 `.coordinate/`），
+ * saveGithubTo 是同一个写盘函数的另一条入口（绑定目录而不是 `.Concerto/`），
  * 单独压一次：换了落点不等于换了机制，得证明它确实走了原语。
  */
 test('⑱ github.json（saveGithubTo）被读句柄持有 → 仍写入', async () => {
@@ -363,10 +363,10 @@ test('⑳ 知识包 memory.md 被读句柄持有 → 仍写入（走原语）', 
   const root = makeRoot();
   try {
     const wt = join(root, 'wt');
-    fs.mkdirSync(join(root, '.coordinate', 'memory'), { recursive: true });
-    writeFileSync(join(root, '.coordinate', 'memory', 'workspace.md'), '构建：pnpm build\n', 'utf8');
+    fs.mkdirSync(join(root, '.Concerto', 'memory'), { recursive: true });
+    writeFileSync(join(root, '.Concerto', 'memory', 'workspace.md'), '构建：pnpm build\n', 'utf8');
     assert.equal((await materializeKnowledge({ worktree: wt, repoRoot: root })).ok, true);
-    const file = join(wt, '.coordinate', 'knowledge', 'memory.md');
+    const file = join(wt, '.Concerto', 'knowledge', 'memory.md');
     const held = holdOpen(file);
     const second = await materializeKnowledge({ worktree: wt, repoRoot: root });
     await held;

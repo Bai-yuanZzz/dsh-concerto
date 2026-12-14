@@ -33,7 +33,7 @@
     "path": "lib/studio-worktree.js",
     "line": 140,
     "snippet": "runCommand(`git -C \"${wtPath}\" rev-parse --is-inside-work-tree`, { cwd: dir, timeoutMs: 30000 }).catch(() => null),",
-    "reason": "wtPath = join(dir, '.coordinate/worktrees', `issue-${issueId}`)，issueId 已过 normalizeIssueId 白名单。#89 从 lib/studio-dispatch.js:722 原样搬来"
+    "reason": "wtPath = join(dir, '.Concerto/worktrees', `issue-${issueId}`)，issueId 已过 normalizeIssueId 白名单。#89 从 lib/studio-dispatch.js:722 原样搬来"
   },
   {
     "path": "lib/studio-worktree.js",
@@ -57,7 +57,7 @@
     "path": "lib/studio-worktree.js",
     "line": 232,
     "snippet": "const clone = await runCommand(`git clone --no-hardlinks --quiet \"${dir}\" \"${scratch}\"`, { cwd: dir, timeoutMs: 120000 });",
-    "reason": "dir 是仓库根；scratch = join(dir, '.coordinate/tmp', `review-${issueId}-${随机 base36}`)，两段都是路径且双引号包裹。#89 从 lib/studio-dispatch.js:1211 原样搬来"
+    "reason": "dir 是仓库根；scratch = join(dir, '.Concerto/tmp', `review-${issueId}-${随机 base36}`)，两段都是路径且双引号包裹。#89 从 lib/studio-dispatch.js:1211 原样搬来"
   },
   {
     "path": "lib/studio-worktree.js",
@@ -86,7 +86,7 @@
   {
     "path": "lib/studio-gates-merge.js",
     "line": 371,
-    "snippet": "const stash = await runCommand(`git -C \"${dir}\" stash push -u -m \"code-studio backup before issue-${id}\"`, { cwd: dir, timeoutMs: 60000 });",
+    "snippet": "const stash = await runCommand(`git -C \"${dir}\" stash push -u -m \"concerto backup before issue-${id}\"`, { cwd: dir, timeoutMs: 60000 });",
     "reason": "dir 是仓库根；id 过 normalizeIssueId，且只在 commit message 里。#89 从 lib/studio-dispatch.js:1790 原样搬来"
   },
   {

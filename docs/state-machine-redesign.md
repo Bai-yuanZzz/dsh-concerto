@@ -42,7 +42,7 @@ GAP **不进任何闸**（§5 红线）：`decideRelease`/`decideReuse`/`isLande
 | 声明状态集合 | 8 个：`READY / RUNNING / PLANNING / AUDITING / APPROVING / REVIEW / DONE / FAILED`（#256 曾删 `PLANNING`/`AUDITING`，**#261 已还原**；两者保留但零写点） | `lib/studio-store.js:58` |
 | 实际写点覆盖 | 6 个（`PLANNING`、`AUDITING` **零写点**） | 全仓 `status: '<X>'` 写点清单见 §2（合法性）与 §3.1（写点） |
 | 第 9 个事实状态（#256 前） | `CANCELLED` 由远端回放写入（GitHub `not_planned`），不在 `STATUSES` 里；#256 后改落 `DONE + abandoned` | `lib/remote-sync.js:172-175`；`lib/client.js:378`/`:454` 已按它染色 |
-| 全量分布（245 单，此刻） | `DONE 233 / FAILED 5 / READY 4 / REVIEW 3 / RUNNING 0` | `.coordinate/issues/*.json` 逐条 `JSON.parse` |
+| 全量分布（245 单，此刻） | `DONE 233 / FAILED 5 / READY 4 / REVIEW 3 / RUNNING 0` | `.Concerto/issues/*.json` 逐条 `JSON.parse` |
 | `DONE` 无 `mergeCommit` | 6 条：`#15 #16 #33`（`#128` 前无该字段）、`#143`（EPERM + 人工补）、`#114 #192`（**结论型关单**） | 同报告 §C1 |
 | `FAILED` 借义 | 3 条实为「已落地被打回」（`#50 #52 #53`，sha 在册但已不可达）；2 条实为「人工中止」（`#13 #254`，`error:"人工中止"`） | 同报告 §C2/§C3；本次复读 `error` 字段佐证 |
 | 「放弃」的写点（#256 前） | **#256 前 `code_op cancel` 一定写 `FAILED` + `error:'人工中止'`**，是活代码不是历史；#256 后改为落 `DONE + closedReason:'abandoned'`（见落地情况表） | `lib/runtime.js:114-121`、`lib/watcher-command.js:115-122` |
@@ -57,7 +57,7 @@ GAP **不进任何闸**（§5 红线）：`decideRelease`/`decideReuse`/`isLande
 
 | 层 | 落在哪 | 内容 | 隔离键 |
 |---|---|---|---|
-| **仓库级**（状态机本体） | `<repo>/.coordinate/issues/<id>.json` + `<repo>/.coordinate/issues/_meta`（`STUDIO_DIR='.coordinate'` `lib/studio-store.js:32`、`ISSUES_DIR='issues'` `:36`/`:83`；旧的单文件 `issues.json` 已迁移到目录形态，见 `:350-383`） | issue 行、`status`、`review`/`audit`、`closedReason`（本方案新增）、`revision` | **repo root**：`code_op .. work=<仓库名或目录>` 解析；不在授权工作区 → 拒读（`lib/tools-introspect.js:151`、`lib/tools-memory.js:46`） |
+| **仓库级**（状态机本体） | `<repo>/.Concerto/issues/<id>.json` + `<repo>/.Concerto/issues/_meta`（`STUDIO_DIR='.Concerto'` `lib/studio-store.js:32`、`ISSUES_DIR='issues'` `:36`/`:83`；旧的单文件 `issues.json` 已迁移到目录形态，见 `:350-383`） | issue 行、`status`、`review`/`audit`、`closedReason`（本方案新增）、`revision` | **repo root**：`code_op .. work=<仓库名或目录>` 解析；不在授权工作区 → 拒读（`lib/tools-introspect.js:151`、`lib/tools-memory.js:46`） |
 | **用户级**（跨仓簿记） | `~/.dsh/coordinate/`（`lib/coordinate-home.js`） | `marks.json`（childId → (repo, issue)）、`workspaces.json`、`projects.json`、`bindings.json`、`runtime/*.jsonl`、`letters.jsonl` | 无隔离，**单份**；靠 value 里带的 `repo` 区分归属 |
 | **会话级** | 会话自身的工作目录 + 会话头 | 一个会话当前绑定一个工作区；`work` 参数可以在单次调用里指向别的仓 | 会话 |
 | **进程级** | 进程内 | `MAX_GROUPS`、`withMergeLock`（`lib/studio-merge-lock.js:18`）、`seq` 计数器（`lib/studio-ids.js:13`） | 进程 |
@@ -66,7 +66,7 @@ GAP **不进任何闸**（§5 红线）：`decideRelease`/`decideReuse`/`isLande
 
 1. **issue 号只在仓内唯一**。`#190` 在 A 仓与 B 仓是两个互不相关的东西；`mintLocalId`（`lib/remote-store.js:145-148`）也在各自 `data.seq` 上自增。所以任何汇总视图必须先带仓名，任何迁移脚本必须**以仓库根为参数**（`scripts/backfill-closed-reason.mjs <repoRoot>`，不许向上递归扫父目录）。
 2. **`MAX_GROUPS=2` 是每仓的，不是全局的**。`runningCount(issues)`（`lib/studio-dispatch-decide.js` 附近）只数传进来的那个数组，派单读的是本仓台账 → N 个授权仓最多 2N 个在飞。今天在本仓撞到的 `TOO_MANY_GROUPS` 是**仓内**两个槽被占，不是全机两个槽。若本意是「整机 2 个」，现在没有这个闸；若本意是「每仓 2 个」，那文案「槽是共享的全局 2 个」是错的（§8 记一笔）。
-3. **锁天然分仓**：`mutateLedger` 的锁文件在 `<repo>/.coordinate/issues.json.lock`（`lib/studio-store.js:39`/`:694`），`withMergeLock` 键是 `resolve(lettersRoot(dir)).toLowerCase()` —— 都不跨仓。所以「多仓并行」在文件层本来就安全，不需要全局锁，也不该加（加了就把并行能力废掉）。
+3. **锁天然分仓**：`mutateLedger` 的锁文件在 `<repo>/.Concerto/issues.json.lock`（`lib/studio-store.js:39`/`:694`），`withMergeLock` 键是 `resolve(lettersRoot(dir)).toLowerCase()` —— 都不跨仓。所以「多仓并行」在文件层本来就安全，不需要全局锁，也不该加（加了就把并行能力废掉）。
 4. **跨仓唯一的状态关联是 `marks.json`**：`RUNNING` 的证据（`childId` 能解析出登记）落在用户级单份文件里，登记里带 `repo` —— 这就是为什么换绑/抹除要判归属（`MARK_OWNERSHIP_*`），也是为什么同一 `childId` 不能同时属于两个仓的单。
 
 **对方案的影响**：状态机结构（§1 六状态、§2 合法性表）与仓数无关，**不用改**；要按仓参数化的是三个东西 —— 迁移脚本（§4）、GAP 渲染（`code_state` 只列本仓；面板/信使汇总时必须逐仓显示，不许把 `#12` 的两个仓加成一个数）、验收口径（`GAP:FAILED_BORROWED = 0` 是**逐仓**成立，不是全机求和为 0）。§7 第 7/9 条据此补参数。
@@ -202,7 +202,7 @@ GAP **不进任何闸**（§5 红线）：`decideRelease`/`decideReuse`/`isLande
 | C2 | `#50 #52 #53` | **不动 status**，只标 `closedReason:'merged'`，由 `GAP:ORPHAN_MERGE` 常驻告警 | 提交已被历史重写甩掉，是否「真落地」需人逐个看 hunk；机器不该替人下这个结论 |
 | C3/C4 | `#13 #254` | `closedReason:'abandoned'`，status `FAILED → DONE`（合法：写 `DONE` 不会被 `:575-576` 拦） | `FAILED` 只剩「执行失败」一个含义，这两条必须搬走 |
 
-迁移脚本形态（建议 `scripts/backfill-closed-reason.mjs`）：默认 dry-run 打印 diff；`--apply` 才写；写必须走 `mutateLedger`（不裸写 `.coordinate/issues/*.json`，否则绕开 `revision`/`updatedAt`/drift 复核，`lib/studio-store.js:730-797`）。**断言（验收口径）**：apply 后再跑一次 `code_state`，`GAP:FAILED_BORROWED` 计数为 **0**、`GAP:DONE_UNEXPLAINED` 为 **0**；`GAP:ORPHAN_MERGE` 允许为 **3**（`#50 #52 #53`，人工未决）。
+迁移脚本形态（建议 `scripts/backfill-closed-reason.mjs`）：默认 dry-run 打印 diff；`--apply` 才写；写必须走 `mutateLedger`（不裸写 `.Concerto/issues/*.json`，否则绕开 `revision`/`updatedAt`/drift 复核，`lib/studio-store.js:730-797`）。**断言（验收口径）**：apply 后再跑一次 `code_state`，`GAP:FAILED_BORROWED` 计数为 **0**、`GAP:DONE_UNEXPLAINED` 为 **0**；`GAP:ORPHAN_MERGE` 允许为 **3**（`#50 #52 #53`，人工未决）。
 
 ## 5. 接线边界（「不改闸」的确切含义）
 

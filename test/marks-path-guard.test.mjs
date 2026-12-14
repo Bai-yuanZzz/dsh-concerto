@@ -25,11 +25,11 @@ const roles = await import(process.env.CS_MARKS_MODULE);
 const mode = process.env.CS_MARKS_MODE;
 if (mode === 'temp') {
   roles.clearMarks();
-  console.log(roles.coordinateHome());
+  console.log(roles.ConcertoHome());
 } else {
   // #151：清空整表是破坏性操作，不在测试上下文时也必须拒写生产路径；
   // 普通登记不受影响（生产进程本来就要写这张表），测试上下文里它仍会被硬闸拒。
-  console.log(roles.coordinateHome());
+  console.log(roles.ConcertoHome());
   try {
     roles.clearMarks();
     console.log('NO_THROW');

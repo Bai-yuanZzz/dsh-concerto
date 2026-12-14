@@ -21,7 +21,7 @@
 
 ### 3. 发布没有“结果未知”状态，重试会制造重复 issue
 - 网络超时≠创建失败；issue create 无通用幂等键。
-- **修法**：`gh api --method POST repos/OWNER/REPO/issues --input payload.json`；发布前写 `publishAttempt={token,state:pending}`，正文附隐藏标记 `<!-- code-studio:publish:<uuid> -->`；拿到响应立即原子保存 number/id/node_id/url。超时/非零/崩溃统一进 `publish-unknown`，**禁止直接重建**：先按标记+创建者延迟对账，仍不明确就让人选远程单绑定。拿到 number 后已链接字段只读，轮询只覆盖远程字段。
+- **修法**：`gh api --method POST repos/OWNER/REPO/issues --input payload.json`；发布前写 `publishAttempt={token,state:pending}`，正文附隐藏标记 `<!-- concerto:publish:<uuid> -->`；拿到响应立即原子保存 number/id/node_id/url。超时/非零/崩溃统一进 `publish-unknown`，**禁止直接重建**：先按标记+创建者延迟对账，仍不明确就让人选远程单绑定。拿到 number 后已链接字段只读，轮询只覆盖远程字段。
 
 ### 4. 本地 id、远程映射及删除重建的唯一性规则不够
 - githubNumber 只在仓库内唯一；max+1 在删除最大 id 后复用；并发导入/发布同时发号；远程删除后重建同标题会误绑。

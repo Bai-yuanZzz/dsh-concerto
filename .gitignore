@@ -3,6 +3,8 @@ node_modules/
 .pnpm-store/
 
 # 运行时数据（工作区里的工作室台账，不该进版本库）
+.Concerto/
+**/.Concerto/
 .coordinate/
 **/.coordinate/
 .codewrite/

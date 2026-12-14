@@ -31,7 +31,7 @@ async function makeRepo(tag) {
   // gate: safe dir 是 mkdtempSync 现建的临时目录
   const init = await runCommand(`git init -q -b main "${dir}"`, { cwd: tmpdir(), timeoutMs: 60000 });
   assert.equal(init.code, 0, `git 不可用：${init.stderr}`);
-  writeFileSync(join(dir, '.gitignore'), '.coordinate/\n');
+  writeFileSync(join(dir, '.gitignore'), '.Concerto/\n');
   writeFileSync(join(dir, 'README.md'), 'BASE\n');
   await git('add -A');
   await git('-c user.name=t -c user.email=t@t commit -q -m base');

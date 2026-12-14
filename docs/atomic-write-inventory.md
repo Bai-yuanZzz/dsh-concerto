@@ -15,11 +15,11 @@
 
 | 落点 | 调用 |
 |---|---|
-| 台账实体 `<root>/.coordinate/issues/<id>.json` | `lib/studio-store.js:110` |
+| 台账实体 `<root>/.Concerto/issues/<id>.json` | `lib/studio-store.js:110` |
 | workspace `index.json` | `lib/studio-workspace.js:105` |
 | 知识库 `kb/index.json` | `lib/kb.js:51` |
 | `bindings.json` | `lib/remote-store.js:27` |
-| `github.json`（`.coordinate/` 与绑定目录两条入口） | `lib/studio-github-config.js:71`、`lib/studio-github-config.js:154` |
+| `github.json`（`.Concerto/` 与绑定目录两条入口） | `lib/studio-github-config.js:71`、`lib/studio-github-config.js:154` |
 | `watch.json` | `lib/studio-watch.js:65` |
 | `live.json` | `lib/studio-live.js:114` |
 | `theme.json` | `lib/studio-theme.js:93` |
@@ -58,7 +58,7 @@
 
 已收口（#207）：`lib/studio-knowledge-base.js` 写副本知识包的两处覆盖写（原 `:49`/`:53`）已换成 `writeFileAtomicAsync`（现 `:58`/`:62`），写失败不再被吞成空包 —— 返回 `ok:false` + `error`（带落点），已写成的那半份照旧给指针。
 
-「`rules.json` 只有一个写入口 `writeRulesDoc`」这条规矩的字面范围**没有收口到全部 `.coordinate/**` JSON**（#188），仍各自直写、互不串行：
+「`rules.json` 只有一个写入口 `writeRulesDoc`」这条规矩的字面范围**没有收口到全部 `.Concerto/**` JSON**（#188），仍各自直写、互不串行：
 
 - `lib/studio-projects.js:53`（`projects.json`，整表覆盖）
 - `lib/studio-memory-events.js:97`（事件热层 `.jsonl`，追加写；同文件 `:213`、`:225` 也是追加，`:77` 的压缩重写走上表的原子原语）

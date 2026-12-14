@@ -42,7 +42,7 @@ const NAME = 'w148';
  */
 function makeGate(marksKey, issues = [], sessionId = UUID) {
   const dir = mkdtempSync(join(tmpdir(), 'gate-keys-'));
-  mkdirSync(join(dir, '.coordinate'));
+  mkdirSync(join(dir, '.Concerto'));
   let handler;
   createToolGate({
     ctx: {
@@ -60,7 +60,7 @@ function makeGate(marksKey, issues = [], sessionId = UUID) {
     dir,
     run: (rel) => handler({ name: 'write', arguments: { file_path: rel, content: '' }, agent }, () => ({ kind: 'allow' })),
     log: () => {
-      const file = join(dir, '.coordinate', 'tool-gate.log');
+      const file = join(dir, '.Concerto', 'tool-gate.log');
       return existsSync(file)
         ? readFileSync(file, 'utf8').split('\n').filter(Boolean).map((line) => line.split('\t'))
         : [];
@@ -99,7 +99,7 @@ test('marks 只有会话 id 键 → 命中，via=id', async () => {
   }
 });
 
-// 生产真实形制：code-studio 子会话 id 形如 `cs-148-mxd6vc0j-t`，不是标准 uuid。
+// 生产真实形制：concerto 子会话 id 形如 `cs-148-mxd6vc0j-t`，不是标准 uuid。
 // 按「键长得像不像 uuid」判 via 的旧实现会把它记成 'name'，这一列就没区分力了（#148 返工）。
 test('会话 id 是非 uuid 形制（cs-148-…）→ 仍记 via=id，不按形状猜', async () => {
   const PROD_ID = 'cs-148-mxd6vc0j-t';

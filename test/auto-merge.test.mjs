@@ -142,8 +142,8 @@ test('⑤ landMerge 善后五步一次到位：spy runCommand 数真调用（行
     assert.equal(row.status, 'DONE', '已转 DONE');
     assert.match(String(row.progress?.at(-1)?.text ?? ''), /web-dist 产物已自动入库/, 'landMerge 的 note 进了 progress');
     const clean = await rc('git status --porcelain', { cwd: repo, timeoutMs: 30000 });
-    // .coordinate/ 是台账目录（notManagedLine 本来就放过它），只要求它之外不留脏。
-    const drift = String(clean.stdout ?? '').trim().split('\n').filter((l) => l.trim() && !/\.coordinate\//.test(l));
+    // .Concerto/ 是台账目录（notManagedLine 本来就放过它），只要求它之外不留脏。
+    const drift = String(clean.stdout ?? '').trim().split('\n').filter((l) => l.trim() && !/\.Concerto\//.test(l));
     assert.deepEqual(drift, [], '主干不留脏（下一次合并不吃莫名 USER_DRIFT）');
     assert.ok(readFileSync(join(repo, 'lib', 'web-dist', 'bundle.js'), 'utf8').includes('BUILT'), '产物内容入库');
   } finally {
@@ -245,7 +245,7 @@ test('⑩ 自动路径遇到台账读不出 → 明说判不了（不回 ALREADY
     assert.equal((await g('merge-base --is-ancestor issue-86 HEAD')).code, 0, '前置：分支应已是祖先');
     await recordReview(repo, '86', { verdict: 'PASS', by: 'reviewer-1', byRole: 'reviewer', report: 'TEST-COVERAGE: executed=3/3\nVERDICT: PASS' });
     const before = await getIssue(repo, '86');
-    const rowFile = join(repo, '.coordinate', 'issues', '86.json');
+    const rowFile = join(repo, '.Concerto', 'issues', '86.json');
     assert.ok(existsSync(rowFile), `前置：台账一实体一文件（${rowFile}）`);
     const hidden = `${rowFile}.hidden`;
     // 真形态：闸跑到一半时这一行读不出来（另一进程在改 / 盘坏），同时台账也**写不进**。
@@ -253,7 +253,7 @@ test('⑩ 自动路径遇到台账读不出 → 明说判不了（不回 ALREADY
     // ② 闸码写盘失败 —— recordGate 只吞 LEDGER_LOCK_TIMEOUT / LEDGER_WRITE_CONFLICT，
     // 写成功的话 applyIssuePatch 的 upsert 会把这一行重新造出来，settle 又有行了（实测过）。
     // 落点选在祖先预判那条命令上：它之前没有任何台账写，之后再无别的写盘点，窗口最小。
-    const lockDir = join(repo, '.coordinate', 'issues.json.lock');
+    const lockDir = join(repo, '.Concerto', 'issues.json.lock');
     const budgetMs = process.env.DSH_LOCK_BUDGET_MS;
     process.env.DSH_LOCK_BUDGET_MS = '200'; // 等锁预算：让「写不进」按产品自己的口径快速失败
     const gateNotes = [];
@@ -355,7 +355,7 @@ test('⑪ 自动路径遇到「现读台账抛错」→ 同样判不了，并且
     assert.equal((await g('merge-base --is-ancestor issue-86 HEAD')).code, 0, '前置：分支应已是祖先');
     await recordReview(repo, '86', { verdict: 'PASS', by: 'reviewer-1', byRole: 'reviewer', report: 'TEST-COVERAGE: executed=3/3\nVERDICT: PASS' });
     const before = await getIssue(repo, '86');
-    const issuesDir = join(repo, '.coordinate', 'issues');
+    const issuesDir = join(repo, '.Concerto', 'issues');
     assert.ok(existsSync(issuesDir), `前置：一实体一文件布局（${issuesDir}）`);
     const realStat = fs.statSync;
     const realError = console.error;
