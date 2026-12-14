@@ -12,7 +12,7 @@ import { buildLetterTool } from '../lib/tools-letter.js';
 
 // 信件方案 C 的轮询唤醒：不起真定时器，用 createPoller 的依赖注入把 tick 抓出来手动跑。
 const PARENT = { id: 'sid-277' };
-const WAKE = '你有来信。'; // #285 固定文案：不含封数、逐封明细与回应要求
+const WAKE = '[工作室] 你有来信。'; // #285 固定文案 + #286 方括号来源前缀：不含封数、逐封明细与回应要求
 
 function fixture({ throws = false, fail = false, projects = null } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'cs-letters-wake-'));
@@ -92,6 +92,7 @@ test('③ 反向断言：文本只报事实，不含要求回应字样或信件�
     assert.equal(f.calls.length, 1);
     const text = f.calls[0].text;
     assert.equal(text, WAKE, '固定一句，改回「信箱有 N 封未读」必红');
+    assert.ok(text.startsWith('[工作室] '), '来源前缀不能被后续改动悄悄丢掉');
     assert.doesNotMatch(text, /请回信|请处理|请确认|请查看|回复|回信|code_letter|VERDICT/);
     // 反向证明：把实现改回「带要求回信措辞」时必有红。
     assert.ok(!text.includes('code_letter reply') && !text.includes('code_letter send'));
