@@ -249,12 +249,24 @@
    `PR_PUSH_VERIFY_FAILED`），不重复建 PR。
 4. 成功把 `prUrl` / `prBranch` 等 PR 身份写回台账（已绑定仓库时一并落 `repoId`），**状态保持 REVIEW**（不转 DONE）；
    闸证据（`gate`、部分覆盖补验 `reviewPartial`、人工放行 `approved`）与本地合并路径同样落账；push 或 `gh` 失败回明确
-   错误码，台账状态不改、副本保留、可重试。回执给 PR 链接。
+   错误码，台账状态不改、副本保留、可重试。回执给 PR 链接；PR 身份落账后会拿台账里已有审校结论补触发一次审校回写
+   （失败只记 warning），首次 PR 模式的 PASS 结论因此也能出现在 PR 上。
 5. **PR 合并后**由既有 watcher 轮询（`remote-sync.js` reconcile：PR 已合并 → `setStatus DONE`）把本地台账转 DONE，
    并拆掉副本、清 `worktree` 指针；**不自动 pull**，本地 main 的更新仍由人工拉取。本地自建单没有 `repoId` 时按
    `prUrl` 的仓库归属轮询，且只接受状态动作（不拿远端快照覆盖本地 tags）；副本清理每轮扫台账里
    DONE + `remoteMerged` 的单重试，走 `cleanupWorkspace` 的脏副本保护（脏副本不拆、回执 `cleanup-failed`、下轮再试），
    拆副本时保留分支。
+6. **审校回写**（#299）：审校结论经 `recordReview` 落账后（审校会话结算或 `code_op set review`），若该单绑定了 PR
+   （`prUrl` / `prNumber`，或只有 `prBranch` 时用 `gh pr list --head` 解析），自动用 `gh` 把结论发到 PR：
+   PASS → Approve review，FAIL → Request changes（gh 拒绝给自己的 PR 提交 approve / request-changes 时退回
+   `--comment` 类型的 review，台账记 `fallback:'own-pr'`）；审校报告作为 PR 评论贴出，超过 8000 字按 `trimReport`
+   头尾各半截断并注明「已截断」（台账里只存截断版，不指向不存在的完整版；是否截断由 `reportTruncated` 显式标记判断，
+   不靠正文里是否出现截断串猜）。两条正文都带幂等标记 `<!--concerto:review:<issueId>:<headSha>:<verdict>-->`，
+   重复同步分别跳过已发的 review / 评论；查已有标记用 `gh api --paginate --slurp` 分页拉全量 comments 与 reviews，
+   超页也不重发。只回写 OPEN 且 head 仍等于审校绑定提交的 PR（否则 `PR_NOT_OPEN` / `STALE_HEAD` 跳过，本地结论不动）；
+   回写成功/失败记台账 `prReview`（失败只作 warning 进进度/回执，不回滚本地 `review.verdict`）。PR 模式里审校 PASS
+   落账时 PR 还不存在，PR 身份落账后（`submitPrForIssue` / `code_op pr` / watcher 建 PR）补触发一次回写，幂等仍由
+   marker 保证。未绑定 PR 的 issue 零 gh 调用、原行为不变。
 
 `prMode=false`（默认）路径与旧行为完全一致。
 
@@ -265,6 +277,14 @@
 3. 点合并（`Closes #n` 自动关 issue）
 4. 删 PR 分支；各方 `git pull`
 5. 插件侧自动：同步机见 merged → 本地 DONE + 回写 + ff-only 落地
+
+**审校结论回写 PR（#299）**：本地审校结论落账（`review.verdict` PASS/FAIL，绑定了本轮 `headSha`）后，若 issue 有 PR，
+自动回写 GitHub：PASS → 提交 Approve review，FAIL → 提交 Request changes（gh 对自家 PR 有
+「Can not approve / request changes your own pull request」限制，此时退回 `--comment` 类型的 review）；
+审校报告作为 PR 评论贴出（按 8000 字上限头尾各半截断并注明已截断，不指向不存在的完整版）。幂等标记为
+`<!--concerto:review:<issueId>:<headSha>:<verdict>-->`，重复同步不重发（comments/reviews 分页拉全量查标记）。
+PR 模式里首次 PASS 落账时 PR 尚未创建，建 PR 落账后会补触发一次回写。回写失败只在台账 `prReview` 和回执/进度里
+记一条 warning，本地 `review.verdict` 与合并闸流程不受影响；非 PR 单不产生任何 GitHub 调用。
 
 **分支保护**（建议协作项目开）：CI 必须绿 + ≥1 人 approve + 无冲突。
 
