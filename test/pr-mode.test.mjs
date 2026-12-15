@@ -13,8 +13,9 @@ import { buildMergeTool } from '../lib/tools-merge.js';
 import { submitPrForIssue, createPr } from '../lib/studio-pr-create.js';
 import { reconcile } from '../lib/remote-sync.js';
 import { applyRemoteActions } from '../lib/watcher-remote.js';
-import { cleanupMergedPrCopies } from '../lib/watcher-sync.js';
+import { cleanupMergedPrCopies, runGithubSync } from '../lib/watcher-sync.js';
 import { runCommand as rc } from '../lib/runner.js';
+import { bindRepository } from '../lib/remote-store.js';
 
 const isConstraintCli = (command) => Array.isArray(command) && String(command[1] ?? '').includes('constraint-cli');
 const isGh = (command) => Array.isArray(command) && command[0] === 'gh';
@@ -86,7 +87,7 @@ function makeWrapper({ repo, calls, pushFail = false, ghCreateFail = false } = {
           code: 0, stderr: '',
           stdout: JSON.stringify({
             id: 'PR_42', number: 42, state: 'OPEN', url: 'https://github.com/acme/app/pull/42',
-            headRefName: 'issue/296', headRefOid: sha, baseRefName: 'main',
+            headRefName: 'issue-296', headRefOid: sha, baseRefName: 'main',
             headRepository: { name: 'app' }, headRepositoryOwner: { login: 'acme' },
             mergedAt: null, mergeCommit: null,
           }),
@@ -137,7 +138,7 @@ test('prMode 开启：code_merge 过闸后 push + 建 PR，不本地合 main，�
     assert.match(res.report, /https:\/\/github\.com\/acme\/app\/pull\/42/, '回执给 PR 链接');
     assert.equal(created.count, 1, '建了一次 PR');
     assert.equal(created.base, 'main');
-    assert.equal(created.head, 'issue/296');
+    assert.equal(created.head, 'issue-296');
     assert.match(created.body, /本地单号：#296/);
     assert.match(created.body, /验收摘要/);
     assert.match(created.body, /验收摘要内容/);
@@ -147,8 +148,10 @@ test('prMode 开启：code_merge 过闸后 push + 建 PR，不本地合 main，�
     const row = await getIssue(repo, '296');
     assert.equal(row.status, 'REVIEW', '状态保持 REVIEW');
     assert.equal(row.prUrl, 'https://github.com/acme/app/pull/42');
-    assert.equal(row.prBranch, 'issue/296');
+    assert.equal(row.prBranch, 'issue-296');
     assert.equal(row.mergeCommit, undefined, '不记 mergeCommit');
+    assert.ok(row.gate && row.gate.test !== undefined && row.gate.total > 0, '闸证据落账（gate.test / trace）');
+    assert.equal(row.approved, undefined, '无需人工放行的单不写 approved');
     assert.ok(existsSync(wt), '副本保留');
     assert.equal(existsSync(join(repo, 'src.txt')), false, '改动未进 main');
   } finally {
@@ -232,39 +235,39 @@ test('prMode 开启：gh pr create 失败 → 明确报错、状态保持 REVIEW
   }
 });
 
-test('重复调用：同分支已有 OPEN PR 时幂等复用，不重复 push / 建 PR', async () => {
-  const repo = tempRepo('idem');
+test('重复调用：同分支 OPEN PR 且本地无新提交 → 幂等复用，不重复 push / 建 PR', async () => {
+  const { repo, wt } = await makeRepo('idem');
   try {
-    const wt = join(repo, 'fake-wt');
-    await upsertIssue(repo, { id: '296', title: '幂等', status: 'REVIEW', worktree: wt });
-    const issue = await getIssue(repo, '296');
+    const sha = await headSha(wt);
     const commands = [];
-    const runCommand = async (command) => {
-      commands.push(command);
-      if (command[0] === 'git' && command[1] === 'rev-parse') return { code: 0, stdout: 'true\n', stderr: '' };
-      if (command[0] === 'gh' && command[1] === 'auth') return { code: 0, stdout: 'ok', stderr: '' };
-      if (command[0] === 'gh' && command[1] === 'pr' && command[2] === 'list') {
-        return {
-          code: 0, stderr: '',
-          stdout: JSON.stringify([{
-            id: 'PR_7', number: 7, state: 'OPEN', url: 'https://github.com/acme/app/pull/7',
-            headRefName: 'issue/296', headRefOid: 'abc123', baseRefName: 'main',
-            headRepositoryOwner: { login: 'acme' },
-          }]),
-        };
-      }
-      throw new Error(`不应执行：${JSON.stringify(command)}`);
+    const openPr = {
+      id: 'PR_7', number: 7, state: 'OPEN', url: 'https://github.com/acme/app/pull/7',
+      headRefName: 'issue-296', headRefOid: sha, baseRefName: 'main',
+      headRepository: { name: 'app' }, headRepositoryOwner: { login: 'acme' },
+      mergedAt: null, mergeCommit: null,
     };
+    const runCommand = async (command, opts) => {
+      commands.push(command);
+      if (isGh(command)) {
+        if (command[1] === 'auth') return { code: 0, stdout: 'ok', stderr: '' };
+        if (command[1] === 'pr' && command[2] === 'list') {
+          return { code: 0, stdout: JSON.stringify([openPr]), stderr: '' };
+        }
+      }
+      return rc(command, opts);
+    };
+    const issue = await getIssue(repo, '296');
     const res = await submitPrForIssue({ dir: repo, issue, runCommand });
     assert.equal(res.ok, true, JSON.stringify(res));
     assert.equal(res.url, 'https://github.com/acme/app/pull/7');
+    assert.equal(res.headSha, sha);
     assert.equal(commands.some((c) => c[0] === 'git' && c[1] === 'push'), false, '不重复 push');
     assert.equal(commands.some((c) => c[1] === 'pr' && c[2] === 'create'), false, '不重复建 PR');
     const row = await getIssue(repo, '296');
     assert.equal(row.prUrl, 'https://github.com/acme/app/pull/7');
     assert.equal(row.status, 'REVIEW');
   } finally {
-    rmSync(repo, { recursive: true, force: true });
+    cleanup(repo);
   }
 });
 
@@ -291,7 +294,7 @@ test('PR 合并后：reconcile 转 DONE + 清副本，本地 main 不 pull、分
     const afterWrite = await getIssue(repo, '296');
     assert.equal(afterWrite.status, 'DONE');
     assert.equal(afterWrite.mergeCommit, 'deadbeef');
-    const cleanupRes = await cleanupMergedPrCopies(repo, actions, {}, (cmd, opts) => rc(cmd, opts));
+    const cleanupRes = await cleanupMergedPrCopies(repo, {}, (cmd, opts) => rc(cmd, opts));
     assert.deepEqual(cleanupRes.cleanedCopies, ['296']);
     assert.equal(existsSync(wt), false, '副本已拆');
     assert.equal((await getIssue(repo, '296')).worktree, '', 'worktree 指针清空');
@@ -303,27 +306,133 @@ test('PR 合并后：reconcile 转 DONE + 清副本，本地 main 不 pull、分
   }
 });
 
-test('createPr 直接调用：已存在匹配的 OPEN PR 时返回同一身份而不执行 push/create', async () => {
-  const commands = [];
-  const run = async (command) => {
-    commands.push(command);
-    if (command[0] === 'git' && command[1] === 'rev-parse') return { code: 0, stdout: 'true\n', stderr: '' };
-    if (command[0] === 'gh' && command[1] === 'auth') return { code: 0, stdout: 'ok', stderr: '' };
-    if (command[0] === 'gh' && command[1] === 'pr' && command[2] === 'list') {
-      return {
-        code: 0, stderr: '',
-        stdout: JSON.stringify([{
-          id: 'PR_9', number: 9, state: 'OPEN', url: 'https://github.com/acme/app/pull/9',
-          headRefName: 'issue/296', headRefOid: 'abc123', baseRefName: 'main',
-          headRepositoryOwner: { login: 'acme' },
-        }]),
-      };
-    }
-    throw new Error(`不应执行：${JSON.stringify(command)}`);
-  };
-  const res = await createPr({ dir: 'C:/fake', issue: { id: '296', attempt: 1 }, run });
-  assert.equal(res.ok, true);
-  assert.equal(res.prNumber, '9');
-  assert.equal(commands.some((c) => c[0] === 'git' && c[1] === 'push'), false);
-  assert.equal(commands.some((c) => c[1] === 'pr' && c[2] === 'create'), false);
+test('createPr 直接调用：OPEN PR 的 head 与本地一致时返回同一身份而不执行 push/create', async () => {
+  const { repo, wt } = await makeRepo('samehead');
+  try {
+    const sha = await headSha(wt);
+    const commands = [];
+    const openPr = {
+      id: 'PR_9', number: 9, state: 'OPEN', url: 'https://github.com/acme/app/pull/9',
+      headRefName: 'issue-296', headRefOid: sha, baseRefName: 'main',
+      headRepository: { name: 'app' }, headRepositoryOwner: { login: 'acme' },
+      mergedAt: null, mergeCommit: null,
+    };
+    const run = async (command, opts) => {
+      commands.push(command);
+      if (isGh(command)) {
+        if (command[1] === 'auth') return { code: 0, stdout: 'ok', stderr: '' };
+        if (command[1] === 'pr' && command[2] === 'list') {
+          return { code: 0, stdout: JSON.stringify([openPr]), stderr: '' };
+        }
+      }
+      return rc(command, opts);
+    };
+    const res = await createPr({ dir: wt, issue: { id: '296', attempt: 1 }, branch: 'issue-296', run });
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.equal(res.prNumber, '9');
+    assert.equal(res.headSha, sha);
+    assert.equal(commands.some((c) => c[0] === 'git' && c[1] === 'push'), false, '同 head 不 push');
+    assert.equal(commands.some((c) => c[1] === 'pr' && c[2] === 'create'), false, '不重复建 PR');
+  } finally {
+    cleanup(repo);
+  }
+});
+
+test('createPr 直接调用：OPEN PR 落后于本地新提交 → push 并回读新身份，不重复建 PR', async () => {
+  const { repo, wt } = await makeRepo('staleopen');
+  try {
+    const sha = await headSha(wt);
+    const commands = [];
+    const run = async (command, opts) => {
+      commands.push(command);
+      if (isGh(command)) {
+        if (command[1] === 'auth') return { code: 0, stdout: 'ok', stderr: '' };
+        if (command[1] === 'pr' && command[2] === 'list') {
+          return {
+            code: 0, stderr: '',
+            stdout: JSON.stringify([{
+              id: 'PR_9', number: 9, state: 'OPEN', url: 'https://github.com/acme/app/pull/9',
+              headRefName: 'issue-296', headRefOid: 'older-sha', baseRefName: 'main',
+              headRepository: { name: 'app' }, headRepositoryOwner: { login: 'acme' },
+            }]),
+          };
+        }
+        if (command[1] === 'pr' && command[2] === 'view') {
+          return {
+            code: 0, stderr: '',
+            stdout: JSON.stringify({
+              id: 'PR_9', number: 9, state: 'OPEN', url: 'https://github.com/acme/app/pull/9',
+              headRefName: 'issue-296', headRefOid: sha, baseRefName: 'main',
+              headRepository: { name: 'app' }, headRepositoryOwner: { login: 'acme' },
+              mergedAt: null, mergeCommit: null,
+            }),
+          };
+        }
+      }
+      if (isPush(command)) return { code: 0, stdout: '', stderr: '' };
+      return rc(command, opts);
+    };
+    const res = await createPr({ dir: wt, issue: { id: '296', attempt: 1 }, branch: 'issue-296', run });
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.equal(res.headSha, sha, '回读刷新后的 headSha');
+    assert.ok(commands.some((c) => isPush(c)), '落后时执行 push');
+    assert.equal(commands.some((c) => c[1] === 'pr' && c[2] === 'create'), false, '不重复建 PR');
+  } finally {
+    cleanup(repo);
+  }
+});
+
+test('本地自建单按 prUrl 归属轮询：PR 合并后转 DONE，脏副本不拆，下轮重试清理', async () => {
+  const { repo, wt } = await makeRepo('localpr');
+  const prevFetch = globalThis.fetch;
+  try {
+    await bindRepository(repo, { repoId: 101, fullName: 'acme/app', defaultBranch: 'main' });
+    const prMerged = {
+      id: 'PR_42', number: 42, state: 'MERGED', mergedAt: '2026-01-02T00:00:00Z',
+      mergeCommit: { oid: 'deadbeef' }, baseRefName: 'main', headRefName: 'issue-296',
+      headRefOid: 'h1', url: 'https://github.com/acme/app/pull/42',
+      headRepository: { name: 'app' }, headRepositoryOwner: { login: 'acme' },
+    };
+    const githubRunCommand = async (command, opts) => {
+      if (isGh(command) && command[1] === 'pr' && command[2] === 'view') {
+        return { code: 0, stdout: JSON.stringify(prMerged), stderr: '' };
+      }
+      return rc(command, opts);
+    };
+    globalThis.fetch = async () => ({
+      ok: true, status: 200,
+      headers: { get: () => undefined },
+      json: async () => [],
+    });
+    await upsertIssue(repo, {
+      id: '296', prNumber: '42', prAttempt: 1,
+      prUrl: 'https://github.com/acme/app/pull/42', tags: ['local-tag'],
+    });
+    const dirtyFile = join(wt, 'dirty.txt');
+    writeFileSync(dirtyFile, 'uncommitted\n');
+    const deps = { ghCache: new Map(), githubRunCommand, ensureStudio: async () => {} };
+
+    const first = await runGithubSync(repo, null, { repo: 'acme/app' }, deps);
+    assert.equal(first.ok, true, JSON.stringify(first));
+    assert.equal(first.cleanedCopies.includes('296'), false, '脏副本不拆');
+    assert.ok(first.results.some((r) => r.id === '296' && r.status === 'cleanup-failed'), `应记失败项：${JSON.stringify(first.results)}`);
+    assert.ok(existsSync(wt), '脏副本保留');
+    const mid = await getIssue(repo, '296');
+    assert.equal(mid.status, 'DONE');
+    assert.equal(mid.mergeCommit, 'deadbeef');
+    assert.equal(mid.worktree, wt, '指针仍在，等下轮重试');
+    assert.deepEqual(mid.tags, ['local-tag'], '本地标签不被远端快照覆盖');
+
+    rmSync(dirtyFile, { force: true });
+    const second = await runGithubSync(repo, null, { repo: 'acme/app' }, deps);
+    assert.equal(second.ok, true, JSON.stringify(second));
+    assert.deepEqual(second.cleanedCopies, ['296']);
+    assert.equal(existsSync(wt), false, '副本已拆');
+    assert.equal((await getIssue(repo, '296')).worktree, '', '指针清空');
+    const br = await rc(['git', '-C', repo, 'show-ref', '--verify', '--quiet', 'refs/heads/issue-296'], { timeoutMs: 30000 });
+    assert.equal(br.code, 0, '分支保留');
+  } finally {
+    globalThis.fetch = prevFetch;
+    cleanup(repo);
+  }
 });
