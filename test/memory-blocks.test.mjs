@@ -571,6 +571,61 @@ test('回归：无 seq 行不把块 seqFrom/seqTo 写成 0', () => {
   assert.equal(p.index[0].seqTo, undefined);
 });
 
+test('回归：text/path 命中与结构化过滤同一路径（issue/sid/since/until 不被旁路）', () => {
+  const p = project([
+    ev(1, 'user/message', { issue: '1', sid: 's-1', ts: '2026-12-10T10:00:00.000Z', terms: ['kw'] }),
+    ev(2, 'user/message', { issue: '2', sid: 's-1', ts: '2026-12-14T10:00:00.000Z', terms: ['kw'] }),
+    ev(3, 'user/message', { issue: '1', sid: 'other', ts: '2026-12-15T10:00:00.000Z', terms: ['kw'] }),
+    ev(4, 'user/message', { issue: '1', sid: 's-1', ts: '2026-12-15T11:00:00.000Z', terms: ['kw'], path: 'src/file.js' }),
+  ]);
+  const ctx = { index: p.index, blocks: p.blocks };
+  assert.deepEqual(recall({ q: 'kw', issue: '2', hops: 0 }, ctx).hits.map((h) => h.seq), [2]);
+  assert.deepEqual(recall({ q: 'kw', sid: 'other', hops: 0 }, ctx).hits.map((h) => h.seq), [3]);
+  assert.deepEqual(recall({ q: 'kw', since: '2026-12-14T00:00:00.000Z', hops: 0 }, ctx).hits.map((h) => h.seq), [2, 3, 4]);
+  assert.deepEqual(recall({ q: 'kw', until: '2026-12-11T00:00:00.000Z', hops: 0 }, ctx).hits.map((h) => h.seq), [1]);
+  assert.equal(recall({ q: 'src/file.js', issue: '2', hops: 0 }, ctx).hits.length, 0);
+  assert.deepEqual(recall({ q: 'src/file.js', issue: '1', hops: 0 }, ctx).hits.map((h) => h.seq), [4]);
+});
+
+test('回归：L2 指针计入 Budget 且超限标 TRUNCATED', () => {
+  const events = Array.from({ length: 200 }, (_, i) => ev(1000 + i, 'tool/call', {
+    turn: i + 1, step: 1, callId: `c${i}`, tool: 'pwsh', terms: ['needle'], len: 5000,
+  }));
+  const p = project(events);
+  const budget = new Budget({ bytes: 300, rows: 5, hops: 0 });
+  const r = recall({ q: 'needle', hops: 0 }, { index: p.index, blocks: p.blocks, budget });
+  assert.equal(r.hits.length, 0);
+  assert.ok(r.l2Pointers.length > 0 && r.l2Pointers.length < 200);
+  assert.ok(Buffer.byteLength(JSON.stringify(r.l2Pointers), 'utf8') <= 300, 'L2 指针序列化后也应在 300B 预算内');
+  assert.equal(r.truncated, 'TRUNCATED');
+  assert.ok(r.remainingSeq.length > 0);
+  assert.ok(budget.bytes >= 0 && budget.rows >= 0);
+});
+
+test('回归：renderReminder 实际受 hintBudget 约束（扣不下丢行并标 truncated；R2 零预算）', () => {
+  const index = [{
+    block: 'i-291:202611', seqFrom: 1, seqTo: 9,
+    from: '2026-11-01T00:00:00.000Z', to: '2026-11-30T00:00:00.000Z', count: 9, bytes: 100,
+  }];
+  const tiny = new Budget({ hintBytes: 1, hintRows: 1 });
+  const rTiny = renderReminder('R0', { index, hintBudget: tiny });
+  assert.equal(rTiny.length, 0);
+  assert.equal(rTiny.truncated, true);
+  assert.deepEqual(tiny.hintBudget, { bytes: 1, rows: 1, hops: 0 });
+
+  const oneRow = new Budget({ hintBytes: 1000, hintRows: 1 });
+  const rOne = renderReminder('R0', { index, hintBudget: oneRow });
+  assert.equal(rOne.length, 1);
+  assert.equal(rOne.truncated, true);
+  assert.equal(oneRow.hintBudget.rows, 0);
+  assert.ok(oneRow.hintBudget.bytes < 1000);
+
+  const guideBudget = new Budget({ hintBytes: 1, hintRows: 1 });
+  const guide = renderReminder('R2', { index, guide: true, hintBudget: guideBudget });
+  assert.ok(guide.length > 0);
+  assert.deepEqual(guideBudget.hintBudget, { bytes: 1, rows: 1, hops: 0 });
+});
+
 test('selfCheck() 六条不变式真跑通过', () => {
   assert.match(selfCheck(), /I1–I6 OK/);
 });
