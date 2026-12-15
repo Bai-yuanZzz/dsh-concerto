@@ -18,6 +18,8 @@ import { importRemoteIssues } from '../lib/remote-store.js';
 import { getIssue, upsertIssue } from '../lib/studio-store.js';
 import { setAction } from '../lib/tools-studio-set.js';
 import { runCommand } from '../lib/runner.js';
+import { saveGithub } from '../lib/studio-github-config.js';
+import { settleIssue } from '../lib/studio-dispatch-land.js';
 
 const API = 'https://api.github.com';
 const res = (status, body = {}) => ({
@@ -299,4 +301,36 @@ test('GitHub 新 issue 落本地缓存行：source github、本地新 id、githu
   const after = await importRemoteIssues(root, binding, [remote(78)]);
   assert.equal(after.seq, 3);
   assert.equal(after.issues.find((it) => it.githubNumber === '78').id, '3', '后续新号接着 seq 发');
+}));
+
+test('settleIssue（合并/失败/中止主干）：结算改状态 → 推 status:* 标签；写回失败只告警、结算不翻', withRoot(async (root) => {
+  await saveGithub(root, { repo: 'acme/app' });
+  await upsertIssue(root, { id: '8', title: 'x', source: 'github', githubNumber: '88', status: 'REVIEW' });
+  const origFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, init = {}) => {
+    const method = String(init.method ?? 'GET').toUpperCase();
+    calls.push({ method, url });
+    if (method === 'GET') return res(200, { labels: ['status:review'] });
+    return res(200, {});
+  };
+  try {
+    const out = await settleIssue(root, '8', { ok: true, merged: true, report: '' });
+    assert.equal(out.status, 'DONE');
+    assert.match(out.note ?? '', /GitHub 状态标签已同步 → status:done/);
+    assert.ok(calls.some((c) => c.method === 'GET' && /\/issues\/88$/.test(c.url)));
+    assert.ok(calls.some((c) => c.method === 'POST' && /\/issues\/88\/labels$/.test(c.url)));
+    assert.ok(calls.some((c) => c.method === 'DELETE' && c.url.endsWith('/labels/status%3Areview')));
+  } finally { globalThis.fetch = origFetch; }
+
+  await upsertIssue(root, { id: '9', title: 'y', source: 'github', githubNumber: '99', status: 'RUNNING' });
+  const origFetch2 = globalThis.fetch;
+  globalThis.fetch = async () => res(500, {});
+  try {
+    const out2 = await settleIssue(root, '9', { ok: false, error: 'boom', report: '' });
+    assert.equal(out2.ok, true, '标签失败不翻结算');
+    assert.equal(out2.status, 'FAILED');
+    assert.match(out2.note ?? '', /GitHub 状态标签未同步/);
+    assert.equal((await getIssue(root, '9')).status, 'FAILED', '本地状态保留');
+  } finally { globalThis.fetch = origFetch2; }
 }));
