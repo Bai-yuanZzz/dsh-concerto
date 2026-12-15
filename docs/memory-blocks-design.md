@@ -64,7 +64,7 @@
 
 1. **索引过滤（O(块数)）**：`code_memory query` 的 `since/until/repos/issue/sid/role/text` 先落成索引行条件——时间窗、scope 键、issue/sid 集合、types 计数；候选块几十到几百行，毫秒级。
 2. **块内过滤（O(块内行数)）**：候选块按「时间近 + 条件命中数」排序，逐块读 JSONL 行做精确匹配（text 子串、kind、role、tool、issue/sid），命中行返回 `{block, line, seq, ts, sid, preview}`；会话原文按 `seq` + 索引行的 `logPath` 回取（宿主 `session_event_read`/`session_event_search`，跨工作区兜底 zstd 解压），`issues/<id>.json` 的 report 是附带指针，不把全文塞进返回。
-3. **词法倒排（可选，块建立时写）**：只对高频查询词建 `archive/terms/<token>.idx`（`token → block:line` 列表），token 限于 issue 号、sid、角色名、文件路径、标签；不做全量词表，向量检索留到 §11 再接同一 blockId 定位层（先词法后向量）。
+3. **词法倒排（可选，块建立时写）**：只对高频查询词建 `archive/terms/index.json`（单文件 `token → [{block,line,seq}]`，可删可重建；#292 实现口径），token 限于 issue 号、sid、角色名、文件路径、标签；不做全量词表，向量检索留到 §11 再接同一 blockId 定位层（先词法后向量）。
 
 召回协议：
 
