@@ -132,6 +132,14 @@ test('⑦ 坏索引/越界块路径/缺块明确拒绝', () => withTmp((main) =>
   assert.throws(() => loadArchive(main), (e) => e.code === 'INDEX_CORRUPT');
   writeFileSync(abs, saved, 'utf8');
   assert.equal(loadArchive(main).index.length, 1);
+
+  // 索引与块内容对不上（count 篡改 / 块文件改写）必须拒绝，不静默返回不一致行
+  writeFileSync(idxPath, `${JSON.stringify({ ...entry, count: 999 })}\n`, 'utf8');
+  assert.throws(() => loadArchive(main), (e) => e.code === 'INDEX_CORRUPT');
+  writeFileSync(idxPath, good, 'utf8');
+  writeFileSync(abs, saved.replace('"L1"', '"L2"'), 'utf8');
+  assert.throws(() => loadArchive(main), (e) => e.code === 'INDEX_CORRUPT');
+  writeFileSync(abs, saved, 'utf8');
 }));
 
 test('⑧ code_memory query：有索引走块路径打印 layer/surface；无索引显式 L0 回落旧线性扫；旧参数映射', async () => withTmpAsync(async (main) => {
@@ -215,4 +223,40 @@ test('⑪ repos 过滤：有索引时也按仓库收窄（回落旧线性扫，�
   assert.ok(report.includes('repo过滤_A事件'));
   assert.ok(!report.includes('repo过滤_B事件'), '别的仓库的结果不能混进来');
   assert.ok(report.includes('repo过滤_通用事件'), 'repos 为空按通用保留');
+}));
+
+test('⑫ sid 过滤：块路径的 L0 摘要扫描与无索引回落都只返回该会话事件', async () => withTmpAsync(async (main) => {
+  const { root } = seeded(main);
+  const eventsDir = path.join(main, '.Concerto', 'memory', 'events');
+  const sessionsDir = path.join(eventsDir, 'sessions');
+  mkdirSync(sessionsDir, { recursive: true });
+  const line = (ts, issue, text, repos) => `${JSON.stringify({ ts, issue, text, ...(repos ? { repos } : {}) })}\n`;
+  writeFileSync(path.join(eventsDir, 'workspace.jsonl'), line('2026-12-15T10:00:02.000Z', '293', 'sid过滤_alpha_通用'), 'utf8');
+  writeFileSync(path.join(sessionsDir, 's-1.jsonl'), line('2026-12-15T10:00:03.000Z', '293', 'sid过滤_alpha_from-s1'), 'utf8');
+  writeFileSync(path.join(sessionsDir, 's-2.jsonl'), line('2026-12-15T10:00:04.000Z', '293', 'sid过滤_alpha_from-s2'), 'utf8');
+  const tools = createTools({ workDir: () => main, isAuthorizedWorkspace: () => true });
+  const mem = tools.tools.find((x) => x.name === 'code_memory');
+  const run = async (args) => String((await mem.execute({ action: 'query', ...args }, {})).report ?? '');
+
+  const all = await run({ q: 'sid过滤' });
+  assert.ok(all.includes('from-s1') && all.includes('from-s2') && all.includes('通用'), '不带 sid 时三条都在');
+
+  const blockPath = await run({ q: 'sid过滤', sid: 's-2' });
+  assert.ok(blockPath.includes('from-s2'), '命中目标会话事件');
+  assert.ok(!blockPath.includes('from-s1') && !blockPath.includes('通用'), '其他会话与无 sid 事件不得混入');
+
+  unlinkSync(path.join(root, 'index.jsonl'));
+  const l0Path = await run({ text: 'sid过滤', sid: 's-2' });
+  assert.match(l0Path, /layer: L0/);
+  assert.ok(l0Path.includes('from-s2'), '无索引回落也命中目标会话事件');
+  assert.ok(!l0Path.includes('from-s1') && !l0Path.includes('通用'), '无索引回落也不得混入其他会话事件');
+}));
+
+test('⑬ 截断且无命中时不打印「没有命中」自相矛盾提示', async () => withTmpAsync(async (main) => {
+  seeded(main);
+  const tools = createTools({ workDir: () => main, isAuthorizedWorkspace: () => true });
+  const mem = tools.tools.find((x) => x.name === 'code_memory');
+  const report = String((await mem.execute({ action: 'query', q: 'alpha', limit: 0 }, {})).report ?? '');
+  assert.match(report, /TRUNCATED/);
+  assert.ok(!report.includes('没有命中'), '截断时不再同时声称没有命中');
 }));
