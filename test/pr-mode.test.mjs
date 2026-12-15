@@ -6,7 +6,7 @@ import { mkdtempSync, writeFileSync, rmSync, existsSync, readFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { loadPrMode, savePrMode, upsertIssue, getIssue } from '../lib/studio-store.js';
+import { loadPrMode, savePrMode, upsertIssue, getIssue, loadIssues } from '../lib/studio-store.js';
 import { setAction } from '../lib/tools-studio-set.js';
 import { OPS } from '../lib/ops.js';
 import { buildMergeTool } from '../lib/tools-merge.js';
@@ -325,7 +325,7 @@ test('createPr 直接调用：OPEN PR 的 head 与本地一致时返回同一身
           return { code: 0, stdout: JSON.stringify([openPr]), stderr: '' };
         }
       }
-      return rc(command, opts);
+      return rc(command, { cwd: wt, timeoutMs: 60000, ...(opts ?? {}) });
     };
     const res = await createPr({ dir: wt, issue: { id: '296', attempt: 1 }, branch: 'issue-296', run });
     assert.equal(res.ok, true, JSON.stringify(res));
@@ -370,7 +370,7 @@ test('createPr 直接调用：OPEN PR 落后于本地新提交 → push 并回�
         }
       }
       if (isPush(command)) return { code: 0, stdout: '', stderr: '' };
-      return rc(command, opts);
+      return rc(command, { cwd: wt, timeoutMs: 60000, ...(opts ?? {}) });
     };
     const res = await createPr({ dir: wt, issue: { id: '296', attempt: 1 }, branch: 'issue-296', run });
     assert.equal(res.ok, true, JSON.stringify(res));
@@ -410,7 +410,7 @@ test('本地自建单按 prUrl 归属轮询：PR 合并后转 DONE，脏副本�
     });
     const dirtyFile = join(wt, 'dirty.txt');
     writeFileSync(dirtyFile, 'uncommitted\n');
-    const deps = { ghCache: new Map(), githubRunCommand, ensureStudio: async () => {} };
+    const deps = { ghCache: new Map(), issueStore: { loadIssues }, githubRunCommand, ensureStudio: async () => {} };
 
     const first = await runGithubSync(repo, null, { repo: 'acme/app' }, deps);
     assert.equal(first.ok, true, JSON.stringify(first));
