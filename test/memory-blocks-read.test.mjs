@@ -1,0 +1,262 @@
+/**
+ * #293 记忆块读侧 lib/memory-blocks-read.js + code_memory query 接线：
+ * 有索引走 recall（layer/surface 显式）、无索引显式 L0 回落、预算封顶、越界/坏索引拒绝。
+ * 只跑：npm test（或 node --import ./test/helpers/coordinate-home.mjs --test --test-isolation=none test/memory-blocks-read.test.mjs）
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { queryMemoryBlocks, loadArchive } from '../lib/memory-blocks-read.js';
+import { writeProjection } from '../lib/memory-blocks-store.js';
+import { resolveArchiveRoot } from '../lib/memory-blocks.js';
+import { createTools } from '../lib/tools.js';
+
+const SECRET = '机密正文_绝不落盘_9f3c';
+
+function ev(seq, type, extra = {}) {
+  return { seq, ts: `2026-12-15T10:00:0${seq}.000Z`, type, issue: '293', sid: 's-1', ...extra };
+}
+
+function fixture() {
+  return [
+    ev(1, 'user/message', { terms: ['alpha'], data: { message: { content: [{ type: 'text', text: SECRET }] } } }),
+    ev(2, 'assistant/message', { data: { message: { content: [{ type: 'reasoning', text: `想 ${SECRET}` }, { type: 'text', text: `答 ${SECRET}` }] } } }),
+    ev(3, 'tool/call', { turn: 1, step: 1, callId: 'call_1', tool: 'pwsh' }),
+    ev(4, 'tool/result', { turn: 1, step: 1, callId: 'call_1', tool: 'pwsh', len: 100, terms: ['beta'], data: { content: `${SECRET}${'z'.repeat(60)}` } }),
+    ev(5, 'user/message', { terms: ['alpha'], data: { message: { content: [{ type: 'text', text: SECRET }] } } }),
+  ];
+}
+
+function withTmp(fn) {
+  const dir = mkdtempSync(path.join(tmpdir(), 'cs-mem-read-test-'));
+  try { return fn(dir); } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+
+async function withTmpAsync(fn) {
+  const dir = mkdtempSync(path.join(tmpdir(), 'cs-mem-read-test-'));
+  try { return await fn(dir); } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+
+function seeded(main) {
+  const log = path.join(main, '.dsh', 'sessions', 's-1', 'session.v4.jsonl');
+  writeProjection(main, fixture(), { logPath: log });
+  return { log, root: resolveArchiveRoot(main) };
+}
+
+test('① 无 index.jsonl：loadArchive/queryMemoryBlocks 返回 null（交给旧 L0 回落）', () => withTmp((main) => {
+  assert.equal(loadArchive(main), null);
+  assert.equal(queryMemoryBlocks(main, { q: 'alpha' }), null);
+}));
+
+test('② 有索引走块召回：默认 L1、hit 带 layer/surface/真实路径，L2 仅显式 layer 或 expand 才出', () => withTmp((main) => {
+  const { root } = seeded(main);
+  const loaded = loadArchive(main);
+  assert.ok(loaded.index.length > 0 && loaded.blocks.length === loaded.index.length);
+  assert.equal(JSON.stringify(loaded.blocks).includes(SECRET), false, '装载只带索引行，不含正文');
+
+  const l1 = queryMemoryBlocks(main, { q: 'alpha' });
+  assert.equal(l1.layer, 'L1');
+  assert.equal(l1.surface, 'current');
+  assert.ok(l1.hits.length > 0);
+  assert.ok(l1.hits.every((h) => h.layer === 'L1'), '默认不返回 L2 行');
+  const h = l1.hits[0];
+  assert.equal(h.surface, 'current');
+  assert.ok(h.path && existsSync(h.path.replace(/:\d+$/, '')), 'hit.path 指向真实块文件:行');
+  const hitFile = path.resolve(h.path.replace(/:\d+$/, ''));
+  assert.ok(hitFile.startsWith(path.resolve(root)), 'hit.path 落在 archiveRoot 内');
+
+  const l2 = queryMemoryBlocks(main, { q: 'beta', layer: 'L2' });
+  assert.equal(l2.layer, 'L2');
+  assert.ok(l2.hits.some((x) => x.seq === 4 && x.layer === 'L2'), '显式 layer:2/L2 返回 L2 命中');
+
+  const exp = queryMemoryBlocks(main, { q: 'beta', expand: true });
+  assert.equal(exp.layer, 'L2', 'expand 显式展开才进 L2');
+}));
+
+test('③ 空命中显式 L0 + degraded:"L0 only"', () => withTmp((main) => {
+  seeded(main);
+  const r = queryMemoryBlocks(main, { q: '绝不存在的关键词zzz' });
+  assert.equal(r.layer, 'L0');
+  assert.equal(r.degraded, 'L0 only');
+  assert.equal(r.hits.length, 0);
+}));
+
+test('④ 预算封顶：bytes 上限生效，超限 TRUNCATED + remainingSeq，整个响应 JSON 不超上限', () => withTmp((main) => {
+  seeded(main);
+  const cap = 700;
+  const r = queryMemoryBlocks(main, { q: '' }, { bytes: cap, rows: 100 });
+  assert.equal(r.truncated, 'TRUNCATED');
+  assert.ok(Array.isArray(r.remainingSeq) && r.remainingSeq.length > 0);
+  assert.ok(Buffer.byteLength(JSON.stringify(r), 'utf8') <= cap, `响应 ${Buffer.byteLength(JSON.stringify(r))}B ≤ ${cap}B`);
+}));
+
+test('⑤ hops>1 仍限 1 跳', () => withTmp((main) => {
+  seeded(main);
+  const r = queryMemoryBlocks(main, { q: 'alpha', hops: 99, layer: 2 });
+  assert.ok(r.hops <= 1, 'hops 上限 1');
+}));
+
+test('⑥ 参数归一：非法 since/until 丢弃并警告，repos 不支持显式降级且警告不污染响应体', () => withTmp((main) => {
+  seeded(main);
+  const r = queryMemoryBlocks(main, { q: 'alpha', since: 'not-a-date' }, { repos: ['o/r'] });
+  assert.equal(r.layer, 'L1');
+  assert.ok(r.hits.length > 0, '非法 since 被忽略，不把命中清空');
+  assert.equal(r.warnings.length, 2);
+  assert.ok(r.warnings.some((w) => w.includes('since')));
+  assert.ok(r.warnings.some((w) => w.includes('repos')));
+  assert.equal(JSON.stringify(r).includes('warnings'), false, 'warnings 非枚举，不占响应体预算');
+}));
+
+test('⑦ 坏索引/越界块路径/缺块明确拒绝', () => withTmp((main) => {
+  const { root } = seeded(main);
+  const idxPath = path.join(root, 'index.jsonl');
+  const good = readFileSync(idxPath, 'utf8');
+
+  writeFileSync(idxPath, `${good}{not json}\n`, 'utf8');
+  assert.throws(() => loadArchive(main), (e) => e.code === 'INDEX_CORRUPT');
+
+  const entry = JSON.parse(good.trim().split('\n')[0]);
+  writeFileSync(idxPath, `${JSON.stringify({ ...entry, path: '../evil.jsonl' })}\n`, 'utf8');
+  assert.throws(() => loadArchive(main), (e) => e.code === 'BLOCK_PATH_ESCAPE');
+
+  writeFileSync(idxPath, `${JSON.stringify({ ...entry, path: path.resolve(main, 'evil.jsonl') })}\n`, 'utf8');
+  assert.throws(() => loadArchive(main), (e) => e.code === 'BLOCK_PATH_ESCAPE');
+
+  writeFileSync(idxPath, good, 'utf8');
+  const abs = path.resolve(root, entry.path);
+  const saved = readFileSync(abs, 'utf8');
+  unlinkSync(abs);
+  assert.throws(() => loadArchive(main), (e) => e.code === 'INDEX_CORRUPT');
+  writeFileSync(abs, saved, 'utf8');
+  assert.equal(loadArchive(main).index.length, 1);
+
+  // 索引与块内容对不上（count 篡改 / 块文件改写）必须拒绝，不静默返回不一致行
+  writeFileSync(idxPath, `${JSON.stringify({ ...entry, count: 999 })}\n`, 'utf8');
+  assert.throws(() => loadArchive(main), (e) => e.code === 'INDEX_CORRUPT');
+  writeFileSync(idxPath, good, 'utf8');
+  writeFileSync(abs, saved.replace('"L1"', '"L2"'), 'utf8');
+  assert.throws(() => loadArchive(main), (e) => e.code === 'INDEX_CORRUPT');
+  writeFileSync(abs, saved, 'utf8');
+}));
+
+test('⑧ code_memory query：有索引走块路径打印 layer/surface；无索引显式 L0 回落旧线性扫；旧参数映射', async () => withTmpAsync(async (main) => {
+  const { root } = seeded(main);
+  const tools = createTools({ workDir: () => main, isAuthorizedWorkspace: () => true });
+  const mem = tools.tools.find((x) => x.name === 'code_memory');
+  const run = async (args) => String((await mem.execute({ action: 'query', ...args }, {})).report ?? '');
+
+  const blockReport = await run({ q: 'alpha' });
+  assert.match(blockReport, /layer: L1/);
+  assert.match(blockReport, /surface: current/);
+  assert.match(blockReport, /块索引/);
+  assert.ok(blockReport.includes('alpha') || blockReport.includes('[L1'));
+  assert.equal(blockReport.includes(SECRET), false, '报告不泄漏正文');
+
+  const legacyReport = await run({ text: 'alpha' });
+  assert.match(legacyReport, /layer: L1/, '旧 text 参数同样映射到块召回');
+
+  // 删索引 → 显式 L0 回落：冷层 archive 写一条旧事件，旧参数仍能命中。
+  unlinkSync(path.join(root, 'index.jsonl'));
+  mkdirSync(root, { recursive: true });
+  writeFileSync(path.join(root, 'workspace-2026-12.jsonl'), `${JSON.stringify({ ts: '2026-12-15T10:00:00.000Z', issue: '293', text: '旧事件_alpha' })}\n`, 'utf8');
+  const l0Report = await run({ text: '旧事件_alpha' });
+  assert.match(l0Report, /layer: L0/);
+  assert.match(l0Report, /degraded: "L0 only"/);
+  assert.match(l0Report, /旧事件_alpha/);
+
+  // 改回旧实现必红反证：源码里 query 分支必须接线 queryMemoryBlocks，且上面的行为断言证明确实走了块路径。
+  const src = readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../lib/tools-memory.js'), 'utf8');
+  assert.match(src, /queryMemoryBlocks\(/);
+  assert.match(src, /memory-blocks-read\.js/);
+}));
+
+test('⑨ 真实宿主事件形状：有索引时旧 text 子串仍命中 L0 摘要事件（块行不含正文）', async () => withTmpAsync(async (main) => {
+  const log = path.join(main, '.dsh', 'sessions', 's-1', 'session.v4.jsonl');
+  // 真实形状：正文只在 data.message.content，无人工 terms（块行只留结构化列，不含正文）
+  writeProjection(main, [
+    { seq: 1, ts: '2026-12-15T10:00:00.000Z', type: 'user/message', issue: '293', sid: 's-1', data: { message: { content: [{ type: 'text', text: '这次合并失败是因为锁冲突' }] } } },
+    { seq: 2, ts: '2026-12-15T10:00:01.000Z', type: 'assistant/message', issue: '293', sid: 's-1', data: { message: { content: [{ type: 'reasoning', text: '想' }, { type: 'text', text: '回答' }] } } },
+  ], { logPath: log });
+  const eventsDir = path.join(main, '.Concerto', 'memory', 'events');
+  mkdirSync(eventsDir, { recursive: true });
+  writeFileSync(path.join(eventsDir, 'workspace.jsonl'),
+    `${JSON.stringify({ ts: '2026-12-15T10:00:02.000Z', issue: '293', role: 'worker', text: '合并失败：锁冲突已修复' })}\n`, 'utf8');
+  const tools = createTools({ workDir: () => main, isAuthorizedWorkspace: () => true });
+  const mem = tools.tools.find((x) => x.name === 'code_memory');
+  const report = String((await mem.execute({ action: 'query', text: '合并失败' }, {})).report ?? '');
+  assert.match(report, /L0 摘要事件命中/);
+  assert.ok(report.includes('合并失败：锁冲突已修复'), '有索引时旧 text 子串仍命中旧摘要事件');
+  assert.match(report, /degraded: "L0 only"/);
+}));
+
+test('⑩ 块路径报告保留 L2 指针/下钻入口与空命中带引号的 degraded', async () => withTmpAsync(async (main) => {
+  seeded(main);
+  const tools = createTools({ workDir: () => main, isAuthorizedWorkspace: () => true });
+  const mem = tools.tools.find((x) => x.name === 'code_memory');
+  const run = async (args) => String((await mem.execute({ action: 'query', ...args }, {})).report ?? '');
+  const r = await run({ q: 'alpha' });
+  assert.match(r, /layer: L1/);
+  assert.match(r, /下钻入口/);
+  assert.match(r, /L2 指针（一跳扩展）：/);
+  assert.match(r, /seq 3 tool-call/);
+  const empty = await run({ q: '绝不存在的关键词zzz' });
+  assert.match(empty, /degraded: "L0 only"/);
+}));
+
+test('⑪ repos 过滤：有索引时也按仓库收窄（回落旧线性扫，不静默放大成全仓库）', async () => withTmpAsync(async (main) => {
+  seeded(main);
+  const eventsDir = path.join(main, '.Concerto', 'memory', 'events');
+  mkdirSync(eventsDir, { recursive: true });
+  writeFileSync(path.join(eventsDir, 'workspace.jsonl'), [
+    { ts: '2026-12-15T10:00:02.000Z', issue: '293', text: 'repo过滤_A事件', repos: ['o/a'] },
+    { ts: '2026-12-15T10:00:03.000Z', issue: '293', text: 'repo过滤_B事件', repos: ['o/b'] },
+    { ts: '2026-12-15T10:00:04.000Z', issue: '293', text: 'repo过滤_通用事件' },
+  ].map((e) => `${JSON.stringify(e)}\n`).join(''), 'utf8');
+  const tools = createTools({ workDir: () => main, isAuthorizedWorkspace: () => true });
+  const mem = tools.tools.find((x) => x.name === 'code_memory');
+  const report = String((await mem.execute({ action: 'query', text: 'repo过滤', repos: ['o/a'] }, {})).report ?? '');
+  assert.match(report, /layer: L0/);
+  assert.match(report, /repos 过滤回落旧线性扫/);
+  assert.ok(report.includes('repo过滤_A事件'));
+  assert.ok(!report.includes('repo过滤_B事件'), '别的仓库的结果不能混进来');
+  assert.ok(report.includes('repo过滤_通用事件'), 'repos 为空按通用保留');
+}));
+
+test('⑫ sid 过滤：块路径的 L0 摘要扫描与无索引回落都只返回该会话事件', async () => withTmpAsync(async (main) => {
+  const { root } = seeded(main);
+  const eventsDir = path.join(main, '.Concerto', 'memory', 'events');
+  const sessionsDir = path.join(eventsDir, 'sessions');
+  mkdirSync(sessionsDir, { recursive: true });
+  const line = (ts, issue, text, repos) => `${JSON.stringify({ ts, issue, text, ...(repos ? { repos } : {}) })}\n`;
+  writeFileSync(path.join(eventsDir, 'workspace.jsonl'), line('2026-12-15T10:00:02.000Z', '293', 'sid过滤_alpha_通用'), 'utf8');
+  writeFileSync(path.join(sessionsDir, 's-1.jsonl'), line('2026-12-15T10:00:03.000Z', '293', 'sid过滤_alpha_from-s1'), 'utf8');
+  writeFileSync(path.join(sessionsDir, 's-2.jsonl'), line('2026-12-15T10:00:04.000Z', '293', 'sid过滤_alpha_from-s2'), 'utf8');
+  const tools = createTools({ workDir: () => main, isAuthorizedWorkspace: () => true });
+  const mem = tools.tools.find((x) => x.name === 'code_memory');
+  const run = async (args) => String((await mem.execute({ action: 'query', ...args }, {})).report ?? '');
+
+  const all = await run({ q: 'sid过滤' });
+  assert.ok(all.includes('from-s1') && all.includes('from-s2') && all.includes('通用'), '不带 sid 时三条都在');
+
+  const blockPath = await run({ q: 'sid过滤', sid: 's-2' });
+  assert.ok(blockPath.includes('from-s2'), '命中目标会话事件');
+  assert.ok(!blockPath.includes('from-s1') && !blockPath.includes('通用'), '其他会话与无 sid 事件不得混入');
+
+  unlinkSync(path.join(root, 'index.jsonl'));
+  const l0Path = await run({ text: 'sid过滤', sid: 's-2' });
+  assert.match(l0Path, /layer: L0/);
+  assert.ok(l0Path.includes('from-s2'), '无索引回落也命中目标会话事件');
+  assert.ok(!l0Path.includes('from-s1') && !l0Path.includes('通用'), '无索引回落也不得混入其他会话事件');
+}));
+
+test('⑬ 截断且无命中时不打印「没有命中」自相矛盾提示', async () => withTmpAsync(async (main) => {
+  seeded(main);
+  const tools = createTools({ workDir: () => main, isAuthorizedWorkspace: () => true });
+  const mem = tools.tools.find((x) => x.name === 'code_memory');
+  const report = String((await mem.execute({ action: 'query', q: 'alpha', limit: 0 }, {})).report ?? '');
+  assert.match(report, /TRUNCATED/);
+  assert.ok(!report.includes('没有命中'), '截断时不再同时声称没有命中');
+}));

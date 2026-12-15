@@ -211,6 +211,12 @@
 - **已按此口径开单 #289 并落 REVIEW（2026-12-15 14:16，副本提交 `d8fd1de`，审校中）**：三段动态段合成 `dynamicText(header)`，经 `ctx.on('agent/pre-step', …, { prepend: true })` 在每 turn `step === 1` 前插独立 user 消息（`role:'user'`、`source:{kind:'plugin',plugin:'concerto'}`、深度冻结、按会话记录已注入 turn 去重、空内容不注入、`reject`/`abort` 原样返回）；三段 `prompt.section` 已删，`concerto: copy discipline` 静态段保留且 `text` 为字符串数组。`node --test test/preset-inject.test.mjs test/preset-letters.test.mjs test/letters-archive.test.mjs` 23/23 通过。核对口径仍是 `BODY STABILITY` `tail-append > 0`、`mid-history`/prompt rewrite 下降，不进合并闸；运行期缓存收益**未实测**。
 - 施工单偏离：第 6 步要求改本文件「14:03 已落地」，因本文件在主工作树是未跟踪文件、副本内不存在，worker 未能在副本改；由主管在主工作树补记本段（2026-12-15 14:17）。
 
+### 记忆层接线落地状态（#292 / #293，2026-12-15）
+
+- **写侧投影（#292 已落地）**：`lib/memory-blocks-store.js` 的 `writeProjection` / `rebuild` / `readSessionLog` 与 CLI `--sync <logPath>` / `--rebuild [root]` 已落地；块落盘 `archive/blocks/**` + `archive/index.jsonl` + `archive/terms/index.json`，跨进程目录锁、原子写、坏索引 `INDEX_CORRUPT` 拒覆盖、块路径越界 `BLOCK_PATH_ESCAPE`；`test/memory-blocks-store.test.mjs` 覆盖。**未接线**：`rollEvents` 下沉时自动触发投影、旧事件懒迁移（当前靠 CLI 手动同步）。
+- **读侧召回（#293 已落地）**：`lib/memory-blocks-read.js`（`loadArchive` 读 `archive/index.jsonl` + `blocks/**`，并与 index 的 `count/bytes/sha256` 比对，对不上 `INDEX_CORRUPT`；`queryMemoryBlocks` 建 `Budget` 调 `recall`），`code_memory query` 在 `lib/tools-memory.js` 接线：有索引走块召回，报告显式打印 `layer`/`surface`（空命中=L0 + `degraded: "L0 only"`；默认 L1，仅 `layer=2`/`expand` 才出 L2；`hops` 上限 1；字节超限 `TRUNCATED` + `remainingSeq` + 截断提示；截断且无命中不再打印「没有命中」），并输出命中的 `refs.l2`（工具调用数 + 下钻入口）、`l2Pointers`、空命中 `catalog`；无 `archive/index.jsonl` 时显式回落旧 `queryEvents` 线性扫并标 `layer: L0` + `degraded: "L0 only"`。旧参数 `since/until/issue/text/limit` 映射进 `recall`；块行不含正文（I1），旧 `text` 子串额外扫 `events.jsonl` 摘要事件并单列 `L0 摘要事件命中`；块行也无 repo 列，`repos` 非空时工具层显式回落旧线性扫并按仓库收窄；`sid` 同时传入块召回、块路径的 L0 摘要扫描和无索引回落（`queryEvents` 新增 `sid` 过滤，热/冷会话文件按文件名归属，workspace 事件按自身 `sid`），跨会话结果不混入；非法 `since/until` 丢弃并警告。`queryEvents` 兜底语义未改，`recent`/`knowledge`/清单分支未动。`test/memory-blocks-read.test.mjs` 13 用例 + `node lib/studio-memory-events.js` / `node lib/memory-blocks.js` 自检通过。
+- **与设计稿的偏离（如实）**：`lib/memory-blocks.js` 保持纯函数库，读盘 IO 拆到 `lib/memory-blocks-read.js`（写盘在 `lib/memory-blocks-store.js`）；`queryEvents` 未改成两段式（仍在无索引时兜底）；原文回取（`session_event_read`/zstd）未在本单接线，命中行给 `path` 块文件行指针与 `seq`。自动写侧触发/懒迁移留待后续单。
+
 ## 六、约束与禁止
 
 - 不改精度三层定义、不改召回协议四条硬上限的值（只把它们收进 `Budget`）；不动 `lib/studio-memory-events.js` 导出签名与 `queryEvents` 兜底语义以外的字段。
