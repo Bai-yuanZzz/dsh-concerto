@@ -63,6 +63,24 @@ test('rule list 带 role：同时说清「按角色过滤后 N 条 / 文件共 M
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('改名前的旧 writer 戳：rule list 正常列规则且不追加旁路假告警', async () => {
+  const dir = mkws();
+  try {
+    mkdirSync(dirname(rulesPath(dir)), { recursive: true });
+    writeFileSync(rulesPath(dir), JSON.stringify({
+      version: 1,
+      rules: [{ id: 'r-old', text: '旧工作区规则', scope: { kind: 'all' }, tags: [], source: 'chat' }],
+      _writer: 'stu' + 'dio-rules',
+      _writtenAt: '2026-12-01T00:00:00.000Z',
+    }, null, 2), 'utf8');
+    const concerto = makeConcertoTool(createTools, dir);
+    const res = await runRule(concerto, { action: 'rule', ruleOp: 'list' });
+    assert.ok(res.report.includes('旧工作区规则'), `旧数据规则应照常列出：${res.report}`);
+    assert.ok(!res.report.includes('writeRulesDoc') && !res.report.includes('⚠️'),
+      `旧戳不得触发旁路告警：${res.report}`);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('role 视角：注入字符与该角色实际注入块同源，不是文件全量块', async () => {
   const dir = mkws();
   try {

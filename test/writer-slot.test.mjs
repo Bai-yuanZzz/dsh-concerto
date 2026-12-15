@@ -148,6 +148,12 @@ test('#182-4 rules.json 单一写入口：手改的旁路按戳认出来，库�
   assert.equal(rulesAudit(ws).ok, true, '库写的文件必须带戳');
   assert.equal(JSON.parse(await readFile(rulesPath(ws), 'utf8'))._writer, 'concerto-rules');
 
+  // 改名前的旧 writer 戳写出的数据必须照常通过校验，不能升级即误判旁路。
+  const legacyDoc = JSON.parse(await readFile(rulesPath(ws), 'utf8'));
+  legacyDoc._writer = 'stu' + 'dio-rules';
+  await writeFile(rulesPath(ws), JSON.stringify(legacyDoc, null, 2), 'utf8');
+  assert.equal(rulesAudit(ws).ok, true, '改名前的旧戳必须兼容');
+
   // 旁路：像临时脚本那样直接改文件（不经过 writeRulesDoc）
   const doc = JSON.parse(await readFile(rulesPath(ws), 'utf8'));
   delete doc._writer;
