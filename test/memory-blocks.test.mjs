@@ -292,17 +292,102 @@ test('I6 根唯一：写侧副本 cwd 与读侧主仓 root 同根；a/../b、尾
     assert.throws(() => resolveArchiveRoot({ cwd: 'C:/repo', root: 'C:/repo', sub: '../outside' }), (err) => err.code === 'ARCHIVE_ROOT_ESCAPE');
     assert.throws(() => resolveArchiveRoot({ cwd: 'C:/repo1/.Concerto/worktrees/issue-1', root: 'C:/repo2' }), (err) => err.code === 'ARCHIVE_ROOT_MISMATCH');
 
-    // 本仓真实布局：副本 cwd 与主仓根同根。
+    // 本仓真实布局：按 `.Concerto/worktrees/<name>` 标记回卷主仓；主检出（无该标记）即自身。
     const worktree = path.resolve(here, '..');
-    const repoMain = path.resolve(worktree, '..', '..', '..');
+    const segs = worktree.split(path.sep);
+    const marker = segs.findIndex((s, i) => s === '.Concerto' && segs[i + 1] === 'worktrees');
+    const repoMain = marker >= 0 ? (segs.slice(0, marker).join(path.sep) || path.parse(worktree).root) : worktree;
     assert.equal(resolveArchiveRoot(worktree), resolveArchiveRoot(repoMain));
 
-    // 索引行 logPath 绝对化
+    // 索引行 logPath 绝对化（相对路径补 /）
     const p = project([ev(1, 'user/message', { logPath: 'sessions/s-1/session.v4.jsonl.zstd' })]);
     assert.ok(p.index[0].logPath.startsWith('/') && p.index[0].logPath.endsWith('session.v4.jsonl.zstd'));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('I6 logPath：~/ 展开为绝对路径（不保留 ~），反斜杠归一', () => {
+  const p = project([ev(1, 'user/message', { logPath: '~\\dsh\\sessions\\ws\\s-1\\session.v4.jsonl.zstd' })]);
+  const lp = p.index[0].logPath;
+  assert.ok(/^(\/|[A-Za-z]:\/)/.test(lp), `logPath 应为绝对路径：${lp}`);
+  assert.equal(lp.includes('~'), false);
+  assert.ok(lp.endsWith('/dsh/sessions/ws/s-1/session.v4.jsonl.zstd'));
+});
+
+test('I4 真字节封顶：小 len 行也按返回 hit 的实际序列化字节扣账，预算不够不给 hit', () => {
+  const events = Array.from({ length: 20 }, (_, i) => ev(100 + i, 'user/message', { ts: `2026-12-15T10:00:${String(i).padStart(2, '0')}.000Z`, len: 1, terms: ['kw'] }));
+  const p = project(events);
+  const tiny = new Budget({ bytes: 100, rows: 100, hops: 0 });
+  const rTiny = recall('kw', { index: p.index, blocks: p.blocks, budget: tiny });
+  const usedTiny = rTiny.hits.reduce((n, h) => n + Buffer.byteLength(JSON.stringify(h), 'utf8'), 0);
+  assert.ok(usedTiny <= 100, `返回 hit 字节 ${usedTiny} 应 ≤ 100`);
+  assert.ok(rTiny.hits.length < 20, '20 条 len=1 不能全部返回');
+  assert.equal(rTiny.truncated, 'TRUNCATED');
+  assert.ok(rTiny.remainingSeq.length > 0);
+
+  // 预算够时：实际返回 hit 字节之和 ≤ 预算扣账上限
+  const mid = new Budget({ bytes: 2000, rows: 100, hops: 0 });
+  const rMid = recall('kw', { index: p.index, blocks: p.blocks, budget: mid });
+  const usedMid = rMid.hits.reduce((n, h) => n + Buffer.byteLength(JSON.stringify(h), 'utf8'), 0);
+  assert.ok(rMid.hits.length > 0 && usedMid <= 2000, `返回 hit 字节 ${usedMid} 应 ≤ 2000`);
+  assert.ok(mid.bytes <= 2000 && mid.bytes >= 0);
+});
+
+test('日期谓词：q="YYYY-MM-DD" 只命中当日（读 pred.since/pred.until，不是空 q.since/q.until）', () => {
+  const p = project([
+    ev(1, 'user/message', { ts: '2026-12-15T10:00:00.000Z', terms: ['kw'] }),
+    ev(2, 'user/message', { ts: '2026-12-14T10:00:00.000Z', terms: ['kw'] }),
+    ev(3, 'user/message', { ts: '2026-12-13T10:00:00.000Z', terms: ['kw'] }),
+  ]);
+  const r = recall({ q: '2026-12-14', hops: 0 }, { index: p.index, blocks: p.blocks });
+  assert.deepEqual(r.hits.map((h) => h.seq), [2]);
+
+  const rL2 = recall({ q: '2026-12-15', layer: 'L2', hops: 0 }, { index: p.index, blocks: p.blocks });
+  assert.equal(rL2.hits.length, 0);
+});
+
+test('carry 指针仅同 scope 连续时写；跨 scope 即使间隔 <1h 也不互连', () => {
+  const crossScope = project([
+    { seq: 1, ts: '2026-12-15T10:00:00.000Z', type: 'user/message', issue: '291' },
+    { seq: 2, ts: '2026-12-15T10:10:00.000Z', type: 'user/message', issue: '292' },
+  ]);
+  assert.deepEqual(crossScope.blocks.map((b) => b.block), ['i-291:202612', 'i-292:202612']);
+  assert.deepEqual(crossScope.blocks[0].carryOut, []);
+  assert.deepEqual(crossScope.blocks[1].carryIn, []);
+  assert.deepEqual(crossScope.index[0].carryOut, []);
+
+  // 同 scope 跨月连续仍写 carry
+  const sameScope = project([
+    { seq: 1, ts: '2026-12-31T23:50:00.000Z', type: 'user/message', issue: '291' },
+    { seq: 2, ts: '2027-01-01T00:10:00.000Z', type: 'user/message', issue: '291' },
+  ]);
+  assert.equal(sameScope.blocks[0].carryOut.length, 1);
+  assert.equal(sameScope.blocks[1].carryIn.length, 1);
+});
+
+test('hops:0 真正关闭扩展；expand 逐行扣 rows 预算', () => {
+  const p = project([
+    ev(1, 'user/message', { turn: 1, step: 1, terms: ['kw'] }),
+    ev(2, 'tool/call', { turn: 1, step: 1, callId: 'c1', tool: 'pwsh', terms: [] }),
+    ev(3, 'tool/result', { turn: 1, step: 1, callId: 'c1', tool: 'pwsh', len: 10 }),
+  ]);
+  const r0 = recall({ q: 'kw', hops: 0 }, { index: p.index, blocks: p.blocks, budget: new Budget({ rows: 20, hops: 1 }) });
+  assert.equal(r0.hops, 0);
+  assert.equal(Object.hasOwn(r0, 'l2Pointers'), false, 'hops:0 不应带出扩展指针');
+
+  const A = { seq: 1, ts: '2026-12-15T10:00:00.000Z', layer: 'L1', columns: { turn: 1, step: 1 }, refs: {} };
+  const B = { seq: 2, ts: '2026-12-15T10:00:01.000Z', layer: 'L1', columns: { turn: 1, step: 1 }, refs: {} };
+  const C = { seq: 3, ts: '2026-12-15T10:00:02.000Z', layer: 'L1', columns: { turn: 1, step: 1 }, refs: {} };
+  const b0 = new Budget({ rows: 5, hops: 1 });
+  const out0 = expand([A], [A, B, C], b0, { hops: 0 });
+  assert.deepEqual(out0.map((x) => x.seq), [1]);
+  assert.equal(b0.rows, 5, 'hops:0 不扣预算');
+
+  const b1 = new Budget({ rows: 1, hops: 1 });
+  const out1 = expand([A], [A, B, C], b1);
+  assert.equal(out1.length, 1 + 1, 'rows 预算 1 只允许多扩 1 行');
+  assert.equal(b1.rows, 0, 'expand 新增行从 rows 预算扣减');
 });
 
 test('renderReminder：R0≤3 / R1≤3 / R0+R1≤6、hintLayer 枚举、命令名来自 COMMANDS、目录 shown/total/truncated、R2 显式', () => {
