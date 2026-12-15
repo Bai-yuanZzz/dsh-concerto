@@ -71,7 +71,7 @@ test('① 同输入写两次幂等：块文件与 index 逐字节一致，无重
   assert.equal(lines.length, project(fixture().map((e) => ({ ...e, logPath: log }))).index.length, '索引行数不翻倍');
   assert.equal(new Set(lines.map((l) => JSON.parse(l).block)).size, lines.length, '同一 block 不重复出现');
   for (const rel of Object.keys(first)) {
-    if (rel.startsWith('blocks/')) assert.ok(rel.endsWith('.jsonl'), `${rel} 是块文件`);
+    if (rel.startsWith('blocks/')) assert.ok(rel.endsWith('.jsonl') || rel.endsWith('.meta.json'), `${rel} 是块文件或旁注`);
   }
 }));
 
@@ -83,7 +83,7 @@ test('② 块文件/索引/terms 不含正文（I1：只有 seq 引用、结构�
   for (const [rel, text] of Object.entries(files)) {
     assert.equal(text.includes(SECRET), false, `${rel} 不得含正文`);
   }
-  for (const rel of Object.keys(files).filter((r) => r.startsWith('blocks/'))) {
+  for (const rel of Object.keys(files).filter((r) => r.startsWith('blocks/') && r.endsWith('.jsonl'))) {
     for (const line of files[rel].trim().split('\n')) {
       const row = JSON.parse(line);
       assert.ok(Object.hasOwn(row, 'refs') && row.refs.seq !== undefined, '块行必须有 seq 引用');
@@ -128,7 +128,7 @@ test('④ I6：写侧 cwd 在副本、root 主仓时同根；logPath 绝对化',
   assert.deepEqual(snapshot(fromMain.root), first, '同一 archive 树逐字节一致');
 
   const rows = [];
-  for (const rel of Object.keys(first).filter((r) => r.startsWith('blocks/'))) {
+  for (const rel of Object.keys(first).filter((r) => r.startsWith('blocks/') && r.endsWith('.jsonl'))) {
     for (const line of first[rel].trim().split('\n')) rows.push(JSON.parse(line));
   }
   const entries = first['index.jsonl'].trim().split('\n').map((l) => JSON.parse(l));
@@ -137,10 +137,12 @@ test('④ I6：写侧 cwd 在副本、root 主仓时同根；logPath 绝对化',
   for (const x of entries) assert.ok(isAbs(x.logPath), `index.logPath 应绝对化: ${x.logPath}`);
   for (const r of rows) assert.ok(isAbs(r.refs.logPath), `row.refs.logPath 应绝对化: ${r.refs.logPath}`);
 
-  // 传入相对 logPath 也由 project() 绝对化（前导 /），且不产生反斜杠。
+  // 传入相对 logPath 由写侧先按 cwd resolve 成真实绝对路径，且不产生反斜杠。
   const rel = writeProjection(path.join(main, 'other-root'), fixture(), { logPath: 'sessions/relative.jsonl' });
   const relEntry = rel.index[0];
-  assert.ok(isAbs(relEntry.logPath) && !relEntry.logPath.includes('\\'), `相对 logPath 应绝对化: ${relEntry.logPath}`);
+  const expectedRel = path.resolve('sessions/relative.jsonl').replace(/\\/g, '/');
+  assert.equal(relEntry.logPath, expectedRel, `相对 logPath 应先 resolve: ${relEntry.logPath}`);
+  assert.ok(isAbs(relEntry.logPath) && !relEntry.logPath.includes('\\'), `logPath 应绝对且无反斜杠: ${relEntry.logPath}`);
 }));
 
 test('⑤ bytes/sha256 与 project() 输出一致且可按盘上块字节复算', () => withTmp((main) => {
@@ -216,7 +218,99 @@ test('⑦ 重建后旧投影多余的块文件被清掉，rebuild 只认现存�
   const only292 = fixture().filter((e) => e.issue === '292');
   writeProjection(main, only292, { logPath: log });
   const snap = snapshot(root);
-  assert.equal(Object.keys(snap).filter((r) => r.startsWith('blocks/')).length, 1, '只剩 i-292 一块');
+  assert.equal(Object.keys(snap).filter((r) => r.startsWith('blocks/') && r.endsWith('.jsonl')).length, 1, '只剩 i-292 一块');
   rebuild(root);
   assert.deepEqual(snapshot(root), snap, '清理后 rebuild 仍幂等');
+}));
+
+test('⑧ 宿主日志 schema：time(ms)→ts、会话 id→sid，块落正确月份', () => withTmp((main) => {
+  const sid = 'cs-host-292';
+  const log = path.join(main, '.dsh', 'sessions', 'ws-a', sid, 'session.v4.jsonl');
+  mkdirSync(path.dirname(log), { recursive: true });
+  const t0 = Date.parse('2026-12-15T10:00:00.000Z');
+  const events = [
+    { type: 'session', version: 4, id: sid, createdAt: t0 },
+    { type: 'user/message', seq: 10, time: t0, data: { content: [{ type: 'text', text: SECRET }] } },
+    { type: 'assistant/message', seq: 18, time: t0 + 1000, data: { message: { content: [{ type: 'text', text: `答 ${SECRET}` }, { type: 'tool-call', id: 'call_1', name: 'pwsh', arguments: '{}' }] } } },
+    { type: 'tool/result', seq: 22, time: t0 + 2000, data: { message: { toolCallId: 'call_1', content: [{ type: 'text', text: SECRET }] } } },
+  ];
+  writeFileSync(log, `${events.map((e) => JSON.stringify(e)).join('\n')}\n`, 'utf8');
+  const r = spawnSync(process.execPath, [storeScript, '--sync', log, '--root', main], { encoding: 'utf8', cwd: main });
+  assert.equal(r.status, 0, `--sync 宿主日志失败: ${r.stderr}`);
+  const root = resolveArchiveRoot(main);
+  const snap = snapshot(root);
+  const entries = snap['index.jsonl'].trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(entries.length, 1);
+  const e0 = entries[0];
+  assert.equal(e0.block, `s-${sid}:202612`, 'scope 取会话 id、period 取 time 落月');
+  assert.equal(e0.from, new Date(t0).toISOString(), 'from 非空且来自 time');
+  assert.equal(e0.to, new Date(t0 + 2000).toISOString(), 'to 来自 time');
+  assert.ok(e0.logPath.startsWith('/') || /^[A-Za-z]:\//.test(e0.logPath), 'logPath 绝对');
+  for (const text of Object.values(snap)) assert.equal(text.includes(SECRET), false, '宿主日志也不得把正文写进块');
+}));
+
+test('⑨ issue/sid 注入 .. 的块路径被拒，archive 根外不落文件', () => withTmp((main) => {
+  const events = [
+    { seq: 1, ts: '2026-12-15T10:00:00.000Z', type: 'user/message', issue: '../../../../evil-292', sid: 's-1' },
+  ];
+  assert.throws(
+    () => writeProjection(main, events, { logPath: path.join(main, '.dsh', 'sessions', 's-1', 'session.v4.jsonl') }),
+    (err) => err && err.code === 'BLOCK_PATH_ESCAPE',
+    '越界块路径应被拒绝',
+  );
+  assert.equal(existsSync(path.join(resolveArchiveRoot(main), 'index.jsonl')), false, '拒绝前不写任何投影产物');
+  assert.equal(existsSync(path.join(main, '.Concerto', 'memory', 'evil-292')), false, 'archive 根外不落文件');
+}));
+
+test('⑩ rebuild 从旁注恢复 unknownTypeCount/hintSkipped/carryIn/carryOut（删 index+terms 后字节一致）', () => withTmp((main) => {
+  const log = path.join(main, '.dsh', 'sessions', 's-1', 'session.v4.jsonl');
+  const base = (seq, ts, type, extra = {}) => ({ seq, ts, type, issue: '292', sid: 's-1', ...extra });
+  const events = [
+    base(1, '2026-11-30T23:50:00.000Z', 'user/message'),
+    base(2, '2026-12-01T00:10:00.000Z', 'user/message'),
+    base(3, '2026-12-01T00:11:00.000Z', 'unknown/thing'),
+    base(4, '2026-12-01T00:12:00.000Z', 'user/message', { derived: true }),
+  ];
+  const res = writeProjection(main, events, { logPath: log });
+  const root = resolveArchiveRoot(main);
+  const byBlock = Object.fromEntries(res.index.map((e) => [e.block, e]));
+  const nov = byBlock['i-292:202611'];
+  const dec = byBlock['i-292:202612'];
+  assert.ok(nov && dec, '跨月两块');
+  assert.equal(dec.unknownTypeCount, 1);
+  assert.equal(dec.hintSkipped, 1);
+  assert.equal(nov.carryOut.length, 1);
+  assert.equal(dec.carryIn.length, 1);
+  const first = snapshot(root);
+  rmSync(path.join(root, 'index.jsonl'), { force: true });
+  rmSync(path.join(root, 'terms', 'index.json'), { force: true });
+  rebuild(root);
+  assert.deepEqual(snapshot(root), first, '删 index+terms 后 rebuild 字节一致');
+}));
+
+test('⑪ 多会话日志同步互相保留：第二份日志不抹掉第一份的块与索引', () => withTmp((main) => {
+  const t0 = Date.parse('2026-12-15T10:00:00.000Z');
+  const writeLog = (sid) => {
+    const file = path.join(main, '.dsh', 'sessions', 'ws-a', sid, 'session.v4.jsonl');
+    mkdirSync(path.dirname(file), { recursive: true });
+    const events = [
+      { type: 'session', version: 4, id: sid, createdAt: t0 },
+      { type: 'user/message', seq: 1, time: t0, data: { content: [{ type: 'text', text: `正文 ${sid}` }] } },
+    ];
+    writeFileSync(file, `${events.map((e) => JSON.stringify(e)).join('\n')}\n`, 'utf8');
+    return file;
+  };
+  const logA = writeLog('cs-a');
+  const logB = writeLog('cs-b');
+  writeProjection(main, readSessionLog(logA), { logPath: logA });
+  const root = resolveArchiveRoot(main);
+  writeProjection(main, readSessionLog(logB), { logPath: logB });
+  const snap = snapshot(root);
+  const entries = snap['index.jsonl'].trim().split('\n').map((l) => JSON.parse(l));
+  assert.deepEqual(entries.map((e) => e.block).sort(), ['s-cs-a:202612', 's-cs-b:202612']);
+  assert.ok(snap['blocks/s-cs-a/202612.jsonl'] && snap['blocks/s-cs-b/202612.jsonl'], '两份日志的块都在');
+  rebuild(root);
+  assert.deepEqual(snapshot(root), snap, '合并后 rebuild 仍字节一致');
+  writeProjection(main, readSessionLog(logA), { logPath: logA });
+  assert.deepEqual(snapshot(root), snap, '重同步 A 幂等且保留 B');
 }));
