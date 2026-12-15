@@ -11,11 +11,10 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readd
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { buildLetterTool } from '../lib/tools-letter.js';
-import { installPreset } from '../lib/preset.js';
+import { makePresetHarness } from './helpers/preset-harness.mjs';
 import { archiveDir, inboxDir, letterFileName } from '../lib/letter-mailbox.js';
 import { archivePath, lettersPath, lettersRoot, movedPath, pendingLetters, replyLetter, sendLetter } from '../lib/studio-letters.js';
 
-const SECTION = 'concerto: letters pending';
 const SESSION = 'session-abc';
 
 function fixture() {
@@ -43,17 +42,8 @@ const archivedIds = (root) => jsonNames(archiveDir(root))
 const headingCount = (root, id) => text(archivePath(root)).split(/\r?\n/)
   .filter((l) => l.trim() === `## ${id}`).length;
 
-function lettersSection() {
-  const sections = new Map();
-  const prompt = {
-    section: (spec) => { sections.set(spec.name, spec); return () => {}; },
-    getSectionOrder: () => 3100,
-  };
-  installPreset({ ctx: { get: (key) => (key === 'systemPrompt' ? prompt : undefined) } });
-  return sections.get(SECTION);
-}
-
-const textOf = (section, cwd) => section.text({ scope: { session: { header: { cwd } } } });
+const harness = makePresetHarness();
+const textOf = (cwd) => harness.injectText({ cwd });
 const at = (i) => new Date(Date.parse('2026-01-01T00:00:00.000Z') + i * 1000).toISOString();
 
 test('inbox 返回 2 封 → 两封全进 archive/ 与 archive.md（完整 body）；再读 0 封且不重复追加', async () => {
@@ -155,12 +145,11 @@ test('注入段用 pending 集合：归档后空串，归档前 N 是真计数�
   const { root, inbox } = fixture();
   try {
     for (let i = 0; i < 23; i += 1) sendLetter(root, { from: 'u1', body: `第${i}封`, at: at(i) });
-    const section = lettersSection();
-    assert.match(textOf(section, root), /信箱：23 封未读/);
+    assert.match(await textOf(root), /信箱：23 封未读/);
     assert.match(await inbox(), /收件箱 20 封/); // 默认 limit 20
-    assert.match(textOf(section, root), /信箱：3 封未读/);
+    assert.match(await textOf(root), /信箱：3 封未读/);
     await inbox();
-    assert.equal(textOf(section, root), '', '归档完注入段为空');
+    assert.equal(await textOf(root), '', '归档完注入段为空');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -174,11 +163,11 @@ test(' replied 只是展示，不再参与注入/归档判据', async () => {
     const reply = replyLetter(root, { id: first.id, by: 'director', body: '收到' });
     assert.equal(reply.ok, true);
     assert.equal(pendingLetters(root, {}).letters.find((r) => r.id === first.id)?.state, 'replied');
-    assert.match(textOf(lettersSection(), root), /信箱：2 封未读/, '回过不等于读过；注入段按 to=director 分流');
+    assert.match(await textOf(root), /信箱：2 封未读/, '回过不等于读过；注入段按 to=director 分流');
     assert.match(await inbox(), /收件箱 2 封/);
     assert.deepEqual(new Set(archivedIds(root)), new Set([first.id, second.id]));
     assert.match(await inbox({ to: 'u1' }), /收件箱 1 封/, '回信投给 u1，不在 director 信箱');
-    assert.equal(textOf(lettersSection(), root), '');
+    assert.equal(await textOf(root), '');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -211,7 +200,7 @@ test('老数据兼容：手工老 letters.jsonl 仍可见；裸 id 台账也认'
     const b = sendLetter(root, { from: 'u1', body: '新信', at: at(1) });
     assert.equal(text(movedPath(root)), '', '夹具没有 .moved.jsonl');
     assert.equal(pendingLetters(root, {}).letters.length, 2);
-    assert.match(textOf(lettersSection(), root), /信箱：2 封未读/);
+    assert.match(await textOf(root), /信箱：2 封未读/);
     const before = text(lettersPath(root));
 
     // 手工老台账：裸 id 一行。pendingLetters 要认，archiveLetters 不能重复归档。
@@ -291,10 +280,10 @@ test('夹具根分离：cwd 在副本、root 在主仓，两侧 pending 与归�
       '在 B 里读 pending 得到的集合与 A 一致',
     );
     assert.equal(pendingLetters(cwd, {}).letters.find((r) => r.id === first.id)?.state, 'replied');
-    assert.match(textOf(lettersSection(), cwd), /信箱：2 封未读/, 'replied 不是注入段判据：回过仍算未读');
+    assert.match(await textOf(cwd), /信箱：2 封未读/, 'replied 不是注入段判据：回过仍算未读');
     assert.match(await inbox(), /本次归档 2 封/);
     assert.ok(text(archivePath(root)).includes(`## ${first.id}`), '归档落到主仓信箱');
-    assert.equal(textOf(lettersSection(), cwd), '', '归档后副本侧注入段也空');
+    assert.equal(await textOf(cwd), '', '归档后副本侧注入段也空');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
