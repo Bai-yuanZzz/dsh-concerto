@@ -500,6 +500,82 @@ test('watcher：多枚 status:* 冲突 → 告警 + 收敛成单标签，不覆�
   } finally { globalThis.fetch = origFetch; }
 }));
 
+test('reconcile：远端重开优先于旧 status:* 标签（DONE/REVIEW 起点都不被 fromLabel 翻回旧状态）', () => {
+  const remote = { number: 12, node_id: 'I_12', state: 'open', state_reason: null, title: 't', body: 'b', labels: [{ name: 'status:done' }], updated_at: 't2' };
+  for (const status of ['DONE', 'REVIEW']) {
+    const local = {
+      id: '5', repoId: 101, githubNumber: '12', status, executionStatus: status, attempt: 1,
+      remoteState: { state: 'closed', stateReason: 'completed', updatedAt: 't1' },
+      remoteSnapshot: { title: 't', body: 'b', labels: ['status:done'] },
+    };
+    const actions = reconcile(local, remote);
+    const attempt = actions.find((a) => a.type === 'newAttempt');
+    assert.equal(attempt?.status, 'READY', `${status} 重开要落 READY`);
+    assert.equal(attempt?.attempt, 2);
+    assert.equal(actions.some((a) => a.fromLabel === true), false, '重开同批不得产生标签驱动的状态覆盖');
+  }
+});
+
+test('watcher：远端重开 + 旧 status:done 标签 → 本地回 READY 不被旧标签翻回，标签收敛回 status:ready', async () => {
+  const scenarios = [
+    { status: 'DONE', extra: {} },
+    { status: 'REVIEW', extra: {} },
+  ];
+  for (const { status, extra } of scenarios) {
+    const dir = mkdtempSync(join(tmpdir(), 'cs-298-reopen-'));
+    await bindRepository(dir, { repoId: 101, fullName: 'acme/app', defaultBranch: 'main' });
+    await upsertIssue(dir, {
+      id: '5', title: 't', source: 'github', repoId: 101, githubNumber: '12', status,
+      remoteIssueId: 'I_12', remoteState: { state: 'closed', stateReason: 'completed', updatedAt: 't1' },
+      remoteSnapshot: { title: 't', body: 'b', labels: ['status:done'] }, attempt: 1, ...extra,
+    });
+    const labelNames = ['status:done'];
+    const calls = [];
+    const remoteIssue = () => ({
+      number: 12, node_id: 'I_12', state: 'open', state_reason: null, title: 't', body: 'b',
+      labels: labelNames.map((name) => ({ name })), updated_at: 't2',
+    });
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = async (url, init = {}) => {
+      const method = String(init.method ?? 'GET').toUpperCase();
+      const u = String(url);
+      calls.push({ method, url: u, body: init.body ? JSON.parse(init.body) : undefined });
+      if (u.includes('/issues?')) return res(200, [remoteIssue()]);
+      if (method === 'GET' && /\/issues\/\d+$/.test(u)) return res(200, remoteIssue());
+      if (method === 'POST' && u.endsWith('/labels')) {
+        for (const name of JSON.parse(init.body).labels ?? []) {
+          if (!labelNames.some((n) => n.toLowerCase() === name.toLowerCase())) labelNames.push(name);
+        }
+        return res(200, labelNames);
+      }
+      if (method === 'DELETE' && u.includes('/labels/')) {
+        const name = decodeURIComponent(u.split('/labels/')[1]);
+        const i = labelNames.findIndex((n) => n.toLowerCase() === name.toLowerCase());
+        if (i >= 0) labelNames.splice(i, 1);
+        return res(200, {});
+      }
+      return res(200, {});
+    };
+    try {
+      const deps = { ghCache: new Map(), issueStore: { loadIssues }, githubRunCommand: async () => ({ code: 1, stdout: '', stderr: '' }), ensureStudio: async () => {} };
+      const first = await runGithubSync(dir, null, { repo: 'acme/app' }, deps);
+      assert.equal(first.ok, true, JSON.stringify(first));
+      const row = await getIssue(dir, '5');
+      assert.equal(row.status, 'READY', `${status} 起点：重开后本地回 READY`);
+      assert.equal(row.attempt, 2);
+      assert.deepEqual(labelNames, ['status:ready'], '旧 status:done 收敛成 status:ready');
+      const writes = calls.filter((c) => /\/issues\/12\/labels/.test(c.url)).length;
+      const second = await runGithubSync(dir, null, { repo: 'acme/app' }, deps);
+      assert.equal(second.ok, true, JSON.stringify(second));
+      assert.equal((await getIssue(dir, '5')).status, 'READY', '下一轮不被旧标签翻回 DONE');
+      assert.equal(calls.filter((c) => /\/issues\/12\/labels/.test(c.url)).length, writes, '收敛后不重复写标签');
+    } finally {
+      globalThis.fetch = origFetch;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
 test('watcher：标签驱动被本地守卫拒绝 → 状态不被回退，标签纠回本地状态', withRoot(async (root) => {
   await bindRepository(root, { repoId: 101, fullName: 'acme/app', defaultBranch: 'main' });
   await upsertIssue(root, {
