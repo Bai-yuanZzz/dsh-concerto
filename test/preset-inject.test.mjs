@@ -40,7 +40,11 @@ test('#289 动态块是独立 user 消息，排在 decision.messages 头部、�
     assert.equal(out.messages.length, 2);
     const [injected, after] = out.messages;
     assert.equal(injected.role, 'user');
-    assert.deepEqual(injected.source, { kind: 'plugin', plugin: 'concerto' });
+    assert.deepEqual(injected.source, {
+      kind: 'concerto-context',
+      form: 'snapshot',
+      sections: [{ name: 'concerto-context', text: injected.content[0].text }],
+    });
     assert.match(injected.content[0].text, /信箱：1 封未读/);
     assert.equal(after, realUser, '真实 user 消息必须排在注入之后');
     assert.ok(Object.isFrozen(injected) && Object.isFrozen(injected.content) && Object.isFrozen(injected.content[0]), '注入消息深度冻结');
