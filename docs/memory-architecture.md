@@ -79,7 +79,7 @@
 
 `roles/director/` **已实现**（`lib/studio-roles.js`，issue #23）：
 
-- `state.md`：主管心跳时整份覆盖（≤200 行，只留最后 200 行）；换会话后由 `lib/preset.js:47` 的 `dynamicText` 经 `agent/pre-step` user 头注入自动带入。
+- `state.md`：主管心跳时整份覆盖（≤200 行，只留最后 200 行）；换会话后由 `lib/preset.js:21` 的 `dynamicText` 经 `agent/pre-step` user 头注入自动带入。
 - `decisions.md`：拆单/取舍判据追加一行（换行压成空格）；超 500 行轮转到 `decisions.md.1`。
 - 读取时机：每轮 turn 首个 step 注入时读 `state.md` + 台账摘要（`code_role_heartbeat` 写，`roleStateSectionText` 读）；文件缺失/读失败返回 `''`，不阻塞派单。
 - 台账摘要：状态计数 + 未决单（REVIEW / FAILED / RUNNING 优先，最多 30 行）。

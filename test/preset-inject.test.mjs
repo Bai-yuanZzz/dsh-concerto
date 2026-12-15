@@ -76,15 +76,36 @@ test('#289 同一 turn 重复 step 只注入一次；下一 turn 可再注', asy
   }
 });
 
-test('#289 动态段不再注册为 prompt.section；静态 copy discipline 仍在且 text 是数组', () => {
+test('#289 动态段不再注册为 prompt.section；静态 copy discipline 仍在且 text 是多行字符串', () => {
   const h = makePresetHarness();
   assert.equal(h.sections.has('concerto: workspace memory'), false);
   assert.equal(h.sections.has('concerto: letters pending'), false);
   assert.equal(h.sections.has('concerto: director anchor'), false);
   const statik = h.sections.get('concerto: copy discipline');
   assert.ok(statik, '静态段仍注册');
-  assert.ok(Array.isArray(statik.text), '静态段 text 为字符串数组');
-  assert.ok(statik.text.every((line) => typeof line === 'string'));
+  assert.equal(typeof statik.text, 'string', '宿主只按字符串渲染，text 必须是多行字符串');
+  assert.ok(!statik.text.includes('（concerto）,- '), '不能退化成数组 toString 的逗号拼接');
+  const lines = statik.text.split('\n');
+  assert.equal(lines[0], '## 副本纪律（concerto）');
+  assert.ok(lines.length > 20, `应保留多行 markdown 结构，实际 ${lines.length} 行`);
+  assert.ok(lines[1].startsWith('- 一单一副本'), '列表项保持各自一行');
+});
+
+test('#289 decision.messages 为空时不注入（保留宿主空 turn 直接收尾语义）', async () => {
+  const root = tempRoot();
+  try {
+    sendLetter(root, { from: 'u1', body: '空 turn 不该被点名' });
+    const h = makePresetHarness();
+    const decision = { kind: 'ok', messages: [] };
+    const out = await h.preStep(argsOf(root, 1), decision);
+    assert.equal(out, decision, '空 messages 决策原样返回');
+    assert.equal(out.messages.length, 0);
+    // 空 turn 没有消费 turn 记录：同 turn 后续真正带消息的 step 仍可正常注入
+    const real = await h.preStep(argsOf(root, 1), { kind: 'ok', messages: [realUser] });
+    assert.equal(real.messages.length, 2);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('#289 动态块顺序固定：workspace memory → director anchor → letters pending', async () => {
