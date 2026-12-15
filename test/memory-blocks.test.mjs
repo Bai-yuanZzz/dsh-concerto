@@ -109,8 +109,12 @@ test('I2 切块：单 scope 单月超 MAX_EVENTS 等软边界（空档≥1h）�
   assert.deepEqual(cross.blocks.map((b) => b.block), ['i-291:202612', 'i-291:202701']);
   assert.equal(cross.blocks[0].carryOut.length, 1);
   assert.equal(cross.blocks[0].carryOut[0].block, 'i-291:202701');
+  assert.equal(cross.blocks[0].carryOut[0].ts, '2027-01-01T00:10:00.000Z', 'carryOut.ts 取下一块 from');
+  assert.equal(cross.blocks[0].carryOut[0].lastLine, 1);
   assert.equal(cross.blocks[1].carryIn.length, 1);
   assert.equal(cross.blocks[1].carryIn[0].block, 'i-291:202612');
+  assert.equal(cross.blocks[1].carryIn[0].ts, '2026-12-31T23:50:00.000Z', 'carryIn.ts 取前一块 to');
+  assert.equal(cross.blocks[1].carryIn[0].lastLine, cross.blocks[0].count, 'carryIn.lastLine 取前一块行数');
   assert.equal(cross.index[0].carryOut.length, 1);
 });
 
@@ -513,6 +517,58 @@ test('反证③：命令名硬编码 / 24 行固定目录 / 无预算旧 recall 
   const oldSilent = { hits: [], layer: 'L1' };
   assert.notEqual(oldSilent.degraded, 'L0 only');
   assert.notEqual(oldSilent.layer, 'L0');
+});
+
+test('回归：L1→L2 指针按 scope 隔离，不跨 issue 挂 refs.l2', () => {
+  const p = project([
+    { seq: 1, ts: '2026-12-15T10:00:00.000Z', type: 'user/message', issue: '1', turn: 1, step: 1 },
+    { seq: 3, ts: '2026-12-15T10:00:01.000Z', type: 'tool/call', issue: '2', turn: 1, step: 1, callId: 'call_b' },
+  ]);
+  const l1 = p.blocks.find((b) => b.scope === 'i-1').rows[0];
+  assert.deepEqual(l1.refs.l2, [], 'issue 1 的 L1 行不得指向 issue 2 的 call_b');
+});
+
+test('回归：同层不是关系边；不同 scope 的同类行不被默认一跳带入', () => {
+  const p = project([
+    { seq: 1, ts: '2026-12-15T10:00:00.000Z', type: 'user/message', issue: '1', sid: 'a', terms: ['alpha'] },
+    { seq: 2, ts: '2026-12-15T10:00:10.000Z', type: 'user/message', issue: '2', sid: 'b', terms: ['beta'] },
+    { seq: 3, ts: '2026-12-15T10:00:20.000Z', type: 'user/message', issue: '2', sid: 'b', terms: ['gamma'] },
+  ]);
+  const r = recall('alpha', { index: p.index, blocks: p.blocks });
+  assert.deepEqual(r.hits.map((h) => h.seq), [1], '只返回关键词命中的 seq 1');
+});
+
+test('回归：扩展与命中共用预算时先保证命中，rows 不重复扣减', () => {
+  const base = Date.parse('2026-12-15T10:00:00.000Z');
+  const events = Array.from({ length: 30 }, (_, i) => ({
+    seq: i + 1,
+    ts: new Date(base + i * 60_000).toISOString(),
+    type: 'user/message',
+    issue: '291',
+    sid: 's-1',
+    terms: i < 10 ? ['needle'] : ['other'],
+  }));
+  const p = project(events);
+  const b = new Budget({ rows: 20, hops: 1 });
+  const r = recall('needle', { index: p.index, blocks: p.blocks, budget: b });
+  assert.ok(r.hits.length >= 10, `10 条种子命中不能因扩展归零：${r.hits.length}`);
+  for (let seq = 1; seq <= 10; seq += 1) {
+    assert.ok(r.hits.some((h) => h.seq === seq), `种子 seq ${seq} 应返回`);
+  }
+  assert.ok(r.hits.length <= 20, '种子 + 扩展合计不得超过 rows 预算');
+  assert.ok(b.rows >= 0 && b.rows <= 20);
+
+  const r0 = recall({ q: 'needle', hops: 0 }, { index: p.index, blocks: p.blocks });
+  assert.deepEqual(r0.hits.map((h) => h.seq), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+});
+
+test('回归：无 seq 行不把块 seqFrom/seqTo 写成 0', () => {
+  const p = project([{ ts: '2026-12-15T10:00:00.000Z', type: 'user/message', issue: '291' }]);
+  assert.equal(p.blocks[0].rows[0].seq, null);
+  assert.equal(p.blocks[0].seqFrom, null);
+  assert.equal(p.blocks[0].seqTo, null);
+  assert.equal(p.index[0].seqFrom, undefined);
+  assert.equal(p.index[0].seqTo, undefined);
 });
 
 test('selfCheck() 六条不变式真跑通过', () => {
