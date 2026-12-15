@@ -432,15 +432,29 @@ test('reconcile：远端 close 的 DONE 只在 action 层；落盘翻译仍是 c
   assert.equal('status' in write.patch, false);
 });
 
-function watcherMockFetch({ remoteIssue, calls }) {
+function watcherMockFetch({ remoteIssue, calls, failLabelPostTimes = 0 }) {
+  const labelNames = (remoteIssue.labels ?? []).map((label) => String(typeof label === 'string' ? label : label?.name ?? ''));
+  let remainingFailures = failLabelPostTimes;
+  const current = () => ({ ...remoteIssue, labels: labelNames.map((name) => ({ name })) });
   return async (url, init = {}) => {
     const method = String(init.method ?? 'GET').toUpperCase();
     const u = String(url);
     calls.push({ method, url: u, body: init.body ? JSON.parse(init.body) : undefined });
-    if (u.includes('/issues?')) return res(200, [remoteIssue]);
-    if (method === 'GET' && /\/issues\/\d+$/.test(u)) return res(200, remoteIssue);
-    if (method === 'POST' && u.endsWith('/labels')) return res(200, []);
-    if (method === 'DELETE' && u.includes('/labels/')) return res(200, {});
+    if (u.includes('/issues?')) return res(200, [current()]);
+    if (method === 'GET' && /\/issues\/\d+$/.test(u)) return res(200, current());
+    if (method === 'POST' && u.endsWith('/labels')) {
+      if (remainingFailures > 0) { remainingFailures -= 1; return res(500, {}); }
+      for (const name of init.body ? JSON.parse(init.body).labels ?? [] : []) {
+        if (!labelNames.some((n) => n.toLowerCase() === name.toLowerCase())) labelNames.push(name);
+      }
+      return res(200, labelNames);
+    }
+    if (method === 'DELETE' && u.includes('/labels/')) {
+      const name = decodeURIComponent(u.split('/labels/')[1]);
+      const i = labelNames.findIndex((n) => n.toLowerCase() === name.toLowerCase());
+      if (i >= 0) labelNames.splice(i, 1);
+      return res(200, {});
+    }
     return res(200, {});
   };
 }
@@ -575,6 +589,41 @@ test('watcher：远端重开 + 旧 status:done 标签 → 本地回 READY 不被
     }
   }
 });
+
+test('watcher：标签回写失败 → 下一轮无 setStatus 动作也重试收敛，成功后再下一轮不重复写', withRoot(async (root) => {
+  await bindRepository(root, { repoId: 101, fullName: 'acme/app', defaultBranch: 'main' });
+  await upsertIssue(root, {
+    id: '5', title: 't', source: 'github', repoId: 101, githubNumber: '12', status: 'REVIEW',
+    remoteIssueId: 'I_12', remoteState: { state: 'open', stateReason: null, updatedAt: 't1' },
+    remoteSnapshot: { title: 't', body: 'b', labels: ['status:review'] }, prNumber: '42', prAttempt: 1,
+  });
+  const prMerged = { number: 42, state: 'MERGED', mergedAt: '2026-01-02T00:00:00Z', mergeCommit: { oid: 'deadbeef' }, url: 'https://github.com/acme/app/pull/42' };
+  const githubRunCommand = async (command) => {
+    if (command[0] === 'gh' && command[1] === 'pr' && command[2] === 'view') return { code: 0, stdout: JSON.stringify(prMerged), stderr: '' };
+    return { code: 1, stdout: '', stderr: `unexpected ${command.join(' ')}` };
+  };
+  const remoteIssue = { number: 12, node_id: 'I_12', state: 'open', state_reason: null, title: 't', body: 'b', labels: [{ name: 'status:review' }], updated_at: 't2' };
+  const calls = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = watcherMockFetch({ remoteIssue, calls, failLabelPostTimes: 1 });
+  try {
+    const deps = { ghCache: new Map(), issueStore: { loadIssues }, githubRunCommand, ensureStudio: async () => {} };
+    const first = await runGithubSync(root, null, { repo: 'acme/app' }, deps);
+    assert.equal(first.ok, true, JSON.stringify(first));
+    assert.equal((await getIssue(root, '5')).status, 'DONE');
+    assert.ok(first.warnings.some((w) => w.type === 'status-label-sync'), `首轮标签写失败要告警：${JSON.stringify(first.warnings)}`);
+    assert.equal(calls.filter((c) => c.method === 'POST' && c.url.endsWith('/issues/12/labels')).length, 1, '首轮注入写失败');
+    const second = await runGithubSync(root, null, { repo: 'acme/app' }, deps);
+    assert.equal(second.ok, true, JSON.stringify(second));
+    assert.equal((second.results.find((r) => r.id === '5')?.actions ?? []).includes('setStatus'), false, '第二轮没有 setStatus 动作也要重试');
+    assert.ok(calls.some((c) => c.method === 'POST' && c.url.endsWith('/issues/12/labels') && c.body?.labels?.[0] === 'status:done'), '下一轮补写 status:done');
+    assert.ok(calls.some((c) => c.method === 'DELETE' && c.url.endsWith('/labels/status%3Areview')), '补写后移除旧标签');
+    const writes = calls.filter((c) => /\/issues\/12\/labels/.test(c.url)).length;
+    const third = await runGithubSync(root, null, { repo: 'acme/app' }, deps);
+    assert.equal(third.ok, true, JSON.stringify(third));
+    assert.equal(calls.filter((c) => /\/issues\/12\/labels/.test(c.url)).length, writes, '收敛成功后不再重复写');
+  } finally { globalThis.fetch = origFetch; }
+}));
 
 test('watcher：标签驱动被本地守卫拒绝 → 状态不被回退，标签纠回本地状态', withRoot(async (root) => {
   await bindRepository(root, { repoId: 101, fullName: 'acme/app', defaultBranch: 'main' });
