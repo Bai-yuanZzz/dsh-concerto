@@ -164,3 +164,55 @@ test('⑧ code_memory query：有索引走块路径打印 layer/surface；无索
   assert.match(src, /queryMemoryBlocks\(/);
   assert.match(src, /memory-blocks-read\.js/);
 }));
+
+test('⑨ 真实宿主事件形状：有索引时旧 text 子串仍命中 L0 摘要事件（块行不含正文）', async () => withTmpAsync(async (main) => {
+  const log = path.join(main, '.dsh', 'sessions', 's-1', 'session.v4.jsonl');
+  // 真实形状：正文只在 data.message.content，无人工 terms（块行只留结构化列，不含正文）
+  writeProjection(main, [
+    { seq: 1, ts: '2026-12-15T10:00:00.000Z', type: 'user/message', issue: '293', sid: 's-1', data: { message: { content: [{ type: 'text', text: '这次合并失败是因为锁冲突' }] } } },
+    { seq: 2, ts: '2026-12-15T10:00:01.000Z', type: 'assistant/message', issue: '293', sid: 's-1', data: { message: { content: [{ type: 'reasoning', text: '想' }, { type: 'text', text: '回答' }] } } },
+  ], { logPath: log });
+  const eventsDir = path.join(main, '.Concerto', 'memory', 'events');
+  mkdirSync(eventsDir, { recursive: true });
+  writeFileSync(path.join(eventsDir, 'workspace.jsonl'),
+    `${JSON.stringify({ ts: '2026-12-15T10:00:02.000Z', issue: '293', role: 'worker', text: '合并失败：锁冲突已修复' })}\n`, 'utf8');
+  const tools = createTools({ workDir: () => main, isAuthorizedWorkspace: () => true });
+  const mem = tools.tools.find((x) => x.name === 'code_memory');
+  const report = String((await mem.execute({ action: 'query', text: '合并失败' }, {})).report ?? '');
+  assert.match(report, /L0 摘要事件命中/);
+  assert.ok(report.includes('合并失败：锁冲突已修复'), '有索引时旧 text 子串仍命中旧摘要事件');
+  assert.match(report, /degraded: "L0 only"/);
+}));
+
+test('⑩ 块路径报告保留 L2 指针/下钻入口与空命中带引号的 degraded', async () => withTmpAsync(async (main) => {
+  seeded(main);
+  const tools = createTools({ workDir: () => main, isAuthorizedWorkspace: () => true });
+  const mem = tools.tools.find((x) => x.name === 'code_memory');
+  const run = async (args) => String((await mem.execute({ action: 'query', ...args }, {})).report ?? '');
+  const r = await run({ q: 'alpha' });
+  assert.match(r, /layer: L1/);
+  assert.match(r, /下钻入口/);
+  assert.match(r, /L2 指针（一跳扩展）：/);
+  assert.match(r, /seq 3 tool-call/);
+  const empty = await run({ q: '绝不存在的关键词zzz' });
+  assert.match(empty, /degraded: "L0 only"/);
+}));
+
+test('⑪ repos 过滤：有索引时也按仓库收窄（回落旧线性扫，不静默放大成全仓库）', async () => withTmpAsync(async (main) => {
+  seeded(main);
+  const eventsDir = path.join(main, '.Concerto', 'memory', 'events');
+  mkdirSync(eventsDir, { recursive: true });
+  writeFileSync(path.join(eventsDir, 'workspace.jsonl'), [
+    { ts: '2026-12-15T10:00:02.000Z', issue: '293', text: 'repo过滤_A事件', repos: ['o/a'] },
+    { ts: '2026-12-15T10:00:03.000Z', issue: '293', text: 'repo过滤_B事件', repos: ['o/b'] },
+    { ts: '2026-12-15T10:00:04.000Z', issue: '293', text: 'repo过滤_通用事件' },
+  ].map((e) => `${JSON.stringify(e)}\n`).join(''), 'utf8');
+  const tools = createTools({ workDir: () => main, isAuthorizedWorkspace: () => true });
+  const mem = tools.tools.find((x) => x.name === 'code_memory');
+  const report = String((await mem.execute({ action: 'query', text: 'repo过滤', repos: ['o/a'] }, {})).report ?? '');
+  assert.match(report, /layer: L0/);
+  assert.match(report, /repos 过滤回落旧线性扫/);
+  assert.ok(report.includes('repo过滤_A事件'));
+  assert.ok(!report.includes('repo过滤_B事件'), '别的仓库的结果不能混进来');
+  assert.ok(report.includes('repo过滤_通用事件'), 'repos 为空按通用保留');
+}));
