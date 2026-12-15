@@ -84,6 +84,21 @@ test('I2 单向派生：project 纯确定性、重建幂等、不改入参', () 
   assert.equal(contains(a.blocks, 'call_a'), true);
 });
 
+test('回归：index.bytes 等于终局行序列字节（refs.l2 回填后再统计）', () => {
+  const p = project([
+    ev(1, 'user/message', { turn: 1, step: 1, terms: ['kw'] }),
+    ev(2, 'tool/call', { turn: 1, step: 1, callId: 'c1', tool: 'pwsh' }),
+    ev(3, 'tool/result', { turn: 1, step: 1, callId: 'c1', tool: 'pwsh', len: 10 }),
+  ]);
+  const l1 = p.blocks[0].rows.find((r) => r.layer === 'L1');
+  assert.ok(Array.isArray(l1.refs.l2) && l1.refs.l2.length > 0, '夹具必须回填 refs.l2');
+  for (const b of p.blocks) {
+    const actual = b.rows.reduce((n, r) => n + Buffer.byteLength(JSON.stringify(r), 'utf8') + 1, 0);
+    const idx = p.index.find((x) => x.block === b.block);
+    assert.equal(idx.bytes, actual, `${b.block} 索引 bytes 应等于含指针的终局行字节`);
+  }
+});
+
 test('I2 切块：单 scope 单月超 MAX_EVENTS 等软边界（空档≥1h）才切片；跨月连续写 carry 指针', () => {
   const events = [];
   const base = Date.parse('2026-12-01T00:00:00.000Z');
@@ -380,6 +395,20 @@ test('hops:0 真正关闭扩展；expand 逐行扣 rows 预算', () => {
   assert.equal(r0.hops, 0);
   assert.equal(Object.hasOwn(r0, 'l2Pointers'), false, 'hops:0 不应带出扩展指针');
 
+  // 直接命中关键词的 L2 种子行：hops:0 也不得变成 l2Pointers；仅命中 L2 时显式 L0 兜底。
+  const p2 = project([
+    ev(1, 'user/message', { turn: 1, step: 1, terms: ['kw'] }),
+    ev(2, 'tool/call', { turn: 1, step: 1, callId: 'c1', tool: 'pwsh', terms: ['kw'] }),
+  ]);
+  const rNoHop = recall({ q: 'kw', hops: 0 }, { index: p2.index, blocks: p2.blocks });
+  assert.deepEqual(rNoHop.hits.map((h) => h.seq), [1]);
+  assert.equal(Object.hasOwn(rNoHop, 'l2Pointers'), false, 'hops:0 关闭扩展，直接命中的 L2 种子也不进 l2Pointers');
+  const onlyL2 = project([ev(2, 'tool/call', { turn: 1, step: 1, callId: 'c1', tool: 'pwsh', terms: ['onlytool'] })]);
+  const rOnly = recall({ q: 'onlytool', hops: 0 }, { index: onlyL2.index, blocks: onlyL2.blocks });
+  assert.equal(rOnly.layer, 'L0');
+  assert.equal(rOnly.degraded, 'L0 only');
+  assert.equal(Object.hasOwn(rOnly, 'l2Pointers'), false, 'L0 兜底不带 L2 指针');
+
   const A = { seq: 1, ts: '2026-12-15T10:00:00.000Z', layer: 'L1', columns: { turn: 1, step: 1 }, refs: {} };
   const B = { seq: 2, ts: '2026-12-15T10:00:01.000Z', layer: 'L1', columns: { turn: 1, step: 1 }, refs: {} };
   const C = { seq: 3, ts: '2026-12-15T10:00:02.000Z', layer: 'L1', columns: { turn: 1, step: 1 }, refs: {} };
@@ -487,11 +516,11 @@ test('反证①：旧实现把正文/preview 写进块 → I1 判据必红', () 
 test('反证②：旧黑名单准入 request/header、system/message → I3 判据必红', () => {
   const bigHeader = ev(10, 'request/header', { len: 162553, data: { header: 'H'.repeat(162553) } });
   const bigSystem = ev(11, 'system/message', { len: 20492, data: { message: { content: [{ type: 'text', text: 'S'.repeat(20492) }] } } });
-  // 旧实现若按黑名单（只排 plugin:timeline）会放进这两种元数据：
-  const oldAdmit = (e) => !String(e.type).startsWith('plugin:');
-  assert.equal(oldAdmit(bigHeader), true, '旧黑名单口径确实会收下 request/header');
-  const oldProject = (events) => project(events);
-  const p = oldProject([bigHeader, bigSystem]);
+  // 旧实现按黑名单（只排 plugin:timeline）会放进这两种元数据；白名单口径必须在 classify/project 里拒收。
+  for (const e of [bigHeader, bigSystem]) {
+    assert.equal(String(e.type).startsWith('plugin:'), false, '旧黑名单口径会收下该元数据');
+  }
+  const p = project([bigHeader, bigSystem]);
   assert.equal(classify(bigHeader).admitted, false);
   assert.equal(classify(bigSystem).admitted, false);
   assert.equal(p.unknownTypeCount, 2, '白名单口径计入 unknownTypeCount');
@@ -599,15 +628,18 @@ test('回归：text/path 命中与结构化过滤同一路径（issue/sid/since/
 });
 
 test('回归：L2 指针计入 Budget 且超限标 TRUNCATED', () => {
-  const events = Array.from({ length: 200 }, (_, i) => ev(1000 + i, 'tool/call', {
-    turn: i + 1, step: 1, callId: `c${i}`, tool: 'pwsh', terms: ['needle'], len: 5000,
-  }));
+  const events = [
+    ev(1, 'user/message', { turn: 1, step: 1, terms: ['needle'] }),
+    ...Array.from({ length: 200 }, (_, i) => ev(1000 + i, 'tool/call', {
+      turn: i + 2, step: 1, callId: `c${i}`, tool: 'pwsh', terms: [], len: 5000,
+    })),
+  ];
   const p = project(events);
-  const budget = new Budget({ bytes: 300, rows: 5, hops: 0 });
-  const r = recall({ q: 'needle', hops: 0 }, { index: p.index, blocks: p.blocks, budget });
-  assert.equal(r.hits.length, 0);
-  assert.ok(r.l2Pointers.length > 0 && r.l2Pointers.length < 200);
-  assert.ok(Buffer.byteLength(JSON.stringify(r.l2Pointers), 'utf8') <= 300, 'L2 指针序列化后也应在 300B 预算内');
+  const budget = new Budget({ bytes: 1200, rows: 40, hops: 1 });
+  const r = recall({ q: 'needle', hops: 1 }, { index: p.index, blocks: p.blocks, budget });
+  assert.deepEqual(r.hits.map((h) => h.seq), [1], 'L1 种子命中');
+  assert.ok(Array.isArray(r.l2Pointers) && r.l2Pointers.length > 0 && r.l2Pointers.length < 200, '一跳扩展的 L2 邻行以指针返回');
+  assert.ok(Buffer.byteLength(JSON.stringify(r.l2Pointers), 'utf8') <= 1200, 'L2 指针序列化后也应在预算内');
   assert.equal(r.truncated, 'TRUNCATED');
   assert.ok(r.remainingSeq.length > 0);
   assert.ok(budget.bytes >= 0 && budget.rows >= 0);
@@ -625,6 +657,9 @@ test('回归：callId / turn.step 可检索，expand 支持 <seq|turn.step|callI
   const byFree = recall({ q: 'call_x', layer: 'L2', hops: 0 }, ctx);
   assert.deepEqual(byFree.hits.map((h) => h.seq), [2, 3], '自由词 callId 命中 tool/call 与 tool/result');
   assert.ok(byFree.hits.every((h) => h.layer === 'L2'));
+  const byLower = recall({ q: 'call_x', layer: 'l2', hops: 0 }, ctx);
+  assert.equal(byLower.layer, 'L2', "layer:'l2' 小写与 'L2' 等价");
+  assert.deepEqual(byLower.hits.map((h) => h.seq), [2, 3]);
   // turn.step 谓词（旧实现把它误判成 path，命中为空）
   const byTurnStep = recall({ q: '1.1', layer: 'L2', hops: 0 }, ctx);
   assert.deepEqual(byTurnStep.hits.map((h) => h.seq), [2, 3], 'turn.step 谓词命中同轮工具行');
