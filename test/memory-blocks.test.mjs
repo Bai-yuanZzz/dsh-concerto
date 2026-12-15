@@ -472,10 +472,16 @@ test('反证①：旧实现把正文/preview 写进块 → I1 判据必红', () 
   const secret = '旧实现写进块的正文_5d2b';
   const p = project([ev(1, 'user/message', { terms: ['x'], data: { message: { content: [{ type: 'text', text: secret }] } } })]);
   assert.equal(contains(p.blocks, secret), false, '真实现不含正文');
-  const doctored = structuredClone(p.blocks);
-  doctored[0].rows[0].preview = secret;
-  assert.equal(contains(doctored, secret), true, '如果旧实现写 preview/正文，I1 断言会抓到');
-  assert.equal(Object.hasOwn(doctored[0].rows[0], 'preview'), true);
+  assert.equal(contains(p.index, secret), false, '索引行也不含正文');
+  const row = p.blocks[0].rows[0];
+  // 旧实现把 preview 落进块，这两条断言直接红（不依赖伪造对象）。
+  assert.equal(Object.hasOwn(row, 'preview'), false, '索引行不得落 preview（只能 recall 现算）');
+  assert.equal(Object.hasOwn(row.columns, 'preview'), false);
+  assert.equal(contains(row, secret), false);
+  const r = recall('x', { index: p.index, blocks: p.blocks });
+  assert.equal(r.hits.length, 1);
+  assert.equal(r.hits[0].derived, true, 'preview 由 recall 现算并标 derived');
+  assert.equal(contains(r.hits[0].preview, secret), false, '现算 preview 也不复制正文');
 });
 
 test('反证②：旧黑名单准入 request/header、system/message → I3 判据必红', () => {
@@ -494,29 +500,34 @@ test('反证②：旧黑名单准入 request/header、system/message → I3 判�
 });
 
 test('反证③：命令名硬编码 / 24 行固定目录 / 无预算旧 recall / 静默降级 L1 → 对应判据必红', () => {
-  // 硬编码命令名：若实现改成硬编码旧名，token 校验会红
+  // 硬编码命令名：COMMANDS 不含旧名，真实提醒输出里的命令 token 全部来自 COMMANDS
   assert.ok(!Object.values(COMMANDS).includes('code_memories query'));
-  // 24 行固定目录：若 renderReminder 回到 24 行，行数上限断言会红
-  const fake24 = Array.from({ length: 24 }, (_, i) => `block-${i}`);
-  assert.ok(fake24.length > 3 && fake24.length + 3 > 6, '旧 24 行目录必然违反 R1≤3 / R0+R1≤6');
-  // 无预算旧 recall：去掉 truncated/remainingSeq 的返回形状就是旧实现，必须被断言抓到
+  // 24 行固定目录：12 个块下 R1 仍只列最近 3 块；回到 24 行即红。
+  const idx = Array.from({ length: 12 }, (_, i) => ({
+    block: `i-291:2026${String(i + 1).padStart(2, '0')}`,
+    seqFrom: i * 10 + 1, seqTo: i * 10 + 10,
+    from: `2026-${String(i + 1).padStart(2, '0')}-01T00:00:00.000Z`,
+    to: `2026-${String(i + 1).padStart(2, '0')}-28T00:00:00.000Z`,
+    count: 10, bytes: 100,
+  }));
+  const rr0 = renderReminder('R0', { index: idx });
+  const rr1 = renderReminder('R1', { index: idx });
+  assert.ok(rr0.length <= 3 && rr1.length <= 3, 'R0/R1 各 ≤3 行');
+  assert.ok(rr0.join('\n').length > 0 && rr1[0].includes('shown=3/total=12/truncated=true'), 'R1 标出只展示 3/12');
+  assert.equal((rr1[0].match(/i-291:2026\d\d/g) ?? []).length, 3, 'R1 目录只写最近 3 块，不是 24 行固定目录');
+  // 无预算旧 recall：20 条 L2 事件在 20000B 预算下必须截断并给剩余 seq。
   const p = project(Array.from({ length: 20 }, (_, i) => ev(100 + i, 'tool/result', {
     turn: i + 1, step: 1, callId: `c${i}`, tool: 'pwsh', len: 5000, terms: ['needle'],
   })));
   const r = recall({ q: 'needle', layer: 'L2' }, { index: p.index, blocks: p.blocks, budget: new Budget({ bytes: 20000, rows: 50 }) });
   assert.equal(r.truncated, 'TRUNCATED');
-  const oldResult = { ...r };
-  delete oldResult.truncated;
-  delete oldResult.remainingSeq;
-  assert.equal('truncated' in oldResult, false);
-  assert.ok(!(oldResult.truncated === 'TRUNCATED' && Array.isArray(oldResult.remainingSeq)), '旧无预算返回形状过不了 I4 断言');
-  // 静默降级 L0：旧实现返回 {hits:[], layer:'L1'} 必红
+  assert.ok(Array.isArray(r.remainingSeq) && r.remainingSeq.length > 0, '超限必须给 remainingSeq');
+  assert.ok(r.hits.length > 0 && r.hits.length < 20, '预算只放行一部分命中');
+  // 静默降级 L1：无命中必须显式 L0 + degraded，回到 {hits:[], layer:'L1'} 即红。
   const l0 = recall('没命中', { index: p.index, blocks: p.blocks });
   assert.equal(l0.layer, 'L0');
   assert.equal(l0.degraded, 'L0 only');
-  const oldSilent = { hits: [], layer: 'L1' };
-  assert.notEqual(oldSilent.degraded, 'L0 only');
-  assert.notEqual(oldSilent.layer, 'L0');
+  assert.deepEqual(l0.hits, []);
 });
 
 test('回归：L1→L2 指针按 scope 隔离，不跨 issue 挂 refs.l2', () => {
@@ -600,6 +611,48 @@ test('回归：L2 指针计入 Budget 且超限标 TRUNCATED', () => {
   assert.equal(r.truncated, 'TRUNCATED');
   assert.ok(r.remainingSeq.length > 0);
   assert.ok(budget.bytes >= 0 && budget.rows >= 0);
+});
+
+test('回归：callId / turn.step 可检索，expand 支持 <seq|turn.step|callId> 入口', () => {
+  const p = project([
+    ev(1, 'user/message', { turn: 1, step: 1, terms: ['hello'] }),
+    ev(2, 'tool/call', { turn: 1, step: 1, callId: 'call_x', tool: 'pwsh', len: 10 }),
+    ev(3, 'tool/result', { turn: 1, step: 1, callId: 'call_x', tool: 'pwsh', len: 2000 }),
+    ev(4, 'tool/call', { turn: 2, step: 1, callId: 'call_y', tool: 'pwsh', len: 10 }),
+  ]);
+  const ctx = { index: p.index, blocks: p.blocks };
+  // 自由词按 callId 命中 L2 tool/call 与 tool/result（旧 rowTokens 漏 callId 时返回 []）
+  const byFree = recall({ q: 'call_x', layer: 'L2', hops: 0 }, ctx);
+  assert.deepEqual(byFree.hits.map((h) => h.seq), [2, 3], '自由词 callId 命中 tool/call 与 tool/result');
+  assert.ok(byFree.hits.every((h) => h.layer === 'L2'));
+  // turn.step 谓词（旧实现把它误判成 path，命中为空）
+  const byTurnStep = recall({ q: '1.1', layer: 'L2', hops: 0 }, ctx);
+  assert.deepEqual(byTurnStep.hits.map((h) => h.seq), [2, 3], 'turn.step 谓词命中同轮工具行');
+  // expand 目标入口：callId / turn.step / seq
+  for (const target of ['call_x', '1.1', '2']) {
+    const out = recall({ expand: target }, ctx);
+    assert.equal(out.layer, 'L2', `expand=${target} 展开 L2`);
+    assert.deepEqual(out.hits.map((h) => h.seq), target === '2' ? [2] : [2, 3], `expand=${target} 命中对应行`);
+  }
+  // 提醒文案宣称的可查列 callId 必须与检索入口一致（文案与实现的同源回归）
+  const r1hint = renderReminder('R1', { index: p.index });
+  assert.ok(r1hint.join('\n').includes('callId'));
+  const r2hint = renderReminder('R2', { index: p.index, guide: true });
+  assert.ok(r2hint.join('\n').includes(`${COMMANDS.EXPAND} <seq|turn.step|callId>`));
+});
+
+test('回归：L2 邻行 rows 只扣一次（Budget{rows:2,hops:1} 不丢项、不误标 TRUNCATED）', () => {
+  const p = project([
+    ev(1, 'user/message', { turn: 1, step: 1, terms: ['seed'] }),
+    ev(2, 'tool/call', { turn: 1, step: 1, callId: 'call_n', tool: 'pwsh', len: 100 }),
+  ]);
+  const b = new Budget({ rows: 2, hops: 1 });
+  const r = recall({ q: 'seed' }, { index: p.index, blocks: p.blocks, budget: b });
+  assert.deepEqual(r.hits.map((h) => h.seq), [1], 'L1 种子命中');
+  assert.equal(b.rows, 0, '种子 1 行 + 同 turn.step 邻行 1 行，正好 2 行预算');
+  assert.ok(Array.isArray(r.l2Pointers) && r.l2Pointers.some((x) => x.seq === 2), '邻行作为 L2 指针返回，不因双扣丢失');
+  assert.equal(r.truncated, undefined, '不因双扣误标 TRUNCATED');
+  assert.ok(r.remainingSeq === undefined || r.remainingSeq.length === 0);
 });
 
 test('回归：renderReminder 实际受 hintBudget 约束（扣不下丢行并标 truncated；R2 零预算）', () => {
