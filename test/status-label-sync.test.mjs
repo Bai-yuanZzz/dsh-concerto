@@ -644,3 +644,89 @@ test('watcher：标签驱动被本地守卫拒绝 → 状态不被回退，标�
     assert.ok(calls.some((c) => c.method === 'DELETE' && c.url.endsWith('/labels/status%3Aready')));
   } finally { globalThis.fetch = origFetch; }
 }));
+
+test('watcher：标签收敛只处理当前绑定仓库的单，别仓同号 issue 不会被写标签', withRoot(async (root) => {
+  await bindRepository(root, { repoId: 101, fullName: 'acme/app', defaultBranch: 'main' });
+  await upsertIssue(root, {
+    id: '5', title: 't', source: 'github', repoId: 101, githubNumber: '12', status: 'READY',
+    remoteIssueId: 'I_12', remoteStatus: 'remote-ok', remoteMissingStrikes: 0,
+    remoteState: { state: 'open', stateReason: null, updatedAt: 't2' },
+    remoteSnapshot: { title: 't', body: 'b', labels: ['status:ready'] },
+  });
+  // 另一个仓库的同号 issue：本地状态与快照标签不一致，修复前会拿 acme/app 的 URL 去写标签。
+  await upsertIssue(root, {
+    id: '6', title: 'o', source: 'github', repoId: 102, githubNumber: '12', status: 'DONE',
+    remoteIssueId: 'I_12', remoteStatus: 'remote-ok', remoteMissingStrikes: 0,
+    remoteState: { state: 'open', stateReason: null, updatedAt: 't2' },
+    remoteSnapshot: { title: 'o', body: 'b', labels: ['status:review'] },
+  });
+  const remoteIssue = { number: 12, node_id: 'I_12', state: 'open', state_reason: null, title: 't', body: 'b', labels: [{ name: 'status:ready' }], updated_at: 't2' };
+  const calls = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = watcherMockFetch({ remoteIssue, calls });
+  try {
+    const out = await runGithubSync(root, null, { repo: 'acme/app' }, { ghCache: new Map(), issueStore: { loadIssues }, githubRunCommand: async () => ({ code: 1, stdout: '', stderr: '' }), ensureStudio: async () => {} });
+    assert.equal(out.ok, true, JSON.stringify(out));
+    const labelUrls = calls.filter((c) => /\/labels/.test(c.url));
+    assert.equal(labelUrls.length, 0, `别仓同号 issue 不应触发标签请求：${JSON.stringify(labelUrls)}`);
+    assert.equal(calls.some((c) => c.method === 'GET' && /\/issues\/12$/.test(c.url)), false, '不应对别仓单做标签 GET');
+    assert.equal((await getIssue(root, '6')).status, 'DONE', '别仓单的本地状态不被当前仓库轮询改动');
+  } finally { globalThis.fetch = origFetch; }
+}));
+
+test('watcher：自动轮询里标签回写失败落盘到 remote-writeback-warnings.jsonl', withRoot(async (root) => {
+  await bindRepository(root, { repoId: 101, fullName: 'acme/app', defaultBranch: 'main' });
+  await upsertIssue(root, {
+    id: '777', title: 't', source: 'github', repoId: 101, githubNumber: '12', status: 'REVIEW',
+    remoteIssueId: 'I_12', remoteStatus: 'remote-ok', remoteMissingStrikes: 0,
+    remoteState: { state: 'open', stateReason: null, updatedAt: 't2' },
+    remoteSnapshot: { title: 't', body: 'b', labels: [] },
+  });
+  const remoteIssue = { number: 12, node_id: 'I_12', state: 'open', state_reason: null, title: 't', body: 'b', labels: [], updated_at: 't2' };
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    const method = String(init.method ?? 'GET').toUpperCase();
+    const u = String(url);
+    if (u.includes('/issues?')) return res(200, [remoteIssue]);
+    if (method === 'GET' && /\/issues\/12$/.test(u)) return res(200, remoteIssue);
+    if (method === 'POST' && u.endsWith('/labels')) return res(500, {});
+    return res(200, {});
+  };
+  try {
+    const out = await runGithubSync(root, null, { repo: 'acme/app' }, { ghCache: new Map(), issueStore: { loadIssues }, githubRunCommand: async () => ({ code: 1, stdout: '', stderr: '' }), ensureStudio: async () => {} });
+    assert.equal(out.ok, true, JSON.stringify(out));
+    assert.ok(out.warnings.some((w) => w.type === 'status-label-sync' && w.id === '777'), `回执要告警：${JSON.stringify(out.warnings)}`);
+    const warningFile = remoteWritebackWarningsPath();
+    assert.equal(existsSync(warningFile), true, '告警要落盘留痕');
+    const entries = readFileSync(warningFile, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+    assert.ok(entries.some((e) => e.type === 'status-label-sync' && e.id === '777' && e.at), '自动轮询的标签失败要有持久留痕');
+  } finally { globalThis.fetch = origFetch; }
+}));
+
+test('结算已同步标签后，writeBackIssue 跳过第二次标签同步（不重复 GET）', withRoot(async (root) => {
+  await saveGithub(root, { repo: 'acme/app' });
+  await upsertIssue(root, { id: '11', title: 'x', source: 'github', githubNumber: '111', status: 'REVIEW' });
+  const calls = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    const method = String(init.method ?? 'GET').toUpperCase();
+    const u = String(url);
+    calls.push({ method, url: u });
+    if (method === 'GET' && u.includes('/comments?')) return res(200, []);
+    if (method === 'POST' && u.endsWith('/comments')) return res(201, { html_url: 'c/1' });
+    if (method === 'GET' && /\/issues\/111$/.test(u)) return res(200, { labels: ['status:review'] });
+    return res(200, {});
+  };
+  try {
+    const settled = await settleIssue(root, '11', { ok: true, merged: true, report: '' });
+    assert.equal(settled.status, 'DONE');
+    assert.equal(settled.statusLabelSynced, true, '结算路径尝试过标签同步要回报');
+    const labelApi = () => calls.filter((c) => /\/issues\/111(\/labels|\/labels\/|$)/.test(c.url));
+    const afterSettle = labelApi().length;
+    assert.ok(afterSettle > 0, '结算路径本身要同步标签');
+    const wb = await writeBackIssue({ repoRoot: root, cfg: { repo: 'acme/app' }, issue: await getIssue(root, '11'), close: false, token: 'T', skipStatusLabelSync: settled.statusLabelSynced });
+    assert.equal(wb.ok, true, JSON.stringify(wb));
+    assert.equal(wb.comment, true);
+    assert.equal(labelApi().length, afterSettle, '已同步过就不再发第二次标签 GET/POST');
+  } finally { globalThis.fetch = origFetch; }
+}));
