@@ -10,15 +10,15 @@
 
 | 阶段 | 主题 | 依赖 | 产出 | 回滚点 | 现状（2026-12-12 按 main `41e2c04` 复核） |
 |---|---|---|---|---|---|
-| S1 | 记忆层地基（#21） | — | events 写入 + 热冷下沉 + query 穿透 | 删 events/ 即回旧行为 | 已落（`lib/studio-memory-events.js`） |
-| S2 | 知识层（#22） | S1（同套落盘约定） | knowledge.json + 三处采集 + 派单注入 | 停注入即回旧行为 | 已落（`lib/studio-knowledge.js`） |
-| S3 | 角色层锚点 + 主管常驻会话 | S1 | `memory/roles/director/*` + 轮换注入 | 删 roles/ 退回会话内记忆 | 已落（`lib/studio-roles.js`） |
-| S4 | planner/auditor 角色 + 审计闸 | S2（知识注入）/ S3 | `AUDITING` 状态 + 三层判据 + 直派通道 | 状态机加回直连 | 已落（`lib/studio-constraints.js`） |
+| S1 | 记忆层地基（#21） | — | events 写入 + 热冷下沉 + query 穿透 | 删 events/ 即回旧行为 | 已落（`lib/concerto-memory-events.js`） |
+| S2 | 知识层（#22） | S1（同套落盘约定） | knowledge.json + 三处采集 + 派单注入 | 停注入即回旧行为 | 已落（`lib/concerto-knowledge.js`） |
+| S3 | 角色层锚点 + 主管常驻会话 | S1 | `memory/roles/director/*` + 轮换注入 | 删 roles/ 退回会话内记忆 | 已落（`lib/concerto-roles.js`） |
+| S4 | planner/auditor 角色 + 审计闸 | S2（知识注入）/ S3 | `AUDITING` 状态 + 三层判据 + 直派通道 | 状态机加回直连 | 已落（`lib/concerto-constraints.js`） |
 | S5 | 执行器桥 adapters 化 | S4（派单路径要能换执行器） | 五动作 + 能力清单 + 适配器 | 退回 `lib/executor.js` 单实现 | 已落（`lib/adapters/`） |
-| S6 | 信件层 + 信使锚点 | S4/S5 | `code_mail` + `messenger/state.json` | 信使不启用，lead 直接对话 | 已落（`lib/studio-letters.js`，工具名 `code_letter`） |
-| S7 | 双项目并行 + 心跳 | 全部 | 定时心跳 + 隔离验证 | 关定时器 | 已落（`lib/studio-heartbeat.js`） |
-| S7a | 计划视图（前端数据接口） | S7b | `code_op plan action=view` 的 stages/lanes | 面板退回列表 | 已落（`code_op plan action=view`，`lib/studio-plan.js` + `lib/tools-op.js` 的 `planOp`；面板未画） |
-| S7b | 子会话进度上报 | S7 | `issue.progress` 三里程碑 | 不写 progress 即退化 | 已落（`lib/studio-store.js` 的 `progress`，`lib/ops.js` 的 `set progress`） |
+| S6 | 信件层 + 信使锚点 | S4/S5 | `code_mail` + `messenger/state.json` | 信使不启用，lead 直接对话 | 已落（`lib/concerto-letters.js`，工具名 `code_letter`） |
+| S7 | 双项目并行 + 心跳 | 全部 | 定时心跳 + 隔离验证 | 关定时器 | 已落（`lib/concerto-heartbeat.js`） |
+| S7a | 计划视图（前端数据接口） | S7b | `code_op plan action=view` 的 stages/lanes | 面板退回列表 | 已落（`code_op plan action=view`，`lib/concerto-plan.js` + `lib/tools-op.js` 的 `planOp`；面板未画） |
+| S7b | 子会话进度上报 | S7 | `issue.progress` 三里程碑 | 不写 progress 即退化 | 已落（`lib/concerto-store.js` 的 `progress`，`lib/ops.js` 的 `set progress`） |
 
 **S1/S2 可并行**（不同文件），S3 起串行。
 
@@ -27,7 +27,7 @@
 ## S1 记忆层地基（#21）
 
 **做什么**
-1. `lib/studio-memory-events.js`：`appendEvent(root, {scope:'workspace'|'session', sid, ev})`，一行一 JSON，`summary` 硬截 120 字符；写用 `appendFileSync`（单行 ≤ PIPE_BUF 免锁）。
+1. `lib/concerto-memory-events.js`：`appendEvent(root, {scope:'workspace'|'session', sid, ev})`，一行一 JSON，`summary` 硬截 120 字符；写用 `appendFileSync`（单行 ≤ PIPE_BUF 免锁）。
 2. 结算钩子（现 `lib/index.js:288-304`）改：**只**追加事件 + 调 S2 的经验采集；移除 `appendSessionMemory`/`appendAgentMemory` 的 md 写法，删 `agents/` 与 `memory.md`（迁移脚本先把旧 8 条转事件）。
 3. 热冷下沉：`rollEvents(root)` —— 进新月份把旧月份段挪 `archive/workspace-<yyyy-mm>.jsonl`；会话结束整份下沉；热层 > 200 条兜底下沉。
 4. `code_memory` 工具扩展 `action: 'query'`，扫热 + 冷按时间倒序合并。**同一 API 供三方用**：主管开工读尾部（`since` 缺省=最近 3 条）、面板查、复盘翻旧账。
@@ -45,7 +45,7 @@
 ## S2 知识层（#22）
 
 **做什么**
-1. `lib/studio-knowledge.js` 重写为 `memory/knowledge.json` 的唯一读写口：`add/merge/bump/archive/list`，写走「唯一 tmp + rename」，解析失败 `copyFileSync(.bad-<ts>)` 再降级。
+1. `lib/concerto-knowledge.js` 重写为 `memory/knowledge.json` 的唯一读写口：`add/merge/bump/archive/list`，写走「唯一 tmp + rename」，解析失败 `copyFileSync(.bad-<ts>)` 再降级。
 2. 采集：扫三方报告（实现者/审校者/主管复盘）的 `- [经验] …` 行 → 同 issue+同 tags 范围内去重（Jaccard，阈值 0.8）→ 命中 `hits+1`，未命中新增；`source` 数组保来源。
 3. tags：`folders` 末段派生 + 手写 `#tag` 覆盖，上限 5。
 4. 注入：派单 promptPrefix 两段（「最近活动（事实）」尾部 3 条 +「相关经验（未必适用）」top-5），后者按 role×folders 过滤。
@@ -62,7 +62,7 @@
 ## S3 角色层锚点 + 主管常驻会话
 
 **做什么**
-1. `memory/roles/director/{state.md, decisions.md}` 读写（`lib/studio-roles.js` 加 `readRoleState/writeRoleState`）。
+1. `memory/roles/director/{state.md, decisions.md}` 读写（`lib/concerto-roles.js` 加 `readRoleState/writeRoleState`）。
 2. 心跳写 state.md（§6.3 schedule 在 S7 接，这里先做手工触发 `code_role_heartbeat`）。
 3. 轮换：会话超阈值（`usage > 0.7 * contextWindow` 或固定轮数）时，主管收尾写 state.md → 新会话首条注入 `{state.md, 台账 ≤30 行摘要, 未决清单}`。
 4. 迁移：现有 `.coordinate/sessions/*` 的结算流水保留为历史，不再追加。
@@ -77,7 +77,7 @@
 ## S4 planner/auditor 角色 + 审计闸
 
 **做什么**
-1. 两个角色卡（`lib/studio-roles.js` 的 ROLES 加 `planner`/`auditor`），auditor 只读、产出 `VERDICT + 命中判据 id + 证据`。
+1. 两个角色卡（`lib/concerto-roles.js` 的 ROLES 加 `planner`/`auditor`），auditor 只读、产出 `VERDICT + 命中判据 id + 证据`。
 2. 状态机加 `PLANNING`/`AUDITING`/`APPROVING`（台账 `status` 白名单同步）。（#256 曾删 `PLANNING`/`AUDITING`；#261 已还原为 8 值：两者保留但零写点，词表给外部写入立据，终态原因仍由 `closedReason` 承载，`APPROVING` 保留）
 3. 三层判据：内置 13 条硬编码 + `<repo>/docs/constraints.md` 解析（表格）+ `rules.json` 派生；`constraints.template.md` 随插件提供。
 4. 路径判定：`path: direct|standard|full` 写进 issue，direct 跳 L2/L3；审计可升不可降。
@@ -89,7 +89,7 @@
 - 制造一条越界写（方案声明 `lib/`，diff 改 `web/`）→ auditor 报 `outside-write-scope` FAIL，自动打回实现者，任务书里带这条判据命中项。
 - 在 `constraints.md` 加一条硬约束 → 审计命中该 id。
 
-**回滚**：状态机与派单路径都在 `studio-dispatch.js`/`ops.js` 内，git revert 该 commit 回到「lead 直接派单」。
+**回滚**：状态机与派单路径都在 `concerto-dispatch.js`/`ops.js` 内，git revert 该 commit 回到「lead 直接派单」。
 
 ## S5 执行器桥 adapters 化
 
@@ -110,7 +110,7 @@
 
 **做什么**
 1. `code_mail` 工具：`send/recv/ack`，落 `<workspace>/.coordinate/messenger/{state.json,inbox/,outbox/}`；信件 envelope 按 §5 双 schema（只放摘要）。
-2. 信使角色卡（§6.8）落成 `lib/studio-roles.js` 的 `messenger` 卡；工具最小集只给 `code_mail`。
+2. 信使角色卡（§6.8）落成 `lib/concerto-roles.js` 的 `messenger` 卡；工具最小集只给 `code_mail`。
 3. 主管回执 → 信使汇总 → 用户；risk 非空机械提示。
 4. `memory.mode: own|hosted`（§6.2）开关读取，hosted 下禁角色自建文件。
 
@@ -183,8 +183,8 @@ risk 1：#30 无进度超 30m
   - `主线` → 阶段安排（每个阶段做什么、进行到哪、验收状态）
   - `支线` → 支线单明细（单号、标题、状态、所属线）
   - `项目树` → 现在的内容不变
-- **现状**：`项目树` 已有；`主线计划` 与 `支线` 的画法未做（数据接口已落地：`code_op plan action=view`，`lib/studio-plan.js`）。
-- **数据缺口（已补）**：`issue.lane` / `issue.stage` 归一化在 `lib/studio-intake.js:130`（规则住 `lib/studio-plan.js` 的 `normalizeLane`/`normalizeStage`），`set` 的 `lane`/`stage` 走普通字段写入（`lib/ops.js:179`、`lib/tools-studio-set.js:49-53`）；阶段**只**从本文件的 `## S…` 标题解析（`parseStageHeadings`，`lib/studio-plan.js:43`），不落第二份结构化副本 —— 前端不解析 Markdown 这件事改由后端一次读出。
+- **现状**：`项目树` 已有；`主线计划` 与 `支线` 的画法未做（数据接口已落地：`code_op plan action=view`，`lib/concerto-plan.js`）。
+- **数据缺口（已补）**：`issue.lane` / `issue.stage` 归一化在 `lib/concerto-intake.js:130`（规则住 `lib/concerto-plan.js` 的 `normalizeLane`/`normalizeStage`），`set` 的 `lane`/`stage` 走普通字段写入（`lib/ops.js:179`、`lib/tools-concerto-set.js:49-53`）；阶段**只**从本文件的 `## S…` 标题解析（`parseStageHeadings`，`lib/concerto-plan.js:43`），不落第二份结构化副本 —— 前端不解析 Markdown 这件事改由后端一次读出。
 
 **不做**：独立计划文档体系（lanes.json / PLAN.md 派生快照）、进度条组件、只读渲染器。
 
@@ -224,7 +224,7 @@ risk 1：#30 无进度超 30m
 **为什么**：现在只有「结算才算一条记录」，而结算消息是软的——主管换会话、宿主重启、子会话卡住，都会让台账永远停在 `RUNNING` 且无人知道它跑到哪。心跳若没有进度来源，只能报「还 RUNNING」，等于没报。
 
 **做什么**
-1. `issue.progress = [{ at, text }]`，追加式，保留最近 20 条（`lib/studio-store.js` 落盘、`lib/studio-intake.js` 归一化）。
+1. `issue.progress = [{ at, text }]`，追加式，保留最近 20 条（`lib/concerto-store.js` 落盘、`lib/concerto-intake.js` 归一化）。
 2. `code_op set id=N progress="..."` 只追加，不覆盖 `report`/`status` 等任何其它字段（`lib/ops.js:61` 定字段、`:179` 进 `set` 参数表，走独立分支）。
 3. 任务书写死三个里程碑必须上报（只写进 worker/实现者任务书，reviewer/auditor 不写，避免污染）：
    - 开工：打算改哪些文件、走哪条路径

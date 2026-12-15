@@ -9,9 +9,9 @@ import assert from 'node:assert/strict';
 import { mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { setAction } from '../lib/tools-studio-set.js';
-import { prepareIssue } from '../lib/studio-dispatch.js';
-import { getIssue } from '../lib/studio-store.js';
+import { setAction } from '../lib/tools-concerto-set.js';
+import { prepareIssue } from '../lib/concerto-dispatch.js';
+import { getIssue } from '../lib/concerto-store.js';
 import { markChild, markOf, unmarkChild } from '../lib/session-roles.js';
 import { runCommand } from '../lib/runner.js';
 
@@ -35,7 +35,7 @@ function makeDeps(liveness) {
   return {
     runCommand,
     resolveIssueDir: (d) => d,
-    trackStudioChild: () => {},
+    trackConcertoChild: () => {},
     executorFor: liveness === null
       ? () => null
       : liveness === 'no-liveness'

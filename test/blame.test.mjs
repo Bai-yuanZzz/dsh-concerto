@@ -7,13 +7,13 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { harvest, harvestAndStore } from '../lib/studio-experience.js';
+import { harvest, harvestAndStore } from '../lib/concerto-experience.js';
 import {
   addKnowledge, auditKnowledge, promotionCandidates, listKnowledge,
   signalFromIssue, blameFromSignal, BLAME_TABLE, CODE_KIND,
-} from '../lib/studio-knowledge.js';
-import { mergeWorkspace } from '../lib/studio-dispatch.js';
-import { getIssue } from '../lib/studio-store.js';
+} from '../lib/concerto-knowledge.js';
+import { mergeWorkspace } from '../lib/concerto-dispatch.js';
+import { getIssue } from '../lib/concerto-store.js';
 import { runCommand as rc } from '../lib/runner.js';
 import { createTools } from '../lib/tools.js';
 
@@ -242,7 +242,7 @@ test('promote op：lead 归因 → NOT_CANDIDATE（带原因），不写台账',
 test('合并闸真实形态：issue.gate={code,verdict} → signal → signal 归因落库', async () => {
   const ws = tmpWs();
   try {
-    // 模拟 lib/studio-gates-merge.js:323 `recordGate` 的落盘形态。
+    // 模拟 lib/concerto-gates-merge.js:323 `recordGate` 的落盘形态。
     const gateIssue = { gate: { at: 'now', code: 'TEST_FAILED', verdict: 'FAIL' } };
     const sig = signalFromIssue(gateIssue);
     assert.deepEqual(sig, { kind: 'test', code: 'TEST_FAILED' });

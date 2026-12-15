@@ -16,7 +16,7 @@ import { join } from 'node:path';
 import { COORDINATE_DIR } from './helpers/coordinate-home.mjs';
 
 const { clearMarks, markChild, markOf, unmarkAdoptionPath } = await import('../lib/session-roles.js');
-const { getIssue, upsertIssue } = await import('../lib/studio-store.js');
+const { getIssue, upsertIssue } = await import('../lib/concerto-store.js');
 const { buildOpRegistry } = await import('../lib/tools-op.js');
 
 beforeEach(() => { clearMarks(); });
@@ -26,7 +26,7 @@ function opRegistry() {
   const runCommand = async (command) => {
     assert.fail(`unmark op 不该发命令：${Array.isArray(command) ? command.join(' ') : command}`);
   };
-  return buildOpRegistry({ studioTool: {}, mergeTool: {}, cancelIssue: async () => ({}), runCommand });
+  return buildOpRegistry({ concertoTool: {}, mergeTool: {}, cancelIssue: async () => ({}), runCommand });
 }
 
 function tempRepo(t, name) {

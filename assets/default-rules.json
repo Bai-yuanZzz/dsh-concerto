@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "note": "随插件出厂的纪律（只收插件自身用法约束，不收某个仓库的业务规则）。首启由 lib/studio-factory-rules.js 补进目标工作区的 .Concerto/memory/rules.json；只补缺，用户删过的不复活。每条 id 是身份契约：一旦定下永不变更，用户改写过 text 也仍是同一条。",
+  "note": "随插件出厂的纪律（只收插件自身用法约束，不收某个仓库的业务规则）。首启由 lib/concerto-factory-rules.js 补进目标工作区的 .Concerto/memory/rules.json；只补缺，用户删过的不复活。每条 id 是身份契约：一旦定下永不变更，用户改写过 text 也仍是同一条。",
   "rules": [
     {
       "id": "fix-root-mechanism",

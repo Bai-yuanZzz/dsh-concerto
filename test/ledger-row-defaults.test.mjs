@@ -10,7 +10,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { upsertIssue } from '../lib/studio-store.js';
+import { upsertIssue } from '../lib/concerto-store.js';
 
 const ENTITY = (root, id) => join(root, '.Concerto', 'issues', `${id}.json`);
 
@@ -66,7 +66,7 @@ test('③ 显式给的值不被默认值盖掉', async () => {
 // #240：默认值的内层数组以前是模块级常量里**同一个实例**（`Object.freeze` 只冻外层）。
 // 谁写 `row.progress.push(...)` 就串到所有缺省行。判据：两条缺省行的数组互不共享。
 test('④ 两条缺省行的 tags/folders/progress 各自独立（不共享同一实例）', async () => {
-  const { applyIssuePatch } = await import('../lib/studio-store.js');
+  const { applyIssuePatch } = await import('../lib/concerto-store.js');
   const data = { issues: [] };
   applyIssuePatch(data, { id: 'a' });
   applyIssuePatch(data, { id: 'b' });

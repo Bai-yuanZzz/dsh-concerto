@@ -14,17 +14,17 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { settleIssue } from '../lib/studio-dispatch-land.js';
-import { getIssue, isClosed, isLanded, isRedoable, upsertIssue } from '../lib/studio-store.js';
-import { markRunning, prepareIssue } from '../lib/studio-dispatch-bind.js';
-import { setAction } from '../lib/tools-studio-set.js';
+import { settleIssue } from '../lib/concerto-dispatch-land.js';
+import { getIssue, isClosed, isLanded, isRedoable, upsertIssue } from '../lib/concerto-store.js';
+import { markRunning, prepareIssue } from '../lib/concerto-dispatch-bind.js';
+import { setAction } from '../lib/tools-concerto-set.js';
 import { runCommand } from '../lib/runner.js';
 
 const SHA = 'd'.repeat(40);
 const deps = {
   runCommand,
   resolveIssueDir: (d) => d,
-  trackStudioChild: () => {},
+  trackConcertoChild: () => {},
   executorFor: () => null,
 };
 const set = (dir, id, extra = {}) => setAction({ deps, args: { id, ...extra }, exec: { agent: { id: 'lead' } }, dir });
@@ -151,7 +151,7 @@ test('DONE 单不被重做入口放行：markRunning 保留原状态', async () 
 // #258 七审：`reopen` 只是调用方的请求，不是权限。调用方拿快照算 reopen（读快照 → gitGate/ensureWorktree
 // 子进程 → 才落锁），快照说 FAILED/中止、锁内已被合并写成 DONE+mergeCommit 时，旧写法单凭布尔放行：
 // 状态翻回 READY、关单理由被清，还留下 READY + mergeCommit（本地 reopen 不摘合并证据），此后一直判「已结束」。
-// 修法在锁内判权限（studio-store.js 的 mayReopen）：把 mayReopen 改回 opts.reopen === true，本用例必须红。
+// 修法在锁内判权限（concerto-store.js 的 mayReopen）：把 mayReopen 改回 opts.reopen === true，本用例必须红。
 test('锁内 prev 已是 DONE+merged：调用方仍传 reopen:true 也被拒，状态与理由一字不动', async () => {
   await withLedger(async (dir) => {
     await upsertIssue(dir, { id: '10', status: 'RUNNING', title: '快照与锁内不一致' });

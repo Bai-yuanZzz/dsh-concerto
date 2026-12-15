@@ -30,7 +30,7 @@ import { RECORD_GATE, REFUSE } from '../lib/constraint-defs-blame.js';
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(here, '..');
 /** 真表的原文：夹具仓里放一份，等于「本仓副本」的形状（表源跟着树走，#209）。 */
-const BLAME_REL = 'lib/studio-knowledge-blame.js';
+const BLAME_REL = 'lib/concerto-knowledge-blame.js';
 const TABLE_TEXT = readFileSync(join(repoRoot, ...BLAME_REL.split('/')), 'utf8');
 const DEF = () => DEF_BY_ID.get('blame-code-mapped');
 const HITS = (dir) => DEF().run({ dir });
@@ -121,7 +121,7 @@ test('blame-code-mapped：未登记的双引号 recordGate 字面量 → 命中�
 
 test('blame-code-mapped：未登记的双引号 refuse 决策码 → 命中（#144 反例）', () => {
   const dir = tmpLib({
-    'lib/studio-gate-policy.js': [
+    'lib/concerto-gate-policy.js': [
       'function decide() {',
       '  return refuse(',
       '    "DOUBLE_QUOTED_DECISION",',
@@ -135,7 +135,7 @@ test('blame-code-mapped：未登记的双引号 refuse 决策码 → 命中（#1
   try {
     const hits = HITS(dir);
     assert.equal(hits.length, 1, JSON.stringify(hits));
-    assert.equal(hits[0].path, 'lib/studio-gate-policy.js');
+    assert.equal(hits[0].path, 'lib/concerto-gate-policy.js');
     assert.equal(hits[0].line, 2, '指到调用起点那一行');
     assert.match(hits[0].evidence, /DOUBLE_QUOTED_DECISION/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -154,7 +154,7 @@ test('blame-code-mapped：两个扫描面同时接受单/双引号字面量（�
 test('blame-code-mapped：未登记的 refuse 决策码 → 命中（这是 recordGate(变量) 那条通路）', () => {
   // 跨行调用形态与真仓一致：refuse 的码在下一行。
   const dir = tmpLib({
-    'lib/studio-gate-policy.js': [
+    'lib/concerto-gate-policy.js': [
       'function decide() {',
       '  return refuse(',
       "    'NEW_DECISION_CODE',",
@@ -168,18 +168,18 @@ test('blame-code-mapped：未登记的 refuse 决策码 → 命中（这是 reco
   try {
     const hits = HITS(dir);
     assert.equal(hits.length, 1, JSON.stringify(hits));
-    assert.equal(hits[0].path, 'lib/studio-gate-policy.js');
+    assert.equal(hits[0].path, 'lib/concerto-gate-policy.js');
     assert.equal(hits[0].line, 2, '指到调用起点那一行（跨行实参也要认出来）');
     assert.match(hits[0].evidence, /NEW_DECISION_CODE/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('blame-code-mapped：分支起点有的码被删掉 → FAIL BLAME_TABLE_REGRESSED（删键实验，防假绿）', () => {
-  const dir = makeRepo({ 'lib/studio-knowledge-blame.js': tableSrc(['ALPHA', 'BETA']) });
+  const dir = makeRepo({ 'lib/concerto-knowledge-blame.js': tableSrc(['ALPHA', 'BETA']) });
   try {
     gitIn(dir, 'checkout', '-b', 'issue-1');
     // 两张表一起删掉 BETA：闭集缩了水，判定必须红，别让人靠删登记换放行。
-    writeFiles(dir, { 'lib/studio-knowledge-blame.js': tableSrc(['ALPHA']) });
+    writeFiles(dir, { 'lib/concerto-knowledge-blame.js': tableSrc(['ALPHA']) });
     commitAll(dir, 'drop BETA');
     const res = VERDICT(dir);
     assert.equal(res.verdict, 'FAIL', formatReport(res));
@@ -192,11 +192,11 @@ test('blame-code-mapped：分支起点有的码被删掉 → FAIL BLAME_TABLE_RE
 
 test('blame-code-mapped：新增闸码在副本表里登记了就不再 FAIL（#189 的形态）', () => {
   // 副本 HEAD 表里有 NEW_IN_COPY，宿主进程内那两张表里**必然没有** —— 表源若仍是宿主就必红。
-  const dir = makeRepo({ 'lib/studio-knowledge-blame.js': tableSrc(['ALPHA']) });
+  const dir = makeRepo({ 'lib/concerto-knowledge-blame.js': tableSrc(['ALPHA']) });
   try {
     gitIn(dir, 'checkout', '-b', 'issue-2');
     writeFiles(dir, {
-      'lib/studio-knowledge-blame.js': tableSrc(['ALPHA', 'NEW_IN_COPY']),
+      'lib/concerto-knowledge-blame.js': tableSrc(['ALPHA', 'NEW_IN_COPY']),
       'lib/gates.js': "export function g() {\n  return recordGate('NEW_IN_COPY');\n}\n",
     });
     commitAll(dir, 'add code');
@@ -209,15 +209,15 @@ test('blame-code-mapped：新增闸码在副本表里登记了就不再 FAIL（#
 test('blame-code-mapped：整棵树都是新增行（表在盘上、HEAD 里没有）→ 用盘上那份判，不 UNKNOWN', () => {
   // scripts/self-check-constraints.mjs 的形状：lib/** 复制进临时仓、不提交（全新增行）。
   // 这里用 git rm --cached 造出同一形状：HEAD 里没有表文件，盘上有。
-  const dir = makeRepo({ 'lib/studio-knowledge-blame.js': tableSrc(['ALPHA']), 'readme.md': 'x\n' });
+  const dir = makeRepo({ 'lib/concerto-knowledge-blame.js': tableSrc(['ALPHA']), 'readme.md': 'x\n' });
   try {
     gitIn(dir, 'checkout', '-b', 'issue-9');
     writeFiles(dir, {
       'lib/gates.js': "export function g() {\n  return recordGate('NEW_GATE_CODE');\n}\n",
-      'lib/studio-knowledge-blame.js': tableSrc(['ALPHA', 'NEW_GATE_CODE']),
+      'lib/concerto-knowledge-blame.js': tableSrc(['ALPHA', 'NEW_GATE_CODE']),
     });
     commitAll(dir, 'all new lines');
-    gitIn(dir, 'rm', '--cached', '-q', 'lib/studio-knowledge-blame.js');
+    gitIn(dir, 'rm', '--cached', '-q', 'lib/concerto-knowledge-blame.js');
     gitIn(dir, 'commit', '-q', '--amend', '--no-edit', '--no-verify');
     const res = VERDICT(dir);
     assert.equal(res.verdict, 'PASS', formatReport(res));
@@ -235,7 +235,7 @@ test('blame-code-mapped：表源读不出来 → UNKNOWN，reason 指明清不�
     const res = VERDICT(dir);
     assert.equal(res.verdict, 'UNKNOWN', formatReport(res));
     assert.match(String(res.reason), /表源=host/);
-    assert.match(String(res.reason), /studio-knowledge-blame\.js/);
+    assert.match(String(res.reason), /concerto-knowledge-blame\.js/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -243,7 +243,7 @@ test('blame-code-mapped：树里没有本仓引擎（别的仓/夹具仓）→ �
   const dir = makeRepo({ 'src/app.js': 'x\n' });
   try {
     gitIn(dir, 'checkout', '-b', 'issue-8');
-    writeFiles(dir, { 'lib/web-dist/studio.js': "export function g() {\n  return recordGate('ALPHA');\n}\n" });
+    writeFiles(dir, { 'lib/web-dist/concerto.js': "export function g() {\n  return recordGate('ALPHA');\n}\n" });
     commitAll(dir, 'add code');
     const res = VERDICT(dir);
     assert.equal(res.verdict, 'PASS', formatReport(res));
@@ -252,13 +252,13 @@ test('blame-code-mapped：树里没有本仓引擎（别的仓/夹具仓）→ �
 });
 
 test('blame-code-mapped：表源只认 HEAD，不认脏工作区（工作区里补登记不算数）', () => {
-  const dir = makeRepo({ 'lib/studio-knowledge-blame.js': tableSrc(['ALPHA']) });
+  const dir = makeRepo({ 'lib/concerto-knowledge-blame.js': tableSrc(['ALPHA']) });
   try {
     gitIn(dir, 'checkout', '-b', 'issue-4');
     writeFiles(dir, { 'lib/gates.js': "export function g() {\n  return recordGate('UNCOMMITTED_CODE');\n}\n" });
     commitAll(dir, 'gate uses new code');
     // 只改工作区、不提交：脏工作区不能当判据源，否则删/补一行登记就能骗过闸。
-    writeFiles(dir, { 'lib/studio-knowledge-blame.js': tableSrc(['ALPHA', 'UNCOMMITTED_CODE']) });
+    writeFiles(dir, { 'lib/concerto-knowledge-blame.js': tableSrc(['ALPHA', 'UNCOMMITTED_CODE']) });
     const res = VERDICT(dir);
     assert.equal(res.verdict, 'FAIL', formatReport(res));
     assert.ok(res.hits.some((h) => /UNCOMMITTED_CODE/.test(h.evidence)), JSON.stringify(res.hits));
@@ -296,7 +296,7 @@ test('blame-code-mapped：本仓 lib/ 零命中（全量台账码都已登记）
 // 这三条钉住「回执说清用的哪份表」+「宿主表出 hits 时显式警告」+「键集合差集不许静默」。
 
 test('#217：tableSource=tree:<sha>，sha 就是被扫树的 HEAD', () => {
-  const dir = makeRepo({ 'lib/studio-knowledge-blame.js': tableSrc(['ALPHA']) });
+  const dir = makeRepo({ 'lib/concerto-knowledge-blame.js': tableSrc(['ALPHA']) });
   try {
     gitIn(dir, 'checkout', '-b', 'issue-217-tree');
     writeFiles(dir, { 'lib/gates.js': "export function g() {\n  return recordGate('ALPHA');\n}\n" });
@@ -329,7 +329,7 @@ test('#217：走宿主表且出 hits → tableSource=host:* 且报告出现「�
 
 test('#217：宿主表比被扫树表少一个码 → warnings 写出该码名（差集不许静默）', () => {
   // 树表里登记了一个宿主进程内那两张表必然没有的码（#209 的真实形状：副本新增闸码）。
-  const dir = makeRepo({ 'lib/studio-knowledge-blame.js': tableSrc(['ALPHA', 'HOST_TABLE_MISSING_CODE']) });
+  const dir = makeRepo({ 'lib/concerto-knowledge-blame.js': tableSrc(['ALPHA', 'HOST_TABLE_MISSING_CODE']) });
   try {
     gitIn(dir, 'checkout', '-b', 'issue-217-diff');
     writeFiles(dir, {
@@ -352,11 +352,11 @@ test('#217：宿主表比被扫树表少一个码 → warnings 写出该码名�
 // （#209 族第 4 次，实测卡住 #187 合并：717 pass / 2 fail，合完再跑同一份用例 18/18 全绿）。
 
 test('#226：合并中（HEAD 仍是主干）→ 表源读索引，新增闸码的单 PASS', () => {
-  const dir = makeRepo({ 'lib/studio-knowledge-blame.js': tableSrc(['ALPHA']) });
+  const dir = makeRepo({ 'lib/concerto-knowledge-blame.js': tableSrc(['ALPHA']) });
   try {
     gitIn(dir, 'checkout', '-q', '-b', 'issue-226');
     writeFiles(dir, {
-      'lib/studio-knowledge-blame.js': tableSrc(['ALPHA', 'NEW_IN_MERGE']),
+      'lib/concerto-knowledge-blame.js': tableSrc(['ALPHA', 'NEW_IN_MERGE']),
       'lib/gates.js': "export function g() {\n  return recordGate('NEW_IN_MERGE');\n}\n",
     });
     commitAll(dir, 'add new code');
@@ -378,7 +378,7 @@ test('#226：合并中（HEAD 仍是主干）→ 表源读索引，新增闸码�
 });
 
 test('#226：合并中只改工作区（未暂存）→ 仍按索引判，仍然 FAIL（作弊路径没被打开）', () => {
-  const dir = makeRepo({ 'lib/studio-knowledge-blame.js': tableSrc(['ALPHA']) });
+  const dir = makeRepo({ 'lib/concerto-knowledge-blame.js': tableSrc(['ALPHA']) });
   try {
     gitIn(dir, 'checkout', '-q', '-b', 'issue-226-cheat');
     writeFiles(dir, { 'lib/gates.js': "export function g() {\n  return recordGate('UNSTAGED_IN_MERGE');\n}\n" });
@@ -386,7 +386,7 @@ test('#226：合并中只改工作区（未暂存）→ 仍按索引判，仍然
     gitIn(dir, 'checkout', '-q', 'main');
     gitIn(dir, 'merge', '--no-ff', '--no-commit', 'issue-226-cheat');
     // 索引（合并结果）里没有这条登记；只在工作区补、不 git add —— 不算证据。
-    writeFiles(dir, { 'lib/studio-knowledge-blame.js': tableSrc(['ALPHA', 'UNSTAGED_IN_MERGE']) });
+    writeFiles(dir, { 'lib/concerto-knowledge-blame.js': tableSrc(['ALPHA', 'UNSTAGED_IN_MERGE']) });
     const res = VERDICT(dir);
     assert.equal(res.verdict, 'FAIL', formatReport(res));
     assert.ok(res.hits.some((h) => /UNSTAGED_IN_MERGE/.test(h.evidence)), JSON.stringify(res.hits));

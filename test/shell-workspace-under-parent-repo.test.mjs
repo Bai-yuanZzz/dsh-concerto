@@ -12,7 +12,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runCommand } from '../lib/runner.js';
-import { isShellWorkspace } from '../lib/studio-gates-merge.js';
+import { isShellWorkspace } from '../lib/concerto-gates-merge.js';
 
 async function makeRepo(tag) {
   const dir = mkdtempSync(join(tmpdir(), `cs-shell-under-repo-${tag}-`));

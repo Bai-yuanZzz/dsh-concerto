@@ -10,9 +10,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { settleIssue } from '../lib/studio-dispatch-land.js';
-import { getIssue, isLanded, upsertIssue } from '../lib/studio-store.js';
-import { setAction } from '../lib/tools-studio-set.js';
+import { settleIssue } from '../lib/concerto-dispatch-land.js';
+import { getIssue, isLanded, upsertIssue } from '../lib/concerto-store.js';
+import { setAction } from '../lib/tools-concerto-set.js';
 import { runCommand } from '../lib/runner.js';
 import { registerWatchCommand } from '../lib/watcher-command.js';
 
@@ -20,7 +20,7 @@ const SHA = 'c'.repeat(40);
 const deps = {
   runCommand,
   resolveIssueDir: (d) => d,
-  trackStudioChild: () => {},
+  trackConcertoChild: () => {},
   executorFor: () => null,
 };
 const set = (dir, id, extra = {}) => setAction({ deps, args: { id, ...extra }, exec: { agent: { id: 'lead' } }, dir });
@@ -107,7 +107,7 @@ test('#258 watcher 中止：单已结束就直接回「已结束」+ 重开口�
       config: {},
       sessionCwd: () => dir,
       executorFor: () => ({ stop() { stopped += 1; } }),
-      STUDIO_CHILDREN: new Map(),
+      CONCERTO_CHILDREN: new Map(),
     }, {});
     const r = await handler({ agent: { name: 't' }, rawInput: 'cancel 8' });
     // 以前这里走 settleIssue：理由被 reasonLocked 保住、状态不动，回执却说「已中止」。

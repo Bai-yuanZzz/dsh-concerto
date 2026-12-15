@@ -7,10 +7,10 @@ import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { mergeWorkspace } from '../lib/studio-dispatch.js';
+import { mergeWorkspace } from '../lib/concerto-dispatch.js';
 import { buildMergeTool } from '../lib/tools-merge.js';
-import { recordReview, stampReviewStart } from '../lib/studio-review-record.js';
-import { upsertIssue, getIssue } from '../lib/studio-store.js';
+import { recordReview, stampReviewStart } from '../lib/concerto-review-record.js';
+import { upsertIssue, getIssue } from '../lib/concerto-store.js';
 import { runCommand as rc } from '../lib/runner.js';
 
 async function makeRepo(id) {

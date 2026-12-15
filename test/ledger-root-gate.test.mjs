@@ -14,8 +14,8 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { appendProgress, getIssue, upsertIssue } from '../lib/studio-store.js';
-import { assertLedgerAtRoot, rethrowUnlessLedgerRoot } from '../lib/studio-ledger-root.js';
+import { appendProgress, getIssue, upsertIssue } from '../lib/concerto-store.js';
+import { assertLedgerAtRoot, rethrowUnlessLedgerRoot } from '../lib/concerto-ledger-root.js';
 import { buildOpTool } from '../lib/tools-op.js';
 
 function git(cwd, ...args) {
@@ -105,7 +105,7 @@ test('⑤ 已知上限：副本里的子目录判不出来（子仓根是合法�
   try {
     const sub = join(repo.copy, 'pkg');
     mkdirSync(sub);
-    assertLedgerAtRoot(sub); // 有意放行，见 lib/studio-ledger-root.js 文件头
+    assertLedgerAtRoot(sub); // 有意放行，见 lib/concerto-ledger-root.js 文件头
     assertLedgerAtRoot(join(repo.main, 'pkg')); // 主工作树的子目录本来就不该拒
   } finally {
     repo.cleanup();

@@ -26,8 +26,8 @@
    其它 `FS_WRITE_FAILED` 不挡派单（进程内登记仍有效），但**默认告警**（`CS_MARKS_QUIET=1` 才静音，#162 把
    #151 的「静默」策略翻了过来；#162 前是 `CS_MARKS_DEBUG=1` 才可见）。
 3. `lib/session-roles.js` 的 `persistMark` 放行名单：**已含** `MARKS_WRITE_CONFLICT`（无需改动，只验证）。
-4. `lib/studio-store.js` **不动**：台账侧 `writeAtomic` 吞掉任何异常统一折成 `LEDGER_WRITE_FAILED`
-   （`lib/studio-store.js:71-77` 的 `ledgerWriteError`），读回不符与改前同码 —— 台账侧的「响」没有丢。
+4. `lib/concerto-store.js` **不动**：台账侧 `writeAtomic` 吞掉任何异常统一折成 `LEDGER_WRITE_FAILED`
+   （`lib/concerto-store.js:71-77` 的 `ledgerWriteError`），读回不符与改前同码 —— 台账侧的「响」没有丢。
 
 ## 用例（`test/marks-concurrency.test.mjs`）
 

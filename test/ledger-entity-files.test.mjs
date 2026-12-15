@@ -15,7 +15,7 @@ import { mkdtempSync, readdirSync, readFileSync, statSync, rmSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
-import { STUDIO_DIR, getIssue, loadIssues, mutateLedger, upsertIssue } from '../lib/studio-store.js';
+import { CONCERTO_DIR, getIssue, loadIssues, mutateLedger, upsertIssue } from '../lib/concerto-store.js';
 
 function makeRepo(prefix = 'cs-entity163-') {
   return mkdtempSync(join(tmpdir(), prefix));
@@ -23,7 +23,7 @@ function makeRepo(prefix = 'cs-entity163-') {
 function cleanup(dir) {
   try { rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }); } catch { /* Windows 偶发占用，临时目录无所谓 */ }
 }
-const issuesDir = (repo) => join(repo, STUDIO_DIR, 'issues');
+const issuesDir = (repo) => join(repo, CONCERTO_DIR, 'issues');
 const entityNames = (repo) => readdirSync(issuesDir(repo)).filter((n) => n.endsWith('.json') && n !== '_meta.json');
 const facts = (p) => { const s = statSync(p); return { size: s.size, mtimeMs: s.mtimeMs }; };
 const warnLines = [];
@@ -50,14 +50,14 @@ test('①b 老布局迁移：老 issues.json 改名保留且内容逐字相等�
       { id: 'c', status: 'READY', title: '实体 c', createdAt: '2026-12-03T00:00:00.000Z' },
     ],
   };
-  fs.mkdirSync(join(repo, STUDIO_DIR), { recursive: true });
-  const legacyPath = join(repo, STUDIO_DIR, 'issues.json');
+  fs.mkdirSync(join(repo, CONCERTO_DIR), { recursive: true });
+  const legacyPath = join(repo, CONCERTO_DIR, 'issues.json');
   const legacyBytes = JSON.stringify(legacy, null, 2);
   fs.writeFileSync(legacyPath, legacyBytes);
   await upsertIssue(repo, { id: 'a', status: 'RUNNING' });
-  const migrated = readdirSync(join(repo, STUDIO_DIR)).filter((n) => n.startsWith('issues.json.migrated-'));
+  const migrated = readdirSync(join(repo, CONCERTO_DIR)).filter((n) => n.startsWith('issues.json.migrated-'));
   assert.equal(migrated.length, 1, `老文件必须改名保留：${migrated}`);
-  assert.equal(readFileSync(join(repo, STUDIO_DIR, migrated[0]), 'utf8'), legacyBytes, '迁移后老文件内容逐字相等');
+  assert.equal(readFileSync(join(repo, CONCERTO_DIR, migrated[0]), 'utf8'), legacyBytes, '迁移后老文件内容逐字相等');
   const rows = await loadIssues(repo);
   for (const row of legacy.issues) {
     const live = rows.issues.find((i) => i.id === row.id);
@@ -128,8 +128,8 @@ test('④ 老布局两种形状迁移 → 读回逐条 JSON.stringify 相同', a
   ]) {
     const repo = makeRepo(`cs-entity163-${label}-`);
     t.after(() => cleanup(repo));
-    fs.mkdirSync(join(repo, STUDIO_DIR), { recursive: true });
-    fs.writeFileSync(join(repo, STUDIO_DIR, 'issues.json'), JSON.stringify(payload, null, 2));
+    fs.mkdirSync(join(repo, CONCERTO_DIR), { recursive: true });
+    fs.writeFileSync(join(repo, CONCERTO_DIR, 'issues.json'), JSON.stringify(payload, null, 2));
     // 只读（不触发迁移）
     const before = await loadIssues(repo);
     assert.deepEqual(before.issues.map((r) => JSON.stringify(r)), rows.map((r) => JSON.stringify(r)), `${label}：读回退路径逐条等价`);
@@ -165,8 +165,8 @@ test('⑤ 怪 id：../evil、a/b、CON、con.json、空串 → 全部落在 issu
     assert.ok(full.startsWith(dir + '\\') || full.startsWith(dir + '/'), `实体文件 ${name} 必须落在 issues/ 内`);
   }
   assert.equal(assigned.length, weird.length);
-  assert.equal(fs.existsSync(join(repo, STUDIO_DIR, 'evil.json')), false, '不许写出目录');
-  assert.equal(fs.existsSync(join(repo, STUDIO_DIR, 'b.json')), false, '不许写出目录');
+  assert.equal(fs.existsSync(join(repo, CONCERTO_DIR, 'evil.json')), false, '不许写出目录');
+  assert.equal(fs.existsSync(join(repo, CONCERTO_DIR, 'b.json')), false, '不许写出目录');
 });
 
 test('⑥ fn 抛错（守卫拒绝的写）→ revision 不变、无新文件', async (t) => {

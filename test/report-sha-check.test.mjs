@@ -10,8 +10,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 
-import { settleIssue } from '../lib/studio-dispatch-land.js';
-import { getIssue, upsertIssue } from '../lib/studio-store.js';
+import { settleIssue } from '../lib/concerto-dispatch-land.js';
+import { getIssue, upsertIssue } from '../lib/concerto-store.js';
 import { unresolvedReportShas, reportShas, exemptedReportShas } from '../lib/report-sha-check.js';
 
 const FAKE = 'abcdef0'; // 7 位，仓库里不存在

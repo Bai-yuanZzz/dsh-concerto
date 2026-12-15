@@ -15,7 +15,7 @@
  */
 import { existsSync, readFileSync, readdirSync, renameSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { appendEvent } from '../lib/studio-memory-events.js';
+import { appendEvent } from '../lib/concerto-memory-events.js';
 
 const root = process.argv[2] ? join(process.argv[2]) : process.cwd();
 const sessionRoot = join(root, '.Concerto', 'sessions');

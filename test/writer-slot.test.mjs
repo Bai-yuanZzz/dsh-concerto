@@ -15,15 +15,15 @@ import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { startNew } from '../lib/studio-dispatch-send.js';
-import { prepareIssue } from '../lib/studio-dispatch.js';
-import { getIssue, upsertIssue } from '../lib/studio-store.js';
+import { startNew } from '../lib/concerto-dispatch-send.js';
+import { prepareIssue } from '../lib/concerto-dispatch.js';
+import { getIssue, upsertIssue } from '../lib/concerto-store.js';
 import { isTombstoned, markOf, unmarkChild, markChild, updateMarksFile, settledTombstonePath, appendSettledTombstone } from '../lib/session-roles.js';
-import { createToolGate } from '../lib/studio-tool-gate.js';
-import { buildBouncePrompt } from '../lib/studio-review-bounce.js';
-import { rulesAudit, loadRules, removeRule, rulesPath } from '../lib/studio-rules.js';
-import { ensureFactoryRules } from '../lib/studio-factory-rules.js';
-import { setAction } from '../lib/tools-studio-set.js';
+import { createToolGate } from '../lib/concerto-tool-gate.js';
+import { buildBouncePrompt } from '../lib/concerto-review-bounce.js';
+import { rulesAudit, loadRules, removeRule, rulesPath } from '../lib/concerto-rules.js';
+import { ensureFactoryRules } from '../lib/concerto-factory-rules.js';
+import { setAction } from '../lib/tools-concerto-set.js';
 import { runCommand } from '../lib/runner.js';
 
 async function makeRepo(id) {
@@ -52,7 +52,7 @@ async function occupy(dir, id, childId) {
   const deps = {
     runCommand,
     resolveIssueDir: (d) => d,
-    trackStudioChild: () => {},
+    trackConcertoChild: () => {},
     executorFor: () => ({ liveness: async () => 'alive' }),
   };
   if (!markOf(childId)) markChild(childId, { role: 'worker', label: `issue:${id}`, issue: String(id), repo: dir });
@@ -146,7 +146,7 @@ test('#182-4 rules.json 单一写入口：手改的旁路按戳认出来，库�
   const mig = (await ensureFactoryRules(ws));
   assert.ok(mig.added > 0, '出厂规则应先落盘');
   assert.equal(rulesAudit(ws).ok, true, '库写的文件必须带戳');
-  assert.equal(JSON.parse(await readFile(rulesPath(ws), 'utf8'))._writer, 'studio-rules');
+  assert.equal(JSON.parse(await readFile(rulesPath(ws), 'utf8'))._writer, 'concerto-rules');
 
   // 旁路：像临时脚本那样直接改文件（不经过 writeRulesDoc）
   const doc = JSON.parse(await readFile(rulesPath(ws), 'utf8'));
@@ -279,7 +279,7 @@ test('#182-7 不做身份归一：键不同就是不同会话，判不出就如�
   const deps = {
     runCommand,
     resolveIssueDir: (d) => d,
-    trackStudioChild: () => {},
+    trackConcertoChild: () => {},
     executorFor: () => ({ liveness: async () => 'alive' }),
   };
   try {
@@ -316,7 +316,7 @@ test('#182-8 换绑不是封锁：老会话的墓碑只挡它自己被复用，�
   const deps = {
     runCommand,
     resolveIssueDir: (d) => d,
-    trackStudioChild: () => {},
+    trackConcertoChild: () => {},
     executorFor: () => ({ liveness: async () => 'dead' }),
   };
   try {
@@ -398,7 +398,7 @@ test('#182-10 撤销老写者登记失败也不放行老写者：回执点名人
   const deps = {
     runCommand,
     resolveIssueDir: (d) => d,
-    trackStudioChild: () => {},
+    trackConcertoChild: () => {},
     executorFor: () => ({ liveness: async () => 'dead' }),
   };
   const handler = (() => {

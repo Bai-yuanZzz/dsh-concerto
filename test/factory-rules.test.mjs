@@ -8,8 +8,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { ensureFactoryRules, FACTORY_FILE, loadFactoryRules } from '../lib/studio-factory-rules.js';
-import { addRule, listRules, loadRules, MAX_TEXT, removeRule, rulesPath, rulesSectionText } from '../lib/studio-rules.js';
+import { ensureFactoryRules, FACTORY_FILE, loadFactoryRules } from '../lib/concerto-factory-rules.js';
+import { addRule, listRules, loadRules, MAX_TEXT, removeRule, rulesPath, rulesSectionText } from '../lib/concerto-rules.js';
 
 const mkws = () => mkdtempSync(join(tmpdir(), 'cs-factory-rules-'));
 

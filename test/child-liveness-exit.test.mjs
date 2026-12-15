@@ -24,12 +24,12 @@ import { mkdtemp, writeFile } from 'node:fs/promises';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { claimWriter } from '../lib/studio-writer.js';
-import { dispatchIssue, prepareIssue } from '../lib/studio-dispatch.js';
-import { startNew } from '../lib/studio-dispatch-send.js';
-import { dispatchSubmitAction } from '../lib/tools-studio-dispatch.js';
-import { setAction } from '../lib/tools-studio-set.js';
-import { getIssue, upsertIssue } from '../lib/studio-store.js';
+import { claimWriter } from '../lib/concerto-writer.js';
+import { dispatchIssue, prepareIssue } from '../lib/concerto-dispatch.js';
+import { startNew } from '../lib/concerto-dispatch-send.js';
+import { dispatchSubmitAction } from '../lib/tools-concerto-dispatch.js';
+import { setAction } from '../lib/tools-concerto-set.js';
+import { getIssue, upsertIssue } from '../lib/concerto-store.js';
 import {
   appendSettledTombstone, clearMarks, isTombstoned, markChild, markOf, unmarkChild,
 } from '../lib/session-roles.js';
@@ -72,7 +72,7 @@ const aliveEx = { kind: 'fake', async liveness() { return 'alive'; } };
 function ops() {
   const stub = { execute: async () => ({ report: '' }) };
   return buildOpRegistry({
-    studioTool: stub, mergeTool: stub, cancelIssue: async () => ({ report: '' }), runCommand,
+    concertoTool: stub, mergeTool: stub, cancelIssue: async () => ({ report: '' }), runCommand,
   });
 }
 
@@ -155,7 +155,7 @@ test('#244-3 回执照做：仍拒 UNKNOWN，但两条出口（unmark 后重试 
   }
 });
 
-/** 真入口的判活桩（照 studio-dispatch-reuse.test.mjs 的 fakeExec 形状，只留必要字段）。 */
+/** 真入口的判活桩（照 concerto-dispatch-reuse.test.mjs 的 fakeExec 形状，只留必要字段）。 */
 function fakeExec(liveness) {
   const calls = { start: 0, send: 0 };
   return {
@@ -173,7 +173,7 @@ function fakeExec(liveness) {
 function dispatch(dir, id, ex) {
   return dispatchIssue({
     dir, issue: { id, title: 't', folders: ['lib'] }, prompt: '接着干',
-    parent: { id: 'p-244' }, executor: ex, runCommand, trackStudioChild: () => {},
+    parent: { id: 'p-244' }, executor: ex, runCommand, trackConcertoChild: () => {},
   });
 }
 
@@ -182,8 +182,8 @@ function dispatchTool(dir, id, ex) {
   return dispatchSubmitAction({
     deps: {
       runCommand, resolveIssueDir: () => dir, makeSemanticRoute: async () => null,
-      ensureStudio: async () => {}, buildIssuePrompt: () => '干活', rulesForRole: () => '',
-      makeMemoryFor: () => async () => '', executorFor: () => ex, trackStudioChild: () => {},
+      ensureConcerto: async () => {}, buildIssuePrompt: () => '干活', rulesForRole: () => '',
+      makeMemoryFor: () => async () => '', executorFor: () => ex, trackConcertoChild: () => {},
     },
     args: { id }, exec: { agent: { id: 'root-1' } }, dir, action: 'dispatch',
   });
@@ -301,7 +301,7 @@ test('#251-1 墓碑拒单的回执出口：清掉台账指针后 dispatch 真能
     // 照回执做：墓碑只禁「复用那个已结算的会话」，不封锁这张单 —— 清指针即可继续。
     const cleared = await setAction({
       deps: {
-        runCommand, resolveIssueDir: () => dir, trackStudioChild: () => {},
+        runCommand, resolveIssueDir: () => dir, trackConcertoChild: () => {},
         executorFor: () => ({ liveness: async () => 'unknown' }),
       },
       args: { id: '2510', childId: '' }, exec: { agent: { id: 'lead' } }, dir,
@@ -324,7 +324,7 @@ test('#251-2 set 撞墓碑：hint 里的「rebind=true + operator」照做真能
   const dead = 'cs-2511-old';
   const fresh = 'cs-2511-fresh';
   const deps = {
-    runCommand, resolveIssueDir: () => dir, trackStudioChild: () => {},
+    runCommand, resolveIssueDir: () => dir, trackConcertoChild: () => {},
     executorFor: () => ({ liveness: async () => 'unknown' }),
   };
   try {
@@ -386,7 +386,7 @@ test('#251-4 出口② 的真实前置：新会话未登记先撞 CHILD_ID_UNREG
   const dead = 'cs-2513-old';
   const fresh = 'cs-2513-fresh';   // 主 Agent 自己 subagent 起的会话：插件没见过，没有登记
   const deps = {
-    runCommand, resolveIssueDir: () => dir, trackStudioChild: () => {},
+    runCommand, resolveIssueDir: () => dir, trackConcertoChild: () => {},
     executorFor: () => ({ liveness: async () => 'unknown' }),
   };
   try {

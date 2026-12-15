@@ -9,11 +9,11 @@ import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runCommand } from '../lib/runner.js';
-import { prepareIssue, commitWorktreePending, mergeWorkspace, landMerge } from '../lib/studio-dispatch.js';
-import { recordReview, stampReviewStart } from '../lib/studio-review-record.js';
-import { settleIssue } from '../lib/studio-dispatch-land.js';
-import { getIssue, upsertIssue } from '../lib/studio-store.js';
-import { setAction } from '../lib/tools-studio-set.js';
+import { prepareIssue, commitWorktreePending, mergeWorkspace, landMerge } from '../lib/concerto-dispatch.js';
+import { recordReview, stampReviewStart } from '../lib/concerto-review-record.js';
+import { settleIssue } from '../lib/concerto-dispatch-land.js';
+import { getIssue, upsertIssue } from '../lib/concerto-store.js';
+import { setAction } from '../lib/tools-concerto-set.js';
 
 const ID = '9101';
 const MERGED_ID = '9102';
@@ -21,7 +21,7 @@ const MERGED_ID = '9102';
 const setDeps = {
   runCommand,
   resolveIssueDir: (d) => d,
-  trackStudioChild: () => {},
+  trackConcertoChild: () => {},
   executorFor: () => null,
 };
 const set = (dir, id, extra = {}) => setAction({ deps: setDeps, args: { id, ...extra }, exec: { agent: { id: 'lead' } }, dir });

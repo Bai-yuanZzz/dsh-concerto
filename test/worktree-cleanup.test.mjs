@@ -14,9 +14,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { execFileSync } from 'node:child_process';
-import { removeWorktree } from '../lib/studio-dispatch.js';
-import { landMerge } from '../lib/studio-dispatch-land.js';
-import { upsertIssue, getIssue } from '../lib/studio-store.js';
+import { removeWorktree } from '../lib/concerto-dispatch.js';
+import { landMerge } from '../lib/concerto-dispatch-land.js';
+import { upsertIssue, getIssue } from '../lib/concerto-store.js';
 import { runCommand as rc } from '../lib/runner.js';
 
 const git = (args, cwd) =>

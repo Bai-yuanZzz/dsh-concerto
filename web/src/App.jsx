@@ -16,10 +16,10 @@ import { mountOpenItemsFloat } from './openItemsFloat.js';
 import { parseInline, parseReport } from './report.js';
 import hostModalCss from '../host-modal.css?inline';
 
-const SID = () => (window.__STUDIO__ && window.__STUDIO__.sid) || '';
-const DIR = () => (window.__STUDIO__ && window.__STUDIO__.dir) || '';
+const SID = () => (window.__CONCERTO__ && window.__CONCERTO__.sid) || '';
+const DIR = () => (window.__CONCERTO__ && window.__CONCERTO__.dir) || '';
 /* 面板令牌：bootstrap 注入，只有这份页面拿得到。待办销账（openItemVerify/Clear）凭它放行，Agent 没有。 */
-const PANEL_TOKEN = () => (window.__STUDIO__ && window.__STUDIO__.panelToken) || '';
+const PANEL_TOKEN = () => (window.__CONCERTO__ && window.__CONCERTO__.panelToken) || '';
 const NEEDS_PANEL_TOKEN = new Set(['openItemVerify', 'openItemClear']);
 
 async function api(path, body) {
@@ -61,7 +61,7 @@ function TagList({ tags }) {
   return list.map((t) => <span key={String(t)} className="chip sm">{String(t)}</span>);
 }
 
-/* 主题已交还宿主：颜色/深浅色全部走 studio.css 的 --dsw-alias 令牌 +
+/* 主题已交还宿主：颜色/深浅色全部走 concerto.css 的 --dsw-alias 令牌 +
    main.jsx 的 syncTheme 跟随，不再有面板自绘背景/玻璃/渐变。 */
 
 // ---- 像素生长树 + 时间轴（监控面板 v2，真实数据直绘） ----
@@ -453,7 +453,7 @@ export default function App({ boot }) {
     <div className={'app' + (sideCollapsed ? ' side-collapsed' : '') + (SOLO_REPOS ? ' solo-repos' : '') + (SOLO_MONITOR ? ' solo-monitor' : '')}>
       {!SOLO_REPOS && !SOLO_MONITOR && (
       <aside className="rail">
-        <div className="brand" title="代码总编工作室">
+        <div className="brand" title="Concerto">
           <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="#fff" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
             <path d="M8.5 7.5 4.5 12l4 4.5M15.5 7.5 19.5 12l-4 4.5" />
           </svg>

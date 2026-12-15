@@ -81,7 +81,7 @@ export function SettingsPanel() {
         checked: cfg.todoFloat.enabled, onChange: set('todoFloat', 'enabled'),
       }),
       h(Toggle, {
-        label: '随工作室启动',
+        label: '随Concerto启动',
         checked: cfg.todoFloat.autostart, onChange: set('todoFloat', 'autostart'),
       })),
     h('div', { className: 'settings-group', 'data-group': 'openItems' },

@@ -11,7 +11,7 @@
 - **换会话不断线**：记忆按主管归（`directors/<directorKey>`），开工注入 `state.md` + `decisions.md` + 现场 `live.json`（在飞 / 等拍板 / 挂了 / 待开工）。
 - **多仓一眼看全**：`code_op messenger` 汇总各项目现场，也能把话投给某个主管的会话，对方做完用同一条路把结论投回来。
 
-> 早期它叫「代码总编工作室」：技术总监不写代码、按 6 类角色派单。现在派单收敛到「主管自己派子会话」，插件从派单器变成主管的工作台；文中残留的「6 类角色」「技术总监」是旧说法。
+> 早期它叫「Concerto」：技术总监不写代码、按 6 类角色派单。现在派单收敛到「主管自己派子会话」，插件从派单器变成主管的工作台；文中残留的「6 类角色」「技术总监」是旧说法。
 
 ## 安装
 
@@ -54,13 +54,13 @@ code_op { op: "messenger", sessionId: "session-xxxx", text: "结论与证据" }
 | `code_constraints` | 审计判据引擎：三层判据（内置 40 条 + `docs/constraints.md` + `rules.json`）合并；`action=check` 跑 diff 出 `VERDICT: PASS\|FAIL\|WARN\|UNKNOWN`（跑不动/基分支解析不出就是 UNKNOWN，不静默放行）。合并闸**不静态 import 引擎**，每次起 `lib/constraint-cli.mjs` 子进程现读盘上代码（否则引擎改动合进 main 后，运行中的闸仍跑旧模块）。判据规则在合并闸里只从**合并目标**读，副本内改规则只产生 `constraint-rules-modified` 告警 |
 | `code_map` | 依赖图：扫各包清单建内部依赖有向图、列外部依赖、找循环依赖 |
 | `code_kb` | 代码范例库：按语义（bge-m3 向量，退词法）沉淀/检索「写对了的代码」范例 |
-| `concerto` | 工作室规格化操作入口：18 个 op（submit/dispatch/pending/merge/mergeStatus/cancel/issues/set/repos/messenger/pr/autoMerge/publish/linkRemote/rule/watch/authorize/unauthorize），备单、合并、台账、监听、授权、传话都在这 |
-| `code_op` | 与 `concerto` 同一契约的通用调用器：`{ op: 'run', name, args }`，外部 CLI Agent / HTTP 也走这套。合并三道关：`dispatch id=N role=reviewer`（语义审校，不过就拒 `REVIEW_REQUIRED`）、判据闸（合并闸自己在副本上跑 `checkDiff`，规则取自主仓：FAIL 拒 `CONSTRAINT_FAILED`，跑不动/无基线拒 `CONSTRAINT_UNVERIFIED`）、`dispatch id=N role=auditor`（可选的人工复核票，写了 FAIL 就是否决 `AUDIT_FAILED`）。`merge id=N skipReview=true skipAudit=true` 是显式留痕的旁路：`skipAudit` 只开判据闸的门，绕不过 `AUDIT_FAILED`。判定收敛在纯函数 `lib/studio-gate-policy.js` 的 `decideRelease`（读台账里审校/审计结算时落下的报告全文）：报告里有人工级高危（表格行首列为 `高`/`严重`/`high`）或判据 `WARN` 命中敏感类别（`data-migration`/`secret-in-code`/`auth-weakened`）时 issue 转 `APPROVING` 并拒 `APPROVAL_REQUIRED`，由主 Agent 确认后 `merge id=N approve=true` 重试（账本记 `approved:{by,role,at}`；放行身份由插件判，实现者/子会话调用被拒 `APPROVAL_IDENTITY_UNKNOWN`） |
-| `code_memory` | 工作室记忆索引：按 workspace/session/agent 层列记忆文件，只读 |
+| `concerto` | Concerto 规格化操作入口：18 个 op（submit/dispatch/pending/merge/mergeStatus/cancel/issues/set/repos/messenger/pr/autoMerge/publish/linkRemote/rule/watch/authorize/unauthorize），备单、合并、台账、监听、授权、传话都在这 |
+| `code_op` | 与 `concerto` 同一契约的通用调用器：`{ op: 'run', name, args }`，外部 CLI Agent / HTTP 也走这套。合并三道关：`dispatch id=N role=reviewer`（语义审校，不过就拒 `REVIEW_REQUIRED`）、判据闸（合并闸自己在副本上跑 `checkDiff`，规则取自主仓：FAIL 拒 `CONSTRAINT_FAILED`，跑不动/无基线拒 `CONSTRAINT_UNVERIFIED`）、`dispatch id=N role=auditor`（可选的人工复核票，写了 FAIL 就是否决 `AUDIT_FAILED`）。`merge id=N skipReview=true skipAudit=true` 是显式留痕的旁路：`skipAudit` 只开判据闸的门，绕不过 `AUDIT_FAILED`。判定收敛在纯函数 `lib/concerto-gate-policy.js` 的 `decideRelease`（读台账里审校/审计结算时落下的报告全文）：报告里有人工级高危（表格行首列为 `高`/`严重`/`high`）或判据 `WARN` 命中敏感类别（`data-migration`/`secret-in-code`/`auth-weakened`）时 issue 转 `APPROVING` 并拒 `APPROVAL_REQUIRED`，由主 Agent 确认后 `merge id=N approve=true` 重试（账本记 `approved:{by,role,at}`；放行身份由插件判，实现者/子会话调用被拒 `APPROVAL_IDENTITY_UNKNOWN`） |
+| `code_memory` | Concerto 记忆索引：按 workspace/session/agent 层列记忆文件，只读 |
 | `code_role_heartbeat` | 主管锚点心跳：写 `roles/<role>/state.md`（delta/state/risk/next），可选追加 `decisions.md`；换会话后自动注入 |
 | `code_letter` | 信件层（S6）：`send` 投一封 / `inbox` 收件箱 / `reply` 回信，落 `<工作区>/.Concerto/letters/`（一信一文件；已读即归档到 `letters/archive/`）。`from`/`by` 由插件按会话身份判，不收调用方填写；`to` 缺省 `director`，回信自动把原信置 `replied` |
 
-## 工作室：监听 → 派单 → 报告（多仓库）
+## Concerto：监听 → 派单 → 报告（多仓库）
 
 按工作区（会话绑的那个文件夹）独立监听，配置落在 `<repo>/.Concerto/watch.json`，不用填路径。
 
@@ -69,9 +69,9 @@ code_op { op: "messenger", sessionId: "session-xxxx", text: "结论与证据" }
    —— 轮询器下一轮（默认 60s）把它变成 issue 并派单。写域只认 `folders` 字段（或正文里的 `folders: …` 标记），正文里随手写的路径不算。
 3. **持久子会话按 region 复用**：同一片文件夹的后续 issue 追回同一个子会话串行追加，换片才新建；
    在飞的 region 分组 ≤ 2，子会话不得再派 `tech-lead`。
-4. 子会话结算时，报告回写台账（一实体一文件：`<ws>/.Concerto/issues/<id>.json`，索引与 revision 在 `<ws>/.Concerto/issues/_meta.json`；#163 之前是单文件 `issues.json`）。**右侧栏「工作室」页**是三栏：左栏区域目录（点区域即筛下面的 issue 列表）/ 中栏该区域的 issue 列表 / 右栏工作状态图 + 报告，再右边照常是会话区。
+4. 子会话结算时，报告回写台账（一实体一文件：`<ws>/.Concerto/issues/<id>.json`，索引与 revision 在 `<ws>/.Concerto/issues/_meta.json`；#163 之前是单文件 `issues.json`）。**右侧栏「Concerto」页**是三栏：左栏区域目录（点区域即筛下面的 issue 列表）/ 中栏该区域的 issue 列表 / 右栏工作状态图 + 报告，再右边照常是会话区。
 
-**打开方式**：点会话右侧栏底部的 `</>` 启动器，打开「工作室」右侧栏页（`sidebar.footer.action` → `sidebarRight.openTab('concerto')`）。
+**打开方式**：点会话右侧栏底部的 `</>` 启动器，打开「Concerto」右侧栏页（`sidebar.footer.action` → `sidebarRight.openTab('concerto')`）。
 中间那块是**工作状态图（节点连线图）**：`工作区 → region → issue` 三层节点用连线连起来，直接看哪个 region / 子 Agent 在跑（RUNNING 的 region 和 issue 会黄色高亮脉冲），点 issue 节点切换右侧报告。点「建 PR」对 `DONE` 的 issue 走 gh 建 PR（见下）。
 
 ### 前台提交 issue（规范化接口）
@@ -82,17 +82,17 @@ code_op { op: "messenger", sessionId: "session-xxxx", text: "结论与证据" }
 concerto { action: "submit", id: "12", title: "修登录", body: "改 src/auth/token.ts", folders?: ["src/auth"] }
 ```
 
-插件会归一化 folders/status、按 issue 自动组任务正文、按文件夹归 region 并派单记账。三个来源（本地收件 / GitHub issue / 前台 submit）都过同一个规范化入口 `lib/studio-intake.js`，形状统一后再进台账。
+插件会归一化 folders/status、按 issue 自动组任务正文、按文件夹归 region 并派单记账。三个来源（本地收件 / GitHub issue / 前台 submit）都过同一个规范化入口 `lib/concerto-intake.js`，形状统一后再进台账。
 
 ### 工作区维护组
 
-插件不带预设、不注册主 Agent——装上就能用，谁当主 Agent（或 Bot）都一样。打开工作室右侧栏页时，面板会让宿主幂等地建一次 `<ws>/.Concerto/` 骨架（`autoCreate` 关了也无副作用）。操作手册以技能形式随包分发：`skills/agent-team-autonomy/SKILL.md`（任何会话按任务自动命中，或 `/concerto` 手动加载）。
+插件不带预设、不注册主 Agent——装上就能用，谁当主 Agent（或 Bot）都一样。打开 Concerto右侧栏页时，面板会让宿主幂等地建一次 `<ws>/.Concerto/` 骨架（`autoCreate` 关了也无副作用）。操作手册以技能形式随包分发：`skills/agent-team-autonomy/SKILL.md`（任何会话按任务自动命中，或 `/concerto` 手动加载）。
 
 监听配置：`/concerto-watch on|off|scan|interval <ms>`，或 `concerto` 的 `watch` action。台账 `issues/`/`regions.json`、监听配置 `watch.json`、收件目录 `inbox/`、GitHub 绑定 `github.json`/`github-token`、范例库 `kb/` **全部在 `<repo>/.Concerto/`**（旧状态目录里还在用的这几样会一次性搬过来，台账/记忆留作历史）。均为运行产物，建议进 `.gitignore`。
 
 ### 建 PR（走本机 gh CLI，插件不留 key）
 
-对某个 `DONE` 的 issue，`/concerto-watch pr <issueId>`（或 `concerto` 的 `pr` action / 工作室页「建 PR」按钮）会：
+对某个 `DONE` 的 issue，`/concerto-watch pr <issueId>`（或 `concerto` 的 `pr` action / Concerto 页「建 PR」按钮）会：
 
 1. 校验目标目录是 git 仓库；
 2. `gh auth status` 校验已登录（未登录会提示 `gh auth login`）；
@@ -106,9 +106,9 @@ concerto { action: "submit", id: "12", title: "修登录", body: "改 src/auth/t
 除了本地收件目录，也能直接绑一个 GitHub 仓库，把它的 open issues 当来源；配置落 `<repo>/.Concerto/github.json`。
 
 - 会话里 `/concerto-watch github owner/repo`（也接受完整 GitHub URL）→ 开；`github off` → 关。
-- 私有仓库或想提额度：**手动存 PAT**。会话里 `/concerto-watch token <pat>`，或在「工作室」页顶部的 **PAT** 一栏粘贴（password 输入框）点保存；`/concerto-watch token off`（或点清除）删掉。
+- 私有仓库或想提额度：**手动存 PAT**。会话里 `/concerto-watch token <pat>`，或在「Concerto」页顶部的 **PAT** 一栏粘贴（password 输入框）点保存；`/concerto-watch token off`（或点清除）删掉。
 - PAT 单独存 `<repo>/.Concerto/github-token`（纯文本，仅本机），**不进 `github.json`、不进版本库**；`github.json` 里只记 `enabled/repo/labels/assignee/intervalMs`，面板只显示「已存/未存」，永远读不到明文。
-- 也可在「工作室」页顶部的 **GitHub 源** 一栏填 `owner/repo` 点绑定。
+- 也可在「Concerto」页顶部的 **GitHub 源** 一栏填 `owner/repo` 点绑定。
 - 拉取规则：只要 `state=open`、排除 PR；region/写域只取正文里的显式 `folders: src/a, src/b` 标记（或 `<!-- folders: … -->`），散文里的路径不抽。
 - 轮询带 ETag（304 不重拉），默认 120s；`/concerto-watch scan` 立即拉一次。
 - 已派过的 issue 编号记在台账（`issues/<id>.json`），重复拉取不会重派。
@@ -162,7 +162,7 @@ content-type: application/json
   repos/<owner>__<repo>/         需要插件代为 clone 时才用
 ```
 
-> 旧的 `.codewrite/`、`.code-studio/`、`.coordinate/` 已不再兼容：插件只认 `.Concerto/`，历史目录留原地不管。
+> 旧的 `.codewrite/`、`.concerto/`、`.coordinate/` 已不再兼容：插件只认 `.Concerto/`，历史目录留原地不管。
 
 ### 用户级台账 `~/.dsh/coordinate`（`DSH_HOME` 重定位后去哪找）
 
@@ -185,7 +185,7 @@ concerto { action:"rule", op:"list" }        // 看当前规则
   规则存 `memory/rules.json`（≤200 字/条、同文去重、超 50 条滚动归档），派单时按子 Agent 角色自动拼进 prompt，主管会话按 `director` 注入。只跟某个会话有关、换项目就不成立的，走会话记忆（`scope:"session"`）；跟角色绑死的固有纪律写进 `presets/code-editor/roles/<role>.md`。
 
 - **自动创建**：不必手动建 `.Concerto`。以下任一操作会自动在**工作区根（会话 cwd）**建好骨架：
-  打开工作室面板（`/concerto-watch init`）· `concerto submit|dispatch` 派单 · `concerto action:"rule" op:"add"` 写规则 · `/concerto-watch on` 开监听 · 绑 GitHub 源。
+  打开 Concerto面板（`/concerto-watch init`）· `concerto submit|dispatch` 派单 · `concerto action:"rule" op:"add"` 写规则 · `/concerto-watch on` 开监听 · 绑 GitHub 源。
   纯读账（`issues` / `repos` / `code_check` / `code_state`）**不会**创建。要关掉自动创建：在 `cordis.patch.yml` 的 `concerto` 条目里写 `config: { autoCreate: false }`；也可随时 `/concerto-watch init` 手动建。
 
 - **出厂规则**：`assets/default-rules.json` 随包带一批插件自身用法约束（堵机制不堵症状、路径先 resolve+normalize、证据日志入参压平…）。首次进入某个工作区时补进它的 `.Concerto/memory/rules.json`，每条 `source:"factory"`：
@@ -207,14 +207,14 @@ concerto { action:"rule", op:"list" }        // 看当前规则
 ### 会话级 GitHub 源 + 快速换会话继承
 
 - **GitHub 源跟会话走，台账跟仓库走**：`/concerto-watch github owner/repo`、`token <pat>` 现在写进 `sessions/<sid>/github.json` 与 `sessions/<sid>/github-token`（不再写工作区共享的 `.Concerto/github.json`）。同一工作区不同会话可各绑各的仓库/PAT，互不干扰。会话目录没有配置时回退读旧 `<workspace>/.Concerto/github.json`，老工作区免迁移。
-- **快速换会话、继承记忆与绑定**：面板顶部「新建会话并继承」按钮（或命令 `/concerto-watch inherit <newSid> [fromSid]`）会新建一个**干净会话**（带 `code-editor` 预设直接进入工作室模式），然后用 `inheritFrom` 指针把它的记忆/规则/GitHub 源/PAT **指向**旧会话目录 —— **不复制任何文件**，只新建一条会话记录。
-- **在跑的任务一并接管**：继承时会把正在跑的子 Agent（`STUDIO_CHILDREN` 里归属旧会话的那些）重挂到新会话，它们结算后的记忆照常写进新会话（否则旧会话已只读、这些记忆会丢）。
+- **快速换会话、继承记忆与绑定**：面板顶部「新建会话并继承」按钮（或命令 `/concerto-watch inherit <newSid> [fromSid]`）会新建一个**干净会话**（带 `code-editor` 预设直接进入 Concerto 模式），然后用 `inheritFrom` 指针把它的记忆/规则/GitHub 源/PAT **指向**旧会话目录 —— **不复制任何文件**，只新建一条会话记录。
+- **在跑的任务一并接管**：继承时会把正在跑的子 Agent（`CONCERTO_CHILDREN` 里归属旧会话的那些）重挂到新会话，它们结算后的记忆照常写进新会话（否则旧会话已只读、这些记忆会丢）。
 - **一份记忆只给一个可写会话**：一旦继承，旧会话自动标 `readonly`（只读不写），新会话可读可写。这样同一份会话记忆不会被两个会话同时写乱。取消继承：`/concerto-watch unlink`（或直接删 `index.json` 里那条 `inheritFrom`）。
 - **面板「区域目录」**：左侧 issue 列表下方列出所有区域（名称 / 状态点 / issue 数 / 文件夹），点一下选中该区域第一条 issue —— 面板上一眼看清这个工作区拆成了哪几个区、各自在干什么。
 
 ### 面板外观（悬浮卡片 / 自定义背景 / 玻璃 / 折叠侧栏 / 监控条）
 
-工作室内置网页是 **React + heroUI** 写的（源码在 `web/`，`npm run build:web` 用 Vite 打包到 `lib/web-dist/`，产物无 hash：`studio.js` / `studio.css`）。配色与卡片材质直接抄 NapCat WebUI 的 heroUI 深色 token（`--bg:#181819`、`--card:#26262b`、`--accent:#3b82f6`、圆角 16px、`backdrop-blur` 24px），改样式只改 `web/studio.css` 再 build。
+Concerto 内置网页是 **React + heroUI** 写的（源码在 `web/`，`npm run build:web` 用 Vite 打包到 `lib/web-dist/`，产物无 hash：`concerto.js` / `concerto.css`）。配色与卡片材质直接抄 NapCat WebUI 的 heroUI 深色 token（`--bg:#181819`、`--card:#26262b`、`--accent:#3b82f6`、圆角 16px、`backdrop-blur` 24px），改样式只改 `web/concerto.css` 再 build。
 
 右上角 **「⚙ 外观」** 打开一张可拖拽的悬浮卡片（拖标题栏移动，`✕` 关闭），改动即时生效并写进 `<工作区>/.Concerto/theme.json`：
 
@@ -225,26 +225,26 @@ concerto { action:"rule", op:"list" }        // 看当前规则
 - **玻璃**：开关 + 模糊半径（0–30px）+ 饱和度（0–200%）。开启后数据源条 / 报告 / 图 / 监控卡 / 外观卡都走 `backdrop-filter` 磨砂。
 - **圆角 / 密度（舒适·紧凑）/ 模式（跟随·亮·暗）**，一键恢复默认。
 - **侧栏可收起**：标题左侧 `‹/›` 按钮把左侧「区域树」折叠，右侧工作区自动占满。
-- **监控条**：六张卡片显示**工作室流程状态**（进行中 / 待派 / 已完成 / 异常 / 区域数 / 当前数据源），不是系统 CPU/内存这类资源占用。
+- **监控条**：六张卡片显示**Concerto 流程状态**（进行中 / 待派 / 已完成 / 异常 / 区域数 / 当前数据源），不是系统 CPU/内存这类资源占用。
 
 ## 目录
 
 ```
 lib/                    index.js(注册·装配) index-paths.js index-compaction.js index-child-end.js dispatch.js executor.js ops.js runner.js packet.js session-roles.js
-                        studio-store.js studio-memory.js studio-dispatch.js studio-watch.js
-                        studio-dispatch-decide.js studio-dispatch-caps.js studio-dispatch-prepare.js
-                        studio-dispatch-send.js studio-dispatch-bind.js studio-dispatch-land.js studio-dispatch-run.js
-                        studio-github.js studio-pr.js studio-pr-create.js studio-pr-gh.js studio-pr-demo.js
-                        studio-intake.js studio-route.js
-                        studio-workspace.js studio-rules.js studio-repo.js studio-web.js studio-theme.js mcp.js
-                        studio-review.js studio-review-identity.js studio-review-parse.js
-                        studio-review-bounce.js studio-review-record.js
-                        studio-worktree.js studio-gates-merge.js studio-gates-npm.js studio-ids.js
+                        concerto-store.js concerto-memory.js concerto-dispatch.js concerto-watch.js
+                        concerto-dispatch-decide.js concerto-dispatch-caps.js concerto-dispatch-prepare.js
+                        concerto-dispatch-send.js concerto-dispatch-bind.js concerto-dispatch-land.js concerto-dispatch-run.js
+                        concerto-github.js concerto-pr.js concerto-pr-create.js concerto-pr-gh.js concerto-pr-demo.js
+                        concerto-intake.js concerto-route.js
+                        concerto-workspace.js concerto-rules.js concerto-repo.js concerto-web.js concerto-theme.js mcp.js
+                        concerto-review.js concerto-review-identity.js concerto-review-parse.js
+                        concerto-review-bounce.js concerto-review-record.js
+                        concerto-worktree.js concerto-gates-merge.js concerto-gates-npm.js concerto-ids.js
                         web-server.js web-server-targeting.js web-server-intake.js web-server-panel.js web-server-actions.js
 skills/agent-team-autonomy/ SKILL.md（操作手册，bundled 扫描自动进技能目录）
 ```
 
-回归网是 `npm test`（`test/*.test.mjs`，含真 git 全生命周期 `test/e2e-lifecycle.test.mjs`）。直接 `node lib/studio-*.js` 跑 demo 只对**仍带 `demo()` 的模块**成立（如 `lib/studio-factory-rules.js`）；`studio-dispatch` 的 demo 自检已由 `test/e2e-lifecycle.test.mjs` 承接（#91；#89 曾外迁的 `scripts/demo-dispatch.mjs` 已删）。
+回归网是 `npm test`（`test/*.test.mjs`，含真 git 全生命周期 `test/e2e-lifecycle.test.mjs`）。直接 `node lib/concerto-*.js` 跑 demo 只对**仍带 `demo()` 的模块**成立（如 `lib/concerto-factory-rules.js`）；`concerto-dispatch` 的 demo 自检已由 `test/e2e-lifecycle.test.mjs` 承接（#91；#89 曾外迁的 `scripts/demo-dispatch.mjs` 已删）。
 
 跑测试的落盘隔离：`npm test` 按文件隔离进程，每个文件经 `test/helpers/coordinate-home.mjs` 拿到自己的 `mkdtempSync` 落盘根。**只有需要同进程语义时**才用 `node --test-isolation=none --test "test/*.test.mjs"`：该模式全仓共用一个进程、一份落盘根，夹具要造「`marks.json` 是目录」这类坏落点，必须自带 `mkdtempSync` 目录并把 `DSH_COORDINATE_DIR` 临时指过去（范例 `test/marks-warn-dropped.test.mjs`），不许占共享根上的 `marks.json` —— 否则之后每个读它的用例都是 `EISDIR`。helper 启动时会把共享根的这个位置占成空表文件，并对继承来的、已被污染的根直接报 `测试污染`（#246）。模块级状态也会跨文件保留（`warnDropped` 去重表、清理节流窗口），夹具别假设自己是进程里第一个。
 
@@ -292,7 +292,7 @@ onEnd(handler) -> unsubscribe          // 要结算就必须有
 
 ### MCP：给外部 CLI 用（`lib/mcp.js`）
 
-不开 DSH 宿主，也能让 Claude Desktop / codex 之类支持 MCP 的客户端直接操作工作室。零依赖，一个本地进程：
+不开 DSH 宿主，也能让 Claude Desktop / codex 之类支持 MCP 的客户端直接操作 Concerto。零依赖，一个本地进程：
 
 ```bash
 node lib/mcp.js --root /abs/path/to/repo     # 省略 --root 用 cwd；自测：node lib/mcp.js
@@ -328,13 +328,13 @@ args = ["C:/abs/path/concerto/lib/mcp.js", "--root", "C:/abs/path/to/repo"]
 
 ## 已知坑（踩过的）
 
-- **宿主加载插件的权威清单是 profile 的 `package.json`，不是 cordis.patch.yml**。改名（`dsh-plugin-code-studio` → `dsh-agent-team-autonomy`）时只改了 junction 与 patch.yml，profile `package.json` 的 `dependencies` 与 `dsh.bundles` 还写着旧名（指向已不存在的旧路径）→ 宿主按清单解析不到，整个插件被静默跳过：工具/命令/侧栏/webServer 全部消失，且 patch.yml 里补回 insert 块也没用。改插件包名必须同步三处：①junction/node_modules 目录名 ②profile `package.json` 的 `dependencies` + `dsh.bundles` ③profile `cordis.patch.yml` 的 insert `name`。
+- **宿主加载插件的权威清单是 profile 的 `package.json`，不是 cordis.patch.yml**。改名（`dsh-plugin-concerto` → `dsh-agent-team-autonomy`）时只改了 junction 与 patch.yml，profile `package.json` 的 `dependencies` 与 `dsh.bundles` 还写着旧名（指向已不存在的旧路径）→ 宿主按清单解析不到，整个插件被静默跳过：工具/命令/侧栏/webServer 全部消失，且 patch.yml 里补回 insert 块也没用。改插件包名必须同步三处：①junction/node_modules 目录名 ②profile `package.json` 的 `dependencies` + `dsh.bundles` ③profile `cordis.patch.yml` 的 insert `name`。
 - `saveGithubTo(dir, …)` 的 `dir` 是「放配置的目录」不是仓库根——对仓库绑定要用 `saveGithub(repoRoot, …)`，落盘 `<repoRoot>/.Concerto/github.json`；误把工作区根传进去会在工作区根散落一个 github.json，带偏面板的仓库列表。
 - 宿主无插件热重载：改 `lib/`（尤其工具注册、cordis patch）必须完全退出 DSH 宿主进程再启动，刷新页面/关窗口不算。
 
 ## 仓库侧状态
 
-跑起来后仓库根会出现 `.Concerto/`：`issues/`（台账，一实体一文件 + `_meta.json`）/`regions.json`、`github.json`/`github-token`（GitHub 绑定）、`watch.json`/`inbox/`（监听来源）、`kb/`（范例库）、`memory/`（主管锚点 + `live.json` 现场）、`directors/<directorKey>/`（记忆）、`sessions/<sid>/`（会话绑定）、`letters/`（信箱）。升级前的老目录（`.coordinate/`、`.code-studio/`）不会再被读或写。都是运行产物，建议进 `.gitignore`（本仓库已默认忽略）。
+跑起来后仓库根会出现 `.Concerto/`：`issues/`（台账，一实体一文件 + `_meta.json`）/`regions.json`、`github.json`/`github-token`（GitHub 绑定）、`watch.json`/`inbox/`（监听来源）、`kb/`（范例库）、`memory/`（主管锚点 + `live.json` 现场）、`directors/<directorKey>/`（记忆）、`sessions/<sid>/`（会话绑定）、`letters/`（信箱）。升级前的老目录（`.coordinate/`、`.concerto/`）不会再被读或写。都是运行产物，建议进 `.gitignore`（本仓库已默认忽略）。
 
 ## 许可
 

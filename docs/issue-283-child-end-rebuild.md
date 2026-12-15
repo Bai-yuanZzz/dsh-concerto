@@ -10,17 +10,17 @@
 `review={verdict:"PASS"}`，而且台账里没有 `reviewWriteFailed` / `reviewNote` / `reviewGaps` 任何一条。
 
 根源：结算入口 `lib/index-child-end.js` 的 `handleChildEnd` 先查**进程内**在飞表
-（`lib/runtime.js` 的 `STUDIO_CHILDREN`，一个 `Map`，唯一写点是
-`lib/tools-studio-dispatch.js` 的 `trackStudioChild(result.childId, …)`），查不到就
+（`lib/runtime.js` 的 `CONCERTO_CHILDREN`，一个 `Map`，唯一写点是
+`lib/tools-concerto-dispatch.js` 的 `trackConcertoChild(result.childId, …)`），查不到就
 `if (!entry) return;` —— 连 `recordReview` 都到不了，所以「写失败」那套留痕
 （`reviewWriteFailed`）一条都不会出现。派单与 `subagent/end` 之间只要插件进程重载/重启，
 或结束事件落到另一个插件实例，Map 里就没有这条 childId。这与「三个留痕字段全缺、无回执」
 的现象完全吻合；**不是**身份判据、`REVIEW_STALE_SHA`、`REVIEW_DIRTY_COPY` 或绑定判据拒——
-那些失败会在 `lib/studio-review-record.js` 里明写 `reviewWriteFailed`。
+那些失败会在 `lib/concerto-review-record.js` 里明写 `reviewWriteFailed`。
 
 ## 两份状态的分工
 
-| | 进程内 `STUDIO_CHILDREN` | 持久登记 `marks.json` |
+| | 进程内 `CONCERTO_CHILDREN` | 持久登记 `marks.json` |
 |---|---|---|
 | 内容 | `{ dir, issueIds, sessionId }` | `{ role, label, parentId, worktree, repo, issue, scratch, … }` |
 | 寿命 | 随插件进程（重载即丢） | 跨进程（`markChild` 落盘，`markOf` 冷恢复） |
@@ -38,9 +38,9 @@
 - `dir` —— 台账目录/仓库根，从 `mark.worktree` 按
   `<repo>/.coordinate/(worktrees|tmp)/` 回推（口径同 `lib/session-roles.js` 的 `repoFromWorktree`），
   退 `mark.repo`；
-- `sessionId` —— `mark.parentId`（派单时 `markChild` 与 `trackStudioChild` 同源写 parent id）。
+- `sessionId` —— `mark.parentId`（派单时 `markChild` 与 `trackConcertoChild` 同源写 parent id）。
 
-形状与 `lib/runtime.js` 的 `trackStudioChild` 产出的单元素 entry 一致，下游
+形状与 `lib/runtime.js` 的 `trackConcertoChild` 产出的单元素 entry 一致，下游
 （reviewer/auditor/worker 三条结算分支）一行不用改。判不出 `(issueId, dir)` 才跳过，且必须
 `ctx.logger.info` 留一行「无在飞 entry 且登记判不出归属」——静默正是本单要消灭的东西。
 

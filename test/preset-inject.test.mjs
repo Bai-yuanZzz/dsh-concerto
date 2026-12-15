@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
-import { sendLetter } from '../lib/studio-letters.js';
+import { sendLetter } from '../lib/concerto-letters.js';
 import { writeProjection } from '../lib/memory-blocks-store.js';
 import { resolveArchiveRoot } from '../lib/memory-blocks.js';
 import { createTools } from '../lib/tools.js';

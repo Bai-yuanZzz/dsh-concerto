@@ -2,7 +2,7 @@ import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 
-// 产物固定文件名，无 hash：lib/studio-web.js 的 renderStudioHtml 直接内联这两个文件。
+// 产物固定文件名，无 hash：lib/concerto-web.js 的 renderConcertoHtml 直接内联这两个文件。
 export default defineConfig({
   root: 'web',
   plugins: [react(), tailwindcss()],
@@ -13,9 +13,9 @@ export default defineConfig({
     assetsInlineLimit: 0,
     rollupOptions: {
       output: {
-        entryFileNames: 'studio.js',
-        chunkFileNames: 'studio-[name].js',
-        assetFileNames: (a) => (a.names?.[0]?.endsWith('.css') ? 'studio.css' : '[name][extname]'),
+        entryFileNames: 'concerto.js',
+        chunkFileNames: 'concerto-[name].js',
+        assetFileNames: (a) => (a.names?.[0]?.endsWith('.css') ? 'concerto.css' : '[name][extname]'),
         manualChunks: undefined,
       },
     },

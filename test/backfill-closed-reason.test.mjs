@@ -7,7 +7,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { upsertIssue, getIssue } from '../lib/studio-store.js';
+import { upsertIssue, getIssue } from '../lib/concerto-store.js';
 import { backfill, BACKFILL_PLAN, NOT_TOUCHED, render } from '../scripts/backfill-closed-reason.mjs';
 
 const SHA = 'a'.repeat(40);

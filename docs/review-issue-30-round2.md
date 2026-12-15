@@ -9,11 +9,11 @@
 
 | 严重度 | 位置 | 问题 |
 |---|---|---|
-| 中 | `lib/index.js:469`、`lib/studio-heartbeat.js:225-226` | 定时心跳关不掉：`Number(config.heartbeatMs) > 0 ? … : DEFAULT` 让 0/负/非数字全回落 2h；`startHeartbeatTimer` 内再夹一次。计划写的回滚「关定时器」没有可执行路径，只能卸插件。 |
-| 中 | `lib/studio-heartbeat.js:186-209` | 报告只写 `.coordinate/messenger/state.json`，无消费方：`readHeartbeatState` 仅在 demo 内使用；`grep heartbeats` 的生产代码只有写入侧。计划验收「risk 非空时信使提示」不成立。 |
-| 中 | `lib/index.js:458-466`、`lib/studio-workspaces.js:25`、`lib/studio-heartbeat.js:31-34` | 同一台账每 tick 可能产多份报告：`loadWorkspaces()` 路径小写归一、`process.cwd()` 原始大小写，`new Set()` 去重不掉；`studioRoot` 又归到同一个 `.coordinate`。`listRepos` 命中的子仓同样归一到父 root。 |
+| 中 | `lib/index.js:469`、`lib/concerto-heartbeat.js:225-226` | 定时心跳关不掉：`Number(config.heartbeatMs) > 0 ? … : DEFAULT` 让 0/负/非数字全回落 2h；`startHeartbeatTimer` 内再夹一次。计划写的回滚「关定时器」没有可执行路径，只能卸插件。 |
+| 中 | `lib/concerto-heartbeat.js:186-209` | 报告只写 `.coordinate/messenger/state.json`，无消费方：`readHeartbeatState` 仅在 demo 内使用；`grep heartbeats` 的生产代码只有写入侧。计划验收「risk 非空时信使提示」不成立。 |
+| 中 | `lib/index.js:458-466`、`lib/concerto-workspaces.js:25`、`lib/concerto-heartbeat.js:31-34` | 同一台账每 tick 可能产多份报告：`loadWorkspaces()` 路径小写归一、`process.cwd()` 原始大小写，`new Set()` 去重不掉；`concertoRoot` 又归到同一个 `.coordinate`。`listRepos` 命中的子仓同样归一到父 root。 |
 | 低 | `lib/tools.js:1128-1131` | `capsWarnings` 只写不清；换执行器重派后不清空，risk 第 5 条永久为真。 |
-| 低 | `lib/index.js:460`、`lib/studio-heartbeat.js:199-202` | `process.cwd()` 无条件进 dirs，空闲分支也 `writeHeartbeatState`（`mkdirSync recursive`）→ cwd 没有 `.coordinate` 时每 tick 凭空建文件。 |
+| 低 | `lib/index.js:460`、`lib/concerto-heartbeat.js:199-202` | `process.cwd()` 无条件进 dirs，空闲分支也 `writeHeartbeatState`（`mkdirSync recursive`）→ cwd 没有 `.coordinate` 时每 tick 凭空建文件。 |
 | 低 | `lib/index.js:256,301,407` | 强制心跳挂在每次子会话结算上（超出计划的五类触发点），20 条环被流水挤满；且每条带 `review.sha` 的单同步 `execFileSync` 跑 git，阻塞事件线程。 |
 
 ## 需人工确认

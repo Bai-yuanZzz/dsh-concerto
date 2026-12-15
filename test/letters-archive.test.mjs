@@ -13,7 +13,7 @@ import { join, resolve } from 'node:path';
 import { buildLetterTool } from '../lib/tools-letter.js';
 import { makePresetHarness } from './helpers/preset-harness.mjs';
 import { archiveDir, inboxDir, letterFileName } from '../lib/letter-mailbox.js';
-import { archivePath, lettersPath, lettersRoot, movedPath, pendingLetters, replyLetter, sendLetter } from '../lib/studio-letters.js';
+import { archivePath, lettersPath, lettersRoot, movedPath, pendingLetters, replyLetter, sendLetter } from '../lib/concerto-letters.js';
 
 const SESSION = 'session-abc';
 

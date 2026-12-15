@@ -9,8 +9,8 @@ import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { dispatchIssue } from '../lib/studio-dispatch.js';
-import { getIssue, upsertIssue } from '../lib/studio-store.js';
+import { dispatchIssue } from '../lib/concerto-dispatch.js';
+import { getIssue, upsertIssue } from '../lib/concerto-store.js';
 import { runCommand as rc } from '../lib/runner.js';
 
 const PLAN = [

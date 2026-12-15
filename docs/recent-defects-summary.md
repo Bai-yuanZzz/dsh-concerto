@@ -11,7 +11,7 @@
 
 ### #286 提醒词来源难辨
 - 现象：固定文案「你有来信。」与用户手发的一句话在会话里分不清。
-- 处置：用户拍板 `[工作室] 你有来信。`（拒绝 `[你有来信]` 与 `[code-studio]`，前者无来源标识，后者留旧品牌）；合并 `a142562c`。
+- 处置：用户拍板 `[Concerto] 你有来信。`（拒绝 `[你有来信]` 与 `[concerto]`，前者无来源标识，后者留旧品牌）；合并 `a142562c`。
 - 时序坑：`code_merge` 先报 `REVIEW_REQUIRED`（审校 PASS 回写晚到、会话异常结束 `session-failed`，非 FAIL），随后报 `ALREADY_MERGED：已于 a142562c 合进主干`——副本已拆，别修副本、别 skipTest 重试。
 
 ### #287 统一 Concerto 改名（最曲折的一单）
@@ -31,7 +31,7 @@
 - 待办清单 3–7 条系主管整理、未经用户核对，已标注。
 
 ## 三、工具 / 执行层实测的坑
-- `code_studio` 工具在重启后报 `unknown tool`，改用 `concerto` / `code_op`；`code_op submit` 缺 `id` 被拒；`code_op messenger sessionId=issue:285` 报 `DELIVER_FAILED：cs-285-mxmmj6w4-6 是子 Agent 会话，宿主不允许 prompt() 投递` → 改 `send_message`。
+- `concerto` 工具在重启后报 `unknown tool`，改用 `concerto` / `code_op`；`code_op submit` 缺 `id` 被拒；`code_op messenger sessionId=issue:285` 报 `DELIVER_FAILED：cs-285-mxmmj6w4-6 是子 Agent 会话，宿主不允许 prompt() 投递` → 改 `send_message`。
 - 审校会话异常结束 → `REVIEW_REQUIRED（session-failed，会话没给出结论）`，这不是 FAIL，重派一次审校即可。
 - `pwsh ConvertFrom-Json` 读中文呈 GBK 乱码；`session_event_search` 对旧会话报 `session target is outside the caller workspace` → 用 `zstd.exe -d -c` + node 流式探针（`%TEMP%/dsh-find-1069.mjs`）取原文；写 `.coordinate/tmp` 探针被写域闸拒（`主干不直接改：没有在飞单认领`）→ 探针写 `%TEMP%`。
 - `compress` 占位格式报 `content-not-array`（需行式 `mNNNNN–mNNNNN` header）；`apply_patch` 缺 `*** End Patch` 报 `Invalid patch`；两者按格式重发即过。

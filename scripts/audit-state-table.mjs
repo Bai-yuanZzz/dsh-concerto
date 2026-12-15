@@ -1,4 +1,4 @@
-// #268 状态表对账（只读体检）：`lib/studio-state.js` 的两张镜像表怎么说 → 真实现怎么答 → 一致吗。
+// #268 状态表对账（只读体检）：`lib/concerto-state.js` 的两张镜像表怎么说 → 真实现怎么答 → 一致吗。
 //
 // 三块体检，各自对一处「镜像」：
 //   1. 差分（写守卫）：`transitionTo(record, next, opts)` vs 真守卫 `applyIssuePatch(data, patch, opts)`。
@@ -22,16 +22,16 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { deriveState, transitionTo, STATE_ROWS } from '../lib/studio-state.js';
-import { applyIssuePatch } from '../lib/studio-store.js';
-import { mergeWorkspace } from '../lib/studio-gates-merge.js';
+import { deriveState, transitionTo, STATE_ROWS } from '../lib/concerto-state.js';
+import { applyIssuePatch } from '../lib/concerto-store.js';
+import { mergeWorkspace } from '../lib/concerto-gates-merge.js';
 import { gitDouble } from '../test/git-double.mjs';
 
 /** 仓库根（本文件在 `<root>/scripts/`）。锚体检的所有相对路径都从这里解析。 */
 export const REPO = dirname(dirname(fileURLToPath(import.meta.url)));
 
 /** 被体检的表所在文件 —— 锚体检的默认输入。 */
-export const STATE_FILE = 'lib/studio-state.js';
+export const STATE_FILE = 'lib/concerto-state.js';
 
 const PASS = { verdict: 'PASS' };
 
@@ -107,7 +107,7 @@ const tableOkAgrees = (table, real) => (table?.ok === true) === (real?.ok === tr
 // 2. 锚体检：STATE_ROWS 每行尾注的 path:line 还指着那个码吗
 // ---------------------------------------------------------------------------
 
-/** `:172` / `:219-235` / `gate-policy:105` / `lib/studio-store.js:583` 四种写法。 */
+/** `:172` / `:219-235` / `gate-policy:105` / `lib/concerto-store.js:583` 四种写法。 */
 const ANCHOR_RE = /(?:([A-Za-z][\w./-]*))?:(\d{3,5})(?:-(\d{3,5}))?/g;
 /** 注释里提到具体文件（用来给裸 `:NNN` 找归属）。 */
 const MENTION_RE = /lib\/[\w-]+\.js/g;
@@ -136,14 +136,14 @@ function anchorLinesOf(lines, rowLineIdx) {
  * 该段内的裸锚就是那个文件的。段头没提文件 = 回到默认的合并闸（表的绝大多数锚都在那里）。
  *
  * 为什么不用「最近一次提到 `lib/*.js`」：行内的解释性注释常提到**别的**文件（如
- * `// ...（lib/studio-gate-policy.js:92）` 用来类比判据口径），按「最近提到」会把整段锚算到错文件上。
+ * `// ...（lib/concerto-gate-policy.js:92）` 用来类比判据口径），按「最近提到」会把整段锚算到错文件上。
  */
 function defaultFileAt(lines, upto) {
-  let file = 'lib/studio-gates-merge.js';
+  let file = 'lib/concerto-gates-merge.js';
   for (let i = 0; i <= upto; i += 1) {
     if (!/^\s*\/\/ ----/.test(lines[i])) continue;
     const mentions = [...lines[i].matchAll(MENTION_RE)];
-    file = mentions.length ? mentions[mentions.length - 1][0] : 'lib/studio-gates-merge.js';
+    file = mentions.length ? mentions[mentions.length - 1][0] : 'lib/concerto-gates-merge.js';
   }
   return file;
 }
@@ -153,7 +153,7 @@ function defaultFileAt(lines, upto) {
  *
  * `code: null` 的行同样进结果（`code: null`）：它们不验码，只验锚本身 —— 漏掉这 8 行会让
  * 「41 行表零失效」读成「整张表零失效」（#271）。
- * @param {string} sourceText `lib/studio-state.js` 的全文
+ * @param {string} sourceText `lib/concerto-state.js` 的全文
  * @returns {Array<{code:string|null, rowLine:number, anchors:Array<{file:string, line:number, end:number, raw:string, bare:boolean}>}>}
  */
 export function parseAnchors(sourceText) {
@@ -167,10 +167,10 @@ export function parseAnchors(sourceText) {
     for (const idx of block) {
       for (const a of lines[idx].matchAll(ANCHOR_RE)) {
         const prefix = a[1] ?? '';
-        // `gate-policy:105` 这种短前缀按 `<prefix>.js` 还原；`studio-writer.js:130` 补上 lib/；带 `lib/` 的按原样。
+        // `gate-policy:105` 这种短前缀按 `<prefix>.js` 还原；`concerto-writer.js:130` 补上 lib/；带 `lib/` 的按原样。
         let file;
         if (/\.js$/.test(prefix)) file = prefix.includes('/') ? prefix.replace(/^\.\//, '') : `lib/${prefix}`;
-        else if (prefix) file = `lib/studio-${prefix}.js`;
+        else if (prefix) file = `lib/concerto-${prefix}.js`;
         else file = defaultFileAt(lines, idx);
         anchors.push({ file, line: Number(a[2]), end: a[3] ? Number(a[3]) : Number(a[2]), raw: a[0], bare: prefix === '' });
       }
@@ -206,7 +206,7 @@ function dedupeAnchors(list) {
  * 拿同一个行号去其余 `lib/*.js` 找（找到唯一现场就算命中）—— 不能拿 A 文件的行号去 B 文件量距离（#271）。
  *
  * @param {object} [opts]
- * @param {string} [opts.sourceText] 表源码，默认读 `<root>/lib/studio-state.js`
+ * @param {string} [opts.sourceText] 表源码，默认读 `<root>/lib/concerto-state.js`
  * @param {string} [opts.root] 仓库根，默认本文件所在仓库
  * @param {Array} [opts.rows] 直接给解析结果（用例注入），给了就不解析 sourceText
  * @returns {Array<{code:string|null, rowLine:number, verdict:'ok'|'锚失效'|'码不存在'|'锚处无码'|'无锚'|'无锚（不计）', anchors:Array, detail:string}>}
@@ -236,7 +236,7 @@ export function checkAnchors({ sourceText, root = REPO, rows } = {}) {
     return best;
   };
   // 查「码还在不在」的文件全集 = 整份 lib/*.js（不只是「表锚到的那些」）：锚到的文件是手写注释猜出来的，
-  // 拿它当搜索空间会把「段落归属猜错」判成「码不存在」假 FAIL（#271 实证：studio-state.js:63 的 :580）。
+  // 拿它当搜索空间会把「段落归属猜错」判成「码不存在」假 FAIL（#271 实证：concerto-state.js:63 的 :580）。
   let libCache = null;
   const libFiles = () => {
     if (!libCache) {

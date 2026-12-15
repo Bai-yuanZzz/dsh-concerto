@@ -13,22 +13,22 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { createTools } from '../lib/tools.js';
-import { upsertIssue, getIssue } from '../lib/studio-store.js';
-import { scopeReceiptNote, statusReceiptNote } from '../lib/studio-receipt-notes.js';
+import { upsertIssue, getIssue } from '../lib/concerto-store.js';
+import { scopeReceiptNote, statusReceiptNote } from '../lib/concerto-receipt-notes.js';
 
 const PLAN = '## 怎么做\n1. 先读 lib/x.js，改 y。\n2. 只改 lib/x.js 与 test/x.test.mjs。';
 
 function makeHarness(dir, extra = {}) {
   const ctx = { get: () => null };
   return createTools({
-    ctx, config: {}, workDir: () => dir, ensureStudio: async () => {},
+    ctx, config: {}, workDir: () => dir, ensureConcerto: async () => {},
     resolveIssueDir: () => dir,
     makeSemanticRoute: async () => null,
     executorFor: () => undefined,
     buildIssuePrompt: () => '干活',
     rulesForRole: () => '',
     makeMemoryFor: () => undefined,
-    trackStudioChild: () => {},
+    trackConcertoChild: () => {},
     loadSessionGithub: async () => ({ repo: '', autoMerge: false }),
     ...extra,
   });
@@ -62,8 +62,8 @@ test('#132 dispatch 显式 write_scope：回执回显生效写域，不出现派
   const captured = [];
   try {
     await upsertIssue(dir, { id: '13201', title: 't', folders: ['lib'], write_scope: ['lib/index.js', 'CHANGELOG.md'], body: PLAN });
-    const { studioTool } = makeHarness(dir, { executorFor: () => fakeExecutor(captured) });
-    const res = await studioTool.execute(
+    const { concertoTool } = makeHarness(dir, { executorFor: () => fakeExecutor(captured) });
+    const res = await concertoTool.execute(
       { action: 'dispatch', id: '13201', write_scope: ['lib/index.js', 'CHANGELOG.md'] },
       { agent: { id: 'root-1', session: { header: { id: 'root-1' } } } },
     );
@@ -83,8 +83,8 @@ test('#132 dispatch 只给 folders 不给 write_scope：回执点名「已按 fo
   const captured = [];
   try {
     await upsertIssue(dir, { id: '13202', title: 't', folders: ['lib'], body: PLAN });
-    const { studioTool } = makeHarness(dir, { executorFor: () => fakeExecutor(captured) });
-    const res = await studioTool.execute(
+    const { concertoTool } = makeHarness(dir, { executorFor: () => fakeExecutor(captured) });
+    const res = await concertoTool.execute(
       { action: 'dispatch', id: '13202' }, // 不带 write_scope（键不存在）
       { agent: { id: 'root-1', session: { header: { id: 'root-1' } } } },
     );
@@ -115,8 +115,8 @@ test('#132 helper：台账原有显式写域被派生值顶替时用加重措辞
 test('#132 set 写 write_scope 到不存在的 id：回执点名「新建了行」+ status=READY（幽灵行）', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'cs-132-ghost-'));
   try {
-    const { studioTool } = makeHarness(dir);
-    const res = await studioTool.execute(
+    const { concertoTool } = makeHarness(dir);
+    const res = await concertoTool.execute(
       { action: 'set', id: '13299', write_scope: ['lib/x.js'] },
       { agent: { id: 'root-1' } },
     );
@@ -136,8 +136,8 @@ test('#132 set 对已有单写 write_scope：status 没变就不写重置提示�
   const dir = mkdtempSync(join(tmpdir(), 'cs-132-quiet-'));
   try {
     await upsertIssue(dir, { id: '13203', title: 't', status: 'REVIEW' });
-    const { studioTool } = makeHarness(dir);
-    const res = await studioTool.execute(
+    const { concertoTool } = makeHarness(dir);
+    const res = await concertoTool.execute(
       { action: 'set', id: '13203', write_scope: ['lib/x.js'] },
       { agent: { id: 'root-1' } },
     );

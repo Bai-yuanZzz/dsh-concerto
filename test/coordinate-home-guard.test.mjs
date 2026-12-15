@@ -31,8 +31,8 @@ import {
   realUserCoordinateDir,
 } from '../lib/coordinate-home.js';
 import { appendUnmarkAdoption } from '../lib/session-roles.js';
-import { upsertProject } from '../lib/studio-projects.js';
-import { authorizeWorkspace } from '../lib/studio-workspaces.js';
+import { upsertProject } from '../lib/concerto-projects.js';
+import { authorizeWorkspace } from '../lib/concerto-workspaces.js';
 
 const REAL_HOME = userInfo().homedir;
 const ENV_KEYS = ['HOME', 'USERPROFILE', 'DSH_COORDINATE_DIR', 'DSH_HOME', 'DSH_TEST_GUARD', 'NODE_TEST_CONTEXT'];
@@ -247,8 +247,8 @@ test('#236 假 HOME 下三个写点照常落盘（守卫不误伤隔离用例）
 test('#236 五个写点都接了守卫（源码级接线检查：本进程测不到真写生产的那条路）', () => {
   const writers = [
     'lib/session-roles.js', // appendRuntimeLine
-    'lib/studio-workspaces.js', // saveWorkspaces
-    'lib/studio-projects.js', // writeProjectFile
+    'lib/concerto-workspaces.js', // saveWorkspaces
+    'lib/concerto-projects.js', // writeProjectFile
     'lib/web-server-targeting.js', // resolveGithubAuthRoot / appendPanelLog
     'lib/watcher-remote.js', // logRejection
   ];

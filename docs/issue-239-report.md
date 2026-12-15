@@ -10,7 +10,7 @@
    却只用 `coordinateHome()` 判生产（旧 `isBlockedProductionWrite` 末行），完全不看 `file`。
    于是测试进程 + 真实 HOME 下 `upsertProject(patch, <临时文件>)` 被 `PRODUCTION_WRITE_REFUSED` 拒，
    错误文案还点名那个临时文件（审校 probe4 实跑复现）。四个调用点
-   （`lib/session-roles.js:146`、`lib/studio-projects.js:53`、`lib/studio-workspaces.js:129`、
+   （`lib/session-roles.js:146`、`lib/concerto-projects.js:53`、`lib/concerto-workspaces.js:129`、
    `lib/web-server-targeting.js:114`）都传 `file`，全都在「判错了对象」的射程里，只是仓库内没有
    走「测试进程 + 真实 HOME + 自定义 file」这条路的用例，所以是潜在假阳性。
 2. **夹具在受限沙箱起不来**。旧 `makeFakeHome()` 只在 `dirname(tmpdir())` / `dirname(dirname(tmpdir()))`

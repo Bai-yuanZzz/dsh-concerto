@@ -27,7 +27,7 @@
 
 ### 3. 其它同步
 
-- `lib/constraint-defs.js:20`、`lib/studio-constraints.js:5`、`lib/tools-introspect.js:121` 的「内置 N 条」文案从 21 改成 22（条数以 `BUILTIN.length` 为准）。
+- `lib/constraint-defs.js:20`、`lib/concerto-constraints.js:5`、`lib/tools-introspect.js:121` 的「内置 N 条」文案从 21 改成 22（条数以 `BUILTIN.length` 为准）。
 - `scripts/self-check-constraints.mjs:41` 加 `DOC_LINE_REF_TARGETS_ID`，自检里新增 9 条目标用例（含「banner 树指向祖先但没有该文件」「行号越界」「#LNNN 形态」「存档文档跳过」等）。
 - `test/doc-line-ref-targets.test.mjs` 新增 10 条真 git 用例（`makeRepo` 在 base 里提交一个 50 行的 `lib/session-roles.js`；用例⑤把它在 head 长到 200 行，证明「按本单提交 / 按本单改动后的树」按 head 侧解析、而「按 main」在那条引用上判越界）。
 - 文档：`docs/scheduling-architecture.md` 判据表补一行并改 basis 的行动说明；`docs/constraints.template.md`、`README.md`、`ARCHITECTURE.md` 的条数/清单同步；`changelog.d/242.md` 碎片一张（不追加 CHANGELOG.md）。

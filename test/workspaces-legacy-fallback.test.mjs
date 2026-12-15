@@ -23,7 +23,7 @@ import test from 'node:test';
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = dirname(here);
 const COORDINATE_HOME_URL = pathToFileURL(join(repoRoot, 'lib', 'coordinate-home.js')).href;
-const WORKSPACES_URL = pathToFileURL(join(repoRoot, 'lib', 'studio-workspaces.js')).href;
+const WORKSPACES_URL = pathToFileURL(join(repoRoot, 'lib', 'concerto-workspaces.js')).href;
 
 const home = mkdtempSync(join(tmpdir(), 'cs-legacy-home-'));
 const relocated = mkdtempSync(join(tmpdir(), 'cs-legacy-new-'));

@@ -10,7 +10,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { makePresetHarness } from './helpers/preset-harness.mjs';
-import { lettersPath, replyLetter, sendLetter } from '../lib/studio-letters.js';
+import { lettersPath, replyLetter, sendLetter } from '../lib/concerto-letters.js';
 
 const SECTION = 'concerto: letters pending';
 

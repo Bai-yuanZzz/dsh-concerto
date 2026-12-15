@@ -11,11 +11,11 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { planSectionOf, planPathsOf, planWithinScope, planWaiversOf } from '../lib/studio-intake.js';
+import { planSectionOf, planPathsOf, planWithinScope, planWaiversOf } from '../lib/concerto-intake.js';
 import { createTools } from '../lib/tools.js';
 import { createWatcher } from '../lib/watcher.js';
-import { buildReviewPrompt } from '../lib/studio-review.js';
-import { upsertIssue } from '../lib/studio-store.js';
+import { buildReviewPrompt } from '../lib/concerto-review.js';
+import { upsertIssue } from '../lib/concerto-store.js';
 
 const PLAN = '## 怎么做\n1. 先读 lib/x.js，改 y。\n2. 只改 lib/x.js 与 test/x.test.mjs。';
 
@@ -50,14 +50,14 @@ test('planSectionOf：缺段/空段/占位话拒，正常段取到下一个 h2 �
 function makeHarness(dir, extra = {}) {
   const ctx = { get: () => null };
   return createTools({
-    ctx, config: {}, workDir: () => dir, ensureStudio: async () => {},
+    ctx, config: {}, workDir: () => dir, ensureConcerto: async () => {},
     resolveIssueDir: () => dir,
     makeSemanticRoute: async () => null,
     executorFor: () => undefined,
     buildIssuePrompt: () => '干活',
     rulesForRole: () => '',
     makeMemoryFor: () => undefined,
-    trackStudioChild: () => {},
+    trackConcertoChild: () => {},
     loadSessionGithub: async () => ({ repo: '', autoMerge: false }),
     ...extra,
   });
@@ -66,15 +66,15 @@ function makeHarness(dir, extra = {}) {
 test('submit 缺 `## 怎么做` 拒单，机器码 BODY_NO_PLAN', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'cs-plan-gate-'));
   try {
-    const { studioTool } = makeHarness(dir);
-    const res = await studioTool.execute(
+    const { concertoTool } = makeHarness(dir);
+    const res = await concertoTool.execute(
       { action: 'submit', id: '9601', title: 't', folders: ['lib'], body: '## 问题\n只有问题，没有施工单。' },
       { agent: { id: 'test-parent' } },
     );
     assert.equal(res.ok, false);
     assert.equal(res.code, 'BODY_NO_PLAN', JSON.stringify(res));
     assert.match(res.report, /## 怎么做/);
-    const empty = await studioTool.execute(
+    const empty = await concertoTool.execute(
       { action: 'submit', id: '9602', title: 't', folders: ['lib'], body: '## 怎么做\n   \n## 验收\nx' },
       { agent: { id: 'test-parent' } },
     );
@@ -115,16 +115,16 @@ test('谁走闸谁不走：dispatch worker 缺段拒；reviewer 豁免；历史�
   try {
     git('init', '-q');
     git('-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'init');
-    const { studioTool } = makeHarness(dir);
+    const { concertoTool } = makeHarness(dir);
     const bare = '## 问题\n没有施工单。';
 
-    const worker = await studioTool.execute(
+    const worker = await concertoTool.execute(
       { action: 'dispatch', id: '9603', title: 't', folders: ['lib'], body: bare },
       { agent: { id: 'test-parent' } },
     );
     assert.equal(worker.code, 'BODY_NO_PLAN', JSON.stringify(worker));
 
-    const reviewer = await studioTool.execute(
+    const reviewer = await concertoTool.execute(
       { action: 'dispatch', id: '9604', title: 't', folders: ['lib'], body: bare, role: 'reviewer' },
       { agent: { id: 'root-1', session: { header: { id: 'root-1' } } } },
     );
@@ -164,7 +164,7 @@ test('#123 dispatch 只传 id：台账正文/字段兜底，显式 body 优先�
     git('init', '-q', '-b', 'main');
     git('-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'init');
     // buildIssuePrompt 走真实口径：任务书里带 issue.body（这样能看出底来自台账还是 args）
-    const { studioTool } = makeHarness(dir, {
+    const { concertoTool } = makeHarness(dir, {
       executorFor: () => executor,
       buildIssuePrompt: (issue) => `${issue?.title ?? ''}\n${issue?.body ?? ''}`,
     });
@@ -174,13 +174,13 @@ test('#123 dispatch 只传 id：台账正文/字段兜底，显式 body 优先�
     });
 
     // ① 只传 id → 不拒，任务书里是台账正文
-    const first = await studioTool.execute({ action: 'dispatch', id: '12301' }, parent);
+    const first = await concertoTool.execute({ action: 'dispatch', id: '12301' }, parent);
     assert.match(String(first.report ?? ''), /子会话/, `只传 id 应派成功：${JSON.stringify(first)}`);
     assert.ok(captured[0]?.includes('只改 lib/x.js 与 test/x.test.mjs'), `台账正文进任务书：${captured[0]}`);
     assert.match(captured[0], /台账标题/, '台账 title 也兜上了（不被空值覆盖）');
 
     // ② 显式传新 body → 用新的，不能被台账反过来盖掉
-    const second = await studioTool.execute({
+    const second = await concertoTool.execute({
       action: 'dispatch', id: '12301', body: '## 问题\ny\n\n## 怎么做\n1. 新计划 NEWPLAN。',
     }, parent);
     assert.match(String(second.report ?? ''), /子会话/, `带新 body 应派成功：${JSON.stringify(second)}`);
@@ -188,7 +188,7 @@ test('#123 dispatch 只传 id：台账正文/字段兜底，显式 body 优先�
     assert.ok(!captured[1]?.includes('只改 lib/x.js 与 test/x.test.mjs'), '台账旧正文不能回盖显式 body');
 
     // ③ 台账没有该 id + 只传 id → 仍 BODY_NO_PLAN（不许因为兜不到就 fail-open）
-    const third = await studioTool.execute({ action: 'dispatch', id: '12399' }, parent);
+    const third = await concertoTool.execute({ action: 'dispatch', id: '12399' }, parent);
     assert.equal(third.code, 'BODY_NO_PLAN', JSON.stringify(third));
     assert.equal(captured.length, 2, '被拒的单不许派出子会话');
   } finally {
@@ -228,8 +228,8 @@ function gitRepo(dir) {
 test('#270 施工单越界 → BODY_PLAN_OUT_OF_SCOPE（回执列出越界路径与当前写域）', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'cs-plan-scope-'));
   try {
-    const { studioTool } = makeHarness(dir);
-    const res = await studioTool.execute(
+    const { concertoTool } = makeHarness(dir);
+    const res = await concertoTool.execute(
       { action: 'submit', id: '27001', title: 't', folders: ['docs'], body: '## 怎么做\n1. 只改 `lib/x.js`。' },
       { agent: { id: 'test-parent' } },
     );
@@ -257,14 +257,14 @@ test('#270 写域内放行；`不在写域：`path`（理由）` 放行但回执
   };
   try {
     gitRepo(dir);
-    const { studioTool } = makeHarness(dir, {
+    const { concertoTool } = makeHarness(dir, {
       executorFor: () => executor,
       buildIssuePrompt: (issue) => `${issue?.title ?? ''}\n${issue?.body ?? ''}`,
     });
     const parent = { agent: { id: 'root-1', session: { header: { id: 'root-1' } } } };
 
     // ① 写域内 → 过闸，派出去，回执无警告
-    const ok = await studioTool.execute({
+    const ok = await concertoTool.execute({
       action: 'dispatch', id: '27002', title: 't', folders: ['docs'],
       body: '## 怎么做\n1. 只改 `docs/x.md`。',
     }, parent);
@@ -272,7 +272,7 @@ test('#270 写域内放行；`不在写域：`path`（理由）` 放行但回执
     assert.doesNotMatch(String(ok.report ?? ''), /警告/, `不该有越界警告：${ok.report}`);
 
     // ② 显式豁免（带理由）→ 过闸，回执把那条路径列成警告
-    const waived = await studioTool.execute({
+    const waived = await concertoTool.execute({
       action: 'dispatch', id: '27003', title: 't', folders: ['docs'],
       body: '## 怎么做\n1. 改 `docs/x.md`。\n2. 不在写域：`lib/x.js`（历史遗留，顺手修掉调用点）。',
     }, parent);
@@ -303,8 +303,8 @@ test('dispatch id=N role=reviewer 不带 body：审校任务书仍含台账里�
       start: async (spec) => { captured = String(spec?.prompt ?? ''); return { childId: 'fake-rv-1' }; },
       send: async () => {},
     };
-    const { studioTool } = makeHarness(dir, { executorFor: () => executor });
-    const res = await studioTool.execute(
+    const { concertoTool } = makeHarness(dir, { executorFor: () => executor });
+    const res = await concertoTool.execute(
       { action: 'dispatch', id: '9605', role: 'reviewer' }, // 不带 body
       { agent: { id: 'root-1', session: { header: { id: 'root-1' } } } },
     );

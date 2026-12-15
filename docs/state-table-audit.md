@@ -1,4 +1,4 @@
-# 状态表对账：`lib/studio-state.js` 的两张镜像表（#268）
+# 状态表对账：`lib/concerto-state.js` 的两张镜像表（#268）
 
 > 行号按 main `8d2203e` 取（#271 开工时的 `main` tip）。本单只动 `scripts/`、`test/`、`docs/`、
 > `changelog.d/`，`lib/` 一个字节没改，所以上面这些 `path:line` 合并后仍然成立。
@@ -40,7 +40,7 @@ node --import ./test/helpers/coordinate-home.mjs --test test/state-table-audit.t
 
 ## 3. 写守卫差分（`transitionTo` vs 真 `applyIssuePatch`）
 
-`transitionTo` 抄的是 `lib/studio-store.js:583` / `:591` 两处 `return` 的 if 顺序（表里行序 = 闸序），
+`transitionTo` 抄的是 `lib/concerto-store.js:583` / `:591` 两处 `return` 的 if 顺序（表里行序 = 闸序），
 所以差分就用同一组参数喂两边：
 
 - `record.status` × 6 个状态值；
@@ -88,13 +88,13 @@ node --import ./test/helpers/coordinate-home.mjs --test test/state-table-audit.t
 
 | 组 | 表里那一行 | 真闸 |
 | --- | --- | --- |
-| 中止单 | `lib/studio-state.js:59` —— `when: { abandoned: true }`，**不看 status** | `lib/studio-gates-merge.js:195` —— `closedReason.trim() === 'abandoned'` |
-| ALREADY_MERGED | `lib/studio-state.js:55` —— `status: 'DONE'` **且** `mergeCommit` | `lib/studio-gates-merge.js:182` —— `landedCommit && status === 'DONE'` |
-| 审校 PASS / 非 PASS | `lib/studio-state.js:97` —— `review: (v) => v !== 'PASS'` | `lib/studio-gates-merge.js:397` —— `review?.verdict !== 'PASS'`（落账 `:430`、`return` 在 `:431`） |
-| `reviewPartial` × `spawnBlocked` | `lib/studio-state.js:132` —— `reviewPartial: true, spawnBlocked: false` | `lib/studio-gates-merge.js:891`（部分覆盖拒）/ `:900`（`spawnBlocked` 为真就交测试闸）/ `:864`（事实来源 `review.sandbox.spawnBlocked`） |
-| `APPROVAL_REQUIRED` | `lib/studio-state.js:115-117` —— `high` / `sensitive` / 已停 APPROVING，都要 `approve: false` | `lib/studio-gates-merge.js:626`（`needsApproval`）→ `:631`（`approve !== true` 才拒），`code` 在 `:632` |
+| 中止单 | `lib/concerto-state.js:59` —— `when: { abandoned: true }`，**不看 status** | `lib/concerto-gates-merge.js:195` —— `closedReason.trim() === 'abandoned'` |
+| ALREADY_MERGED | `lib/concerto-state.js:55` —— `status: 'DONE'` **且** `mergeCommit` | `lib/concerto-gates-merge.js:182` —— `landedCommit && status === 'DONE'` |
+| 审校 PASS / 非 PASS | `lib/concerto-state.js:97` —— `review: (v) => v !== 'PASS'` | `lib/concerto-gates-merge.js:397` —— `review?.verdict !== 'PASS'`（落账 `:430`、`return` 在 `:431`） |
+| `reviewPartial` × `spawnBlocked` | `lib/concerto-state.js:132` —— `reviewPartial: true, spawnBlocked: false` | `lib/concerto-gates-merge.js:891`（部分覆盖拒）/ `:900`（`spawnBlocked` 为真就交测试闸）/ `:864`（事实来源 `review.sandbox.spawnBlocked`） |
+| `APPROVAL_REQUIRED` | `lib/concerto-state.js:115-117` —— `high` / `sensitive` / 已停 APPROVING，都要 `approve: false` | `lib/concerto-gates-merge.js:626`（`needsApproval`）→ `:631`（`approve !== true` 才拒），`code` 在 `:632` |
 
-`spawnBlocked` 只从 `facts.review.sandbox.spawnBlocked` 读（`lib/studio-state.js:173`），平级的
+`spawnBlocked` 只从 `facts.review.sandbox.spawnBlocked` 读（`lib/concerto-state.js:173`），平级的
 `facts.spawnBlocked` 不被认 —— 夹具多塞一层会得到「表说 REVIEW_PARTIAL、闸说合并成立」的假不一致，
 这正是本单第一版调试时踩到的（不是表的错，是事实没喂全）。
 
@@ -123,13 +123,13 @@ node --import ./test/helpers/coordinate-home.mjs --test test/state-table-audit.t
 
 裸 `:NNN` 的归属按**段落**取：表按真闸顺序分段（`// ---- 段落 ----`），段头里提到哪个 `lib/*.js`，
 该段内的裸锚就是那个文件的；段头没提就回到默认的合并闸。为什么不按「最近一次提到 `lib/*.js`」：
-行内的解释性注释常提到**别的**文件（如 `（lib/studio-gate-policy.js:92）` 用来类比判据口径），
+行内的解释性注释常提到**别的**文件（如 `（lib/concerto-gate-policy.js:92）` 用来类比判据口径），
 按「最近提到」会把整段锚算到错文件上，报出一串假模糊。
 
 段落归属是**启发式**，猜错不该判成「码不存在」：归属文件里根本没有该码时，拿**同一个行号**去其余
 `lib/*.js` 找，±3 行内有唯一现场就算命中（`detail` 会写明「裸锚按同一行号跨文件定位」）。行号只在
-**同一个文件内**比较 —— 拿 A 文件的行号去 B 文件量距离是无意义的（#271：`lib/studio-state.js:63`
-的裸锚 `:580` 本意是 `lib/studio-store.js:580` 的 `isRedoable`，却被归到 `lib/studio-gates-merge.js:580`）。
+**同一个文件内**比较 —— 拿 A 文件的行号去 B 文件量距离是无意义的（#271：`lib/concerto-state.js:63`
+的裸锚 `:580` 本意是 `lib/concerto-store.js:580` 的 `isRedoable`，却被归到 `lib/concerto-gates-merge.js:580`）。
 
 本轮实测：
 
@@ -138,12 +138,12 @@ node --import ./test/helpers/coordinate-home.mjs --test test/state-table-audit.t
 
 | 行 | 码 | 判定 | 现场 |
 | --- | --- | --- | --- |
-| lib/studio-state.js:70  | CHILD_TOMBSTONED  | 无锚     | 行上（含紧邻注释）没有 path:line 锚 |
-| lib/studio-state.js:97  | REVIEW_REQUIRED   | 锚处无码 | 最近 lib/studio-gates-merge.js:430（距锚 33 行），本行锚都没指着 return 那行 |
-| lib/studio-state.js:115 | APPROVAL_REQUIRED | 锚处无码 | 最近 lib/studio-gates-merge.js:632（距锚 6 行），本行锚都没指着 return 那行 |
-| lib/studio-state.js:117 | APPROVAL_REQUIRED | 锚处无码 | 锚文件里没有该码；码在 lib/studio-gates-merge.js:596（该文件没有本行的锚） |
+| lib/concerto-state.js:70  | CHILD_TOMBSTONED  | 无锚     | 行上（含紧邻注释）没有 path:line 锚 |
+| lib/concerto-state.js:97  | REVIEW_REQUIRED   | 锚处无码 | 最近 lib/concerto-gates-merge.js:430（距锚 33 行），本行锚都没指着 return 那行 |
+| lib/concerto-state.js:115 | APPROVAL_REQUIRED | 锚处无码 | 最近 lib/concerto-gates-merge.js:632（距锚 6 行），本行锚都没指着 return 那行 |
+| lib/concerto-state.js:117 | APPROVAL_REQUIRED | 锚处无码 | 锚文件里没有该码；码在 lib/concerto-gates-merge.js:596（该文件没有本行的锚） |
 
-无锚（不计）：lib/studio-state.js:78 / :82 / :85 / :141 / :144（都是 code: null 且没写锚）。
+无锚（不计）：lib/concerto-state.js:78 / :82 / :85 / :141 / :144（都是 code: null 且没写锚）。
 ```
 
 四条告警**都不是漂移**：`:97` 的锚 `:397` 指着判据（`review?.verdict !== 'PASS'`）而 `code` 在 `:430`；
@@ -159,16 +159,16 @@ node --import ./test/helpers/coordinate-home.mjs --test test/state-table-audit.t
 | 用例 | 注入什么 | 必须红在哪里 |
 | --- | --- | --- |
 | 写守卫零不一致 | — | 630 组零差异（副证：删枚举会先红在「规模变了」） |
-| 写守卫不是自证 | 临时目录里把 `lib/studio-state.js` 的 `String(opts?.source ?? '') !== 'remote'` 注成 `true` | `diffWriteGuard` 报差异，且分叉只出现在 `source:'remote'` 开关、必含 `RUNNING → READY` |
+| 写守卫不是自证 | 临时目录里把 `lib/concerto-state.js` 的 `String(opts?.source ?? '') !== 'remote'` 注成 `true` | `diffWriteGuard` 报差异，且分叉只出现在 `source:'remote'` 开关、必含 `RUNNING → READY` |
 | 闸差分零不一致 | — | 7 条一致（副证：五组 `code` 缺一个就红） |
 | 闸差分不是自证 | 注入「倒退的表」：中止单改回要求 `status === 'DONE'` | 恰好 1 条不一致，点名 `ISSUE_ABANDONED` |
 | 锚体检零 FAIL（整张表） | — | 41 行全进分母、8 行无码行零 FAIL、`无锚（不计）` 只来自无码行 |
-| 锚体检不是自证 | 一行锚改成 `lib/studio-state.js` 的第 `9999` 行 | 报 `锚失效`，`detail` 含「9999 越界」 |
-| 裸锚定位不是自证 | 一行带码 + 裸锚指向 `lib/studio-store.js` 的现场行，段头故意不点名文件 | 判 `命中`，`detail` 点名 `lib/studio-store.js:<行>`（旧写法会因拿 A 文件行号去 B 文件比距离而报 `码不存在`） |
+| 锚体检不是自证 | 一行锚改成 `lib/concerto-state.js` 的第 `9999` 行 | 报 `锚失效`，`detail` 含「9999 越界」 |
+| 裸锚定位不是自证 | 一行带码 + 裸锚指向 `lib/concerto-store.js` 的现场行，段头故意不点名文件 | 判 `命中`，`detail` 点名 `lib/concerto-store.js:<行>`（旧写法会因拿 A 文件行号去 B 文件比距离而报 `码不存在`） |
 | 分母口径 | — | `ok`、`total === STATE_ROWS.length`、`withCode + withoutCode === total`、`withoutCode === 8`、`noAnchorNotCounted` 与行计数一致 |
 | 锚解析认裸锚 | — | `parseAnchors` 对同一行给出「带义锚 + 裸锚」两条，并标出哪条是裸的 |
 
-注入全部发生在 `mkdtemp` 的临时副本里（`lib/studio-state.js` 零 `import`，单文件搬过去就能跑），
+注入全部发生在 `mkdtemp` 的临时副本里（`lib/concerto-state.js` 零 `import`，单文件搬过去就能跑），
 真文件一个字节都没动：跑完 `git status` 只剩本单四个文件（三个改动 + 一枚 `changelog.d/271.md`）。
 
 反向证据（写守卫那条为什么换个靶子）：第一版注入的是 `mayReopen` 里的 `opts?.source === 'remote'`，

@@ -11,7 +11,7 @@
 | 宿主主进程启动 | `DeepSeek Harness.exe` PID 40864 `2026-12-08 11:08:53` | `Get-Process` |
 | `REVIEW_PARTIAL` 引进 | `7883a66` `2026-12-08T17:10:16+08:00` merge issue-173 | `git log -S` |
 | `REVIEW_PARTIAL` **实际拦过一次** | `2026-12-09 12:28` `code_merge id=178` 被拒，措辞逐字来自 7883a66 | 实测回执 |
-| `reviewBindSha` / `reviewSandbox` 同对象写入 | `lib/studio-dispatch-send.js` 同一对象字面量 | #176 |
+| `reviewBindSha` / `reviewSandbox` 同对象写入 | `lib/concerto-dispatch-send.js` 同一对象字面量 | #176 |
 | 台账计数（184 单） | `reviewBindSha=87`、`reviewSandbox=0`、有 reviewer 派单记录 142、有 review 157 | `JSON.parse` 逐单统计 |
 
 ## 结论
@@ -34,7 +34,7 @@
 "dsh-agent-team-autonomy": "link:C:/Users/White/source/repos/dsh-agent-team-autonomy"
 ```
 
-`link:` 指向仓库工作树本体（`~/.dsh/profiles/desktop/.code-studio` 是个空目录，不是加载路径）。所以：
+`link:` 指向仓库工作树本体（`~/.dsh/profiles/desktop/.concerto` 是个空目录，不是加载路径）。所以：
 
 - **重启加载的是工作树现状，不是 HEAD** —— 有未提交改动，进内存的就是「HEAD + 半成品」；
 - 没有「重新安装 / 快照」这层，重启即生效，但也意味着没有中间缓冲。
@@ -43,7 +43,7 @@
 
 ## 上界的逐事件证据（不要只看单号）
 
-`reviewSandbox` 只在 `wantRole === 'reviewer'` 分支写（`lib/studio-dispatch-send.js:352`，按 #250 重取的 main `98394ee`；#221 时引作 `:246`、#228 之后引作 `:332`、再后来引作 `:339`，三次都已漂），worker 派单在新代码上也永远没有这个键 —— 所以只有 **`#176` 落盘（`2026-12-09T02:52Z`）之后发生的 reviewer 派单**才有信息量：
+`reviewSandbox` 只在 `wantRole === 'reviewer'` 分支写（`lib/concerto-dispatch-send.js:352`，按 #250 重取的 main `98394ee`；#221 时引作 `:246`、#228 之后引作 `:332`、再后来引作 `:339`，三次都已漂），worker 派单在新代码上也永远没有这个键 —— 所以只有 **`#176` 落盘（`2026-12-09T02:52Z`）之后发生的 reviewer 派单**才有信息量：
 
 | 单 | reviewer 派单（UTC） | 相对 02:52Z | `reviewSandbox` |
 | --- | --- | --- | --- |
@@ -65,7 +65,7 @@
 
 1. **`reviewSandbox` 是否落账**（决定性）：派一单审校 → 结算后读 `issue.reviewSandbox`。
    - 出现 `null` **或** `{mode, spawnBlocked, at}` 都算「写侧跑到了」；出现不了才是真缺陷。
-   - 顺带核 `review.sandbox` 是否被 `lib/studio-review-parse.js:102` 的 `typeof` 守卫吞掉。
+   - 顺带核 `review.sandbox` 是否被 `lib/concerto-review-parse.js:102` 的 `typeof` 守卫吞掉。
 2. **`#178` 行为**：`code_op set id=<READY 单> childId=<会话>` → 台账状态应转 RUNNING（旧代码保持 READY）。
 3. **`#174` REUSE 双出口**：派一单到已有副本的 issue → 回执应报复用三态之一，而不是「新建」。
    - **#224 起是四态**：多一个 `RESUMABLE`（会话没在跑、但没结算 = 被宿主重启/429 打断），回执措辞是「续跑原会话（上次被中断，未结算，串行追加）」+ `resume:{state,from,reason}`，不是「复用已有子会话」。用 `kill` 一单的会话再 `code_op dispatch id=` 复现。
@@ -75,7 +75,7 @@
 
 ## 复测结果（2026-12-09 13:47，重启后）
 
-宿主重启（新主进程 PID 34992，创建 `12:58:45`；GUI 端口 62677 → 58498）。重启前磁盘 `ba17157`、`porcelain` CLEAN、`lib/studio-writer.js` 不存在。
+宿主重启（新主进程 PID 34992，创建 `12:58:45`；GUI 端口 62677 → 58498）。重启前磁盘 `ba17157`、`porcelain` CLEAN、`lib/concerto-writer.js` 不存在。
 
 探针：`code_op dispatch id=182 role=reviewer` → `cs-182-mxfph4x7-1`。回执到手即读 `182.json`：
 
@@ -87,7 +87,7 @@
 
 `reviewSandbox.at` 与 `sessionLog` 最后一条 `reviewer @ 05:47:37.233Z` **同一毫秒**。
 
-**结论：「活代码旧」成立并被证实。** 今天 6 次 reviewer 派单缺键，是因为跑的是 `adff537` 之前的代码 —— 不是丢字段、不是 `lib/studio-review-parse.js:102` 吞键。`#187` 原第 1 段（「事实改从宿主读」）作废。
+**结论：「活代码旧」成立并被证实。** 今天 6 次 reviewer 派单缺键，是因为跑的是 `adff537` 之前的代码 —— 不是丢字段、不是 `lib/concerto-review-parse.js:102` 吞键。`#187` 原第 1 段（「事实改从宿主读」）作废。
 
 ### 附带查清的两件事
 
@@ -99,7 +99,7 @@
    }
    ```
 
-   `SANDBOX_MODES` = `read-only` | `workspace-write`，两档都返回 true —— 两档受限沙箱都拦 named pipes，Node `child_process` 默认 `stdio:'pipe'` 故 `node --test` 一律 EPERM。唯一能 spawn 的是 `danger-full-access`（等于取消沙箱）。所以 `mode=workspace-write` + `spawnBlocked=true` **不矛盾**，是查表的一致结果；错的是回执文案（`lib/tools-studio-dispatch.js:199`「可写、能跑 demo」）。
+   `SANDBOX_MODES` = `read-only` | `workspace-write`，两档都返回 true —— 两档受限沙箱都拦 named pipes，Node `child_process` 默认 `stdio:'pipe'` 故 `node --test` 一律 EPERM。唯一能 spawn 的是 `danger-full-access`（等于取消沙箱）。所以 `mode=workspace-write` + `spawnBlocked=true` **不矛盾**，是查表的一致结果；错的是回执文案（`lib/tools-concerto-dispatch.js:199`「可写、能跑 demo」）。
 
 2. **队列自愈**：`:348` 的 `if (!spawnBlocked) → REVIEW_PARTIAL` 不再命中；部分覆盖的 PASS 会走到 `:360-362` 设 `partialCoverage`，由测试闸（主 Agent 可写会话）补跑 `npm test`。「每单都得人工 `skipReview`」的常态随重启结束，无需改代码。
 

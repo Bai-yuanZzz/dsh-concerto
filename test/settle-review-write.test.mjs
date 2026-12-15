@@ -14,8 +14,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runCommand } from '../lib/runner.js';
-import { prepareIssue } from '../lib/studio-dispatch.js';
-import { getIssue, upsertIssue } from '../lib/studio-store.js';
+import { prepareIssue } from '../lib/concerto-dispatch.js';
+import { getIssue, upsertIssue } from '../lib/concerto-store.js';
 import { clearMarks, markChild, markOf, isTombstoned } from '../lib/session-roles.js';
 import { createChildEnd } from '../lib/index-child-end.js';
 
@@ -60,8 +60,8 @@ async function settleReviewer(issueId, { seedStart }) {
   const { handleChildEnd } = createChildEnd({
     ctx: { get: () => undefined, logger: { info() {}, debug() {}, warn() {} } },
     config: { autoMerge: false },
-    STUDIO_CHILDREN: new Map([[reviewerId, { dir, issueIds: [issueId] }]]),
-    trackStudioChild: () => {},
+    CONCERTO_CHILDREN: new Map([[reviewerId, { dir, issueIds: [issueId] }]]),
+    trackConcertoChild: () => {},
     executorFor: () => ({ adapter: 'fake', caps: {}, start: async () => ({ childId: 'x' }), send: async () => {}, list: async () => [], isLive: () => false }),
     makeMemoryFor: () => (async () => ''),
     autoMergeAfterPass: async (...args) => { settles.push(args); },
@@ -129,7 +129,7 @@ test('#187 反向：结论正常落账时结算不许误判失败', async () => 
 // 旧文案「可写、能跑 demo」是假的（用户照它去跑 node --test 一定 EPERM）。
 // 回执是模板字符串，驱动它要整个宿主 ctx；这里钉住源文件里那句话，防止假承诺被写回去。
 test('#187 派审校回执不再承诺「能跑 demo」，改说子进程被拦 + 覆盖由测试闸补', () => {
-  const src = readFileSync(new URL('../lib/tools-studio-dispatch.js', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('../lib/tools-concerto-dispatch.js', import.meta.url), 'utf8');
   assert.doesNotMatch(src, /能跑 demo/, '假承诺不许回来');
   assert.match(src, /走管道的子进程被内核拦/, '要说清到底拦的是什么');
   assert.match(src, /测试闸/, '要给出覆盖率的真正出口');

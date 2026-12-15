@@ -1,6 +1,6 @@
 # 调度：把 BotHarness assignment 绑到 issue 上
 
-`lib/studio-scheduler.js`（#61）与 `lib/studio-dispatch.js` 的 `bindExisting` 已经在主干，但它们需要一条消费路径才不空转。#64 补上了这两段：
+`lib/concerto-scheduler.js`（#61）与 `lib/concerto-dispatch.js` 的 `bindExisting` 已经在主干，但它们需要一条消费路径才不空转。#64 补上了这两段：
 
 - `lib/index.js` 把 `bindExisting` 挂到 `dispatch.bindExisting`，`scheduler.capabilities()` 里的 `bind` 才有 `true`（包装层归一后是 `{ ok, value }` 的 `value.bind`）。
 - 新 op `bindAssignments`（`code_op op=bindAssignments`）负责「发现 assignment → 逐条绑定」。
@@ -56,7 +56,7 @@ code_op op=bindAssignments work="<仓库路径或名字>" [dryRun=true]
 
 `getScheduler()` 给消费侧的东西有两种合法形状，`bindAssignments` 都收：
 
-- `lib/studio-scheduling.js` 的归一包装（`lib/index.js` 接线处给的正是它）；
+- `lib/concerto-scheduling.js` 的归一包装（`lib/index.js` 接线处给的正是它）；
 - 裸适配器（`createScheduler(...)` 的返回值，或手写的同形对象——`capabilities()` 返回裸 caps 而非 `{ ok, value }`）。
 
 `asScheduling()` 按包装标记（`Symbol.for('concerto.scheduling')`）认：已是包装就原样返回，不重复包；裸对象就地包一层。所以「消费侧必须拿到包装实例」不再是隐含契约，裸 `capabilities()` 也不会被误读成 `CAPABILITIES_FAILED`。

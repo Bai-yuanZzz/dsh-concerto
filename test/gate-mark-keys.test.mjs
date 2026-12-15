@@ -25,7 +25,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { createToolGate } from '../lib/studio-tool-gate.js';
+import { createToolGate } from '../lib/concerto-tool-gate.js';
 import { clearMarks, markChild, resolveMark, unmarkChild } from '../lib/session-roles.js';
 
 // 用例之间不留 mark：不依赖执行顺序，也不靠上一个用例恰好自己 unmark 干净。

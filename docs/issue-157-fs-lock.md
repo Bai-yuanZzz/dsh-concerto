@@ -8,7 +8,7 @@
 互斥点用的是 `openSync(lockPath, 'wx')`。Win32 上「文件已存在」的报码不唯一（`EPERM` / `EACCES` 也出现过），
 于是「有没有人持锁」没法从错误码看出来，只能先失败、再 `statSync` 猜、再给每次猜错补一段判据：
 
-- `lib/studio-store.js` 的 `confirmPending`（EEXIST 后再抢一把）+ `lockIsStale`（按 `stat` 结果三分支）；
+- `lib/concerto-store.js` 的 `confirmPending`（EEXIST 后再抢一把）+ `lockIsStale`（按 `stat` 结果三分支）；
 - `lib/session-roles.js` 的 `takeOverStaleLock` + 第二套重试预算 + 把 `EPERM/EACCES/EBUSY` 当竞争的 errno 集合。
 
 两处手写锁、两套预算、两套超龄判据 —— 症状各不相同，机制是同一个：**原语把「已存在」编码成了不可判的东西**。
@@ -33,7 +33,7 @@
 
 ### 迁两个调用方（删掉猜测层）
 
-- `lib/studio-store.js`：`mutateLedger` 整体包进 `withLedgerLock(repoRoot, async () => …)`；
+- `lib/concerto-store.js`：`mutateLedger` 整体包进 `withLedgerLock(repoRoot, async () => …)`；
   `writeAtomic` 改成调 `writeFileAtomic`（保留一次的 100ms 退避 + `recovery-<ts>` 兜底）。
   删掉 `LOCK_RETRIES`/`LOCK_RETRY_MS`/`LOCK_STALE_MS`、`verifyLedger`、`lockIsStale`、`acquireLedgerLock`、
   `confirmPending`。
@@ -100,7 +100,7 @@
 - `npm test`：**434 pass / 0 fail**（基线 424 + 新增 10）。
 - 生产标记表未被本单改动：`~/.dsh/coordinate/marks.json` 与开工前备份 `%TEMP%\marks-backup-157.json` SHA256 相同
   （`767E1540…F20516A2`）。
-- `lib/` 行数（对基线 `f35de96`，`git show` 实测）：`studio-store.js` 565 → 459，`session-roles.js` 873 → 757，
+- `lib/` 行数（对基线 `f35de96`，`git show` 实测）：`concerto-store.js` 565 → 459，`session-roles.js` 873 → 757，
   新增 `fs-lock.js` 251 —— **净 +28 行**。行数没降是因为新原语带了成段注释（`ponytail:` 天花板、「不许回退的边」、
   预算与升级兼容说明）；本单收益是删掉 208 行 errno 猜测层、把两处各自手写的锁换成一份，不是缩行数。
 
@@ -108,7 +108,7 @@
 
 - `test/dirty-copy-gate.test.mjs` ⑤ 仍用旧版**普通文件**形态造「锁被占」：行为正确（未超龄 → 等到超时会话
   `LEDGER_LOCK_TIMEOUT`），顺带成了升级兼容的活证据，所以没改写法，只把注释改准。真要更贴新形态，可以改成建锁目录。
-- `docs/open-items.md`、`lib/studio-workspace.js`（`saveIndex` 读-改-写无锁）、`lib/remote-outbox.js` 的事务锁仍是各自
+- `docs/open-items.md`、`lib/concerto-workspace.js`（`saveIndex` 读-改-写无锁）、`lib/remote-outbox.js` 的事务锁仍是各自
   手写的锁/无锁写入，不在本单写域内 —— #163（一实体一文件）只换了台账的落盘粒度，没碰这两处；再动写链时顺路收口。
 - 审校子会话的只读沙箱在本机跑不了 `npm test`（spawn EPERM），本单证据靠直跑单文件 + 全量直跑，审校只能静态判读。
 - 施工中踩到一次：用 PowerShell `Get-Content -Raw` + `Set-Content` 回写 `lib/fs-lock.js`，该 shell 是 PS 5.1、

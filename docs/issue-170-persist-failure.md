@@ -34,7 +34,7 @@
 
 `markChild` 不把存储失败抛给「会话已建」的调用方（#175）：会话本身能跑能结算，把派单报成失败会诱使调用方丢掉这个 id。
 但也不许静默 —— `registration` / `verified` 两个独立字段程序化可判，文案分别说清处置。
-工具层只吞 `MARK_NAME_TAKEN`（`lib/tools-studio-set.js:382`、`lib/studio-dispatch-bind.js:182,203`），其余异常照旧上抛。
+工具层只吞 `MARK_NAME_TAKEN`（`lib/tools-concerto-set.js:382`、`lib/concerto-dispatch-bind.js:182,203`），其余异常照旧上抛。
 子会话结算侧的 `unmarkSettled`（`lib/index-child-end.js:136`）本来就有 try/catch + 日志，不因抛错中断结算。
 
 ## 验证

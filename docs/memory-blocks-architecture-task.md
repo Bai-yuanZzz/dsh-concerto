@@ -36,9 +36,9 @@
 ## 三、模块与接口（最小 diff）
 
 - 新增 `lib/memory-blocks.js`：`classify` / `project` / `recall` / `resolveArchiveRoot` / `expand`（纯函数，无状态单例）。
-- `lib/studio-memory-events.js`（`rollEvents` 按月下沉）**不动**：它写的是 L0 摘要热层，与块投影两条独立写入线。
+- `lib/concerto-memory-events.js`（`rollEvents` 按月下沉）**不动**：它写的是 L0 摘要热层，与块投影两条独立写入线。
 - `lib/index-child-end.js:456-458`（`appendEvent` 旁）挂一条只读追加触发；或由 `memory-blocks` 直接读宿主日志增量投影，二选一在开工时按现场写侧定，报告需写明选了哪条。
-- `code_memory query` / `lib/tools-studio.js` 接 `recall(query, budget)`，旧 `queryEvents` 线性扫保留为 L0 路径并显式标层。
+- `code_memory query` / `lib/tools-concerto.js` 接 `recall(query, budget)`，旧 `queryEvents` 线性扫保留为 L0 路径并显式标层。
 - 落盘物：`archive/blocks/<scope>/<period>[-n].jsonl`、`archive/blocks/<scope>/<period>[-n].meta.json`（块行里没有的索引字段旁注）、`archive/index.jsonl`、`archive/terms/index.json`（派生物，可重建）。写侧同步宿主日志时把 `time`（毫秒）归一成 `ts`、缺 issue/sid 时补会话 sid；索引按 `logPath` 合并，多会话同步互不抹掉；块路径必须落在 `archive/blocks` 内。同一 `scope×period` 被不同 `logPath` 同时投影时不再冲突：后到者的块路径/块 id 追加 `logPath` 归属短哈希（`<period>~<hash>.jsonl` / `<scope>:<period>~<hash>`），两份块共存且 `rebuild()` 逐字节一致（#292 返工）。同批块因路径冲突改名时，`carryIn`/`carryOut` 的改名映射作用于整批所有块（含未改名块），返回对象与盘上 meta/index 一致。宿主会话日志是多帧 zstd 且尾帧可能半写：按帧头魔数逐帧解码、丢弃坏尾帧，前面完整帧事件照常读回与落盘；缓冲非空且一帧都解不出时明确抛错，不写半行垃圾。写侧整段读-改-写由 `lib/fs-lock.js` 的跨进程目录锁 `archive/.archive.lock` 保护（带超时与陈旧锁接管）；`index.jsonl` 的坏 JSON 行/读取错误一律上抛拒绝覆盖，只有 ENOENT 当作空索引；同一 `logPath` 再同步即便产出 0 块，也按该 `logPath` 归属清掉旧块、旁注与索引项。
 
 ### 注入分层（用户 12:31 拍板：小于 6 行够用，但要分成多层提醒）
@@ -67,7 +67,7 @@
 | 4 | **根不一致**：I6 只管块落盘，未管提醒读哪棵树 | `renderReminder` 必须从 `resolveArchiveRoot()` 拿的同一 `archive/index.jsonl` 读；验收让写侧 cwd=副本、读侧 root=主仓 |
 | 5 | **R2 语义污染**：用法说明混进 `recall` 返回结构，破坏 I5「每次返回必带 `layer`/`surface`」的断言 | R2 走独立 `renderReminder("R2")` 由命令层输出，零 `layer`、零预算（已改正上表 R2 行） |
 | 6 | **两个「层」撞名**：I5 `layer` = L0/L1/L2 精度层，`hintLayer` = R0/R1/R2 提醒层，实现者互换即静默降级 | 字段名固定互斥：`layer` 只属召回返回，`hintLayer` 只属提醒；验收断言不可互换 |
-| 7 | **查法字面量过期**：R0 写死 `code_memory query --q`，工具改名（#287 全仓改名先例）后提醒变死命令 | 命令名从 `lib/tools-studio.js` 注册项/单一常量 `COMMANDS` 生成，改回硬编码必红 |
+| 7 | **查法字面量过期**：R0 写死 `code_memory query --q`，工具改名（#287 全仓改名先例）后提醒变死命令 | 命令名从 `lib/tools-concerto.js` 注册项/单一常量 `COMMANDS` 生成，改回硬编码必红 |
 | 8 | **标签准入失守**：R1 触发若读台账自由文本标签，等于数据内容决定提醒层准入（I3 同类） | 触发只读 `phase` 与 `hintLayer` 两个枚举；#279 决定「注不注」，不决定「注什么」 |
 | 9 | **目录被当全量**：R1 只给最近 3 块，模型误以为目录穷尽 | 目录带 `shown/total/truncated`，与召回 `TRUNCATED` 同形 |
 
@@ -167,7 +167,7 @@
 8. 提醒分层：`renderReminder("R0", stats).length ≤3`、R0+R1 ≤6 且带 `hintLayer`；R2 只在 `--guide`/首次 `--full` 返回；`lib/preset.js` 注入段无硬编码块目录字面量（单一装配点）。改回 24 行固定目录必红。
 9. 提醒派生：改 `archive/index.jsonl` 的块计数后 R0 规模数字随之变；提醒字节计入 `hintBudget`、与 `hits` 分账且命中优先，`TRUNCATED` 只对命中段。
 10. 反思 1/2/6：`classify` 对 `derived` 提醒零索引项、`hintSkipped` +1，造 632 轮重复注入样本断言块内无提醒文本；R1 展开时连续展开 10 组 L2 仍返回 ≥1 条命中（`hintBudget` 与 `hits` 分账）；提醒段只带 `hintLayer`、召回返回只带 `layer`。
-11. 反思 3/4/7：索引行数变化但块号不变时 R0 文本逐字相同；写侧 cwd=副本、读侧 root=主仓断言 `renderReminder` 与 `resolveArchiveRoot()` 同根；命令名取自 `lib/tools-studio.js` 注册项，改回硬编码字面量必红。
+11. 反思 3/4/7：索引行数变化但块号不变时 R0 文本逐字相同；写侧 cwd=副本、读侧 root=主仓断言 `renderReminder` 与 `resolveArchiveRoot()` 同根；命令名取自 `lib/tools-concerto.js` 注册项，改回硬编码字面量必红。
 12. 反思 5/8/9：`recall` 返回结构不含 R2 说明项；触发只读 `phase`/`hintLayer` 枚举（塞自由文本标签不改变输出）；R1 目录必带 `shown/total/truncated`。
 13. 位置与缓存：构造一份变化后的现场摘要，断言注入文本落在 outbound body 的 tail 区（divergence class = `tail-append`）、`prompt rewrite` 计数不增；提醒样本作消息内容追加而 `classify` 仍零索引（与验收 10 同源）；把提醒塞进 params 区的实现必红。**不以 hit% 单独作验收**，同时断言 fold economics 的 net 不下降。
 14. I7 静态前缀（**仅本次修复的核对，不进合并闸**）：改完后核对 `lib/preset.js` 全部 `prompt.section` 注册的 `text` 为字符串/字符串数组，动态段已迁到尾部追加或工具按需读；静态段（`'concerto: copy discipline'`）保留不动。用现有 `code_constraints check` 跑一遍确认无新 FAIL 即可，**不新增 `dynamic-prompt-section` 判据**。
@@ -185,7 +185,7 @@
 ### 13:48 注入位置答复（开单前，用户问「user 是动态的，user 前或后应该都可以吧」）
 
 - 结论：**两者都成立**。缓存前缀只到「第一个变化字节」为止；user 消息位于 system/tools 之后的消息流尾部，动态段不论在这条 user 之前还是之后，只要落在全部历史之后，前面的字节都不变。
-- 三个前提：① 只追加不插入 —— `agent/inbox/spliced` 的 `start` 指向消息数组末尾，`start:0` 会把后面全部历史推走（`mid-history 1092`）；② 顺序每轮固定 —— 一轮在前一轮在后，同组内容位置交替会改尾部字节，落到 `tail(params/notes)` 3206 次，`tail-append 0` 说明现状一次都没做到；③ 放在 user 之后时模型把它当最新输入，按 #286 口径带 `[工作室]` 之类来源前缀，插件事实不自称用户。
+- 三个前提：① 只追加不插入 —— `agent/inbox/spliced` 的 `start` 指向消息数组末尾，`start:0` 会把后面全部历史推走（`mid-history 1092`）；② 顺序每轮固定 —— 一轮在前一轮在后，同组内容位置交替会改尾部字节，落到 `tail(params/notes)` 3206 次，`tail-append 0` 说明现状一次都没做到；③ 放在 user 之后时模型把它当最新输入，按 #286 口径带 `[Concerto]` 之类来源前缀，插件事实不自称用户。
 - 倾向放在真实 user **之后**：直接复用宿主 `surfaceOp:"append"` 的独立 user 消息通道（`<scenario_skills>` `seq=14`、`time-context` `seq=15` 已如此），不新造注入通道、不碰 tools/params 区。
 - 核对口径（非判据、不硬拦）：`BODY STABILITY` 出现 `tail-append > 0`、`mid-history` 与 prompt rewrite 计数下降。
 - 开单范围（**13:50 用户选「调整口径后再开」，施工单未提交，等新口径重写**）：一单改 `lib/preset.js` 三段动态段（`lib/preset.js:26-43` 记忆/规则层、`lib/preset.js:53-65` 信件、`lib/preset.js:45-51` 锚点）迁出 `prompt.section` 的 `text()`；`lib/preset.js:117-148` 静态段保留；含 `test/**`、`docs/**`、`changelog.d/**` 与验收 13/14 的本次核对。并发上限 4 用不上：同一文件并行分叉必冲突，一单最省。
@@ -214,13 +214,13 @@
 ### 记忆层接线落地状态（#292 / #293，2026-12-15）
 
 - **写侧投影（#292 已落地）**：`lib/memory-blocks-store.js` 的 `writeProjection` / `rebuild` / `readSessionLog` 与 CLI `--sync <logPath>` / `--rebuild [root]` 已落地；块落盘 `archive/blocks/**` + `archive/index.jsonl` + `archive/terms/index.json`，跨进程目录锁、原子写、坏索引 `INDEX_CORRUPT` 拒覆盖、块路径越界 `BLOCK_PATH_ESCAPE`；`test/memory-blocks-store.test.mjs` 覆盖。**未接线**：`rollEvents` 下沉时自动触发投影、旧事件懒迁移（当前靠 CLI 手动同步）。
-- **读侧召回（#293 已落地）**：`lib/memory-blocks-read.js`（`loadArchive` 读 `archive/index.jsonl` + `blocks/**`，并与 index 的 `count/bytes/sha256` 比对，对不上 `INDEX_CORRUPT`；`queryMemoryBlocks` 建 `Budget` 调 `recall`），`code_memory query` 在 `lib/tools-memory.js` 接线：有索引走块召回，报告显式打印 `layer`/`surface`（空命中=L0 + `degraded: "L0 only"`；默认 L1，仅 `layer=2`/`expand` 才出 L2；`hops` 上限 1；字节超限 `TRUNCATED` + `remainingSeq` + 截断提示；截断且无命中不再打印「没有命中」），并输出命中的 `refs.l2`（工具调用数 + 下钻入口）、`l2Pointers`、空命中 `catalog`；无 `archive/index.jsonl` 时显式回落旧 `queryEvents` 线性扫并标 `layer: L0` + `degraded: "L0 only"`。旧参数 `since/until/issue/text/limit` 映射进 `recall`；块行不含正文（I1），旧 `text` 子串额外扫 `events.jsonl` 摘要事件并单列 `L0 摘要事件命中`；块行也无 repo 列，`repos` 非空时工具层显式回落旧线性扫并按仓库收窄；`sid` 同时传入块召回、块路径的 L0 摘要扫描和无索引回落（`queryEvents` 新增 `sid` 过滤，热/冷会话文件按文件名归属，workspace 事件按自身 `sid`），跨会话结果不混入；非法 `since/until` 丢弃并警告。`queryEvents` 兜底语义未改，`recent`/`knowledge`/清单分支未动。`test/memory-blocks-read.test.mjs` 13 用例 + `node lib/studio-memory-events.js` / `node lib/memory-blocks.js` 自检通过。
+- **读侧召回（#293 已落地）**：`lib/memory-blocks-read.js`（`loadArchive` 读 `archive/index.jsonl` + `blocks/**`，并与 index 的 `count/bytes/sha256` 比对，对不上 `INDEX_CORRUPT`；`queryMemoryBlocks` 建 `Budget` 调 `recall`），`code_memory query` 在 `lib/tools-memory.js` 接线：有索引走块召回，报告显式打印 `layer`/`surface`（空命中=L0 + `degraded: "L0 only"`；默认 L1，仅 `layer=2`/`expand` 才出 L2；`hops` 上限 1；字节超限 `TRUNCATED` + `remainingSeq` + 截断提示；截断且无命中不再打印「没有命中」），并输出命中的 `refs.l2`（工具调用数 + 下钻入口）、`l2Pointers`、空命中 `catalog`；无 `archive/index.jsonl` 时显式回落旧 `queryEvents` 线性扫并标 `layer: L0` + `degraded: "L0 only"`。旧参数 `since/until/issue/text/limit` 映射进 `recall`；块行不含正文（I1），旧 `text` 子串额外扫 `events.jsonl` 摘要事件并单列 `L0 摘要事件命中`；块行也无 repo 列，`repos` 非空时工具层显式回落旧线性扫并按仓库收窄；`sid` 同时传入块召回、块路径的 L0 摘要扫描和无索引回落（`queryEvents` 新增 `sid` 过滤，热/冷会话文件按文件名归属，workspace 事件按自身 `sid`），跨会话结果不混入；非法 `since/until` 丢弃并警告。`queryEvents` 兜底语义未改，`recent`/`knowledge`/清单分支未动。`test/memory-blocks-read.test.mjs` 13 用例 + `node lib/concerto-memory-events.js` / `node lib/memory-blocks.js` 自检通过。
 - **与设计稿的偏离（如实）**：`lib/memory-blocks.js` 保持纯函数库，读盘 IO 拆到 `lib/memory-blocks-read.js`（写盘在 `lib/memory-blocks-store.js`）；`queryEvents` 未改成两段式（仍在无索引时兜底）；原文回取（`session_event_read`/zstd）未在本单接线，命中行给 `path` 块文件行指针与 `seq`。自动写侧触发/懒迁移留待后续单。
 - **注入侧提醒（#294 已落地）**：`lib/preset.js` 动态段末尾（letters 之后）调 `renderReminder('R0', { index })` 常驻 ≤3 行（仅 `index.length > 0` 时），本会话首次 `code_memory query` 置位进程内布尔后追加 `renderReminder('R1', { index })` ≤3 行（R0+R1 ≤6），R2 不进注入；触发表 `markSessionRecalled`/`sessionWasRecalled` 在 `lib/memory-blocks-read.js`（不落盘、不读自由文本），置位在 `lib/tools-memory.js` query 分支；缺/坏索引不注入、不抛；`test/preset-inject.test.mjs` 4 条 #294 用例。R1 触发为「首次召回」近似，未接 #279 标签命中。
 
 ## 六、约束与禁止
 
-- 不改精度三层定义、不改召回协议四条硬上限的值（只把它们收进 `Budget`）；不动 `lib/studio-memory-events.js` 导出签名与 `queryEvents` 兜底语义以外的字段。
+- 不改精度三层定义、不改召回协议四条硬上限的值（只把它们收进 `Budget`）；不动 `lib/concerto-memory-events.js` 导出签名与 `queryEvents` 兜底语义以外的字段。
 - 不引入新依赖、不建图数据库；向量检索口子保留但本单不接。
 - 不动 `lib/preset.js` 注入段之外的内容；注入已拍板为「≤6 行分层提醒（R0 ≤3 常驻 + R1 ≤3 触发展开，R2 仅显式查询）」，复用 #279 按标签按需注入机制，不新开固定行数段；实现后报告写明分层实装与 R0/R1 行数旋钮。
 - 提醒是 I2 单向派生链的一环（标 `derived`、被 `classify` 排除）；`hintLayer` 与召回 `layer` 字段不互换；R2 不进 `recall` 返回结构（验收 9/10/12 同源，无互相作废条款）。

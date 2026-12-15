@@ -1,12 +1,12 @@
 // #78 谁有资格改谁的 scope：自动采集（@nongate）不得改人工规则的 scope/tags。
-// 判据在 addRule 内部一处，调用点（studio-experience / tools.js）不各写 if。
+// 判据在 addRule 内部一处，调用点（concerto-experience / tools.js）不各写 if。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, rmSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { addRule, loadRules, rulesPath } from '../lib/studio-rules.js';
-import { harvestAndStore } from '../lib/studio-experience.js';
+import { addRule, loadRules, rulesPath } from '../lib/concerto-rules.js';
+import { harvestAndStore } from '../lib/concerto-experience.js';
 
 function tmpWs() {
   const root = mkdtempSync(join(tmpdir(), 'rule-precedence-'));

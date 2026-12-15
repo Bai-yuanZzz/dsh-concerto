@@ -13,10 +13,10 @@ import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runCommand } from '../lib/runner.js';
-import { prepareIssue, commitWorktreePending, mergeWorkspace } from '../lib/studio-dispatch.js';
-import { recordReview, stampReviewStart } from '../lib/studio-review-record.js';
-import { patchIdOf } from '../lib/studio-worktree.js';
-import { getIssue, upsertIssue } from '../lib/studio-store.js';
+import { prepareIssue, commitWorktreePending, mergeWorkspace } from '../lib/concerto-dispatch.js';
+import { recordReview, stampReviewStart } from '../lib/concerto-review-record.js';
+import { patchIdOf } from '../lib/concerto-worktree.js';
+import { getIssue, upsertIssue } from '../lib/concerto-store.js';
 
 const ID = '9101';
 

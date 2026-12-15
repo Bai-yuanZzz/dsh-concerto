@@ -78,7 +78,7 @@
 纯函数，输入一条 issue，输出形态 + 理由。不猜、不调模型。
 
 ```js
-// lib/studio-form.js  （提议；未实现）
+// lib/concerto-form.js  （提议；未实现）
 export function decideForm(issue) {
   const scopes = issue.write_scope ?? [];
   const reasons = [];

@@ -5,7 +5,7 @@
  * 而旧实现既不复核也不重试，更不留档 —— git 已合、台账停在 REVIEW 的分叉只能手工补。
  *
  * 用例直接打写口 `upsertIssue`（saveIssues 的唯一调用者），mock `fs.renameSync`
- * （studio-store 走 `import fs from 'node:fs'`，是同一份模块对象，改属性即可生效），不需要真磁盘权限。
+ * （concerto-store 走 `import fs from 'node:fs'`，是同一份模块对象，改属性即可生效），不需要真磁盘权限。
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -13,7 +13,7 @@ import fs from 'node:fs';
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { upsertIssue, getIssue } from '../lib/studio-store.js';
+import { upsertIssue, getIssue } from '../lib/concerto-store.js';
 
 const origRename = fs.renameSync;
 

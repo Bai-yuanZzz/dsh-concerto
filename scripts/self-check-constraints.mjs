@@ -27,12 +27,12 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { GIT_STDIO } from '../lib/studio-constraints.js';
+import { GIT_STDIO } from '../lib/concerto-constraints.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, '..');
 const ALLOW_PATH = join(HERE, 'constraint-self-allow.json');
-// #93：自查也必须走盘上的判据入口。本进程 import 的 studio-constraints.js 是启动那一刻的旧模块
+// #93：自查也必须走盘上的判据入口。本进程 import 的 concerto-constraints.js 是启动那一刻的旧模块
 // （它能算 BUILTIN.length，但「跑判定」只能交给子进程，否则自查仍是旧代码测新代码）。
 const CONSTRAINT_CLI = join(HERE, '..', 'lib', 'constraint-cli.mjs');
 
@@ -40,7 +40,7 @@ const INJECTION_ID = 'shell-template-injection';
 const DOC_LINE_REF_ID = 'doc-line-ref-basis';
 const DOC_LINE_REF_TARGETS_ID = 'doc-line-ref-targets';
 const COUNT_TEXT = /内置\s*(\d+)\s*条/g;
-// 与 lib/studio-constraints.js 的 GATE_SAFE 同形，但**锚在注释开头**：真豁免是一条只有
+// 与 lib/concerto-constraints.js 的 GATE_SAFE 同形，但**锚在注释开头**：真豁免是一条只有
 // `// gate: safe <理由>` 的注释；而「文档里提到这个语法」的句子（判据自己的 check/action
 // 描述、本文件的说明）不算出口。判据那边不锚是因为它要认整行任意位置，这里统计的是「谁在用」。
 const GATE_SAFE = /^\/\/\s*gate:\s*safe\s+(\S.*)$/;
@@ -90,7 +90,7 @@ function libFiles() {
 }
 
 // 判据引擎要读 `git diff` 输出，所以执行必然用管道；探测必须与执行同一形态（#84）。
-// 单一来源（#85）：与 lib/studio-constraints.js 的 git() 共用同一个常量，不靠两处约定对齐。
+// 单一来源（#85）：与 lib/concerto-constraints.js 的 git() 共用同一个常量，不靠两处约定对齐。
 const EXEC_STDIO = GIT_STDIO;
 
 /**
@@ -341,15 +341,15 @@ export function scanDocLineRefBasis(exec = execFileSync) {
     git('config', 'user.name', 'self-check');
     // 目标文件必须 commit 进 base：#242 的引用对象要在「banner 声明的那棵树」里读得到，
     // 只有工作区里有文件不够（banner 树 = base sha，读的是 `git show base:<path>`）。
-    const target = join(tmp, 'lib', 'studio-constraints.js');
+    const target = join(tmp, 'lib', 'concerto-constraints.js');
     mkdirSync(dirname(target), { recursive: true });
     writeFileSync(target, Array.from({ length: 20 }, (_, i) => `// 第 ${i + 1} 行`).join('\n') + '\n', 'utf8');
-    git('add', 'lib/studio-constraints.js');
+    git('add', 'lib/concerto-constraints.js');
     git('commit', '-q', '-m', 'base');
     const baseSha = git('rev-parse', 'HEAD').trim();
     const doc = join(tmp, 'docs', 'demo.md');
     mkdirSync(dirname(doc), { recursive: true });
-    const refs = '见 `lib/studio-constraints.js:12`。\n';
+    const refs = '见 `lib/concerto-constraints.js:12`。\n';
     const pushDown = (n) => Array.from({ length: n }, (_, i) => `第 ${i + 1} 段说明。`).join('\n');
     // 未跟踪文件在 checkDiff 里就是「本次新增」，不污染本仓工作区。
     const hitsOf = (id, text, path = doc) => {
@@ -398,12 +398,12 @@ export function scanDocLineRefBasis(exec = execFileSync) {
         {
           name: '行号越界（999 > 20 行）',
           want: 1,
-          got: runT(`> 行号按 main \`${baseSha.slice(0, 7)}\` 取\n\n见 \`lib/studio-constraints.js:999\`。\n`),
+          got: runT(`> 行号按 main \`${baseSha.slice(0, 7)}\` 取\n\n见 \`lib/concerto-constraints.js:999\`。\n`),
         },
         {
           name: '区间越界（3-999）',
           want: 1,
-          got: runT(`> 行号按 main \`${baseSha.slice(0, 7)}\` 取\n\n见 \`lib/studio-constraints.js:3-999\`。\n`),
+          got: runT(`> 行号按 main \`${baseSha.slice(0, 7)}\` 取\n\n见 \`lib/concerto-constraints.js:3-999\`。\n`),
         },
         {
           name: '引用的文件在那棵树里不存在（lib/nodir/nope.js:3）',
@@ -418,23 +418,23 @@ export function scanDocLineRefBasis(exec = execFileSync) {
         {
           name: 'GitHub 形态 path#L99 同样反问行号（越界）',
           want: 1,
-          got: runT(`> 行号按 main \`${baseSha.slice(0, 7)}\` 取\n\n见 \`lib/studio-constraints.js#L99\`。\n`),
+          got: runT(`> 行号按 main \`${baseSha.slice(0, 7)}\` 取\n\n见 \`lib/concerto-constraints.js#L99\`。\n`),
         },
         {
           name: 'URL 里的 #L999 不算本仓引用（前面紧挨 /）',
           want: 0,
-          got: runT(`> 行号按 main \`${baseSha.slice(0, 7)}\` 取\n\n见 https://github.com/o/r/blob/main/lib/studio-constraints.js#L999。\n`),
+          got: runT(`> 行号按 main \`${baseSha.slice(0, 7)}\` 取\n\n见 https://github.com/o/r/blob/main/lib/concerto-constraints.js#L999。\n`),
         },
         {
           name: '无 banner 时按 head 侧核对目标（越界仍判）',
           want: 1,
-          got: runT(`# demo\n\n见 \`lib/studio-constraints.js:999\`。\n`),
+          got: runT(`# demo\n\n见 \`lib/concerto-constraints.js:999\`。\n`),
         },
         {
           name: 'changelog.d 碎片整类豁免（越界引用也不判）',
           want: 0,
           got: (runT(`> 行号按 main \`${baseSha.slice(0, 7)}\` 取\n\n${refs}`),
-            runT(`- 修好了\n\n见 \`lib/studio-constraints.js:9999\`。\n`, join(tmp, 'changelog.d', '237.md'))),
+            runT(`- 修好了\n\n见 \`lib/concerto-constraints.js:9999\`。\n`, join(tmp, 'changelog.d', '237.md'))),
         },
       ],
     };

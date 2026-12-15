@@ -1,6 +1,6 @@
 # 工作区状态目录架构（`.Concerto`）
 
-> 状态：**已基本落地**（`lib/studio-workspace.js` / `studio-repo.js` / `studio-rules.js` 等；个别细节以 lib 实现为准）。设计与落地对照见文末「落地清单」。
+> 状态：**已基本落地**（`lib/concerto-workspace.js` / `concerto-repo.js` / `concerto-rules.js` 等；个别细节以 lib 实现为准）。设计与落地对照见文末「落地清单」。
 
 ## 为什么有这个目录
 
@@ -180,7 +180,7 @@
 
 一句话：**workspace.md 记「这个项目长什么样」，rules.json 记「在这个项目里该怎么干活、谁必须守」**。
 
-## 仓库发现与身份匹配（`lib/studio-repo.js`）
+## 仓库发现与身份匹配（`lib/concerto-repo.js`）
 
 发现顺序：
 
@@ -213,14 +213,14 @@ PR 目的地独立于 issue 来源：
 实现落点：
 
 - `dispatchIssue`：先探目标目录是不是 git 仓库。是 → 建 worktree 隔离；不是 → **跳过 worktree，就地改目录**（子会话 cwd 指向该目录）。
-- `studio-pr.js`：保持 `git rev-parse --is-inside-work-tree` 校验，错误话术改人话。
+- `concerto-pr.js`：保持 `git rev-parse --is-inside-work-tree` 校验，错误话术改人话。
 - `ensureWatcher`：**只在绑了 GitHub（`sessions[sid].boundRepo` 有值）时才自动轮询**；本地 inbox 保留给手动 `/concerto-watch scan`。
 
 ## 一次绑定发生什么
 
 ```
 用户: /concerto-watch github someone/astrbot --pr someone/astrbot --head white-gamerzzz
-  ↓ studio-repo 发现仓库（工作区本身 or 子目录扫描；按 remotes→slug 匹配，多义报错）
+  ↓ concerto-repo 发现仓库（工作区本身 or 子目录扫描；按 remotes→slug 匹配，多义报错）
   ↓ 本地没有 → clone 到 .Concerto/repos/someone__astrbot/  (kind:"cloned")
   ↓ 写 sessions/<sid>/session.json + index.json.sessions[sid]
   ↓ 开轮询（只有绑了 GitHub 才自动跑）
@@ -235,15 +235,15 @@ PR 目的地独立于 issue 来源：
 
 ## 落地清单（已核对 lib 实现）
 
-- [x] `lib/studio-workspace.js`：读写 `.Concerto/index.json` + `sessions/<sid>/session.json`，原子写。
-- [x] `lib/studio-repo.js`：发现仓库（本体/子目录）、`git remote -v` 收集所有 slug、按 slug 匹配、缺失 clone、解析 issue 归属、算 PR 目的地。
-- [x] `lib/studio-rules.js`：读写 `memory/rules.json`、`addRule/listRules/removeRule` 纯函数、`rulesForRole(rules, role)` 过滤、归一化+去重+超限归档。
+- [x] `lib/concerto-workspace.js`：读写 `.Concerto/index.json` + `sessions/<sid>/session.json`，原子写。
+- [x] `lib/concerto-repo.js`：发现仓库（本体/子目录）、`git remote -v` 收集所有 slug、按 slug 匹配、缺失 clone、解析 issue 归属、算 PR 目的地。
+- [x] `lib/concerto-rules.js`：读写 `memory/rules.json`、`addRule/listRules/removeRule` 纯函数、`rulesForRole(rules, role)` 过滤、归一化+去重+超限归档。
 - [x] `concerto` 工具加 `action:"rule"`（op=add/list/remove，带 scope/tags）。
-- [x] `code_role_heartbeat` 工具：写 `.Concerto/memory/roles/<role>/state.md`（delta/state/risk/next）并可选追加 `decisions.md`；`lib/preset.js` 在 system prompt 里注入主管锚点 + 台账摘要（`lib/studio-roles.js`）。
-- [x] `lib/studio-constraints.js` + `code_constraints` 工具：三层判据合并（内置 40 条 / `docs/constraints.md` / `rules.json` 派生），`collectDiff`/`checkDiff`/`formatReport` 纯函数，git 与文件失败不抛、返回 `verdict:'UNKNOWN'` 并在 `reason` 写原因（**判不了 ≠ 通过**；早期版本写成「降级 WARN」是把跑不动当合格）。判据层已可调用（审校会话直接用）；合并闸自动接线在 S4b，且**不静态 import 引擎**——每次起 `lib/constraint-cli.mjs` 子进程现读盘上代码。
-- [x] 记忆四层迁到 `.Concerto`（`studio-memory.js` 扩展根路径 + 分层注入）；规则段也在这里注入（按 `markOf` 的 role 过滤）。
+- [x] `code_role_heartbeat` 工具：写 `.Concerto/memory/roles/<role>/state.md`（delta/state/risk/next）并可选追加 `decisions.md`；`lib/preset.js` 在 system prompt 里注入主管锚点 + 台账摘要（`lib/concerto-roles.js`）。
+- [x] `lib/concerto-constraints.js` + `code_constraints` 工具：三层判据合并（内置 40 条 / `docs/constraints.md` / `rules.json` 派生），`collectDiff`/`checkDiff`/`formatReport` 纯函数，git 与文件失败不抛、返回 `verdict:'UNKNOWN'` 并在 `reason` 写原因（**判不了 ≠ 通过**；早期版本写成「降级 WARN」是把跑不动当合格）。判据层已可调用（审校会话直接用）；合并闸自动接线在 S4b，且**不静态 import 引擎**——每次起 `lib/constraint-cli.mjs` 子进程现读盘上代码。
+- [x] 记忆四层迁到 `.Concerto`（`concerto-memory.js` 扩展根路径 + 分层注入）；规则段也在这里注入（按 `markOf` 的 role 过滤）。
 - [x] `dispatchIssue` 探 git → 非仓库就地改、不做 worktree。
 - [x] `lib/executor.js` 对外签名不变，内部委派到 `lib/adapters/*`（`dsh` / `cli` 两个适配器、手写 caps 清单、`normalizeOutcome` / `checkCaps`）；派单层接线留到 S6。
 - [x] `ensureWatcher` 只在绑了 GitHub 时自动轮询。
-- [x] `studio-pr.js` 按 `prRepo/prHeadOwner` 拼 `gh pr create`（显式 `prRepo`/`prHeadOwner` 参数，未做 CLI `--pr`/`--head` 旗标——已被参数覆盖替代）。
+- [x] `concerto-pr.js` 按 `prRepo/prHeadOwner` 拼 `gh pr create`（显式 `prRepo`/`prHeadOwner` 参数，未做 CLI `--pr`/`--head` 旗标——已被参数覆盖替代）。
 - [x] 全量自检（node --check + demo + 探针）+ commit。

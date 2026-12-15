@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { BUILTIN, checkDiff } from '../lib/studio-constraints.js';
+import { BUILTIN, checkDiff } from '../lib/concerto-constraints.js';
 import { DEF_BY_ID } from '../lib/constraint-defs.js';
 
 const ID = 'test-double-always-success';
@@ -65,7 +65,7 @@ const BLOCK_BODY = [
 ];
 const EMPTY_OBJECT = [
   'buildOpRegistry({',
-  '  studioTool: {}, mergeTool: {}, cancelIssue: async () => ({}), runCommand: async () => ({}),',
+  '  concertoTool: {}, mergeTool: {}, cancelIssue: async () => ({}), runCommand: async () => ({}),',
   '});',
 ];
 

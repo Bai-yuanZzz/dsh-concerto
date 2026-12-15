@@ -32,14 +32,14 @@
 ## 复算取法
 
 1. 用 `mkdtempSync` 建临时工作区，在那儿建 `.Concerto/memory/`，把上面的运行时 `rules.json` 原样 `copyFileSync` 进去（不改动主仓）。
-2. 从本仓 `lib/studio-rules.js` 导入 `rulesSectionText`、`loadRules`、`rulesReceipt`，对每个场景调 `rulesSectionText(root, opts)` 取 `.length`（与 `rulesReceipt().injectedChars`、`code_op rule list` 同一函数），行数是返回串里 `^- ` 的命中数。
+2. 从本仓 `lib/concerto-rules.js` 导入 `rulesSectionText`、`loadRules`、`rulesReceipt`，对每个场景调 `rulesSectionText(root, opts)` 取 `.length`（与 `rulesReceipt().injectedChars`、`code_op rule list` 同一函数），行数是返回串里 `^- ` 的命中数。
 3. 回执交叉校验：`rulesReceipt(root)` 应给 `total=44`、`injectable=16`、`gate=28`、`tagFilter='off'`；`tagFilter` 取 `intersection`（传了非空 tags）、`core-only`（显式 `[]`/`null`）或 `off`（没给 `opts.tags`）。
 
 ```js
 import { mkdtempSync, mkdirSync, copyFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { rulesSectionText, rulesReceipt } from './lib/studio-rules.js';
+import { rulesSectionText, rulesReceipt } from './lib/concerto-rules.js';
 const root = mkdtempSync(join(tmpdir(), 'cs-chars-'));
 mkdirSync(join(root, '.Concerto/memory'), { recursive: true });
 copyFileSync('C:/Users/White/source/repos/dsh-agent-team-autonomy/.Concerto/memory/rules.json',

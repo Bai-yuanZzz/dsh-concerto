@@ -3,7 +3,7 @@ import './helpers/coordinate-home.mjs';
 // ① 两个真进程并发自增，一次都别丢（旧实现 load→改→整表回写会丢）；
 // ② fn 声明之外有人改了台账 → LEDGER_WRITE_CONFLICT，且本次一个字都不落盘；
 // ③ fn 没改动 → 不落盘、revision 不动（拒绝的写不假装成功）；
-// ④ 「已落地」谓词只有 studio-store 一份，三种形态（DONE / 有 mergeCommit / 副本已拆）都认；
+// ④ 「已落地」谓词只有 concerto-store 一份，三种形态（DONE / 有 mergeCommit / 副本已拆）都认；
 // ⑤ 结算第二次写失败要在回执里说清；
 // ⑥ 锁建不出来（只读盘 / 满盘 / ACL）→ mkdir 报非 EEXIST → 毫秒级 LEDGER_WRITE_FAILED（不重试成超时）；
 // ⑦ mkdir 报非 EEXIST（ENOSPC/EROFS/EACCES）= 真写故障 → 毫秒级 LEDGER_WRITE_FAILED，不进重试循环；
@@ -20,14 +20,14 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
-  LEDGER_LOCK_FILE, STUDIO_DIR, appendProgress, getIssue, isLanded, loadIssues,
+  LEDGER_LOCK_FILE, CONCERTO_DIR, appendProgress, getIssue, isLanded, loadIssues,
   mutateLedger, upsertIssue,
-} from '../lib/studio-store.js';
-import { settleIssue } from '../lib/studio-dispatch-land.js';
-import { mergeWorkspace } from '../lib/studio-gates-merge.js';
+} from '../lib/concerto-store.js';
+import { settleIssue } from '../lib/concerto-dispatch-land.js';
+import { mergeWorkspace } from '../lib/concerto-gates-merge.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-const STORE_URL = pathToFileURL(join(ROOT, 'lib', 'studio-store.js')).href;
+const STORE_URL = pathToFileURL(join(ROOT, 'lib', 'concerto-store.js')).href;
 
 function makeRepo(prefix = 'cs-lock152-') {
   return mkdtempSync(join(tmpdir(), prefix));
@@ -74,7 +74,7 @@ test('① 两个真进程各写 50 次：一次都不丢，revision 单调递增
     assert.equal(row.hits, 100, `并发自增不许丢：期望 100，实际 ${row.hits}`);
     const { revision } = await loadIssues(repo);
     assert.ok(revision >= 100, `每次落盘都该 bump revision：${revision}`);
-    assert.ok(!readdirSync(join(repo, STUDIO_DIR)).includes(LEDGER_LOCK_FILE), '锁文件用完要删掉');
+    assert.ok(!readdirSync(join(repo, CONCERTO_DIR)).includes(LEDGER_LOCK_FILE), '锁文件用完要删掉');
   } finally { cleanup(repo); }
 });
 
@@ -89,7 +89,7 @@ test('② 声明之外被别路改过 → LEDGER_WRITE_CONFLICT，本次不落�
         data.issues.find((i) => String(i.id) === 'c1').report = 'mine';
         // 旁路写（#163 一实体一文件后没有整表可覆盖了）：绕过本锁直接改 c2 的实体文件，
         // 正是要防的那种插队 —— drift 靠 stat + 定向重读抓住它。
-        const file = join(repo, STUDIO_DIR, 'issues', 'c2.json');
+        const file = join(repo, CONCERTO_DIR, 'issues', 'c2.json');
         const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
         raw.status = 'DONE';
         raw.sneaked = true;
@@ -105,9 +105,9 @@ test('② 声明之外被别路改过 → LEDGER_WRITE_CONFLICT，本次不落�
     assert.equal(after.report, 'orig', '冲突时本次改动不许落盘');
     // #163：mutate 自己一个字节都没落盘 —— c2 的 sneaked 是旁路写自己留在盘上的（外部写的物理事实），
     // mutate 要证明的是它没把任何 fn 改动写出去：revision 不动即可。
-    const meta = JSON.parse(fs.readFileSync(join(repo, STUDIO_DIR, 'issues', '_meta.json'), 'utf8'));
+    const meta = JSON.parse(fs.readFileSync(join(repo, CONCERTO_DIR, 'issues', '_meta.json'), 'utf8'));
     assert.equal(meta.revision, revBefore, '冲突时 revision 不许 bump');
-    assert.equal(JSON.parse(fs.readFileSync(join(repo, STUDIO_DIR, 'issues', 'c1.json'), 'utf8')).report, 'orig');
+    assert.equal(JSON.parse(fs.readFileSync(join(repo, CONCERTO_DIR, 'issues', 'c1.json'), 'utf8')).report, 'orig');
   } finally { cleanup(repo); }
 });
 
@@ -134,7 +134,7 @@ test('④ 「已落地」谓词只剩一份：DONE / mergeCommit / 副本已拆�
   const defining = readdirSync(join(ROOT, 'lib'))
     .filter((name) => name.endsWith('.js'))
     .filter((name) => /function\s+isLanded\s*\(/.test(readFileSync(join(ROOT, 'lib', name), 'utf8')));
-  assert.deepEqual(defining, ['studio-store.js'], `isLanded 只许定义一次，实际：${defining.join(',')}`);
+  assert.deepEqual(defining, ['concerto-store.js'], `isLanded 只许定义一次，实际：${defining.join(',')}`);
 
   // 副本已拆（空壳）+ 中断窗口（mergeCommit 在册、status 仍 REVIEW）：文案必须说清中断窗口。
   // #210 审校②：这条回执由工具层接手自动收尾（settleAlreadyMerged），闸内部不许再塞人工命令 ——
@@ -144,7 +144,7 @@ test('④ 「已落地」谓词只剩一份：DONE / mergeCommit / 副本已拆�
     const shell = join(repo, '..', `${repo.split(/[\\/]/).pop()}-shell`);
     fs.mkdirSync(shell, { recursive: true });
     await upsertIssue(repo, { id: '9', status: 'REVIEW', worktree: shell, mergeCommit: 'deadbeefcafe' });
-    // #214：空壳判定（lib/studio-gates-merge.js:167）排在漂移/判据/测试**任何**闸之前，这条路径
+    // #214：空壳判定（lib/concerto-gates-merge.js:167）排在漂移/判据/测试**任何**闸之前，这条路径
     // 一条 git 都不该发 —— 替身按「收到命令就算用例失败」作答。老写法 `async () => ({ code: 0 })`
     // 不问命令就回成功，等于给「闸门口就收手」这件事配了个永远不被调用的证词（实测它一次都没被调）。
     const seen = [];
@@ -323,7 +323,7 @@ test('⑦b 撞 EEXIST 后对方立刻释放（stat 空窗）→ 立刻重抢成�
     assert.equal(mkdirCalls, 2, `该在第一次 EEXIST 后立刻再抢一把，实际 ${mkdirCalls} 次`);
     const data = await loadIssues(repo);
     assert.equal(data.revision, 1, `写入应正常落盘并 bump revision，实际 revision=${data.revision}`);
-    assert.ok(!readdirSync(join(repo, STUDIO_DIR)).includes(LEDGER_LOCK_FILE), '锁用完要删掉');
+    assert.ok(!readdirSync(join(repo, CONCERTO_DIR)).includes(LEDGER_LOCK_FILE), '锁用完要删掉');
   } finally {
     fs.mkdirSync = realMkdir;
     fs.statSync = realStat;
@@ -333,7 +333,7 @@ test('⑦b 撞 EEXIST 后对方立刻释放（stat 空窗）→ 立刻重抢成�
 
 test('⑧ 锁目录在盘上（别的进程持锁）→ 重试到 LEDGER_LOCK_TIMEOUT，别人的锁不删', async () => {
   const repo = makeRepo('cs-lockheld157-');
-  const lock = join(repo, STUDIO_DIR, LEDGER_LOCK_FILE);
+  const lock = join(repo, CONCERTO_DIR, LEDGER_LOCK_FILE);
   try {
     fs.mkdirSync(lock, { recursive: true });
     fs.writeFileSync(join(lock, 'owner.json'), JSON.stringify({ pid: 1, at: new Date().toISOString(), token: 'other' }));
@@ -351,7 +351,7 @@ test('⑧ 锁目录在盘上（别的进程持锁）→ 重试到 LEDGER_LOCK_TI
 
 test('⑨ 旧版锁文件（未超龄）→ 同样按占用等待到 LEDGER_LOCK_TIMEOUT（升级兼容：老 `.lock` 不许把路死锁、也不许立刻抢）', async () => {
   const repo = makeRepo('cs-locklegacy157-');
-  const lock = join(repo, STUDIO_DIR, LEDGER_LOCK_FILE);
+  const lock = join(repo, CONCERTO_DIR, LEDGER_LOCK_FILE);
   try {
     fs.mkdirSync(dirname(lock), { recursive: true });
     fs.writeFileSync(lock, JSON.stringify({ pid: 1, at: new Date().toISOString(), token: 'other' }));

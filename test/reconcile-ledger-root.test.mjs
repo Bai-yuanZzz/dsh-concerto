@@ -10,7 +10,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { reconcileOrphanRuns } from '../lib/studio-reconcile.js';
+import { reconcileOrphanRuns } from '../lib/concerto-reconcile.js';
 
 function git(cwd, ...args) {
   const res = spawnSync('git', ['-c', 'user.email=t@example.invalid', '-c', 'user.name=t', ...args], { cwd, encoding: 'utf8' });
@@ -57,7 +57,7 @@ test('#240 副本里的收敛被根闸拒：进 stats.refused，不静默吞', a
 test('#240 正常目录（主工作树）照旧收敛，refused 为空', async () => {
   const repo = makeRepoWithCopy();
   try {
-    const { upsertIssue } = await import('../lib/studio-store.js');
+    const { upsertIssue } = await import('../lib/concerto-store.js');
     await upsertIssue(repo.main, { id: '2', status: 'RUNNING' });
     const stats = await reconcileOrphanRuns({ dirs: [repo.main] });
     assert.equal(stats.revived, 1, `主工作树的孤儿照收：${JSON.stringify(stats)}`);

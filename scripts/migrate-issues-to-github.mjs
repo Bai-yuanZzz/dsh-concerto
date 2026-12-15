@@ -7,7 +7,7 @@
 // repo 默认取 <work>/.Concerto/github.json；token 默认取 <work>/.Concerto/github-token（或 --token）。
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { migrateIssuesToGithub } from '../lib/studio-github-migrate.js';
+import { migrateIssuesToGithub } from '../lib/concerto-github-migrate.js';
 
 function parseArgs(argv) {
   const args = { apply: false, json: false, work: process.cwd(), repo: '', token: undefined, help: false };

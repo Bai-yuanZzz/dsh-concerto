@@ -10,7 +10,7 @@ MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit
 
-撤掉 #52 的 channelSidebar 注册；dock 面板只留 code-studio-repos(81) 与 code-studio-settings(999)；删掉监控面板懒注册与 cs-open-monitor 分支，App 改成 iframe 内 location.search 自导航。
+撤掉 #52 的 channelSidebar 注册；dock 面板只留 concerto-repos(81) 与 concerto-settings(999)；删掉监控面板懒注册与 cs-open-monitor 分支，App 改成 iframe 内 location.search 自导航。
 ---
  lib/client.js   | 93 ++++++++++---------------------------------------
  web/src/App.jsx | 15 ++++----
@@ -21,14 +21,14 @@ index f15db32..243f64b 100644
 --- a/lib/client.js
 +++ b/lib/client.js
 @@ -718,38 +718,8 @@ window.__ModuleLoader__.load({
-             src: '/code-studio/' + (view ? '?view=' + view : ''),
+             src: '/concerto/' + (view ? '?view=' + view : ''),
              style: { width: '100%', height: '100%', border: '0', display: 'block' },
            });
 -          /* 单入口：面板列表只留 📁 仓库列表。监控面板懒注册——点仓库才临时
 -             注册并打开，关掉后 1s 内注销，按钮不会一直占面板列表。 */
 -          const monitorDef = () => ({
--            id: 'code-studio',
--            title: 'Code Studio',
+-            id: 'concerto',
+-            title: 'Concerto',
 -            icon: '🛠',
 -            scope: 'global',
 -            order: 80,
@@ -37,14 +37,14 @@ index f15db32..243f64b 100644
 -          });
 -          let monOff = undefined;
 -          const ensureMonitor = () => {
--            if (monOff) { try { dock.open('code-studio'); } catch { /* 已开着 */ } return; }
+-            if (monOff) { try { dock.open('concerto'); } catch { /* 已开着 */ } return; }
 -            try { monOff = dock.register(monitorDef()); } catch { /* 重复 id 等意外 */ return; }
--            try { dock.open('code-studio'); } catch { /* 打不开就算了 */ }
+-            try { dock.open('concerto'); } catch { /* 打不开就算了 */ }
 -          };
 -          const gcTimer = setInterval(() => {
 -            if (!monOff) return;
 -            let open = true;
--            try { open = dock.isOpen('code-studio'); } catch { open = true; }
+-            try { open = dock.isOpen('concerto'); } catch { open = true; }
 -            if (!open) { try { monOff(); } catch { /* 已注销 */ } monOff = undefined; }
 -          }, 1000);
 -          /* 反向通道：监控 iframe 点「仓库列表」→ 打开已常驻注册的仓库列表面板。
@@ -53,20 +53,20 @@ index f15db32..243f64b 100644
 -            const d = ev && ev.data;
 -            if (!d) return;
 -            if (d.type === 'cs-open-monitor') ensureMonitor();
--            else if (d.type === 'cs-open-repos') { try { dock.open('code-studio-repos'); } catch { /* 打不开就算了 */ } }
+-            else if (d.type === 'cs-open-repos') { try { dock.open('concerto-repos'); } catch { /* 打不开就算了 */ } }
 -          };
 -          window.addEventListener('message', onMsg);
 +          /* 图标条只留两个常驻入口：📁 仓库列表 + ⚙ 设置（order 垫底，落在底部）。
 +             监控不再是独立按钮——列表与监控是同一个 iframe 的两个视图，iframe 内自导航切换。 */
            const offs = [
              dock.register({
-               id: 'code-studio-repos',
+               id: 'concerto-repos',
 @@ -760,57 +730,32 @@ window.__ModuleLoader__.load({
                defaultPosition: { zone: 'left' },
                component: iframe('repos'),
              }),
 +            dock.register({
-+              id: 'code-studio-settings',
++              id: 'concerto-settings',
 +              title: '设置',
 +              icon: '⚙',
 +              scope: 'global',
@@ -80,7 +80,7 @@ index f15db32..243f64b 100644
 +          const onMsg = (ev) => {
 +            const d = ev && ev.data;
 +            if (!d || d.type !== 'cs-open-repos') return;
-+            try { dock.open('code-studio-repos'); } catch { /* 打不开就算了 */ }
++            try { dock.open('concerto-repos'); } catch { /* 打不开就算了 */ }
 +          };
 +          window.addEventListener('message', onMsg);
            return () => {
@@ -117,8 +117,8 @@ index f15db32..243f64b 100644
 -            style: { width: '100%', height: '100%', border: '0', display: 'block' },
 -          });
 -          const entries = [
--            { id: 'code-studio-repos', label: '仓库列表', icon: '📁', order: 5, scope: 'both', component: iframeFor('/code-studio/') },
--            { id: 'code-studio-settings', label: '设置', icon: '⚙', order: 900, scope: 'both', surface: 'settings', component: iframeFor('/code-studio/?view=settings') },
+-            { id: 'concerto-repos', label: '仓库列表', icon: '📁', order: 5, scope: 'both', component: iframeFor('/concerto/') },
+-            { id: 'concerto-settings', label: '设置', icon: '⚙', order: 900, scope: 'both', surface: 'settings', component: iframeFor('/concerto/?view=settings') },
 -          ];
 -          offs = [];
 -          for (const entry of entries) {
@@ -141,17 +141,17 @@ index d59e700..92c0123 100644
 --- a/web/src/App.jsx
 +++ b/web/src/App.jsx
 @@ -290,14 +290,16 @@ export default function App({ boot }) {
-     try { localStorage.setItem('code-studio.sel', String(id)); } catch { /* 无痕模式忽略 */ }
+     try { localStorage.setItem('concerto.sel', String(id)); } catch { /* 无痕模式忽略 */ }
    };
  
--  /* 仓库列表 → 监控：写 code-studio.repo（+ 首个 issue 进 code-studio.sel），再让宿主打开监控面板；
+-  /* 仓库列表 → 监控：写 concerto.repo（+ 首个 issue 进 concerto.sel），再让宿主打开监控面板；
 -     dir 为空（「仓库列表」按钮 / 看全部）= 只清选中、退出监控，不惊动宿主。 */
-+  /* 仓库列表 → 监控：写 code-studio.repo（+ 首个 issue 进 code-studio.sel）。
++  /* 仓库列表 → 监控：写 concerto.repo（+ 首个 issue 进 concerto.sel）。
 +     BH 双面板里列表与监控是同一个 iframe 的两个视图，选仓库就在 iframe 内自导航到
 +     ?view=monitor；纯 DSH / 独立页面不开 iframe，留在本页由监控窗格就地跟随。 */
    const pickRepo = (dir, firstId) => {
      setRepo(dir || '');
-     try { localStorage.setItem('code-studio.repo', dir || ''); } catch { /* 无痕模式忽略 */ }
+     try { localStorage.setItem('concerto.repo', dir || ''); } catch { /* 无痕模式忽略 */ }
      /* 换仓库时清掉旧选中，报告不再串仓（除非调用方指定了该仓的首个 issue） */
      if (firstId) pickSel(firstId); else pickSel('');
 -    try { if (dir && window.parent && window.parent !== window) window.parent.postMessage({ type: 'cs-open-monitor' }, location.origin); } catch { /* 跨域忽略 */ }

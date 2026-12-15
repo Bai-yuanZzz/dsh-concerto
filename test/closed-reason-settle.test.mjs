@@ -10,8 +10,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { settleIssue } from '../lib/studio-dispatch-land.js';
-import { upsertIssue, getIssue } from '../lib/studio-store.js';
+import { settleIssue } from '../lib/concerto-dispatch-land.js';
+import { upsertIssue, getIssue } from '../lib/concerto-store.js';
 import { createTools } from '../lib/tools.js';
 
 const SHA = 'b'.repeat(40);

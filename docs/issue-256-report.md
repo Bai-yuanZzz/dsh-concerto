@@ -10,20 +10,20 @@
 
 | 类 | 文件 | 说明 |
 |---|---|---|
-| 新增 | `lib/studio-outcome.js` | `CLOSED_REASONS`（五值冻结，`:18`）、`outcomeOf`、`gapsOf`、`demo()`；纯数据，不读盘、不跑 git |
-| 新增 | `test/studio-outcome.test.mjs` | 四条 GAP + 无 GAP 正例 + 枚举冻结 |
+| 新增 | `lib/concerto-outcome.js` | `CLOSED_REASONS`（五值冻结，`:18`）、`outcomeOf`、`gapsOf`、`demo()`；纯数据，不读盘、不跑 git |
+| 新增 | `test/concerto-outcome.test.mjs` | 四条 GAP + 无 GAP 正例 + 枚举冻结 |
 | 新增 | `test/closed-reason-settle.test.mjs` | 结算三出口（merged/failed/abandoned）+ 迟到结算不改写 + **拼错理由被拒** + 读侧真渲染 |
 | 新增 | `scripts/backfill-closed-reason.mjs` | 存量 8 单回填；dry-run 默认、`--apply` 才写；证据缺失整单跳过 |
 | 新增 | `test/backfill-closed-reason.test.mjs` | dry-run 不写盘 / 幂等 / 表外单不动 / **证据缺失整单跳过** / 三单「不碰」被打印 |
 | 新增 | `docs/state-machine-redesign.md` | 方案正本（`.coordinate/` 被 gitignore，收档进仓库）+ §0 落地情况表 |
-| 改 | `lib/studio-dispatch-land.js` | `settleIssue` 写 `closedReason`；入口 `CLOSED_REASONS` 白名单；已落地单不被迟到结算改写 |
-| 改 | `lib/runtime.js`、`lib/watcher-command.js`、`lib/ops.js`、`lib/tools-studio.js` | `cancel` 落 `DONE + abandoned`（含 by/at/reason），操作表与回执文案同步 |
+| 改 | `lib/concerto-dispatch-land.js` | `settleIssue` 写 `closedReason`；入口 `CLOSED_REASONS` 白名单；已落地单不被迟到结算改写 |
+| 改 | `lib/runtime.js`、`lib/watcher-command.js`、`lib/ops.js`、`lib/tools-concerto.js` | `cancel` 落 `DONE + abandoned`（含 by/at/reason），操作表与回执文案同步 |
 | 改 | `lib/remote-sync.js` | 远端 `not_planned` 的 **action 层** 映射 `DONE + abandoned` + demo 断言 |
-| 改 | `lib/studio-store.js` | `STATUSES` 删 `PLANNING`/`AUDITING`（`:58`）+ 同文件注释与 demo 断言（偏离表第 6 条）。**#261 已还原 8 值**：两者保留但零写点 |
+| 改 | `lib/concerto-store.js` | `STATUSES` 删 `PLANNING`/`AUDITING`（`:58`）+ 同文件注释与 demo 断言（偏离表第 6 条）。**#261 已还原 8 值**：两者保留但零写点 |
 | 改 | `lib/tools-basic.js` | `code_state` 每行显示 `｜关单 <理由>` 与 `｜⚠ GAP …` |
 | 改 | `docs/collaboration.md`、`docs/scheduling-architecture.md`、`docs/collaboration-review.md`、`docs/implementation-plan.md`、`changelog.d/256.md` | 承诺面文案 + 收档 |
 
-红线核对：`git diff main...HEAD -- lib/studio-gate-policy.js lib/studio-dispatch-decide.js` 为空；`isLanded`（`lib/studio-store.js:407`）、`ISSUE_ALREADY_CLOSED`（`:544`）、`ISSUE_STATUS_REGRESSION`（`:554`）未动。
+红线核对：`git diff main...HEAD -- lib/concerto-gate-policy.js lib/concerto-dispatch-decide.js` 为空；`isLanded`（`lib/concerto-store.js:407`）、`ISSUE_ALREADY_CLOSED`（`:544`）、`ISSUE_STATUS_REGRESSION`（`:554`）未动。
 
 ## 2. 判定表（只读读模型的五条 GAP）
 
@@ -52,13 +52,13 @@ total 247
 
 | # | 步骤 | 偏离 | 理由 |
 |---|---|---|---|
-| 1 | 第 0 步（a）换基准 | 方案原文头部 3 行不是原样保留：标题保留，输入说明拆成 `> 方案来源…` banner + 行号基准说明；原句「所有行号…按主干 `6d8d456` 取」改为按本单 merge 点 `98394ee` 取，并补 #256 落地后的位移注（`runtime`/`watcher-command` +2、`remote-sync` `:172-174`、`studio-dispatch-land` `:269/:276/:282` → `:284/:292/:309`） | `6d8d456` 与合并后的树差太远，照抄会把读者送到错行；「一份文档只按一棵树取」= banner 与取值同源 |
+| 1 | 第 0 步（a）换基准 | 方案原文头部 3 行不是原样保留：标题保留，输入说明拆成 `> 方案来源…` banner + 行号基准说明；原句「所有行号…按主干 `6d8d456` 取」改为按本单 merge 点 `98394ee` 取，并补 #256 落地后的位移注（`runtime`/`watcher-command` +2、`remote-sync` `:172-174`、`concerto-dispatch-land` `:269/:276/:282` → `:284/:292/:309`） | `6d8d456` 与合并后的树差太远，照抄会把读者送到错行；「一份文档只按一棵树取」= banner 与取值同源 |
 | 2 | 第 0 步（b）banner | 首轮漏了 `方案来源` 那一行，`rework3` 补上（`grep -c 方案来源` 0→1） | 施工单第 0 步明文要求；漏做已在本表单列记 |
-| 3 | 第 0 步 正文逐字 | §3.3 第 5 条（`FAILED_UNWRITTEN`）的 grep 口径改写为 `git grep -n "status: *'FAILED'" main -- lib scripts`（零命中），并说明「`FAILED` 只由 `lib/studio-dispatch-land.js` 的表达式产生，没有字面量写点」 | 原文口径抄不到现树；行号重取后必须把断言也重跑一遍，否则「零命中」是抄来的 |
+| 3 | 第 0 步 正文逐字 | §3.3 第 5 条（`FAILED_UNWRITTEN`）的 grep 口径改写为 `git grep -n "status: *'FAILED'" main -- lib scripts`（零命中），并说明「`FAILED` 只由 `lib/concerto-dispatch-land.js` 的表达式产生，没有字面量写点」 | 原文口径抄不到现树；行号重取后必须把断言也重跑一遍，否则「零命中」是抄来的 |
 | 4 | 第 2 步 §7 第 2 条（接线点 2） | 方案 §5 的「主管锚点 risk 行加 GAP 计数」**没做** | 锚点是主 Agent 手写的一次性快照，把全表计算塞进去不划算；要看计数直接跑 §5 的探针（`docs/state-machine-redesign.md:23`，按落地树 `d25930f` 取；本报告写作树 `c281958` 上是 `:21`，其后 #258 与 #262 的 banner 编辑各加一行） |
 | 5 | 第 2 步 §4 C2 | `#50 #52 #53` **不写** `closedReason:'merged'` | 它们是 `FAILED_UNWRITTEN + ORPHAN_MERGE`，写 merged = 把「不知道」写成「已落地」；§7 验收本身允许 3 条常驻告警 |
 | 6 | 第 2 步 方案 §5 面板 | web 面板不单独显示 `closedReason` | 面板按 `status` 染色，看理由走 `code_state`；加渲染要碰 `web/`，超出「不改闸」的收口范围 |
-| 7 | 第 2 步 §7 第 5 条 | `lib/studio-store.js` 不止改 `STATUSES` 一处：`:46-57` 注释与 `:850-852` demo 断言也改了 | 删 `PLANNING`/`AUDITING` 不改这两处会红（demo 断言写着「8 个状态」）；改动已在本表单列，审校可按文件名核。**#261 已还原**：三处都改回保护式（保留 8 值） |
+| 7 | 第 2 步 §7 第 5 条 | `lib/concerto-store.js` 不止改 `STATUSES` 一处：`:46-57` 注释与 `:850-852` demo 断言也改了 | 删 `PLANNING`/`AUDITING` 不改这两处会红（demo 断言写着「8 个状态」）；改动已在本表单列，审校可按文件名核。**#261 已还原**：三处都改回保护式（保留 8 值） |
 | 8 | 第 3 步 红线 | 未越界：`gapsOf` 未进 `decideRelease`/合并闸，`closedReason` 未进 `isLanded`，无新 status 写点，未自动 `--apply` | — |
 | 9 | 第 4 步 迁移脚本 | 交付 8 单回填 + dry-run；`#50 #52 #53` 在表外但 dry-run 打印「不碰」 | 见 §4.4 |
 | 10 | 第 5 步 | **两轮都在副本跑了全量 `npm test`**（`rework3` 857/857，本轮 858/858）。施工单第 5 步禁止这样做 | 主管本轮收尾明确要求「`npm test` 全量真跑」；按「偏离必须显式写」的纪律补在这里，不当没发生 |
@@ -78,7 +78,7 @@ total 247
 
 ### 4.3 关单理由白名单（`abandond` 探针）
 
-`lib/studio-dispatch-land.js:236-245`：`settleIssue` 入口校验 `CLOSED_REASONS.includes(explicitReason)`，不匹配返回 `{ok:false, code:'BAD_CLOSED_REASON'}`，在 `mutateLedger` 之前返回，台账零改动。`test/closed-reason-settle.test.mjs` 的新用例断言 `code==='BAD_CLOSED_REASON'`、`status` 仍 `RUNNING`、`closedReason` 未写。
+`lib/concerto-dispatch-land.js:236-245`：`settleIssue` 入口校验 `CLOSED_REASONS.includes(explicitReason)`，不匹配返回 `{ok:false, code:'BAD_CLOSED_REASON'}`，在 `mutateLedger` 之前返回，台账零改动。`test/closed-reason-settle.test.mjs` 的新用例断言 `code==='BAD_CLOSED_REASON'`、`status` 仍 `RUNNING`、`closedReason` 未写。
 
 ### 4.4 dry-run 打印三条「不碰」
 
@@ -97,10 +97,10 @@ total 247
 ## 5. 验证命令与输出
 
 ```console
-$ node lib/studio-outcome.js
-studio-outcome: demo OK           # exit 0
+$ node lib/concerto-outcome.js
+concerto-outcome: demo OK           # exit 0
 
-$ node --test test/studio-outcome.test.mjs test/tools-demo.test.mjs
+$ node --test test/concerto-outcome.test.mjs test/tools-demo.test.mjs
 # tests 7 / pass 7 / fail 0
 
 $ node --test test/backfill-closed-reason.test.mjs test/closed-reason-settle.test.mjs
@@ -130,7 +130,7 @@ $ npm test
 
 ## 6. 已知遗留（本轮不修，写清原因）
 
-1. **`cancel` 落 DONE 后没有用户侧出口**：`ISSUE_CLOSED` 会拒后续派单/写（`lib/studio-dispatch-bind.js:155`），重开出口在 `lib/studio-store.js:543`/`:760`。已开 **#257**，不在本单改行为。
+1. **`cancel` 落 DONE 后没有用户侧出口**：`ISSUE_CLOSED` 会拒后续派单/写（`lib/concerto-dispatch-bind.js:155`），重开出口在 `lib/concerto-store.js:543`/`:760`。已开 **#257**，不在本单改行为。
 2. **远端关单只改 action 层**：`lib/remote-sync.js:174` 算出 `DONE + abandoned`，落盘被 `lib/watcher-remote.js:58` 的 `REMOTE_CLOSE_STATUSES` 早返回拦住，`status`/`closedReason` 都不动。「远端关单是否真改本地 status」**未开单**，等用户拍板是否改行为。
-3. **迟到结算往 DONE 写 `error`**：`lib/studio-dispatch-land.js:309` 在 `outcome.ok===false` 时无条件写 `error`；对已落地的单（`keep`）也写。属存量语义（#94 口径只保 status 不前移），本单不动。
+3. **迟到结算往 DONE 写 `error`**：`lib/concerto-dispatch-land.js:309` 在 `outcome.ok===false` 时无条件写 `error`；对已落地的单（`keep`）也写。属存量语义（#94 口径只保 status 不前移），本单不动。
 4. **老账本的 `CANCELLED` 行**：`outcomeOf` 对它返回 `{kind:'open', gaps:[]}`（既不是关单也不报 GAP）。属存量数据形态，web 面板仍按 `status` 染色，`code_state` 照原样显示。
