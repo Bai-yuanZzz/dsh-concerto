@@ -79,9 +79,9 @@
 
 `roles/director/` **已实现**（`lib/studio-roles.js`，issue #23）：
 
-- `state.md`：主管心跳时整份覆盖（≤200 行，只留最后 200 行）；换会话后由 `lib/preset.js` 的 `concerto: director anchor` 段自动注入。
+- `state.md`：主管心跳时整份覆盖（≤200 行，只留最后 200 行）；换会话后由 `lib/preset.js:47` 的 `dynamicText` 经 `agent/pre-step` user 头注入自动带入。
 - `decisions.md`：拆单/取舍判据追加一行（换行压成空格）；超 500 行轮转到 `decisions.md.1`。
-- 读取时机：每次构建 system prompt 时读 `state.md` + 台账摘要（`code_role_heartbeat` 写，`roleStateSectionText` 读）；文件缺失/读失败返回 `''`，不阻塞派单。
+- 读取时机：每轮 turn 首个 step 注入时读 `state.md` + 台账摘要（`code_role_heartbeat` 写，`roleStateSectionText` 读）；文件缺失/读失败返回 `''`，不阻塞派单。
 - 台账摘要：状态计数 + 未决单（REVIEW / FAILED / RUNNING 优先，最多 30 行）。
 
 | 能力 | 函数 | 文件 |
@@ -98,8 +98,8 @@
 | 角色锚点路径 / 读 / 原子写 / 决策追加 | `roleDir` / `readRoleState` / `writeRoleState` / `appendDecision` | `lib/studio-roles.js` |
 | 台账摘要 + 注入文本 | `ledgerDigest` / `roleStateSectionText` | `lib/studio-roles.js` |
 | 主管心跳工具 | `code_role_heartbeat` | `lib/tools-introspect.js` |
-| 主管锚点注入 | `installPreset` 的 `concerto: director anchor` 段 | `lib/preset.js` |
-| 信箱未读注入（未读 = `pendingLetters`（`lib/letter-mailbox.js` 的 `scanMailbox` 读 `letters/inbox/` 一信一文件 + 老 `letters.jsonl` 减 `.moved.jsonl`）；只报计数 + 最新一封。`state:'replied'` 不参与） | `installPreset` 的 `concerto: letters pending` 段 | `lib/preset.js` |
+| 主管锚点注入 | `installPreset` 的 `dynamicText`（`agent/pre-step` user 头注入） | `lib/preset.js` |
+| 信箱未读注入（未读 = `pendingLetters`（`lib/letter-mailbox.js` 的 `scanMailbox` 读 `letters/inbox/` 一信一文件 + 老 `letters.jsonl` 减 `.moved.jsonl`）；只报计数 + 最新一封。`state:'replied'` 不参与） | `installPreset` 的 `dynamicText`（`agent/pre-step` user 头注入） | `lib/preset.js` |
 
 
 ### 5.1 memory 事件（JSONL 一行一条）
