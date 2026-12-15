@@ -7,7 +7,13 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, resolve } from 'node:path';
 import { sendLetter } from '../lib/studio-letters.js';
+import { writeProjection } from '../lib/memory-blocks-store.js';
+import { resolveArchiveRoot } from '../lib/memory-blocks.js';
+import { createTools } from '../lib/tools.js';
 import { makePresetHarness } from './helpers/preset-harness.mjs';
 
 function tempRoot() {
@@ -106,6 +112,97 @@ test('#289 decision.messages 为空时不注入（保留宿主空 turn 直接收
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+function seedArchive(root, logName = 'a') {
+  const log = join(root, '.dsh', 'sessions', `${logName}.jsonl`);
+  writeProjection(root, [
+    { seq: 1, ts: '2026-12-15T10:00:00.000Z', type: 'user/message', issue: '294', sid: 's-1', data: { message: { content: [{ type: 'text', text: '记忆块测试' }] } } },
+    { seq: 2, ts: '2026-12-15T10:00:01.000Z', type: 'assistant/message', issue: '294', sid: 's-1', data: { message: { content: [{ type: 'text', text: '回答' }] } } },
+  ], { logPath: log });
+  return resolveArchiveRoot(root);
+}
+
+const reminderLines = (text) => text.split('\n').filter((l) => /^\[R[012]\]/.test(l));
+
+test('#294 R0 常驻：有块注入 ≤3 行；改块数后 R0 数字随变', async () => {
+  const root = tempRoot();
+  const root2 = tempRoot();
+  try {
+    seedArchive(root, 'a');
+    const h = makePresetHarness();
+    const text = await h.injectText({ id: 'sess-r0', cwd: root });
+    const r0 = reminderLines(text).filter((l) => l.startsWith('[R0]'));
+    assert.ok(r0.length > 0 && r0.length <= 3, `R0 应常驻且 ≤3 行：${r0.join('|')}`);
+    assert.match(r0[0], /记忆块：1 块/);
+    assert.equal(reminderLines(text).some((l) => l.startsWith('[R1]')), false, '未召回不注入 R1');
+
+    seedArchive(root2, 'a');
+    seedArchive(root2, 'b');
+    const h2 = makePresetHarness();
+    const text2 = await h2.injectText({ id: 'sess-r0b', cwd: root2 });
+    const r02 = reminderLines(text2).filter((l) => l.startsWith('[R0]'));
+    assert.match(r02[0], /记忆块：2 块/, '块数变化 R0 数字随之变');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(root2, { recursive: true, force: true });
+  }
+});
+
+test('#294 无索引 / 坏索引：不注入提醒、不抛', async () => {
+  const root = tempRoot();
+  const bad = tempRoot();
+  try {
+    const h = makePresetHarness();
+    const none = await h.injectText({ id: 'sess-none', cwd: root });
+    assert.equal(/\[R[01]\]/.test(none), false, '无索引 0 行');
+
+    const archiveRoot = resolveArchiveRoot(bad);
+    mkdirSync(archiveRoot, { recursive: true });
+    writeFileSync(join(archiveRoot, 'index.jsonl'), '{bad json\n', 'utf8');
+    const h2 = makePresetHarness();
+    const text = await h2.injectText({ id: 'sess-bad', cwd: bad });
+    assert.equal(/\[R[01]\]/.test(text), false, '坏索引不注入 [R0]/[R1]');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(bad, { recursive: true, force: true });
+  }
+});
+
+test('#294 R1 触发展开：本会话首次召回后出现 ≤3 行，总 R0+R1 ≤6；别的会话不触发', async () => {
+  const root = tempRoot();
+  try {
+    seedArchive(root, 'a');
+    const sessionId = 'sess-r1';
+    const h = makePresetHarness();
+    const before = await h.injectText({ id: sessionId, cwd: root });
+    assert.equal(/\[R1\]/.test(before), false, '召回前无 R1');
+
+    const tools = createTools({ workDir: () => root, isAuthorizedWorkspace: () => true });
+    const mem = tools.tools.find((x) => x.name === 'code_memory');
+    await mem.execute({ action: 'query', q: '记忆块测试' }, { agent: { session: { header: { id: sessionId, cwd: root } } } });
+
+    const after = await h.injectText({ id: sessionId, cwd: root });
+    const r01 = reminderLines(after);
+    const r0 = r01.filter((l) => l.startsWith('[R0]'));
+    const r1 = r01.filter((l) => l.startsWith('[R1]'));
+    assert.ok(r0.length > 0 && r0.length <= 3, 'R0 ≤3');
+    assert.ok(r1.length > 0 && r1.length <= 3, 'R1 触发后有 ≤3 行');
+    assert.ok(r0.length + r1.length <= 6, 'R0+R1 ≤6');
+    assert.equal(/\[R2\]/.test(after), false, 'R2 不进注入');
+
+    const other = await h.injectText({ id: 'sess-other', cwd: root });
+    assert.equal(/\[R1\]/.test(other), false, '别的会话未召回不注入 R1');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('#294 preset 注入段不含硬编码 [R0]/[R1] 提醒字面量，文本来自 renderReminder', () => {
+  const dir = dirname(fileURLToPath(import.meta.url));
+  const src = readFileSync(resolve(dir, '../lib/preset.js'), 'utf8');
+  assert.match(src, /renderReminder\(/);
+  assert.equal(/\[R0\]|\[R1\]|\[R2\]/.test(src), false);
 });
 
 test('#289 动态块顺序固定：workspace memory → director anchor → letters pending', async () => {
