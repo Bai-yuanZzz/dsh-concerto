@@ -79,7 +79,7 @@
 | status `status:*` 标签 | GitHub | 远程标签 → 本地 `status`/`executionStatus`（仅本轮真实抓取的快照；缓存快照的 labels 不作状态真源）；本地状态变化（含 watcher 驱动的 PR 合并 → DONE、关闭未合并 PR → READY）→ 只写 `status:*`（单枚 add / 逐枚 remove，绝不整表替换、不 PATCH） |
 | 负责人 assignees | GitHub | 远程改 → 本地 `assignee`/`assignees`/`assigneeWarning`：0 人 = 未认领、1 人 = 认领者、>1 人 = 告警（取列表第一个，告警落 `runtime/remote-writeback-warnings.jsonl`） |
 | issue open/closed | GitHub | 远程关 → 只记 `closedByRemote`（`lib/watcher-remote.js:58` 早返回，`status`/`closedReason` 都不动）；远程重开 → 本地回 READY |
-| 状态映射（#298） | GitHub 标签 | 单一来源 `lib/status-labels.js`：`status:ready/running/review/approving/failed/done` ↔ `READY/RUNNING/REVIEW/APPROVING/FAILED/DONE`；`PLANNING`/`AUDITING` 写入时并入 `status:running`，读回为 `RUNNING`。open issue 没有 `status:*` 标签按 READY 口径：本地快照曾带过 `status:*` 又被移除 → 回落 READY；从未带过标签的老单保持本地状态（不误降级）。标签驱动的状态写不改用 `source:'remote'`/`reopen`：不重开本地终态（DONE/FAILED），`RUNNING → READY` 按本地守卫拒绝；被拒时把 `status:*` 标签收敛回本地状态。多枚 `status:*` 冲突（如 `status:ready` + `status:done`）取第一个已知标签、记 `status-label-conflict` 告警并把标签收敛为单枚。生命周期事件优先于标签真源：远端重开（`newAttempt`）当轮跳过一切标签覆盖，本地落 READY 后由 watcher 把远端旧 `status:*` 收敛成 `status:ready` |
+| 状态映射（#298） | GitHub 标签 | 单一来源 `lib/status-labels.js`：`status:ready/running/review/approving/failed/done` ↔ `READY/RUNNING/REVIEW/APPROVING/FAILED/DONE`；`PLANNING`/`AUDITING` 写入时并入 `status:running`，读回为 `RUNNING`。open issue 没有 `status:*` 标签按 READY 口径：本地快照曾带过 `status:*` 又被移除 → 回落 READY；从未带过标签的老单保持本地状态（不误降级）。标签驱动的状态写不改用 `source:'remote'`/`reopen`：不重开本地终态（DONE/FAILED），`RUNNING → READY` 按本地守卫拒绝；被拒时把 `status:*` 标签收敛回本地状态。多枚 `status:*` 冲突（如 `status:ready` + `status:done`）取第一个已知标签、记 `status-label-conflict` 告警并把标签收敛为单枚。生命周期事件优先于标签真源：远端重开（`newAttempt`）当轮跳过一切标签覆盖，本地落 READY 后由 watcher 把远端旧 `status:*` 收敛成 `status:ready`。**写回失败留 `statusLabelPending` 标记**：本地状态已推进但 `status:*` 写回失败时记下该状态，下一轮 fresh 抓取的旧标签不当真源（否则会把 REVIEW/APPROVING 回退成旧 running），写回成功后清标记；远端标签与本地一致时也会清掉残留标记 |
 | 本机字段（childId/worktree/会话/marks/报告） | 本地 | 远端对账不覆盖；远端写回失败（标签 add/remove 出错）不回滚本地状态，只留告警与回执 |
 | 终态与关单理由 | status 走 `status:*` 标签；`closedReason` 本地 | 远程 PR 合并 → 本地 DONE + `closedReason=merged` + 关单 + 回写 `status:done`；结算/改状态（含 watcher 驱动的状态变化）→ 同步 `status:*` 标签。远端 close 仍只记 `closedByRemote`（不改本地 status，故不写 `status:done`） |
 | 本地报告/PR 链接 | 本地 | 结算时摘要评论到远程（≤1500 字截断） |
@@ -187,7 +187,7 @@
   它只说「还没结束 / 已结束」（`DONE`、`FAILED`），说不出「怎么结束的」；`PLANNING` / `AUDITING` 保留但零写点（#261）。
 - **`closedReason`**：5 值，来自 `lib/studio-outcome.js` 的 `CLOSED_REASONS` —— `merged / abandoned / superseded / blocked / failed`。
   三种典型组合：`DONE + merged` 正常合入、`DONE + abandoned` 人工中止（判了不做）、`FAILED + failed` 异常结局（跑挂）。
-- **闸只认 `closedReason`**：合并闸见 `lib/studio-gates-merge.js:195`，`closedReason === 'abandoned'` 直接拒合（`ISSUE_ABANDONED`）——
+- **闸只认 `closedReason`**：合并闸见 `lib/studio-gates-merge.js:210`，`closedReason === 'abandoned'` 直接拒合（`ISSUE_ABANDONED`）——
   你的 `status` 写成什么都不影响这条判定。反向也一样：读模型（`lib/studio-outcome.js`）只看这两个字段的组合，说不出理由的组合挂 `⚠ GAP`。
 - **规矩：别用 `status` 表达结局**，结局写 `closedReason`，再附 `closedReasonBy` / `closedReasonAt` / `reason`（谁、何时、为什么）。
   现存两种错法都违反这条：把人工中止记成 `FAILED`（借义，读模型报 `FAILED_BORROWED`）、自造 `CANCELLED` 第九状态（#256 已撤，两端都不再产出）。

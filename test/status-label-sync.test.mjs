@@ -22,6 +22,7 @@ import { saveGithub } from '../lib/studio-github-config.js';
 import { settleIssue } from '../lib/studio-dispatch-land.js';
 import { saveSessionGithub } from '../lib/watcher-session.js';
 import { runGithubSync } from '../lib/watcher-sync.js';
+import { markRunning } from '../lib/studio-dispatch-bind.js';
 
 const API = 'https://api.github.com';
 const res = (status, body = {}) => ({
@@ -329,10 +330,11 @@ test('settleIssue（合并/失败/中止主干）：结算改状态 → 推 stat
   const origFetch2 = globalThis.fetch;
   globalThis.fetch = async () => res(500, {});
   try {
-    const out2 = await settleIssue(root, '9', { ok: false, error: 'boom', report: '' });
+  const out2 = await settleIssue(root, '9', { ok: false, error: 'boom', report: '' });
     assert.equal(out2.ok, true, '标签失败不翻结算');
     assert.equal(out2.status, 'FAILED');
     assert.match(out2.note ?? '', /GitHub 状态标签未同步/);
+    assert.notEqual(out2.statusLabelSynced, true, '标签同步失败不得回报已同步');
     assert.equal((await getIssue(root, '9')).status, 'FAILED', '本地状态保留');
   } finally { globalThis.fetch = origFetch2; }
 }));
@@ -728,5 +730,126 @@ test('结算已同步标签后，writeBackIssue 跳过第二次标签同步（�
     assert.equal(wb.ok, true, JSON.stringify(wb));
     assert.equal(wb.comment, true);
     assert.equal(labelApi().length, afterSettle, '已同步过就不再发第二次标签 GET/POST');
+  } finally { globalThis.fetch = origFetch; }
+}));
+
+test('写回失败 + 下一轮 fresh 抓取旧 status:* 标签：本地已推进的 REVIEW/APPROVING 不被回退，成功后清标记', async () => {
+  const origFetch = globalThis.fetch;
+  try {
+    for (const status of ['REVIEW', 'APPROVING']) {
+      const dir = mkdtempSync(join(tmpdir(), 'cs-298-stale-'));
+      try {
+        await bindRepository(dir, { repoId: 101, fullName: 'acme/app', defaultBranch: 'main' });
+        await upsertIssue(dir, {
+          id: '5', title: 't', source: 'github', repoId: 101, githubNumber: '12', status: 'RUNNING',
+          remoteIssueId: 'I_12', remoteState: { state: 'open', stateReason: null, updatedAt: 't1' },
+          remoteSnapshot: { title: 't', body: 'b', labels: ['status:running'] },
+        });
+        // 本地推进到 REVIEW/APPROVING，标签写回失败 → 记下待收敛标记
+        await upsertIssue(dir, { id: '5', status });
+        const bad = await syncIssueStatusLabel({
+          repoRoot: dir, cfg: { repo: 'acme/app' }, issue: await getIssue(dir, '5'), status,
+          fetchImpl: async () => res(500, {}), tokenOverride: 'T',
+        });
+        assert.equal(bad.ok, false);
+        let row = await getIssue(dir, '5');
+        assert.equal(row.status, status);
+        assert.equal(row.statusLabelPending, status, '写回失败要留下待收敛标记');
+
+        // 下一轮 fresh 抓取远端还是旧 status:running
+        const remote = { number: 12, node_id: 'I_12', state: 'open', state_reason: null, title: 't', body: 'b', labels: [{ name: 'status:running' }], updated_at: 't2' };
+        const staleActions = reconcile(row, remote);
+        assert.equal(staleActions.some((a) => a.type === 'setStatus'), false, `${status} 不被旧标签回退`);
+
+        // 跑一轮 watcher：fresh 抓取旧标签，写回成功 → 远端收敛、标记清掉
+        const labelNames = ['status:running'];
+        globalThis.fetch = async (url, init = {}) => {
+          const method = String(init.method ?? 'GET').toUpperCase();
+          const u = String(url);
+          if (u.includes('/issues?')) return res(200, [{ ...remote, labels: labelNames.map((name) => ({ name })) }]);
+          if (method === 'GET' && /\/issues\/12$/.test(u)) return res(200, { ...remote, labels: labelNames.map((name) => ({ name })) });
+          if (method === 'POST' && u.endsWith('/labels')) {
+            for (const name of JSON.parse(init.body).labels ?? []) {
+              if (!labelNames.some((n) => n.toLowerCase() === name.toLowerCase())) labelNames.push(name);
+            }
+            return res(200, labelNames);
+          }
+          if (method === 'DELETE' && u.includes('/labels/')) {
+            const name = decodeURIComponent(u.split('/labels/')[1]);
+            const i = labelNames.findIndex((n) => n.toLowerCase() === name.toLowerCase());
+            if (i >= 0) labelNames.splice(i, 1);
+            return res(200, {});
+          }
+          return res(200, {});
+        };
+        const deps = { ghCache: new Map(), issueStore: { loadIssues }, githubRunCommand: async () => ({ code: 1, stdout: '', stderr: '' }), ensureStudio: async () => {} };
+        const out = await runGithubSync(dir, null, { repo: 'acme/app' }, deps);
+        assert.equal(out.ok, true, JSON.stringify(out));
+        row = await getIssue(dir, '5');
+        assert.equal(row.status, status, `fresh 抓取后本地仍是 ${status}`);
+        assert.equal(row.statusLabelPending, '', '写回成功后清掉待收敛标记');
+        assert.deepEqual(labelNames, [statusLabelFor(status)], `远端收敛到 ${statusLabelFor(status)}`);
+      } finally {
+        globalThis.fetch = origFetch;
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('settleIssue 标签同步失败不回报 statusLabelSynced，同期 writeBackIssue 补同步并清待收敛标记', withRoot(async (root) => {
+  await saveGithub(root, { repo: 'acme/app' });
+  await upsertIssue(root, { id: '12', title: 'x', source: 'github', githubNumber: '120', status: 'REVIEW' });
+  const calls = [];
+  let failLabel = true;
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    const method = String(init.method ?? 'GET').toUpperCase();
+    const u = String(url);
+    calls.push({ method, url: u });
+    if (method === 'GET' && u.includes('/comments?')) return res(200, []);
+    if (method === 'POST' && u.endsWith('/comments')) return res(201, { html_url: 'c/1' });
+    if (method === 'GET' && /\/issues\/120$/.test(u)) return res(200, { labels: ['status:review'] });
+    if (method === 'POST' && u.endsWith('/labels')) return failLabel ? res(500, {}) : res(200, {});
+    if (method === 'DELETE' && u.includes('/labels/')) return res(200, {});
+    return res(200, {});
+  };
+  try {
+    const settled = await settleIssue(root, '12', { ok: true, merged: true, report: '' });
+    assert.equal(settled.status, 'DONE');
+    assert.notEqual(settled.statusLabelSynced, true, '标签同步失败不算已同步');
+    assert.equal((await getIssue(root, '12')).statusLabelPending, 'DONE');
+    failLabel = false;
+    const before = calls.filter((c) => /\/issues\/120\/labels/.test(c.url)).length;
+    const wb = await writeBackIssue({
+      repoRoot: root, cfg: { repo: 'acme/app' }, issue: await getIssue(root, '12'), close: false, token: 'T',
+      skipStatusLabelSync: settled.statusLabelSynced === true,
+    });
+    assert.equal(wb.ok, true, JSON.stringify(wb));
+    assert.ok(calls.filter((c) => /\/issues\/120\/labels/.test(c.url)).length > before, '本轮由 writeBackIssue 补写标签');
+    assert.equal((await getIssue(root, '12')).statusLabelPending, '', '补写成功后清待收敛标记');
+  } finally { globalThis.fetch = origFetch; }
+}));
+
+test('markRunning：派单受理写 RUNNING 主动回写 status:running 标签', withRoot(async (root) => {
+  await saveGithub(root, { repo: 'acme/app' });
+  await upsertIssue(root, { id: '6', title: 't', source: 'github', githubNumber: '61', status: 'READY' });
+  const calls = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    const method = String(init.method ?? 'GET').toUpperCase();
+    const u = String(url);
+    calls.push({ method, url: u, body: init.body ? JSON.parse(init.body) : undefined });
+    if (method === 'GET' && /\/issues\/61$/.test(u)) return res(200, { labels: ['status:ready'] });
+    return res(200, {});
+  };
+  try {
+    const out = await markRunning(root, '6', {});
+    assert.equal(out.status, 'RUNNING');
+    assert.equal((await getIssue(root, '6')).status, 'RUNNING');
+    assert.ok(calls.some((c) => c.method === 'POST' && c.url.endsWith('/issues/61/labels') && c.body?.labels?.[0] === 'status:running'));
+    assert.ok(calls.some((c) => c.method === 'DELETE' && c.url.endsWith('/labels/status%3Aready')));
   } finally { globalThis.fetch = origFetch; }
 }));
