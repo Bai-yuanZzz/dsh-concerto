@@ -232,6 +232,23 @@
 2. REVIEW = 等 PR 评审；本地 main 只读，落后远程时 `git pull --ff-only`
 3. 冲突派回副本解（rebased 流程复用），解完 push 更新 PR
 
+### PR 模式（#296，协作仓库用）
+
+单人仓库走上面的本地合并：`code_merge` 过闸后在主目录提交 merge commit 并拆副本。协作仓库打开仓库级开关
+`code_op set prMode=true`（不带 id，落 `.Concerto/issues/_meta.json`，默认 `false`）后，同一个 `code_merge`
+走 PR 路径，与 GitHub 的「PR + CI + required review」对齐：
+
+1. **闸照旧全跑**（审校、判据、漂移、副本脏、测试闸、放行策略都在 `mergeWorkspace` 里原样执行），一步不少。
+2. 闸全过后**不本地合进 main**：撤掉 `--no-commit` 暂存的合并树并复核现场干净（`PR_ABORT_FAILED` 时不 push）。
+3. 在副本里 push 分支到 `origin`，再调 `studio-pr-create.js` 建 PR（`gh`）；PR 正文带本地单号与验收摘要，
+   `issue.githubNumber` 在册时追加 `Closes #<number>`。同分支已有 OPEN PR 时幂等复用，不重复建。
+4. 成功把 `prUrl` / `prBranch` 等 PR 身份写回台账，**状态保持 REVIEW**（不转 DONE）；push 或 `gh` 失败回明确错误码，
+   台账状态不改、副本保留、可重试。回执给 PR 链接。
+5. **PR 合并后**由既有 watcher 轮询（`remote-sync.js` reconcile：PR 已合并 → `setStatus DONE`）把本地台账转 DONE，
+   并拆掉副本、清 `worktree` 指针；**不自动 pull**，本地 main 的更新仍由人工拉取。
+
+`prMode=false`（默认）路径与旧行为完全一致。
+
 ## 8. 管理者合并 PR 五步
 
 1. 看 Files changed / Checks / Review；有冲突让作者解；要补东西留 Request changes
