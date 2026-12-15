@@ -439,11 +439,13 @@ test('⑭ 两个子进程并发 --sync 不同 logPath：两份索引项/块/term
     const lockDir = path.join(root2, '.archive.lock');
     mkdirSync(lockDir, { recursive: true });
     const child = spawn(process.execPath, [storeScript, '--sync', log, '--root', dir2], { cwd: dir2 });
+    let childErr = '';
+    child.stderr.on('data', (d) => { childErr += d; });
     await new Promise((r) => setTimeout(r, 500));
     assert.equal(existsSync(path.join(root2, 'index.jsonl')), false, '持锁期间子进程不得落盘');
     rmSync(lockDir, { recursive: true, force: true });
     const code = await new Promise((r) => child.on('close', r));
-    assert.equal(code, 0, '释放锁后 sync 成功');
+    assert.equal(code, 0, `释放锁后 sync 成功：${childErr}`);
     assert.ok(existsSync(path.join(root2, 'index.jsonl')), '释放后落盘');
   } finally {
     rmSync(dir2, { recursive: true, force: true });
