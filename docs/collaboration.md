@@ -255,6 +255,14 @@
    `prUrl` 的仓库归属轮询，且只接受状态动作（不拿远端快照覆盖本地 tags）；副本清理每轮扫台账里
    DONE + `remoteMerged` 的单重试，走 `cleanupWorkspace` 的脏副本保护（脏副本不拆、回执 `cleanup-failed`、下轮再试），
    拆副本时保留分支。
+6. **审校回写**（#299）：审校结论经 `recordReview` 落账后（审校会话结算或 `code_op set review`），若该单绑定了 PR
+   （`prUrl` / `prNumber`，或只有 `prBranch` 时用 `gh pr list --head` 解析），自动用 `gh` 把结论发到 PR：
+   PASS → Approve review，FAIL → Request changes（gh 拒绝给自己的 PR 提交 approve / request-changes 时退回
+   `--comment` 类型的 review，台账记 `fallback:'own-pr'`）；审校报告作为 PR 评论贴出，超过 8000 字按 `trimReport`
+   截断并注明完整版见本地台账 `.Concerto/issues/<id>.json` 的 `review.report`。两条正文都带幂等标记
+   `<!--concerto:review:<issueId>:<headSha>:<verdict>-->`，重复同步分别跳过已发的 review / 评论。只回写 OPEN 且
+   head 仍等于审校绑定提交的 PR（否则 `PR_NOT_OPEN` / `STALE_HEAD` 跳过，本地结论不动）；回写成功/失败记台账
+   `prReview`（失败只作 warning 进进度/回执，不回滚本地 `review.verdict`）。未绑定 PR 的 issue 零 gh 调用、原行为不变。
 
 `prMode=false`（默认）路径与旧行为完全一致。
 
@@ -265,6 +273,13 @@
 3. 点合并（`Closes #n` 自动关 issue）
 4. 删 PR 分支；各方 `git pull`
 5. 插件侧自动：同步机见 merged → 本地 DONE + 回写 + ff-only 落地
+
+**审校结论回写 PR（#299）**：本地审校结论落账（`review.verdict` PASS/FAIL，绑定了本轮 `headSha`）后，若 issue 有 PR，
+自动回写 GitHub：PASS → 提交 Approve review，FAIL → 提交 Request changes（gh 对自家 PR 有
+「Can not approve / request changes your own pull request」限制，此时退回 `--comment` 类型的 review）；
+审校报告作为 PR 评论贴出（按 8000 字上限截断并注明查看完整版位置）。幂等标记为
+`<!--concerto:review:<issueId>:<headSha>:<verdict>-->`，重复同步不重发。回写失败只在台账 `prReview` 和回执/进度里
+记一条 warning，本地 `review.verdict` 与合并闸流程不受影响；非 PR 单不产生任何 GitHub 调用。
 
 **分支保护**（建议协作项目开）：CI 必须绿 + ≥1 人 approve + 无冲突。
 
