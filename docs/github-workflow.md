@@ -15,6 +15,8 @@
 | `status:failed` | 失败 | FAILED |
 | `status:done` | 完成 | DONE |
 
+实现口径（#298）：单一来源 `lib/status-labels.js`。`PLANNING`/`AUDITING` 写入时并入 `status:running`，读回为 `RUNNING`；无 `status:*` 标签的 open issue 按 READY 口径（本地快照曾带过 `status:*` 又被移除 → 回落 READY；从未带过标签的老单保持本地状态）。插件由远端标签写本地 `status`/`executionStatus`；本地状态变化只 add 目标标签、逐枚 remove 其它 `status:*`，不发 PATCH、不碰人类标签；写回失败只记告警，不回滚本地状态。负责人以 assignee 为真源：0 人 = 未认领、1 人 = 认领者、>1 人 = 告警取第一个。
+
 ## 机器标签 vs 人类标签
 
 - **机器标签**：只限 `status:*`，由插件与 `/claim` 机器人读写；状态变迁只走这一组。
@@ -48,7 +50,7 @@
 - `.github/pull_request_template.md`、`.github/CODEOWNERS`（`lib/**`、`scripts/**`、`.github/**` → `@white-gamerzzz`）。
 - 分支保护 API 设置不在版本库内，由主 Agent 走审批单独配置。
 
-> 口径变更：`docs/collaboration.md` §4 旧口径「状态不进标签」已被本方案取代——状态以 `status:*` label 为云端真源，本地台账按 #298 对账。
+> 口径变更：`docs/collaboration.md` §4 旧口径「状态不进标签」已被本方案取代——状态以 `status:*` label 为云端真源，本地台账按 #298 对账（§1 真源表、§4 标签分工已按 #298 改写）。
 
 ## 已知边界
 

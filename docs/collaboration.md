@@ -1,7 +1,7 @@
 # 协作与合并规范（concerto）
 
 > 本文是开发规则：多人协作、GitHub 同步、PR 合并、CI 红处理、预防措施的定稿。
-> GitHub 侧状态标签、`/claim` 机器人、分支与 PR 约定见 [github-workflow.md](github-workflow.md)（#297；§4「状态不进标签」旧口径以该文为准）。
+> GitHub 侧状态标签、`/claim` 机器人、分支与 PR 约定见 [github-workflow.md](github-workflow.md)（#297；状态标签与认领规则以该文为准，§4 已按 #298 改写）。
 > 2026-11-27 与用户讨论定稿。SKILL.md 的开工五阶段是「怎么开发」，本文是「怎么合流」。行号按本单提交 `6c86eca` 取（#285 按落地树重取；跨 commit 会漂，引用前先重 grep）。
 
 ## 0. 总原则
@@ -76,9 +76,12 @@
 | 数据 | 权威方 | 同步方向 |
 |---|---|---|
 | issue 标题/正文/标签 | GitHub | 远程改 → 刷新本地快照 |
+| status `status:*` 标签 | GitHub | 远程标签 → 本地 `status`/`executionStatus`；本地状态变化 → 只写 `status:*`（单枚 add / 逐枚 remove，绝不整表替换、不 PATCH） |
+| 负责人 assignees | GitHub | 远程改 → 本地 `assignee`/`assignees`/`assigneeWarning`：0 人 = 未认领、1 人 = 认领者、>1 人 = 告警（取列表第一个，告警落 `runtime/remote-writeback-warnings.jsonl`） |
 | issue open/closed | GitHub | 远程关 → 只记 `closedByRemote`（`lib/watcher-remote.js:58` 早返回，`status`/`closedReason` 都不动）；远程重开 → 本地回 READY |
-| 执行状态（READY/RUNNING/APPROVING/REVIEW） | 本地 | 不回写状态，只回写**结果评论** |
-| 终态（DONE/FAILED）与关单理由 | 本地 | 远程 PR 合并 → 本地 DONE + `closedReason=merged` + 关单 |
+| 状态映射（#298） | GitHub 标签 | 单一来源 `lib/status-labels.js`：`status:ready/running/review/approving/failed/done` ↔ `READY/RUNNING/REVIEW/APPROVING/FAILED/DONE`；`PLANNING`/`AUDITING` 写入时并入 `status:running`，读回为 `RUNNING`。open issue 没有 `status:*` 标签按 READY 口径：本地快照曾带过 `status:*` 又被移除 → 回落 READY；从未带过标签的老单保持本地状态（不误降级） |
+| 本机字段（childId/worktree/会话/marks/报告） | 本地 | 远端对账不覆盖；远端写回失败（标签 add/remove 出错）不回滚本地状态，只留告警与回执 |
+| 终态与关单理由 | status 走 `status:*` 标签；`closedReason` 本地 | 远程 PR 合并 → 本地 DONE + `closedReason=merged` + 关单；结算/改状态 → 同步 `status:*` 标签 |
 | 本地报告/PR 链接 | 本地 | 结算时摘要评论到远程（≤1500 字截断） |
 
 实现：复用现有轮询器（ETag/304，分钟级），扩 `syncGithub` 为一轮对账；幂等，只在真变化时写盘/回写。
@@ -98,7 +101,7 @@
   判据只喂报告，**不进任何闸**；存量 8 单由 `scripts/backfill-closed-reason.mjs` 回填（默认 dry-run，`--apply` 才写），
   查不动的 `#50 #52 #53`（`FAILED_UNWRITTEN` + `ORPHAN_MERGE`）留在表外常驻告警，由人逐个看 hunk —— 机器不替它们编理由。
 
-**不做**：评论→指令同步；本地改动反推远程标题标签；webhook（本地工具轮询即可）。
+**不做**：评论→指令同步；本地改动反推远程标题/正文/人类标签（插件只写 `status:*` 机器标签）；webhook（本地工具轮询即可）。
 
 ## 2. 中途合流（先有本地，后绑 GitHub）
 
@@ -114,11 +117,12 @@
 
 ## 4. 标签与内容模板
 
-**标签分工：管分类和过滤，不管对账。**
-- 类型 `bug/feat/chore/docs`：与 GitHub labels 双向同步
+**标签分两类（#298）**：`status:*` 是机器标签，承载状态、属对账（见 §1）；其余是人类标签，只管分类和过滤，插件只读不写。
+- 类型 `bug/feat/chore/docs`：人类标签，由人维护；插件只读，不改写（旧口径「双向同步」已被 #298 取代）
 - 范围：tags **只收显式值**；folders 是路径，不再自动转 tags（路径碎片曾以 `owner/repo` 这类名称露在面板上）
 - 来源：`github` 自动打、仅本地不推远程
-- **状态不进标签**（状态由台账管，放两份必然腐化）
+- **状态走 `status:*` 机器标签**：一行一枚，云端真源；本地状态变化只 add 目标标签、逐枚 remove 其它 `status:*`，失败告警不回滚本地
+- **负责人走 GitHub assignee**：0/1/>1 规则见 §1；本地 assignee 只是远端快照
 
 **内容模板**（本地表单与 `.github/ISSUE_TEMPLATE` 同一份）：
 ```
@@ -380,7 +384,7 @@ node scripts/migrate-issues-to-github.mjs --work <仓库根> --json             
 字段映射：
 
 - title / body：原样带过去；正文尾部追加 `<!-- concerto:local-issue:<本地id> -->` 标记与「写域（write_scope）」段（`write_scope` 优先，否则由 `folders` 派生 `<folder>/**`）。
-- labels：只写一枚机器标签 `status:*`（READY→status:ready、RUNNING/PLANNING/AUDITING→status:running、REVIEW→status:review、APPROVING→status:approving、FAILED→status:failed；未知/空状态按 READY 兜底）。#298 落地后换用其单一来源映射。
+- labels：只写一枚机器标签 `status:*`（READY→status:ready、RUNNING/PLANNING/AUDITING→status:running、REVIEW→status:review、APPROVING→status:approving、FAILED→status:failed；未知/空状态按 READY 兜底）。由 #298 的 `lib/status-labels.js` 单一来源映射承接。
 - assignees：只认本地单上显式写的 `assignee` / `assignees`；`childId` 是本地会话 id，**不映射**为 GitHub 用户。
 
 执行语义：

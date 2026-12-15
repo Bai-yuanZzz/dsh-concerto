@@ -1,0 +1,302 @@
+// #298 GitHub 真源同步：status:* 标签 ↔ 本地状态、assignee 认领、本地→远端只动机器标签、新 issue 落行幂等。
+// 全部走真实导出函数 + 替身（fetch / deps），不碰真实网络。
+import './helpers/coordinate-home.mjs';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, readFileSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import {
+  STATUS_LABELS, statusLabelFor, labelStatusOf, statusFromLabels, statusLabelNames,
+  assigneesOfGithub, pickAssignee,
+} from '../lib/status-labels.js';
+import { reconcile } from '../lib/remote-sync.js';
+import { applyRemoteActions, remoteWritebackWarningsPath } from '../lib/watcher-remote.js';
+import { syncIssueStatusLabel, writeBackIssue } from '../lib/studio-github-writeback.js';
+import { importRemoteIssues } from '../lib/remote-store.js';
+import { getIssue, upsertIssue } from '../lib/studio-store.js';
+import { setAction } from '../lib/tools-studio-set.js';
+import { runCommand } from '../lib/runner.js';
+
+const API = 'https://api.github.com';
+const res = (status, body = {}) => ({
+  ok: status >= 200 && status < 300,
+  status,
+  json: async () => body,
+});
+
+function fakeGitHub({ labels = [], failAdd = false, failDeleteName = null, assignees } = {}) {
+  const calls = [];
+  const fetch = async (url, init = {}) => {
+    const method = String(init.method ?? 'GET').toUpperCase();
+    calls.push({ method, url, body: init.body ? JSON.parse(init.body) : undefined });
+    if (failAdd && method === 'POST' && url.endsWith('/labels')) return res(500, {});
+    if (failDeleteName && method === 'DELETE' && url.endsWith(`/labels/${encodeURIComponent(failDeleteName)}`)) return res(500, {});
+    if (method === 'GET' && url.endsWith('/comments?per_page=100')) return res(200, []);
+    if (method === 'POST' && url.endsWith('/comments')) return res(201, { html_url: 'c/1' });
+    if (method === 'PATCH') return failAdd ? res(500, {}) : res(200, {});
+    if (method === 'POST' && url.endsWith('/labels')) return res(200, labels);
+    if (method === 'DELETE' && url.includes('/labels/')) return res(200, {});
+    return res(200, { number: 12, labels, ...(assignees !== undefined ? { assignees } : {}) });
+  };
+  return { fetch, calls };
+}
+
+function withRoot(fn) {
+  return async () => {
+    const root = mkdtempSync(join(tmpdir(), 'cs-298-'));
+    try { await fn(root); } finally { rmSync(root, { recursive: true, force: true }); }
+  };
+}
+
+test('标签映射：单一来源双向转换、PLANNING/AUDITING 并入 running、无标签=READY', () => {
+  const pairs = [['READY', 'status:ready'], ['RUNNING', 'status:running'], ['REVIEW', 'status:review'],
+    ['APPROVING', 'status:approving'], ['FAILED', 'status:failed'], ['DONE', 'status:done']];
+  for (const [status, label] of pairs) {
+    assert.equal(statusLabelFor(status), label);
+    assert.equal(statusLabelFor(status.toLowerCase()), label);
+    assert.equal(statusFromLabels([{ name: label }]), status);
+    assert.equal(labelStatusOf([label]).known, true);
+  }
+  assert.equal(statusLabelFor('PLANNING'), 'status:running');
+  assert.equal(statusLabelFor('AUDITING'), 'status:running');
+  assert.equal(labelStatusOf(['status:running']).status, 'RUNNING');
+  assert.equal(statusLabelFor('BOGUS'), '');
+  const none = labelStatusOf([{ name: 'bug' }]);
+  assert.equal(none.status, 'READY');
+  assert.equal(none.hasLabel, false);
+  assert.equal(none.known, true);
+  const unknown = labelStatusOf(['status:mystery']);
+  assert.equal(unknown.known, false);
+  assert.equal(unknown.hasLabel, true);
+  const conflict = labelStatusOf(['status:ready', 'status:done']);
+  assert.equal(conflict.conflict, true);
+  assert.equal(conflict.status, 'READY');
+  assert.deepEqual(statusLabelNames([{ name: 'status:Review' }, 'bug', 'status:done']), ['status:Review', 'status:done']);
+  assert.deepEqual(assigneesOfGithub({ assignees: [{ login: 'alice' }, { login: '@alice' }, 'bob'] }), ['alice', 'bob']);
+  assert.equal(assigneesOfGithub({}), null);
+  assert.equal(pickAssignee(['alice', 'bob']).assignee, 'alice');
+  assert.match(pickAssignee(['alice', 'bob']).warning, /alice, bob/);
+});
+
+test('远端标签 → 本地状态：已知标签覆盖、删除标签回落 READY、未知标签不覆盖、PR 关闭让位于标签', () => {
+  const local = (extra = {}) => ({
+    id: '7', repoId: 101, githubNumber: '12', status: 'RUNNING', executionStatus: 'RUNNING', attempt: 1,
+    remoteState: { state: 'open', stateReason: null, updatedAt: 't1' },
+    remoteSnapshot: { title: 't', body: 'b', labels: ['bug'] },
+    childId: 'cs-keep', worktree: 'wt-keep', ...extra,
+  });
+  const remote = (labels, extra = {}) => ({ number: 12, node_id: 'I12', state: 'open', state_reason: null, title: 't', body: 'b', labels, updated_at: 't1', ...extra });
+
+  const ready = reconcile(local(), remote([{ name: 'bug' }, { name: 'status:ready' }]));
+  const statusAction = ready.find((a) => a.type === 'setStatus');
+  assert.equal(statusAction.status, 'READY');
+  assert.equal(statusAction.fromLabel, true);
+  assert.ok(ready[0].remoteSnapshot.labels.includes('status:ready'));
+
+  const done = reconcile(local(), remote(['status:done']));
+  assert.equal(done.find((a) => a.type === 'setStatus').status, 'DONE');
+
+  // 从未带过 status 标签的老单保持本地状态；带过又被远端删掉 → 回落 READY
+  assert.equal(reconcile(local(), remote(['bug'])).some((a) => a.type === 'setStatus'), false);
+  const deleted = reconcile(local({ remoteSnapshot: { title: 't', body: 'b', labels: ['status:running', 'bug'] } }), remote(['bug']));
+  assert.equal(deleted.find((a) => a.type === 'setStatus').status, 'READY');
+
+  assert.equal(reconcile(local(), remote(['status:mystery'])).some((a) => a.type === 'setStatus'), false);
+
+  const prClosed = { number: 7, state: 'CLOSED', mergedAt: null };
+  const labeled = reconcile(local({ prNumber: 7, prAttempt: 1 }), remote(['status:review']), prClosed);
+  const statuses = labeled.filter((a) => a.type === 'setStatus').map((a) => a.status);
+  assert.deepEqual(statuses, ['REVIEW']);
+  const merged = { number: 7, state: 'MERGED', mergedAt: 't2', mergeCommit: { oid: 'abc' } };
+  assert.equal(reconcile(local({ prNumber: 7, prAttempt: 1 }), remote(['status:review']), merged).find((a) => a.type === 'setStatus').status, 'DONE');
+});
+
+test('assignees 经 reconcile → applyRemoteActions 真链落本地：0/1/>1 规则与本机字段不被覆盖', withRoot(async (root) => {
+  await upsertIssue(root, { id: '7', title: 'x', status: 'READY', worktree: 'wt-keep' });
+  const remote = (assignees, labels = ['status:running']) => ({
+    number: 12, node_id: 'I12', state: 'open', state_reason: null, title: 'x', body: '', labels, updated_at: 't1', assignees,
+  });
+  let row = await getIssue(root, '7');
+  const many = reconcile(row, remote([{ login: 'alice' }, { login: 'bob' }, { login: '@alice' }]));
+  const snap = many.find((a) => a.type === 'updateSnapshot');
+  assert.deepEqual(snap.assignees, ['alice', 'bob']);
+  assert.equal(snap.assignee, 'alice');
+  assert.match(snap.assigneeWarning, /alice, bob/);
+  const applied = await applyRemoteActions(root, many);
+  assert.equal(applied.warnings.length, 1);
+  assert.equal(applied.warnings[0].type, 'assignee-conflict');
+  assert.ok(applied.applied.includes('updateSnapshot') && applied.applied.includes('setStatus'));
+  row = await getIssue(root, '7');
+  assert.equal(row.status, 'RUNNING');
+  assert.equal(row.executionStatus, 'RUNNING');
+  assert.equal(row.assignee, 'alice');
+  assert.deepEqual(row.assignees, ['alice', 'bob']);
+  assert.match(row.assigneeWarning, /多个负责人/);
+  assert.equal(row.worktree, 'wt-keep');
+  assert.ok(existsSync(remoteWritebackWarningsPath()), '告警要留痕，不静默');
+  assert.match(readFileSync(remoteWritebackWarningsPath(), 'utf8'), /assignee-conflict/);
+
+  // 归零：0 人 = 未认领，告警清空
+  const zero = reconcile(row, remote([]));
+  await applyRemoteActions(root, zero);
+  row = await getIssue(root, '7');
+  assert.equal(row.assignee, '');
+  assert.deepEqual(row.assignees, []);
+  assert.equal(row.assigneeWarning, '');
+
+  // 单人：认领者，无告警
+  const one = reconcile(row, remote([{ login: 'carol' }]));
+  assert.equal(one.find((a) => a.type === 'updateSnapshot').assigneeWarning, '');
+  await applyRemoteActions(root, one);
+  row = await getIssue(root, '7');
+  assert.equal(row.assignee, 'carol');
+
+  // 远端没带 assignees 字段：本地认领信息原样保留
+  const absent = reconcile(row, remote(undefined));
+  assert.equal(absent.some((a) => a.type === 'updateSnapshot'), false);
+  assert.equal((await getIssue(root, '7')).assignee, 'carol');
+
+  // remoteWriteback 纯函数：assigneeWarning 缺省不落 undefined
+  const wb = remoteWritebackShape({ type: 'updateSnapshot', id: '7', remoteSnapshot: { title: '', body: '', labels: [] }, remoteState: {}, remoteStatus: 'remote-ok', remoteMissingStrikes: 0, assignees: [], assignee: '', assigneeWarning: '' });
+  assert.equal(wb.assigneeWarning, '');
+}));
+
+import { remoteWriteback } from '../lib/watcher-remote.js';
+function remoteWritebackShape(action) { return remoteWriteback(action, {}).patch; }
+
+test('syncIssueStatusLabel：只 POST 加目标标签 + 逐枚 DELETE 其它 status:*，绝不 PATCH / 不动人类标签', async () => {
+  const fake = fakeGitHub({ labels: [{ name: 'bug' }, { name: 'status:ready' }, { name: 'help wanted' }] });
+  const out = await syncIssueStatusLabel({
+    repoRoot: null, cfg: { repo: 'acme/app' }, issue: { id: '5', githubNumber: '12' }, status: 'RUNNING',
+    fetchImpl: fake.fetch, tokenOverride: 'T',
+  });
+  assert.equal(out.ok, true);
+  assert.equal(out.targetLabel, 'status:running');
+  assert.equal(out.added, true);
+  assert.deepEqual(out.removed, ['status:ready']);
+  assert.deepEqual(fake.calls.map((c) => `${c.method} ${c.url.replace(API, '')}`), [
+    'GET /repos/acme/app/issues/12',
+    'POST /repos/acme/app/issues/12/labels',
+    'DELETE /repos/acme/app/issues/12/labels/status%3Aready',
+  ]);
+  assert.deepEqual(fake.calls[1].body, { labels: ['status:running'] });
+  assert.equal(fake.calls.some((c) => c.method === 'PATCH'), false);
+  assert.equal(fake.calls.some((c) => /bug|help%20wanted/.test(c.url)), false, '人类标签一个都不碰');
+
+  // 目标已存在：不重复 POST
+  const fake2 = fakeGitHub({ labels: ['status:running', 'bug'] });
+  const out2 = await syncIssueStatusLabel({
+    repoRoot: null, cfg: { repo: 'acme/app' }, issue: { githubNumber: '12' }, status: 'RUNNING', fetchImpl: fake2.fetch, tokenOverride: 'T',
+  });
+  assert.equal(out2.ok, true);
+  assert.equal(out2.added, false);
+  assert.deepEqual(fake2.calls.map((c) => c.method), ['GET']);
+
+  // 添加失败：不删旧标签（不留下无状态的半成品），如实报错
+  const failAdd = fakeGitHub({ labels: ['status:ready'], failAdd: true });
+  const out3 = await syncIssueStatusLabel({
+    repoRoot: null, cfg: { repo: 'acme/app' }, issue: { githubNumber: '12' }, status: 'RUNNING', fetchImpl: failAdd.fetch, tokenOverride: 'T',
+  });
+  assert.equal(out3.ok, false);
+  assert.equal(out3.code, 'HTTP');
+  assert.match(out3.reason, /status:running/);
+  assert.equal(failAdd.calls.some((c) => c.method === 'DELETE'), false);
+
+  // 删除部分失败：逐枚继续，failed 列明，ok=false 带告警
+  const failDel = fakeGitHub({ labels: ['status:ready', 'status:failed', 'bug'], failDeleteName: 'status:failed' });
+  const out4 = await syncIssueStatusLabel({
+    repoRoot: null, cfg: { repo: 'acme/app' }, issue: { githubNumber: '12' }, status: 'RUNNING', fetchImpl: failDel.fetch, tokenOverride: 'T',
+  });
+  assert.equal(out4.ok, false);
+  assert.equal(out4.code, 'HTTP');
+  assert.deepEqual(out4.removed, ['status:ready']);
+  assert.equal(out4.failed[0].label, 'status:failed');
+  assert.match(out4.reason, /status:failed/);
+
+  // 非 GitHub 单 / 未知状态：跳过且不联网
+  const noNet = async () => { throw new Error('should not call network'); };
+  assert.equal((await syncIssueStatusLabel({ repoRoot: null, cfg: { repo: 'acme/app' }, issue: { id: '9' }, status: 'READY', fetchImpl: noNet })).skipped, true);
+  const unknown = await syncIssueStatusLabel({ repoRoot: null, cfg: { repo: 'acme/app' }, issue: { githubNumber: '12' }, status: 'WEIRD', fetchImpl: noNet });
+  assert.equal(unknown.skipped, true);
+  assert.equal(unknown.code, 'UNKNOWN_STATUS');
+});
+
+test('writeBackIssue 集成：评论照发、标签失败只告警（本地状态不回滚、ok 不翻）', async () => {
+  const ok = fakeGitHub({ labels: ['status:running'] });
+  const out = await writeBackIssue({
+    repoRoot: null, cfg: { repo: 'acme/app' }, issue: { id: '12', source: 'github', githubNumber: '12', status: 'REVIEW', report: 'r' },
+    close: false, fetchImpl: ok.fetch, token: 'T',
+  });
+  assert.equal(out.ok, true);
+  assert.equal(out.comment, true);
+  assert.equal(out.statusLabel.ok, true);
+  assert.equal(out.statusLabel.targetLabel, 'status:review');
+  assert.ok(ok.calls.some((c) => c.method === 'POST' && c.body?.labels?.[0] === 'status:review'));
+  assert.ok(ok.calls.some((c) => c.method === 'DELETE' && c.url.endsWith('/labels/status%3Arunning')));
+
+  const bad = fakeGitHub({ labels: ['status:running'], failAdd: true });
+  const out2 = await writeBackIssue({
+    repoRoot: null, cfg: { repo: 'acme/app' }, issue: { id: '12', source: 'github', githubNumber: '12', status: 'REVIEW', report: 'r' },
+    close: false, fetchImpl: bad.fetch, token: 'T',
+  });
+  assert.equal(out2.ok, true);
+  assert.equal(out2.comment, true);
+  assert.equal(out2.statusLabel.ok, false);
+  assert.ok(out2.warnings.length >= 1);
+  assert.match(out2.warnings[0], /status:review/);
+});
+
+test('setAction：本地状态变化推标签；标签同步失败本地仍落盘并回执告警', withRoot(async (root) => {
+  await upsertIssue(root, { id: '5', title: 't', source: 'github', repoId: 101, githubNumber: '50', status: 'READY' });
+  const calls = [];
+  const fetchImpl = async (url, init = {}) => {
+    calls.push({ method: (init.method ?? 'GET').toUpperCase(), url, body: init.body ? JSON.parse(init.body) : undefined });
+    if (String(init.method ?? 'GET').toUpperCase() === 'GET') return res(200, { labels: ['status:ready', 'bug'] });
+    return res(200, {});
+  };
+  const deps = {
+    runCommand, resolveIssueDir: (d) => d, trackStudioChild: () => {}, executorFor: () => null,
+    loadSessionGithub: async () => ({ repo: 'acme/app' }), loadSessionToken: async () => 'T', fetchImpl,
+  };
+  const out = await setAction({ deps, args: { id: '5', status: 'REVIEW' }, exec: { agent: { id: 'lead' } }, dir: root });
+  assert.match(out.report, /已更新 issue #5/);
+  assert.match(out.report, /GitHub 状态标签已同步 → status:review/);
+  const row = await getIssue(root, '5');
+  assert.equal(row.id, '5');
+  assert.equal(row.status, 'REVIEW');
+  assert.equal(row.githubNumber, '50');
+  assert.ok(calls.some((c) => c.method === 'POST' && c.body?.labels?.[0] === 'status:review'));
+  assert.ok(calls.some((c) => c.method === 'DELETE' && c.url.endsWith('/labels/status%3Aready')));
+
+  const failDeps = { ...deps, fetchImpl: async () => res(500, {}) };
+  const out2 = await setAction({ deps: failDeps, args: { id: '5', status: 'APPROVING' }, exec: { agent: { id: 'lead' } }, dir: root });
+  assert.match(out2.report, /GitHub 状态标签未同步/);
+  assert.equal((await getIssue(root, '5')).status, 'APPROVING', '标签失败不丢本地状态');
+}));
+
+test('GitHub 新 issue 落本地缓存行：source github、本地新 id、githubNumber 原号、同 repo+number 幂等、本地编号不变', withRoot(async (root) => {
+  const binding = { repoId: 101, fullName: 'acme/app', defaultBranch: 'main' };
+  const remote = (number, extra = {}) => ({
+    number, node_id: `I_${number}`, state: 'open', state_reason: null,
+    title: `gh ${number}`, body: 'b', labels: [{ name: 'status:running' }], updated_at: '2026-01-01T00:00:00Z', ...extra,
+  });
+  await upsertIssue(root, { id: '1', title: '本地单', status: 'RUNNING' });
+  const first = await importRemoteIssues(root, binding, [remote(77)]);
+  assert.equal(first.results[0].status, 'imported');
+  const row = first.issues.find((it) => it.githubNumber === '77');
+  assert.ok(row, '新 issue 要落本地行');
+  assert.equal(row.source, 'github');
+  assert.equal(row.githubNumber, '77');
+  assert.notEqual(row.id, '77', '本地 id 是新分配的 seq，不是 GitHub 号');
+  assert.equal(first.issues.find((it) => it.id === '1').id, '1', '本地编号不变');
+
+  const again = await importRemoteIssues(root, binding, [remote(77, { title: 'gh 77 updated' })]);
+  assert.equal(again.results[0].status, 'updated');
+  assert.equal(again.issues.filter((it) => it.githubNumber === '77').length, 1, '同一 repo+number 不重复建行');
+  assert.equal(again.issues.find((it) => it.githubNumber === '77').id, row.id);
+  const after = await importRemoteIssues(root, binding, [remote(78)]);
+  assert.equal(after.seq, 3);
+  assert.equal(after.issues.find((it) => it.githubNumber === '78').id, '3', '后续新号接着 seq 发');
+}));
