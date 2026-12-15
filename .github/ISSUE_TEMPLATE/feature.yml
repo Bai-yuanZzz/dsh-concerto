@@ -1,0 +1,33 @@
+name: 功能需求
+description: 提出一个新功能或增强
+title: "[feature] "
+labels: ["status:ready"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 要解决什么
+      description: 背景与想要达成的目标
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 验收标准
+      description: 可验证的完成条件
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: 允许改的目录范围（写域）
+      description: 可以改动的目录或文件，越界即拒
+    validations:
+      required: true
+  - type: textarea
+    id: how
+    attributes:
+      label: 怎么做（可选）
+      description: 建议的实现思路
+    validations:
+      required: false
