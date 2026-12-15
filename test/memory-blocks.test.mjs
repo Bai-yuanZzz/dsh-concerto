@@ -4,6 +4,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -94,8 +95,11 @@ test('回归：index.bytes 等于终局行序列字节（refs.l2 回填后再统
   assert.ok(Array.isArray(l1.refs.l2) && l1.refs.l2.length > 0, '夹具必须回填 refs.l2');
   for (const b of p.blocks) {
     const actual = b.rows.reduce((n, r) => n + Buffer.byteLength(JSON.stringify(r), 'utf8') + 1, 0);
+    const payload = `${b.rows.map((r) => JSON.stringify(r)).join('\n')}\n`;
     const idx = p.index.find((x) => x.block === b.block);
     assert.equal(idx.bytes, actual, `${b.block} 索引 bytes 应等于含指针的终局行字节`);
+    assert.equal(actual, Buffer.byteLength(payload, 'utf8'), 'bytes 与终局 JSONL 字节同源');
+    assert.equal(idx.sha256, createHash('sha256').update(payload, 'utf8').digest('hex'), 'sha256 与 bytes 同一份字节（含尾换行）');
   }
 });
 
@@ -408,6 +412,16 @@ test('hops:0 真正关闭扩展；expand 逐行扣 rows 预算', () => {
   assert.equal(rOnly.layer, 'L0');
   assert.equal(rOnly.degraded, 'L0 only');
   assert.equal(Object.hasOwn(rOnly, 'l2Pointers'), false, 'L0 兜底不带 L2 指针');
+  // 默认 hops=1：L1 无命中、一跳只带出 L2 指针时也不得返回「hits 空却标 L1」，必须显式 L0 兜底。
+  const onlyL2Linked = project([
+    ev(2, 'tool/call', { turn: 1, step: 1, callId: 'c1', tool: 'pwsh', terms: ['onlytool'] }),
+    ev(3, 'tool/result', { turn: 1, step: 1, callId: 'c1', tool: 'pwsh', terms: [] }),
+  ]);
+  const rOnlyDefault = recall({ q: 'onlytool' }, { index: onlyL2Linked.index, blocks: onlyL2Linked.blocks, terms: onlyL2Linked.terms });
+  assert.equal(rOnlyDefault.layer, 'L0');
+  assert.equal(rOnlyDefault.degraded, 'L0 only');
+  assert.deepEqual(rOnlyDefault.hits, []);
+  assert.equal(Object.hasOwn(rOnlyDefault, 'l2Pointers'), false, 'L0 兜底不返回半层 L2 指针');
 
   const A = { seq: 1, ts: '2026-12-15T10:00:00.000Z', layer: 'L1', columns: { turn: 1, step: 1 }, refs: {} };
   const B = { seq: 2, ts: '2026-12-15T10:00:01.000Z', layer: 'L1', columns: { turn: 1, step: 1 }, refs: {} };
@@ -716,4 +730,47 @@ test('回归：renderReminder 实际受 hintBudget 约束（扣不下丢行并�
 
 test('selfCheck() 六条不变式真跑通过', () => {
   assert.match(selfCheck(), /I1–I6 OK/);
+});
+
+test('回归：terms 倒排 index 由 project 派生，recall 走倒排候选（ctx.terms 缺省时现建回退）', () => {
+  const p = project([
+    ev(1, 'user/message', { terms: ['合并失败'], path: 'src/file.js' }),
+    ev(2, 'user/message', { terms: ['other'] }),
+  ]);
+  assert.ok(p.terms && typeof p.terms === 'object');
+  const bucket = p.terms['合并失败'];
+  assert.ok(Array.isArray(bucket) && bucket.length === 1);
+  assert.equal(bucket[0].block, p.index[0].block);
+  assert.equal(bucket[0].line, 1);
+  assert.equal(bucket[0].seq, 1);
+  assert.ok(Array.isArray(p.terms['src/file.js']), 'path 进倒排');
+
+  const viaTerms = recall('合并失败', { index: p.index, blocks: p.blocks, terms: p.terms, hops: 0 });
+  const fallbackBuild = recall('合并失败', { index: p.index, blocks: p.blocks, hops: 0 });
+  assert.deepEqual(viaTerms.hits.map((h) => h.seq), [1]);
+  assert.deepEqual(fallbackBuild.hits.map((h) => h.seq), [1], '未传 terms 时按块现建同一倒排');
+  const emptyTerms = recall('合并失败', { index: p.index, blocks: p.blocks, terms: {}, hops: 0 });
+  assert.equal(emptyTerms.hits.length, 0, 'ctx.terms 作为候选入口被实际使用，不是绕回全行扫描');
+});
+
+test('回归：单 query 整体 JSON 字节（含信封、hits 数组逗号与 remainingSeq）≤ Budget', () => {
+  const base = Date.parse('2026-12-15T10:00:00.000Z');
+  const p = project(Array.from({ length: MAX_EVENTS }, (_, i) => ev(10000 + i, 'user/message', {
+    ts: new Date(base + i * 1000).toISOString(),
+    terms: ['needle'],
+    len: 1,
+  })));
+  const budget = new Budget({ bytes: MAX_RECALL_BYTES, rows: 1000, hops: 1 });
+  const r = recall({ q: 'needle' }, { index: p.index, blocks: p.blocks, terms: p.terms, budget });
+  const total = Buffer.byteLength(JSON.stringify(r), 'utf8');
+  assert.ok(total <= MAX_RECALL_BYTES, `整包 JSON ${total} 应 ≤ ${MAX_RECALL_BYTES}`);
+  assert.ok(r.hits.length > 0 && r.hits.length < MAX_EVENTS);
+  assert.equal(r.truncated, 'TRUNCATED');
+  assert.ok(Array.isArray(r.remainingSeq) && r.remainingSeq.length > 0, '截断后仍保留剩余 seq 指针');
+  assert.ok(budget.bytes >= 0);
+
+  const tiny = new Budget({ bytes: 100, rows: 100, hops: 0 });
+  const rTiny = recall({ q: 'needle', hops: 0 }, { index: p.index, blocks: p.blocks, terms: p.terms, budget: tiny });
+  assert.ok(Buffer.byteLength(JSON.stringify(rTiny), 'utf8') <= 100, '极小预算下整包也不超上限');
+  assert.equal(rTiny.truncated, 'TRUNCATED');
 });
