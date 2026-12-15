@@ -138,6 +138,30 @@ test('②c 锁超龄但删不掉（句柄占用 / ACL 只读）→ 预算内抛 
   }
 });
 
+test('②d 释放窗口：撞过 EEXIST 后 mkdir 报 EPERM（Win32 delete-pending）→ 按竞争等待后成功', async () => {
+  const dir = makeDir();
+  const lock = join(dir, 'race.lock');
+  const realMkdir = fs.mkdirSync;
+  let calls = 0;
+  try {
+    fs.mkdirSync = (p, ...rest) => {
+      if (String(p) === lock) {
+        calls += 1;
+        if (calls === 1) { const e = new Error('EEXIST: file already exists, mkdir'); e.code = 'EEXIST'; throw e; }
+        if (calls === 2) { const e = new Error('EPERM: operation not permitted, mkdir'); e.code = 'EPERM'; throw e; }
+      }
+      return realMkdir(p, ...rest);
+    };
+    let ran = false;
+    await withFileLock(lock, () => { ran = true; }, { budgetMs: 500, sleep: async () => {} });
+    assert.equal(ran, true, '释放瞬间的 EPERM 应被视为竞争，下一轮抢到锁');
+    assert.equal(calls, 3, '第一次 EEXIST、第二次 EPERM、第三次真 mkdir 成功');
+  } finally {
+    fs.mkdirSync = realMkdir;
+    cleanup(dir);
+  }
+});
+
 test('⑦ 释放只删能证明是自己的锁：token 不符 / owner.json 没了 → 都不删；正常 → 删', async () => {
   const dir = makeDir();
 
