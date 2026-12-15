@@ -20,7 +20,6 @@ jobs:
         uses: actions/github-script@v7
         with:
           script: |
-            const issue = context.payload.issue;
             const comment = context.payload.comment;
 
             // 忽略 bot 自己的评论，避免回执触发循环
@@ -40,12 +39,19 @@ jobs:
             });
             const usage = '未知命令。用法：`/claim` 认领本 issue（需无人认领），`/unclaim` 解除自己的认领。';
 
+            // 评论事件里的 issue 只是评论那一刻的快照；concurrency 只串行执行，
+            // 不会刷新 payload。认领判定必须读实时 issue，否则并发 /claim 会各自
+            // 看到旧 assignees 而都把自己加上。
+            const { data: liveIssue } = await github.rest.issues.get({
+              owner, repo, issue_number,
+            });
+
+            if (liveIssue.state !== 'open') return;
+
             if (command !== '/claim' && command !== '/unclaim') {
               await reply(usage);
               return;
             }
-
-            if (issue.state !== 'open') return;
 
             const removeLabel = async (name) => {
               try {
@@ -55,7 +61,7 @@ jobs:
               }
             };
 
-            const assignees = issue.assignees || [];
+            const assignees = liveIssue.assignees || [];
 
             if (command === '/claim') {
               if (assignees.length === 0) {

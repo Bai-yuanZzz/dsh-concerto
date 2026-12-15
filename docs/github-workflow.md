@@ -43,7 +43,7 @@
 ## 仓库侧基础设施（本单落地）
 
 - `.github/workflows/ci.yml`：`pull_request` 与 `workflow_dispatch`，`windows-latest`，Node 24（本地实测 v24.22.1，vite 8 需 >=20.19/>=22.12），`npm ci` + `npm run test`。
-- `.github/workflows/claim.yml`：`issue_comment` created，`actions/github-script`，权限 `issues: write`，评论内容/用户名一律从 `context.payload` 取，不经 `${{ }}` 拼入脚本。
+- `.github/workflows/claim.yml`：`issue_comment` created，`actions/github-script`，权限 `issues: write`，评论内容/用户名一律从 `context.payload` 取，不经 `${{ }}` 拼入脚本；认领判定用 `issues.get` 读实时 issue（state 与 assignees），不用事件 payload 里的快照。
 - `.github/ISSUE_TEMPLATE/`：bug.yml、feature.yml、docs.yml、config.yml（`blank_issues_enabled: false`），表单含要解决什么、验收标准、写域、可选的怎么做，默认标签 `status:ready`。
 - `.github/pull_request_template.md`、`.github/CODEOWNERS`（`lib/**`、`scripts/**`、`.github/**` → `@white-gamerzzz`）。
 - 分支保护 API 设置不在版本库内，由主 Agent 走审批单独配置。
@@ -52,5 +52,5 @@
 
 ## 已知边界
 
-- `/claim` 依赖 issue 评论事件的 `issue.assignees` 快照，靠 workflow `concurrency` 串行化同一 issue 的并发认领。
+- `/claim` 的判定基于脚本内 `issues.get` 读到的实时 issue；workflow `concurrency` 只负责串行执行同一 issue 的 job，不承担状态互斥。同一 issue 同时涌入多条评论时 GitHub 只保留 1 个 running + 1 个 pending，更早的 pending 会被取消（被取消的评论不执行，可重发）。
 - 未配置 `status:*` 标签的仓库先由人建齐六枚标签；`removeLabel` 对缺失标签按 404 忽略。
