@@ -117,11 +117,11 @@
 
 ## 五、与现有代码的接口
 
-- 写侧：`rollEvents`（`lib/studio-memory-events.js:239`）下沉时生成块文件 + 索引行；`appendEvent` 热层格式不动；`readRecentEvents` 不动。
-- 读侧：新增 `lib/memory-blocks.js`（读索引、选块、块内扫描、原文回取），`lib/studio-memory-index.js` 只保留旧 `.md` 清单，互不混用；`queryEvents` 改为「索引→块」两段式，保留旧线性扫作兜底（块目录缺失时）。原文回取优先用宿主原生 `session_event_read(seq)` / `session_event_search`；宿主对跨工作区会话报 `outside caller workspace` 时兜底 `zstd.exe -d -c <logPath>` 按 seq 取行（本会话实测过该路径）。
+- 写侧（#292 已落地库与 CLI，自动触发未接线）：`lib/memory-blocks-store.js` 的 `writeProjection` 把 `project()` 输出落盘为 `blocks/**` + `archive/index.jsonl` + `terms/index.json`，CLI `node lib/memory-blocks-store.js --sync <logPath>` 可手动同步宿主会话日志；`rollEvents`/`appendEvent` 自动生成块尚未接入；`appendEvent` 热层格式不动；`readRecentEvents` 不动。
+- 读侧（#293 已落地）：`lib/memory-blocks.js` 是纯函数库（`classify`/`project`/`buildTerms`/`recall`/`Budget`/`resolveArchiveRoot`）；读盘侧在 `lib/memory-blocks-read.js`——`loadArchive` 读 `archive/index.jsonl` 并按行装载 `blocks/**`（`index.jsonl` 不存在返回 null；坏 JSON 行/缺块 `INDEX_CORRUPT`；块路径不在 `blocks/` 内 `BLOCK_PATH_ESCAPE`），`queryMemoryBlocks` 建 `Budget` 后调 `recall`。`code_memory query` 在 `lib/tools-memory.js` 接线，报告显式带 `layer`/`surface`/`degraded`/`truncated`/`remainingSeq`；无 `index.jsonl` 时**回落旧线性扫并按 L0 显式输出** `layer: L0` + `degraded: "L0 only"`，不静默冒充 L1。`queryEvents` 签名与兜底语义不动；旧 query 参数 `since/until/issue/text/limit` 映射进 `recall`，`repos` 在块路径不支持（非空时显式警告并按全仓库召回），非法 `since/until` 丢弃并警告。`lib/studio-memory-index.js` 仍只管旧 `.md` 清单，互不混用。原文回取优先用宿主原生 `session_event_read(seq)` / `session_event_search`；宿主对跨工作区会话报 `outside caller workspace` 时兜底 `zstd.exe -d -c <logPath>` 按 seq 取行（本会话实测过该路径）。
 - 注入侧：`lib/preset.js` 的记忆段只调 `renderReminder(phase, stats)`（R0/R1/R2 分层，合计 ≤6 行），不拼块目录字面量；派单 prompt 不注入。
 - 迁移：旧 `events-YYYY-MM.jsonl` 首次读时懒生成块（或一次性 `migrate`），生成后旧文件保留只读，不删。
-- 校验：`lib/studio-memory-events.js:313-388` 现有 demo 扩两条——「索引与块一致性（行数/字节/sha256）」「块内事件可被 query 命中且指针正确」；改回旧实现必红。
+- 校验：写侧 `test/memory-blocks-store.test.mjs`（幂等、I1 无正文、索引/terms 重建、越界拒绝、坏索引拒覆盖）；读侧 `test/memory-blocks-read.test.mjs`（有索引走 recall 返回 layer/surface、无索引显式 L0 回落、默认 L1 只有 `layer=2`/`expand` 才出 L2、单 query 字节封顶 `TRUNCATED`+`remainingSeq`、hops 上限 1、坏索引 `INDEX_CORRUPT`/越界 `BLOCK_PATH_ESCAPE`、旧参数映射与 `repos` 降级警告），改回旧实现必红。
 
 ## 六、全量边界释义（2026-12-15 用户澄清后改正）
 
