@@ -45,8 +45,8 @@ index d917f0b..f15db32 100644
 +            style: { width: '100%', height: '100%', border: '0', display: 'block' },
 +          });
 +          const entries = [
-+            { id: 'code-studio-repos', label: '仓库列表', icon: '📁', order: 5, scope: 'both', component: iframeFor('/code-studio/') },
-+            { id: 'code-studio-settings', label: '设置', icon: '⚙', order: 900, scope: 'both', surface: 'settings', component: iframeFor('/code-studio/?view=settings') },
++            { id: 'concerto-repos', label: '仓库列表', icon: '📁', order: 5, scope: 'both', component: iframeFor('/concerto/') },
++            { id: 'concerto-settings', label: '设置', icon: '⚙', order: 900, scope: 'both', surface: 'settings', component: iframeFor('/concerto/?view=settings') },
 +          ];
 +          offs = [];
 +          for (const entry of entries) {

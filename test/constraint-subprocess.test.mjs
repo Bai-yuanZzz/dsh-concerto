@@ -1,4 +1,4 @@
-// #93：判据闸改成一次性子进程，现读盘上的 lib/studio-constraints.js。
+// #93：判据闸改成一次性子进程，现读盘上的 lib/concerto-constraints.js。
 // 钉住四件事：
 //   ① 反向证明：把盘上引擎改成「必然 FAIL」，不重启进程跑闸就得 FAIL —— 这正是本单存在的理由，
 //      旧实现（进程内 checkDiff）在这条用例下必然拿不到 FAIL；
@@ -13,8 +13,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { mergeWorkspace } from '../lib/studio-dispatch.js';
-import { checkDiff } from '../lib/studio-constraints.js';
+import { mergeWorkspace } from '../lib/concerto-dispatch.js';
+import { checkDiff } from '../lib/concerto-constraints.js';
 import { runCommand as rc } from '../lib/runner.js';
 
 const REPO = fileURLToPath(new URL('..', import.meta.url));
@@ -78,7 +78,7 @@ test('① 反向证明：盘上引擎改成必然 FAIL → 不重启进程直接
 
     // 复制插件 lib，只改副本里的判据引擎：模拟「新判据已经落盘到 main」。
     cpSync(join(REPO, 'lib'), join(plugin, 'lib'), { recursive: true });
-    writeFileSync(join(plugin, 'lib', 'studio-constraints.js'), [
+    writeFileSync(join(plugin, 'lib', 'concerto-constraints.js'), [
       "export const GIT_STDIO = ['ignore', 'pipe', 'pipe'];",
       'export const BUILTIN = [];',
       'export function loadConstraints() { return { items: [], warnings: [] }; }',

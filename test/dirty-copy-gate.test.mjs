@@ -15,9 +15,9 @@ import { mkdtempSync, writeFileSync, mkdirSync, rmSync, existsSync, readFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runCommand } from '../lib/runner.js';
-import { prepareIssue, commitWorktreePending, mergeWorkspace } from '../lib/studio-dispatch.js';
-import { recordReview, stampReviewStart } from '../lib/studio-review-record.js';
-import { LEDGER_LOCK_FILE, getIssue } from '../lib/studio-store.js';
+import { prepareIssue, commitWorktreePending, mergeWorkspace } from '../lib/concerto-dispatch.js';
+import { recordReview, stampReviewStart } from '../lib/concerto-review-record.js';
+import { LEDGER_LOCK_FILE, getIssue } from '../lib/concerto-store.js';
 import { buildMergeTool } from '../lib/tools-merge.js';
 
 async function makeRepo(tag) {

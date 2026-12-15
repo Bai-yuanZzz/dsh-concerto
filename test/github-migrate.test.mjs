@@ -8,14 +8,14 @@ import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-import { upsertIssue, getIssue } from '../lib/studio-store.js';
+import { upsertIssue, getIssue } from '../lib/concerto-store.js';
 import {
   migrateIssuesToGithub,
   planMigration,
   buildMigrationPayload,
   statusLabel,
   assigneesOf,
-} from '../lib/studio-github-migrate.js';
+} from '../lib/concerto-github-migrate.js';
 
 const SCRIPT = fileURLToPath(new URL('../scripts/migrate-issues-to-github.mjs', import.meta.url));
 

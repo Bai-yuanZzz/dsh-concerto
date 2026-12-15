@@ -54,12 +54,12 @@ node .coordinate/tmp/refs-delta-250.mjs <repo> main   # 输出 totalTouched 52
 
 | 文档 | 处数 | 具体 |
 |------|------|------|
-| `docs/handoff-triage.md` | 20 | 补文首 banner；示例：`lib/index.js:68`（自动合并路径那处才是 `withMergeLock`）、`lib/tools-merge.js:67`、`lib/studio-gates-merge.js:137-144`／`:191`／`:209-221`／`:363`／`:794`、`lib/studio-store.js:408`／`:544`／`:718`、`lib/studio-dispatch-land.js:276`／`:297`／`:317`、`lib/session-roles.js:1045`、`lib/constraint-defs-blame.js:50-51`、`docs/scheduling-architecture.md:421`、`docs/forms-comparison.md:81`、`test/merge-test-gate.test.mjs:458`；另有两处粘贴的 ENOENT 栈退成「第 632 / 37 行」散文 |
+| `docs/handoff-triage.md` | 20 | 补文首 banner；示例：`lib/index.js:68`（自动合并路径那处才是 `withMergeLock`）、`lib/tools-merge.js:67`、`lib/concerto-gates-merge.js:137-144`／`:191`／`:209-221`／`:363`／`:794`、`lib/concerto-store.js:408`／`:544`／`:718`、`lib/concerto-dispatch-land.js:276`／`:297`／`:317`、`lib/session-roles.js:1045`、`lib/constraint-defs-blame.js:50-51`、`docs/scheduling-architecture.md:421`、`docs/forms-comparison.md:81`、`test/merge-test-gate.test.mjs:458`；另有两处粘贴的 ENOENT 栈退成「第 632 / 37 行」散文 |
 | `docs/issue-196-marks-ttl.md` | 13 | `lib/session-roles.js:988`（`assertMarkOwnership`）、`:1045`、`:1087`、`:1216`（`sweepSettledMarks`）、`lib/index.js:285`、`lib/index-child-end.js:483`／`:484-488`、`lib/session-roles.js:1261`（节流常数）、`:1275-1278`（回滚） |
-| `docs/issue-180-rules-budget.md` | 8 | `lib/studio-rules.js:113`（`autoBudgetRefusal`）、`:416`（`rulesSectionText`）、`:440`（`planAutoBudget`）、`:463`（`backfillAutoBudget`）、`lib/tools-studio.js:112`（真正回 `message` 的地方） |
+| `docs/issue-180-rules-budget.md` | 8 | `lib/concerto-rules.js:113`（`autoBudgetRefusal`）、`:416`（`rulesSectionText`）、`:440`（`planAutoBudget`）、`:463`（`backfillAutoBudget`）、`lib/tools-concerto.js:112`（真正回 `message` 的地方） |
 | `docs/issue-220-copy-rebuild.md` | 3 | 三条粘贴的测试报错（`test/dispatch-copy-rebuild.test.mjs` 的 88／149／175 行）退成「第 N 行」散文：Windows 反斜杠路径与 `path:line` 形态都不是本仓引用，行号本身是对的 |
-| `docs/issue-188-tails-report.md` | 1 | `lib/studio-dispatch-send.js:294` 补 `lib/` 前缀 |
-| `docs/plugin-reload-2026-12-09.md` | 1 | `lib/studio-dispatch-send.js:352`（`const reviewSandbox = wantRole === 'reviewer' && …`，原 `:339`） |
+| `docs/issue-188-tails-report.md` | 1 | `lib/concerto-dispatch-send.js:294` 补 `lib/` 前缀 |
+| `docs/plugin-reload-2026-12-09.md` | 1 | `lib/concerto-dispatch-send.js:352`（`const reviewSandbox = wantRole === 'reviewer' && …`，原 `:339`） |
 | `docs/report-issue-224.md` | 1 | `lib/session-classify.js:48` 补 `lib/` 前缀（`:48` 确是 `import { stopReasonText } from './dispatch.js'`） |
 | `docs/issue-240-dispatch-prompt-ledger.md` | 1 | 基准由 `2237a2e` 改 main `98394ee`（`:68` 在新树上正是 ④ 用例） |
 | `docs/forms-comparison.md`／`docs/memory-design.md`／`docs/session-per-repo.md` | 各 1 | 外仓引用（BotHarness 的 `bot-runtime-architecture.md`、DSH 主包 `bot-runtime.ts`、`G:\bot-home\_dl_superagent`）退成散文，本仓 `git show` 永远解不到 |
@@ -77,8 +77,8 @@ node .coordinate/tmp/refs-delta-250.mjs <repo> main   # 输出 totalTouched 52
 
 `lib/` 注释里共 16 处 `path:line`：
 
-- 本仓内 2 处是裸文件名，已补前缀并重取（`lib/studio-dispatch-bind.js`：`runningCount` 在
-  `lib/studio-dispatch-decide.js:292`、单调性守卫在 `lib/studio-store.js:545`）；
+- 本仓内 2 处是裸文件名，已补前缀并重取（`lib/concerto-dispatch-bind.js`：`runningCount` 在
+  `lib/concerto-dispatch-decide.js:292`、单调性守卫在 `lib/concerto-store.js:545`）；
 - 2 处是文档里的示例假名（`foo.js` 第 3 行、`lib/x.js` 第 14-21 行），不动；
 - 12 处指向外部包（`dsh-tool-subagent/lib/index.js`、`dsh-tools/lib/index.js`、`dsh-tools/lib/pipeline.js`、
   `dsh-superagent/lib/index.js`、`packages/client/src/client/index.ts`），本仓解析不到，属设计如此。

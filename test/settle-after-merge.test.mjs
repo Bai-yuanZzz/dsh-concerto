@@ -7,9 +7,9 @@ import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { mergeWorkspace, settleIssue } from '../lib/studio-dispatch.js';
-import { recordReview, stampReviewStart } from '../lib/studio-review-record.js';
-import { upsertIssue, getIssue } from '../lib/studio-store.js';
+import { mergeWorkspace, settleIssue } from '../lib/concerto-dispatch.js';
+import { recordReview, stampReviewStart } from '../lib/concerto-review-record.js';
+import { upsertIssue, getIssue } from '../lib/concerto-store.js';
 import { runCommand as rc } from '../lib/runner.js';
 
 async function makeRepo(label) {

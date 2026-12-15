@@ -6,11 +6,11 @@ import { mkdtempSync, writeFileSync, rmSync, existsSync, readFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { loadPrMode, savePrMode, upsertIssue, getIssue, loadIssues } from '../lib/studio-store.js';
-import { setAction } from '../lib/tools-studio-set.js';
+import { loadPrMode, savePrMode, upsertIssue, getIssue, loadIssues } from '../lib/concerto-store.js';
+import { setAction } from '../lib/tools-concerto-set.js';
 import { OPS } from '../lib/ops.js';
 import { buildMergeTool } from '../lib/tools-merge.js';
-import { submitPrForIssue, createPr } from '../lib/studio-pr-create.js';
+import { submitPrForIssue, createPr } from '../lib/concerto-pr-create.js';
 import { reconcile } from '../lib/remote-sync.js';
 import { applyRemoteActions } from '../lib/watcher-remote.js';
 import { cleanupMergedPrCopies, runGithubSync } from '../lib/watcher-sync.js';
@@ -107,7 +107,7 @@ test('prMode 默认关、开关持久化且写 issue 不丢，ops 参数表有 p
     const setOp = OPS.find((o) => o.name === 'set');
     assert.ok(setOp?.params.includes('prMode'), 'ops.js set 参数表应包含 prMode');
     // setAction 的仓库级开关分支：不带 id
-    const deps = { runCommand: rc, resolveIssueDir: () => repo, trackStudioChild: () => {}, executorFor: () => null };
+    const deps = { runCommand: rc, resolveIssueDir: () => repo, trackConcertoChild: () => {}, executorFor: () => null };
     const on = await setAction({ deps, args: { prMode: true }, exec: {}, dir: repo });
     assert.match(on.report, /PR 模式已开启/);
     assert.equal(await loadPrMode(repo), true);
@@ -410,7 +410,7 @@ test('本地自建单按 prUrl 归属轮询：PR 合并后转 DONE，脏副本�
     });
     const dirtyFile = join(wt, 'dirty.txt');
     writeFileSync(dirtyFile, 'uncommitted\n');
-    const deps = { ghCache: new Map(), issueStore: { loadIssues }, githubRunCommand, ensureStudio: async () => {} };
+    const deps = { ghCache: new Map(), issueStore: { loadIssues }, githubRunCommand, ensureConcerto: async () => {} };
 
     const first = await runGithubSync(repo, null, { repo: 'acme/app' }, deps);
     assert.equal(first.ok, true, JSON.stringify(first));

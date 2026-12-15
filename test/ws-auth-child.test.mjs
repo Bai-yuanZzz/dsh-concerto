@@ -10,7 +10,7 @@ import {
   isAuthorizedWorkspace,
   isAuthorizedWorkspaceOrChild,
   loadWorkspaces,
-} from '../lib/studio-workspaces.js';
+} from '../lib/concerto-workspaces.js';
 
 const caseInsensitive = process.platform === 'win32' || process.platform === 'darwin';
 const home = await mkdtemp(join(tmpdir(), 'ws-auth-child-'));

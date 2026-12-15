@@ -9,7 +9,7 @@
  *
  * 为什么这份 import 必须写在每个文件里，而不是指望跑法代劳：
  *
- * 合并闸 `lib/studio-gates-merge.js:419` 是 `const source = targetStages.length > 0 ? targetStages
+ * 合并闸 `lib/concerto-gates-merge.js:419` 是 `const source = targetStages.length > 0 ? targetStages
  * : wtStages;` —— 取的**优先是合并目标（主干）的 scripts.test 原文**，不是副本的。所以分支在
  * 副本 `package.json` 里加 `--import` 对闸无效；副本靠 `--import` 拿隔离就会在闸里裸跑（#147
  * 第二轮就是这么红的：当时主干脚本还没带 `--import`）。闸后来顺带有了预加载，只是因为合并后

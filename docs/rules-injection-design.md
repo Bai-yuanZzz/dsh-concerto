@@ -115,7 +115,7 @@
 | env / tooling / test | 2、38、39、42 | worker, tech-lead |
 | 核心 always-on（无 tags） | 19、32、40、42 | worker / all |
 
-`scope.roles` 用 `ruleAppliesTo` 的既有数组口径（`roles` kind）；`rulesSectionText` 的 `opts.tags` 过滤只留交集命中的规则 + 无 tags 的 always-on 核心规则，缺省 opts.tags 行为不变（`test/studio-rules.test.mjs` 钉住）。
+`scope.roles` 用 `ruleAppliesTo` 的既有数组口径（`roles` kind）；`rulesSectionText` 的 `opts.tags` 过滤只留交集命中的规则 + 无 tags 的 always-on 核心规则，缺省 opts.tags 行为不变（`test/concerto-rules.test.mjs` 钉住）。
 
 ## 注入字符数（#284 收口后实测，非估算）
 

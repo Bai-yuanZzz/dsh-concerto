@@ -8,11 +8,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { runCommand as rc } from '../lib/runner.js';
-import { upsertIssue, getIssue } from '../lib/studio-store.js';
-import { recordReview, stampReviewStart } from '../lib/studio-review-record.js';
-import { buildPrReviewBodies, syncPrReview, reviewMarker } from '../lib/studio-pr-review.js';
-import { REPORT_MAX } from '../lib/studio-review-parse.js';
-import { submitPrForIssue } from '../lib/studio-pr-create.js';
+import { upsertIssue, getIssue } from '../lib/concerto-store.js';
+import { recordReview, stampReviewStart } from '../lib/concerto-review-record.js';
+import { buildPrReviewBodies, syncPrReview, reviewMarker } from '../lib/concerto-pr-review.js';
+import { REPORT_MAX } from '../lib/concerto-review-parse.js';
+import { submitPrForIssue } from '../lib/concerto-pr-create.js';
 
 async function git(cwd, args) {
   const r = await rc(`git -C "${cwd}" ${args}`, { timeoutMs: 60000 });

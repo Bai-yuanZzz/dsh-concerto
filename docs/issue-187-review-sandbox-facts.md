@@ -18,13 +18,13 @@
 
 | 块 | 位置 | 改动 |
 | --- | --- | --- |
-| 沙箱事实三态 | `lib/studio-review-parse.js:90`、`:111`、`normalizeSandboxFact` @ `lib/studio-review-parse.js:126` | 有 `sandbox` 字段就必落一条事实：`{mode, spawnBlocked}` 已知；判不出写 `{mode, spawnBlocked:null, source:'unknown', why}`。完全没有该字段（老台账 / CLI 执行器）才不写 —— 不伪造事实。合并闸仍然只认 `spawnBlocked === true`。 |
-| `reviewSkip` 留证据 | `lib/studio-gates-merge.js:45` `reviewSkipTrace`、`:60` `reviewSkipNote`、`:422`（FAIL/缺席分支）、`:857`（PASS 跳过分支） | 跳过审校时记 `{at, cov, sandboxFact, reason, overrode}`。两处写点共用同一个 helper，形状一致（#225 之前 FAIL/缺席那条只写 `at/reason/overrode`，读台账的人判不出「这条 skip 有没有记沙箱结论」）；`unknown` 连 `why` 一起落。 |
-| 沙箱结论来源 | `lib/studio-gates-merge.js:48`（`reviewSkipTrace` 内，`source:'tier-lookup'` 在 `:50`） | `sandboxFact = {mode, spawnBlocked, source:'tier-lookup'}` —— 明说这是**查档位表**的结论（该档必然拦 named pipes），不是运行时观测；判不出时 `source:'unknown'`。同一份 helper（`:45`）同时喂给 FAIL/缺席分支（`:422`）与 PASS 跳过分支（`:857`），形状只有一处产出口。 |
-| 覆盖率硬要求 | `lib/studio-gates-merge.js:39` `TEST_COVERAGE_SINCE`、`:908` 取 `review.at`、`:912` `hasBody` 取样、`:913` 判定、`:915` 记判据、`:917` 拒 | `review.at >= TEST_COVERAGE_SINCE` 且报告**有正文**，却没有 `TEST-COVERAGE:` 行 → `REVIEW_NO_COVERAGE` 拒，reason 里带 at、分界时刻、以及两条出口（派 reviewer / `skipReview=true`）。更早的报告与没有正文的结论仍走 legacy，但 note 里写明它的 at 和分界。**行号按 #225 之后的树取**；#225 同时把分界的依据从「宿主重启时刻」改成「最早一次真被拦的现场记录」，见下节。 |
-| 归因表 | `lib/studio-knowledge-blame.js:49`、`:86` | 新码归 `constraint` 类、`implementer/test` 桶（与 `REVIEW_PARTIAL` 同桶）。加码不算回归，#209 的反向闸不受影响。 |
+| 沙箱事实三态 | `lib/concerto-review-parse.js:90`、`:111`、`normalizeSandboxFact` @ `lib/concerto-review-parse.js:126` | 有 `sandbox` 字段就必落一条事实：`{mode, spawnBlocked}` 已知；判不出写 `{mode, spawnBlocked:null, source:'unknown', why}`。完全没有该字段（老台账 / CLI 执行器）才不写 —— 不伪造事实。合并闸仍然只认 `spawnBlocked === true`。 |
+| `reviewSkip` 留证据 | `lib/concerto-gates-merge.js:45` `reviewSkipTrace`、`:60` `reviewSkipNote`、`:422`（FAIL/缺席分支）、`:857`（PASS 跳过分支） | 跳过审校时记 `{at, cov, sandboxFact, reason, overrode}`。两处写点共用同一个 helper，形状一致（#225 之前 FAIL/缺席那条只写 `at/reason/overrode`，读台账的人判不出「这条 skip 有没有记沙箱结论」）；`unknown` 连 `why` 一起落。 |
+| 沙箱结论来源 | `lib/concerto-gates-merge.js:48`（`reviewSkipTrace` 内，`source:'tier-lookup'` 在 `:50`） | `sandboxFact = {mode, spawnBlocked, source:'tier-lookup'}` —— 明说这是**查档位表**的结论（该档必然拦 named pipes），不是运行时观测；判不出时 `source:'unknown'`。同一份 helper（`:45`）同时喂给 FAIL/缺席分支（`:422`）与 PASS 跳过分支（`:857`），形状只有一处产出口。 |
+| 覆盖率硬要求 | `lib/concerto-gates-merge.js:39` `TEST_COVERAGE_SINCE`、`:908` 取 `review.at`、`:912` `hasBody` 取样、`:913` 判定、`:915` 记判据、`:917` 拒 | `review.at >= TEST_COVERAGE_SINCE` 且报告**有正文**，却没有 `TEST-COVERAGE:` 行 → `REVIEW_NO_COVERAGE` 拒，reason 里带 at、分界时刻、以及两条出口（派 reviewer / `skipReview=true`）。更早的报告与没有正文的结论仍走 legacy，但 note 里写明它的 at 和分界。**行号按 #225 之后的树取**；#225 同时把分界的依据从「宿主重启时刻」改成「最早一次真被拦的现场记录」，见下节。 |
+| 归因表 | `lib/concerto-knowledge-blame.js:49`、`:86` | 新码归 `constraint` 类、`implementer/test` 桶（与 `REVIEW_PARTIAL` 同桶）。加码不算回归，#209 的反向闸不受影响。 |
 | 结算失败可见 | `lib/index-child-end.js:190`（`settleError`）、`:206`（`writeFailed` 对象）、`:216` `:220`（写进 `reviewWriteFailed`）、`:286`（`return Promise.reject(settleError)`） | `!rec.ok` 时把 `trimReport(outcome.report ?? report)` 存进**新字段** `reviewWriteFailed{at,reason,text}`，并把这一轮判成 `REVIEW_WRITE_FAILED`。不塞进 `reviewUnverified`：那个字段是幽灵 sha 的字符串数组，面板按数组展开（`web/src/App.jsx:1002`），塞对象会让它 TypeError（`docs/collaboration.md:222`）。 |
-| 派单回执不再吹 | `lib/tools-studio-dispatch.js:220` | 删掉「可写、能跑 demo」，改说 workspace-write 下走管道的子进程会被内核拦（`node --test` 之类 EPERM），没跑成的验证由合并闸测试闸在主工作树补。 |
+| 派单回执不再吹 | `lib/tools-concerto-dispatch.js:220` | 删掉「可写、能跑 demo」，改说 workspace-write 下走管道的子进程会被内核拦（`node --test` 之类 EPERM），没跑成的验证由合并闸测试闸在主工作树补。 |
 | 文档 | `docs/collaboration.md:205`、`:206` | `REVIEW_PARTIAL` 行补上三态与 `TEST_COVERAGE_SINCE`；新增 `REVIEW_NO_COVERAGE` 一行。 |
 
 ### 与上一轮 `881073b`（被审校判 FAIL）的差异
@@ -71,7 +71,7 @@
   （`:363` 是**施工单写下时主干**的行号，本单改完后这段已不在该行，引用前重新 grep）。
 - **实际做法**：判据拆出两个放行口 —— `review.at` 缺失/解析不出 → legacy；`review.at >= TEST_COVERAGE_SINCE`
   但报告没有正文 → 也 legacy。只有「有正文 + 新代际 + 缺行」才 `REVIEW_NO_COVERAGE`
-  （`lib/studio-gates-merge.js:908` 取 at、`:913` 判定、`:915` 记判据、`:917` 拒；行号按 main `4aba7a9` 取）。
+  （`lib/concerto-gates-merge.js:908` 取 at、`:913` 判定、`:915` 记判据、`:917` 拒；行号按 main `4aba7a9` 取）。
 - **为什么**：正文缺席正是**失败路径**（`reviewGaps[]` 那套：会话崩了 / 没写 VERDICT / 解析不出），
   不是「新报告」的特征 —— 拿 `review.at` 一刀切会把它们一起判成漏写。对一条没有正文的结论硬要覆盖率行，
   实际是逼每个手工盖章补一行没人跑过的假覆盖率，比放行更糟。全仓 53 处只记 `{verdict:'PASS'}` 的
@@ -109,7 +109,7 @@
 - **`spawnBlocked` 仍是查表结论，不是运行时观测。** 这条单只把它标成 `source:'tier-lookup'`，
   没去验证「workspace-write 真的拦得住 EPERM」—— 那要真起子进程，属另一条单的事（观测手段现成的就在 `lib/executor.js`）。
 - **`review.at` 缺失仍放行。** 见上；真要堵，得先决定「手改台账」怎么处理。
-- **未钉沙箱的 reviewer/auditor 仍可对真副本跑会写盘的 shell（`lib/studio-tool-gate.js` 对这两个角色直接不判）。**
+- **未钉沙箱的 reviewer/auditor 仍可对真副本跑会写盘的 shell（`lib/concerto-tool-gate.js` 对这两个角色直接不判）。**
   单里追记过这条，`lead` 当时的决定是「只写进文档，不追机器判据」（CLI 执行器那侧观察不到，写了也是假闸）。
   所以这条仍只在文档里可见，别当成已经有闸。
 - **「审校自己跑 `npm test`」已从设计上划掉。** 证据只来自合并闸在主工作树那次真跑；报告里写 `TEST-COVERAGE` 时

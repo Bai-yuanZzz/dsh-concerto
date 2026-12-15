@@ -8,11 +8,11 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
-import { BUILTIN, checkDiff } from '../lib/studio-constraints.js';
+import { BUILTIN, checkDiff } from '../lib/concerto-constraints.js';
 import { DEF_BY_ID } from '../lib/constraint-defs.js';
 import { RULES_DEFS } from '../lib/constraint-defs-rules.js';
 import { loadConstraints } from '../lib/constraint-load.js';
-import { addRule } from '../lib/studio-rules.js';
+import { addRule } from '../lib/concerto-rules.js';
 
 const RULE_TEXT = '档② 判据反向用例夹具规则';
 const git = (dir, args) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });

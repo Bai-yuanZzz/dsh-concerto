@@ -7,8 +7,8 @@ import { mkdtemp, rm, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { upsertIssue, getIssue, deleteBareIssue } from '../lib/studio-store.js';
-import { startNew } from '../lib/studio-dispatch-send.js';
+import { upsertIssue, getIssue, deleteBareIssue } from '../lib/concerto-store.js';
+import { startNew } from '../lib/concerto-dispatch-send.js';
 import { runCommand } from '../lib/runner.js';
 import { markChild } from '../lib/session-roles.js';
 import { remoteWriteback } from '../lib/watcher.js';
@@ -130,7 +130,7 @@ test('#228-2 三个出口照旧放行：reopen / force / origin:"rollback" / sou
   const escapes = {
     reopen: { reopen: true },
     force: { force: true },
-    rollback: { origin: 'rollback' },   // studio-writer.js 的领取失败回滚走这条
+    rollback: { origin: 'rollback' },   // concerto-writer.js 的领取失败回滚走这条
     remote: { source: 'remote' },       // 远端说 PR 关掉未合入 → 重新开跑，是远端权威结论
   };
   let n = 0;
@@ -245,7 +245,7 @@ test('#228-3 deleteBareIssue 只删「本轮立起、还没人认领」的裸行
 // #228 审校必改三（lead 裁决：指纹链删掉，窄窗由裸行判据自己堵）。断言放在生产调用点上：
 // 走真 startNew（只 stub 执行器），两条 —— ① 首派失败后幻影行真没了；② 同一窗口里行已被写进
 // title，不许当幻影删掉，回执写明没删。
-// 反证：注掉 lib/studio-store.js deleteBareIssue 的裸行判据（bare 恒 true）→ ② 红；
+// 反证：注掉 lib/concerto-store.js deleteBareIssue 的裸行判据（bare 恒 true）→ ② 红；
 // 让裸行判据不看 title/body/tags → ② 也红；把 dropPhantomRow 的 rowCreated 条件去掉 → ① 会删别人的行（#228-4 红）。
 async function dispatchFailed(dir, issueId, ex) {
   return startNew({

@@ -4,8 +4,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createTools } from '../lib/tools.js';
-import { createScheduler } from '../lib/studio-scheduler.js';
-import { createScheduling } from '../lib/studio-scheduling.js';
+import { createScheduler } from '../lib/concerto-scheduler.js';
+import { createScheduling } from '../lib/concerto-scheduling.js';
 
 function makeTools({ scheduler, botSlug = 'b1', ctx }) {
   return createTools({

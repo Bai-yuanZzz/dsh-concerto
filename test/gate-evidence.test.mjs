@@ -6,9 +6,9 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { mergeWorkspace } from '../lib/studio-dispatch.js';
+import { mergeWorkspace } from '../lib/concerto-dispatch.js';
 import { autoMergeAfterPass } from '../lib/index.js';
-import { upsertIssue, getIssue } from '../lib/studio-store.js';
+import { upsertIssue, getIssue } from '../lib/concerto-store.js';
 import { gitDouble } from './git-double.mjs';
 
 const BOOM = 'boom: 1 failing';

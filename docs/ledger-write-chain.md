@@ -1,6 +1,6 @@
 # 台账写链（`.Concerto/issues/`，一实体一文件）
 
-实现见 `lib/studio-store.js`；合并闸的闸码写入见 `lib/studio-gates-merge.js` 的 `recordGate`。
+实现见 `lib/concerto-store.js`；合并闸的闸码写入见 `lib/concerto-gates-merge.js` 的 `recordGate`。
 
 ## 文件形态（#163 起一实体一文件）
 
@@ -79,8 +79,8 @@ revision+1 → 每条改动条目原子写一个实体文件 → 删除只删本
   并把 `gateWriteFailed` + 「⚠ 闸码未写入台账（…）」写进本次合并回执的 `reason`/`note`（归因采集会缺这一条，得知道）；
   其它错误（如 `LEDGER_WRITE_FAILED`：盘坏了）照旧外抛。
 
-写点：`appendProgress`、`upsertIssue`、`saveQueue`（studio-store）、`settleIssue`（studio-dispatch-land）、
-`recordGate`（studio-gates-merge）、`bindRemoteIssue` / `importRemoteIssues` / `tombstoneIssue`（remote-store，#160）
+写点：`appendProgress`、`upsertIssue`、`saveQueue`（concerto-store）、`settleIssue`（concerto-dispatch-land）、
+`recordGate`（concerto-gates-merge）、`bindRemoteIssue` / `importRemoteIssues` / `tombstoneIssue`（remote-store，#160）
 都走它。**别在别处再写 load → 改 → 落盘**，那就是同一类丢更新的入口；
 #163 之后连「整表写口」这个动作都不存在了（`saveIssues` 已删除，`test/save-issues-guard.test.mjs` 的白名单为空）：
 谁要把整表落盘加回来，先红的是守卫和 `test/ledger-entity-files.test.mjs` ②（只改一条 → 其它文件字节与 mtime 都不变）。

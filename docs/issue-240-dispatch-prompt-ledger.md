@@ -5,28 +5,28 @@
 ## 问题：表面是文案，根源是写盘点漏改
 
 - **表面**：派单任务书里三行进度上报 `code_op set id=N progress=…` 不带 `work=`。worker 的 cwd 是副本，
-  而台账只能落主工作树（`lib/studio-ledger-root.js:71` 的 `assertLedgerAtRoot`，`#166` 合入的闸）——
+  而台账只能落主工作树（`lib/concerto-ledger-root.js:71` 的 `assertLedgerAtRoot`，`#166` 合入的闸）——
   三个里程碑的进度上报会被 `LEDGER_NOT_AT_ROOT` 全部拒掉，`progress` 永远进不了主台账。
 - **根源**：`workDir()` 在调用方没给 `work` 时解析回**会话 cwd**。`#166` 把「台账写在哪」变成了有闸的机制，
   但任务书模板是同一机制的另一处写盘点，仍在靠缺省值 —— 派出去的单让你执行一条必定被拒的命令，不是文案瑕疵。
   修在模板（插值派单方手里的 `dir`），不在 worker 侧补猜。
 - **同类的第二处**：结算回执（报告里的提交号解析不出来时）教 worker 用 `code_op set id=N status=REVIEW report=…`
-  重落，同样缺 `work=`（`lib/studio-dispatch-land.js:254`）。
+  重落，同样缺 `work=`（`lib/concerto-dispatch-land.js:254`）。
 - **低 2**：`ROW_DEFAULTS` 是模块级对象，`Object.freeze` 只冻外层；内层 `tags/folders/progress` 三个数组是
   **所有缺省行共用的同一个实例**。当时 `lib/` 内无 in-place 写（已全量 grep），但谁写一次
   `row.progress.push(...)` 就串到所有缺省行。
-- **低 3**：`studio-reconcile` 的 `catch` 把 `mutateLedger` 的所有异常一起吞（含 `LEDGER_NOT_AT_ROOT`）。
+- **低 3**：`concerto-reconcile` 的 `catch` 把 `mutateLedger` 的所有异常一起吞（含 `LEDGER_NOT_AT_ROOT`）。
   从副本跑一次收敛，结果和「没有孤儿」长得一模一样，谁也不知道它白跑了。
 
 ## 做法
 
-- `lib/studio-dispatch-prepare.js:37-50`：三个里程碑命令行统一插值 `work="${dir}"`（`dir` 是派单方手里的主仓根），
+- `lib/concerto-dispatch-prepare.js:37-50`：三个里程碑命令行统一插值 `work="${dir}"`（`dir` 是派单方手里的主仓根），
   并在块尾加一句「`work=` 不能省」的理由 —— 让下一次改模板的人看得见闸。
-- `lib/studio-dispatch-land.js:253-254`：结算回执里的重落命令补 `work="${dir}"`。
-- `lib/studio-store.js:506-516`：`ROW_DEFAULTS` 常量改成工厂 `rowDefaults()`，每次取新的内层数组；
+- `lib/concerto-dispatch-land.js:253-254`：结算回执里的重落命令补 `work="${dir}"`。
+- `lib/concerto-store.js:506-516`：`ROW_DEFAULTS` 常量改成工厂 `rowDefaults()`，每次取新的内层数组；
   两处使用点 `:538`（新增行）与 `:564`（改老行）改调工厂。**没有**给数组套 freeze：冻结只让越界写抛错，
   工厂让 bug 写不出来。
-- `lib/studio-reconcile.js:47-52`：`stats` 增加 `refused: []`；`:78-84` 的 catch 单放 `LEDGER_NOT_AT_ROOT`
+- `lib/concerto-reconcile.js:47-52`：`stats` 增加 `refused: []`；`:78-84` 的 catch 单放 `LEDGER_NOT_AT_ROOT`
   进回执（`{dir, code, reason}`），其它错误照旧「下次启动再收」。
 - `lib/index.js:255-260`：启动收敛读到 `stats.refused` 非空时打一行 info，点名被拒目录并给出 `work=<主工作树>` 的改法。
 
@@ -49,7 +49,7 @@
 
 - 没有放宽 `assertLedgerAtRoot`：#166 声明的取舍（`work=<副本>/lib` 子目录、非 git 目录 fail-open）原样保留，
   等真出现子目录假台账另开单。
-- `lib/studio-dispatch-prepare.js:98-99` 的 triage 放行命令（`code_op set id=N triage=branch`）仍不带 `work=`：
+- `lib/concerto-dispatch-prepare.js:98-99` 的 triage 放行命令（`code_op set id=N triage=branch`）仍不带 `work=`：
   那条回执给的是调用方（主 Agent，cwd 在主仓），不是 worker 任务书，而且 `checkTriage` 手上没有 `dir`。
   若以后允许 worker 自己解 triage，同一处要补。
 - 启动收敛的留痕走 `ctx.logger?.info`：宿主没装 logger 时这行看不到，孤儿 RUNNING 仍会挂着（不会静默改账，

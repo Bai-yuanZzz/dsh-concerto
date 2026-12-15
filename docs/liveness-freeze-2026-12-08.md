@@ -18,13 +18,13 @@
 
 ## 二、现场事实（来自被叫停 worker 的读数，均未经执行验证，仅作设计输入）
 
-1. **追回判定在 `lib/studio-dispatch-run.js` 的 `decidePlan`**：把 `isLive` 传给 `decideDispatch`；DSH 执行器的 `isLive`（`lib/executor.js:137-144`）判据是 `agents.get()` ∪ **启动时缓存的 continuable 目录快照**。已结束的 continuable 子会话仍在该快照里 → 返回 true → `mode:'reuse'` → 走 `ex.send`。
-2. **`REUSE_FAILED` 只有一个出口**：`lib/studio-dispatch-send.js` 的 `sendExisting` 里那个 `catch (error)`，文案带 `error.message`（`throwIfAborted` 由此泄漏）。该 catch 覆盖 `getInjection` / `memoryFor` / `ex.send` 全部步骤 —— **现有代码区分不出失败发生在「消息已投递」之前还是之后**。
-3. **追回失败在上层是终局**：`lib/tools-studio-dispatch.js:134-147` 直接 `return {ok:false}`，不再尝试新建，也没有任何代码回头检查旧会话是否已被唤醒。
+1. **追回判定在 `lib/concerto-dispatch-run.js` 的 `decidePlan`**：把 `isLive` 传给 `decideDispatch`；DSH 执行器的 `isLive`（`lib/executor.js:137-144`）判据是 `agents.get()` ∪ **启动时缓存的 continuable 目录快照**。已结束的 continuable 子会话仍在该快照里 → 返回 true → `mode:'reuse'` → 走 `ex.send`。
+2. **`REUSE_FAILED` 只有一个出口**：`lib/concerto-dispatch-send.js` 的 `sendExisting` 里那个 `catch (error)`，文案带 `error.message`（`throwIfAborted` 由此泄漏）。该 catch 覆盖 `getInjection` / `memoryFor` / `ex.send` 全部步骤 —— **现有代码区分不出失败发生在「消息已投递」之前还是之后**。
+3. **追回失败在上层是终局**：`lib/tools-concerto-dispatch.js:134-147` 直接 `return {ok:false}`，不再尝试新建，也没有任何代码回头检查旧会话是否已被唤醒。
 4. **两个执行器对同一个 `isLive` 回答的是不同问题**：CLI 执行器只认本进程 `live` 集合（跨进程历史会话一律 false），DSH 执行器认「目录里有没有它」。同名两义。
-5. **`childLiveness` 判 dead 需要 `parentId`**，唯一来源是会话标记 `markOf(childId)?.parentId`；`tools-studio-dispatch.js` 登记时写了 `parentId: parent.id`。标记读不到 → 一律 `unknown`（`lib/executor.js:158-173`）。
-6. **在飞计数包含被派单这条 issue 自己**：`runningCount(issues)`（#221 之后在 `lib/studio-dispatch-decide.js:256`）按 `status=RUNNING` 数，`decidePlan` 的 queue 闸与 `startNew` 的 maxGroups 闸当时都直接用它 —— 「RUNNING 但会话已死」的单重派时会被自己那一行挡住（`TOO_MANY_GROUPS` / `REPO_QUEUED`）。**#221 已修**：两道闸改数活写者（`probeWriterSlots`，同文件 `:348`；LIVE/UNKNOWN 计 1、DEAD 计 0），`runningCount` 退回台账视图。
-7. **`lib/tools-studio-dispatch.js:162-173`**：`markChild` 只在 `MARK_NAME_TAKEN` 时转结构化回执；其它错误（`MARKS_READ_FAILED` / `MARKS_WRITE_CONFLICT` / `MARKS_LOCK_TIMEOUT`，见 `lib/session-roles.js:306-317` 只放行普通 IO 失败）在 `:170` 原样 throw，而 `trackStudioChild` 在 `:173` —— 抛出时子会话已建出，且既无身份登记也无在飞登记。
+5. **`childLiveness` 判 dead 需要 `parentId`**，唯一来源是会话标记 `markOf(childId)?.parentId`；`tools-concerto-dispatch.js` 登记时写了 `parentId: parent.id`。标记读不到 → 一律 `unknown`（`lib/executor.js:158-173`）。
+6. **在飞计数包含被派单这条 issue 自己**：`runningCount(issues)`（#221 之后在 `lib/concerto-dispatch-decide.js:256`）按 `status=RUNNING` 数，`decidePlan` 的 queue 闸与 `startNew` 的 maxGroups 闸当时都直接用它 —— 「RUNNING 但会话已死」的单重派时会被自己那一行挡住（`TOO_MANY_GROUPS` / `REPO_QUEUED`）。**#221 已修**：两道闸改数活写者（`probeWriterSlots`，同文件 `:348`；LIVE/UNKNOWN 计 1、DEAD 计 0），`runningCount` 退回台账视图。
+7. **`lib/tools-concerto-dispatch.js:162-173`**：`markChild` 只在 `MARK_NAME_TAKEN` 时转结构化回执；其它错误（`MARKS_READ_FAILED` / `MARKS_WRITE_CONFLICT` / `MARKS_LOCK_TIMEOUT`，见 `lib/session-roles.js:306-317` 只放行普通 IO 失败）在 `:170` 原样 throw，而 `trackConcertoChild` 在 `:173` —— 抛出时子会话已建出，且既无身份登记也无在飞登记。
 8. **`lib/tools-op.js:24-38`**：无论是否传显式 `sessionId`，都会把 `issue.childId / reviewerChildId / auditorChildId` 一并 push 进 `keys` 再交 `unmarkChildren` 整批删 —— 显式点名抹一个会话时，连带抹掉该单其它登记，与「谁还活着」无关。
 
 ## 三、对齐结论（2026-12-08 17:00，来自状态机设计方回信）
@@ -41,7 +41,7 @@
 - **读数 4**：`classify` 执行器中立——E1 定义为「该会话此刻能否接消息」，接口一次回答，两个执行器各报自己的原始集合，聚合在 `classify` 里。
 - **读数 5**：确认现状（marks 缺失 ⇒ unknown），E3 只做佐证。
 - **读数 6**：在飞计数改派生 `runningCount = count(childId classify==LIVE)`；「RUNNING 但会话非 LIVE」是新形态**台账孤儿**，查询时派生标 `stale`、**不落库**、不许挡重派，但必须出现在待合并区/心跳的风险行。
-- **读数 7**：ORPHAN 补登——`markChild` 任何 `MARKS_*` 失败时照样 `trackStudioChild`，并落最小登记 `{issue, childId, registration:"incomplete"}`，回执明说「会话已建、登记未落」；全部 `MARKS_*` 转结构化回执，不许原样 throw。
+- **读数 7**：ORPHAN 补登——`markChild` 任何 `MARKS_*` 失败时照样 `trackConcertoChild`，并落最小登记 `{issue, childId, registration:"incomplete"}`，回执明说「会话已建、登记未落」；全部 `MARKS_*` 转结构化回执，不许原样 throw。
 - **读数 8**：拆两个 API——`unmarkOne(id, sessionId)`（显式点名，只动这一个）与 `unmarkForIssue(id)`（按单批量，含三个 childId 键）；`tools-op` 按有无 sessionId 路由，兼职函数取消。
 
 ### 解除冻结的条件
@@ -53,7 +53,7 @@
 
 | 严重度 | 文件:行 | 发现 | 证据状态 |
 | --- | --- | --- | --- |
-| 中 | `lib/tools-studio-dispatch.js:162-173` | 派单 create 路径 `markChild` 的 `MARKS_PERSIST_FAILED` 在 `:170` 逃出，`:173 trackStudioChild` 不执行：子会话**已建出**，账本无 childId、在飞表无记录、结算没处回写（单卡 RUNNING）。回执只有异常，没说「子会话 X 已起」 | 已观察 |
+| 中 | `lib/tools-concerto-dispatch.js:162-173` | 派单 create 路径 `markChild` 的 `MARKS_PERSIST_FAILED` 在 `:170` 逃出，`:173 trackConcertoChild` 不执行：子会话**已建出**，账本无 childId、在飞表无记录、结算没处回写（单卡 RUNNING）。回执只有异常，没说「子会话 X 已起」 | 已观察 |
 | 中 | `lib/index-child-end.js:107-113` | 结算侧 `unmarkSettled` 把 `MARKS_PERSIST_FAILED` 吞进 info 日志：登记撤回失败后内存没了、盘上还在，下个进程会把它当活会话继续追发约束 | 已观察 |
 | 低 | `lib/session-roles.js:127` | 文案硬断言「本次登记没在盘上」；Windows 上 `renameSync` 抛 EPERM 时目标可能已被替换，而代码按 `committed` 一律判未提交。方向（必须抛）正确，文案宜写「大概率没在盘上，重跑写口」 | 已观察；EPERM-但已提交现场未构造 |
 | 低 | `lib/session-roles.js:586` | `persistMark` 的 `{persisted,verified}` 在 `markChild` 被丢弃（`return mark`），`verified:false` 到不了 `code_op set childId`；上层「能选」只在 `updateMarksFile`/`persistMark` 层成立 | 已观察（全仓 grep 过调用点） |

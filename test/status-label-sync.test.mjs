@@ -13,16 +13,16 @@ import {
 } from '../lib/status-labels.js';
 import { reconcile } from '../lib/remote-sync.js';
 import { applyRemoteActions, remoteWritebackWarningsPath } from '../lib/watcher-remote.js';
-import { syncIssueStatusLabel, writeBackIssue } from '../lib/studio-github-writeback.js';
+import { syncIssueStatusLabel, writeBackIssue } from '../lib/concerto-github-writeback.js';
 import { bindRepository, importRemoteIssues } from '../lib/remote-store.js';
-import { getIssue, loadIssues, upsertIssue } from '../lib/studio-store.js';
-import { setAction } from '../lib/tools-studio-set.js';
+import { getIssue, loadIssues, upsertIssue } from '../lib/concerto-store.js';
+import { setAction } from '../lib/tools-concerto-set.js';
 import { runCommand } from '../lib/runner.js';
-import { saveGithub } from '../lib/studio-github-config.js';
-import { settleIssue } from '../lib/studio-dispatch-land.js';
+import { saveGithub } from '../lib/concerto-github-config.js';
+import { settleIssue } from '../lib/concerto-dispatch-land.js';
 import { saveSessionGithub } from '../lib/watcher-session.js';
 import { runGithubSync } from '../lib/watcher-sync.js';
-import { markRunning } from '../lib/studio-dispatch-bind.js';
+import { markRunning } from '../lib/concerto-dispatch-bind.js';
 
 const API = 'https://api.github.com';
 const res = (status, body = {}) => ({
@@ -262,7 +262,7 @@ test('setAction：本地状态变化推标签；标签同步失败本地仍落�
     return res(200, {});
   };
   const deps = {
-    runCommand, resolveIssueDir: (d) => d, trackStudioChild: () => {}, executorFor: () => null,
+    runCommand, resolveIssueDir: (d) => d, trackConcertoChild: () => {}, executorFor: () => null,
     loadSessionGithub: async () => ({ repo: 'acme/app' }), loadSessionToken: async () => 'T', fetchImpl,
   };
   const out = await setAction({ deps, args: { id: '5', status: 'REVIEW' }, exec: { agent: { id: 'lead' } }, dir: root });
@@ -478,7 +478,7 @@ test('watcher：PR 合并 → 本地 DONE → 回写 status:done 一次；下轮
   const origFetch = globalThis.fetch;
   globalThis.fetch = watcherMockFetch({ remoteIssue, calls });
   try {
-    const deps = { ghCache: new Map(), issueStore: { loadIssues }, githubRunCommand, ensureStudio: async () => {} };
+    const deps = { ghCache: new Map(), issueStore: { loadIssues }, githubRunCommand, ensureConcerto: async () => {} };
     const first = await runGithubSync(root, null, { repo: 'acme/app' }, deps);
     assert.equal(first.ok, true, JSON.stringify(first));
     const row = await getIssue(root, '5');
@@ -507,7 +507,7 @@ test('watcher：多枚 status:* 冲突 → 告警 + 收敛成单标签，不覆�
   const origFetch = globalThis.fetch;
   globalThis.fetch = watcherMockFetch({ remoteIssue, calls });
   try {
-    const out = await runGithubSync(root, null, { repo: 'acme/app' }, { ghCache: new Map(), issueStore: { loadIssues }, githubRunCommand: async () => ({ code: 1, stdout: '', stderr: '' }), ensureStudio: async () => {} });
+    const out = await runGithubSync(root, null, { repo: 'acme/app' }, { ghCache: new Map(), issueStore: { loadIssues }, githubRunCommand: async () => ({ code: 1, stdout: '', stderr: '' }), ensureConcerto: async () => {} });
     assert.equal(out.ok, true, JSON.stringify(out));
     assert.ok(out.warnings.some((w) => w.type === 'status-label-conflict'), `要有冲突告警：${JSON.stringify(out.warnings)}`);
     assert.equal((await getIssue(root, '5')).status, 'READY');
@@ -573,7 +573,7 @@ test('watcher：远端重开 + 旧 status:done 标签 → 本地回 READY 不被
       return res(200, {});
     };
     try {
-      const deps = { ghCache: new Map(), issueStore: { loadIssues }, githubRunCommand: async () => ({ code: 1, stdout: '', stderr: '' }), ensureStudio: async () => {} };
+      const deps = { ghCache: new Map(), issueStore: { loadIssues }, githubRunCommand: async () => ({ code: 1, stdout: '', stderr: '' }), ensureConcerto: async () => {} };
       const first = await runGithubSync(dir, null, { repo: 'acme/app' }, deps);
       assert.equal(first.ok, true, JSON.stringify(first));
       const row = await getIssue(dir, '5');
@@ -609,7 +609,7 @@ test('watcher：标签回写失败 → 下一轮无 setStatus 动作也重试收
   const origFetch = globalThis.fetch;
   globalThis.fetch = watcherMockFetch({ remoteIssue, calls, failLabelPostTimes: 1 });
   try {
-    const deps = { ghCache: new Map(), issueStore: { loadIssues }, githubRunCommand, ensureStudio: async () => {} };
+    const deps = { ghCache: new Map(), issueStore: { loadIssues }, githubRunCommand, ensureConcerto: async () => {} };
     const first = await runGithubSync(root, null, { repo: 'acme/app' }, deps);
     assert.equal(first.ok, true, JSON.stringify(first));
     assert.equal((await getIssue(root, '5')).status, 'DONE');
@@ -639,7 +639,7 @@ test('watcher：标签驱动被本地守卫拒绝 → 状态不被回退，标�
   const origFetch = globalThis.fetch;
   globalThis.fetch = watcherMockFetch({ remoteIssue, calls });
   try {
-    const out = await runGithubSync(root, null, { repo: 'acme/app' }, { ghCache: new Map(), issueStore: { loadIssues }, githubRunCommand: async () => ({ code: 1, stdout: '', stderr: '' }), ensureStudio: async () => {} });
+    const out = await runGithubSync(root, null, { repo: 'acme/app' }, { ghCache: new Map(), issueStore: { loadIssues }, githubRunCommand: async () => ({ code: 1, stdout: '', stderr: '' }), ensureConcerto: async () => {} });
     assert.equal(out.ok, true, JSON.stringify(out));
     assert.equal((await getIssue(root, '5')).status, 'RUNNING', '本地 RUNNING 不被标签打回 READY');
     assert.ok(calls.some((c) => c.method === 'POST' && c.url.endsWith('/issues/12/labels') && c.body?.labels?.[0] === 'status:running'), '标签纠回本地状态');
@@ -667,7 +667,7 @@ test('watcher：标签收敛只处理当前绑定仓库的单，别仓同号 iss
   const origFetch = globalThis.fetch;
   globalThis.fetch = watcherMockFetch({ remoteIssue, calls });
   try {
-    const out = await runGithubSync(root, null, { repo: 'acme/app' }, { ghCache: new Map(), issueStore: { loadIssues }, githubRunCommand: async () => ({ code: 1, stdout: '', stderr: '' }), ensureStudio: async () => {} });
+    const out = await runGithubSync(root, null, { repo: 'acme/app' }, { ghCache: new Map(), issueStore: { loadIssues }, githubRunCommand: async () => ({ code: 1, stdout: '', stderr: '' }), ensureConcerto: async () => {} });
     assert.equal(out.ok, true, JSON.stringify(out));
     const labelUrls = calls.filter((c) => /\/labels/.test(c.url));
     assert.equal(labelUrls.length, 0, `别仓同号 issue 不应触发标签请求：${JSON.stringify(labelUrls)}`);
@@ -695,7 +695,7 @@ test('watcher：自动轮询里标签回写失败落盘到 remote-writeback-warn
     return res(200, {});
   };
   try {
-    const out = await runGithubSync(root, null, { repo: 'acme/app' }, { ghCache: new Map(), issueStore: { loadIssues }, githubRunCommand: async () => ({ code: 1, stdout: '', stderr: '' }), ensureStudio: async () => {} });
+    const out = await runGithubSync(root, null, { repo: 'acme/app' }, { ghCache: new Map(), issueStore: { loadIssues }, githubRunCommand: async () => ({ code: 1, stdout: '', stderr: '' }), ensureConcerto: async () => {} });
     assert.equal(out.ok, true, JSON.stringify(out));
     assert.ok(out.warnings.some((w) => w.type === 'status-label-sync' && w.id === '777'), `回执要告警：${JSON.stringify(out.warnings)}`);
     const warningFile = remoteWritebackWarningsPath();
@@ -782,7 +782,7 @@ test('写回失败 + 下一轮 fresh 抓取旧 status:* 标签：本地已推进
           }
           return res(200, {});
         };
-        const deps = { ghCache: new Map(), issueStore: { loadIssues }, githubRunCommand: async () => ({ code: 1, stdout: '', stderr: '' }), ensureStudio: async () => {} };
+        const deps = { ghCache: new Map(), issueStore: { loadIssues }, githubRunCommand: async () => ({ code: 1, stdout: '', stderr: '' }), ensureConcerto: async () => {} };
         const out = await runGithubSync(dir, null, { repo: 'acme/app' }, deps);
         assert.equal(out.ok, true, JSON.stringify(out));
         row = await getIssue(dir, '5');

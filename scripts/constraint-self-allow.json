@@ -9,112 +9,112 @@
     "path": "lib/constraint-util.js",
     "line": 48,
     "snippet": "return new RegExp(`^${body}$`).test(p);",
-    "reason": "同上：body 由 glob 逐段 escape 后拼成，`*` 先被 split 掉再进正则。#107 从 lib/studio-constraints.js:78 原样搬来"
+    "reason": "同上：body 由 glob 逐段 escape 后拼成，`*` 先被 split 掉再进正则。#107 从 lib/concerto-constraints.js:78 原样搬来"
   },
   {
-    "path": "lib/studio-tool-gate.js",
+    "path": "lib/concerto-tool-gate.js",
     "line": 66,
     "snippet": "return new RegExp(`^${body}$`);",
     "reason": "同上：globOf 逐段 escape 后拼正则体"
   },
   {
-    "path": "lib/studio-review-bounce.js",
+    "path": "lib/concerto-review-bounce.js",
     "line": 72,
     "snippet": "const cur = await runCommand(`git -C \"${dir}\" rev-parse --abbrev-ref HEAD`, { cwd: dir, timeoutMs: 15000 });",
-    "reason": "dir 是本进程的仓库根（宿主/配置给的绝对路径），不是工具入参；且值在双引号内。#89 从 lib/studio-dispatch.js:320 原样搬来"
+    "reason": "dir 是本进程的仓库根（宿主/配置给的绝对路径），不是工具入参；且值在双引号内。#89 从 lib/concerto-dispatch.js:320 原样搬来"
   },
   {
-    "path": "lib/studio-review-bounce.js",
+    "path": "lib/concerto-review-bounce.js",
     "line": 157,
     "snippet": "const cur = await runCommand(`git -C \"${dir}\" rev-parse --abbrev-ref HEAD`, { cwd: dir, timeoutMs: 15000 });",
-    "reason": "同上：dir 是仓库根，双引号包裹。#89 从 lib/studio-dispatch.js:391 原样搬来"
+    "reason": "同上：dir 是仓库根，双引号包裹。#89 从 lib/concerto-dispatch.js:391 原样搬来"
   },
   {
-    "path": "lib/studio-worktree.js",
+    "path": "lib/concerto-worktree.js",
     "line": 140,
     "snippet": "runCommand(`git -C \"${wtPath}\" rev-parse --is-inside-work-tree`, { cwd: dir, timeoutMs: 30000 }).catch(() => null),",
-    "reason": "wtPath = join(dir, '.Concerto/worktrees', `issue-${issueId}`)，issueId 已过 normalizeIssueId 白名单。#89 从 lib/studio-dispatch.js:722 原样搬来"
+    "reason": "wtPath = join(dir, '.Concerto/worktrees', `issue-${issueId}`)，issueId 已过 normalizeIssueId 白名单。#89 从 lib/concerto-dispatch.js:722 原样搬来"
   },
   {
-    "path": "lib/studio-worktree.js",
+    "path": "lib/concerto-worktree.js",
     "line": 141,
     "snippet": "runCommand(`git -C \"${wtPath}\" rev-parse --abbrev-ref HEAD`, { cwd: dir, timeoutMs: 30000 }).catch(() => null),",
-    "reason": "同上一行的 wtPath 来源。#89 从 lib/studio-dispatch.js:723 原样搬来"
+    "reason": "同上一行的 wtPath 来源。#89 从 lib/concerto-dispatch.js:723 原样搬来"
   },
   {
-    "path": "lib/studio-worktree.js",
+    "path": "lib/concerto-worktree.js",
     "line": 150,
     "snippet": "const st = await runCommand(`git -C \"${wtPath}\" status --porcelain`, { cwd: dir, timeoutMs: 30000 }).catch(() => null);",
-    "reason": "同上。#89 从 lib/studio-dispatch.js:732 原样搬来"
+    "reason": "同上。#89 从 lib/concerto-dispatch.js:732 原样搬来"
   },
   {
-    "path": "lib/studio-worktree.js",
+    "path": "lib/concerto-worktree.js",
     "line": 173,
     "snippet": "const hasBranch = await runCommand(`git rev-parse --verify --quiet \"issue-${issueId}\"`, { cwd: dir, timeoutMs: 15000 });",
-    "reason": "issueId 经 normalizeIssueId 收成 /^[A-Za-z0-9_-]+$/，白名单外一律返回空串拒单。#89 从 lib/studio-dispatch.js:755 原样搬来"
+    "reason": "issueId 经 normalizeIssueId 收成 /^[A-Za-z0-9_-]+$/，白名单外一律返回空串拒单。#89 从 lib/concerto-dispatch.js:755 原样搬来"
   },
   {
-    "path": "lib/studio-worktree.js",
+    "path": "lib/concerto-worktree.js",
     "line": 232,
     "snippet": "const clone = await runCommand(`git clone --no-hardlinks --quiet \"${dir}\" \"${scratch}\"`, { cwd: dir, timeoutMs: 120000 });",
-    "reason": "dir 是仓库根；scratch = join(dir, '.Concerto/tmp', `review-${issueId}-${随机 base36}`)，两段都是路径且双引号包裹。#89 从 lib/studio-dispatch.js:1211 原样搬来"
+    "reason": "dir 是仓库根；scratch = join(dir, '.Concerto/tmp', `review-${issueId}-${随机 base36}`)，两段都是路径且双引号包裹。#89 从 lib/concerto-dispatch.js:1211 原样搬来"
   },
   {
-    "path": "lib/studio-worktree.js",
+    "path": "lib/concerto-worktree.js",
     "line": 237,
     "snippet": "const co = await runCommand(`git -C \"${scratch}\" checkout --quiet \"issue-${issueId}\"`, { cwd: dir, timeoutMs: 60000 });",
-    "reason": "scratch 同上；issueId 过 normalizeIssueId。#89 从 lib/studio-dispatch.js:1216 原样搬来"
+    "reason": "scratch 同上；issueId 过 normalizeIssueId。#89 从 lib/concerto-dispatch.js:1216 原样搬来"
   },
   {
-    "path": "lib/studio-worktree.js",
+    "path": "lib/concerto-worktree.js",
     "line": 259,
     "snippet": "const st = await runCommand(`git -C \"${wt}\" status --porcelain -uall`, { cwd: wt, timeoutMs: 30000 });",
-    "reason": "wt 是台账里的副本绝对路径（ensureWorktree 建的），不是外部输入。#89 从 lib/studio-dispatch.js:1238 原样搬来"
+    "reason": "wt 是台账里的副本绝对路径（ensureWorktree 建的），不是外部输入。#89 从 lib/concerto-dispatch.js:1238 原样搬来"
   },
   {
-    "path": "lib/studio-worktree.js",
+    "path": "lib/concerto-worktree.js",
     "line": 265,
     "snippet": "const head = await runCommand(`git -C \"${wt}\" rev-parse HEAD`, { cwd: wt, timeoutMs: 30000 });",
-    "reason": "同上。#89 从 lib/studio-dispatch.js:1244 原样搬来"
+    "reason": "同上。#89 从 lib/concerto-dispatch.js:1244 原样搬来"
   },
   {
-    "path": "lib/studio-worktree.js",
+    "path": "lib/concerto-worktree.js",
     "line": 285,
     "snippet": "const head = await runCommand(`git -C \"${wt}\" rev-parse HEAD`, { cwd: wt, timeoutMs: 30000 });",
-    "reason": "同上（同一份实现的两处调用，行文本相同故共用一条身份）。#89 从 lib/studio-dispatch.js:1264 原样搬来"
+    "reason": "同上（同一份实现的两处调用，行文本相同故共用一条身份）。#89 从 lib/concerto-dispatch.js:1264 原样搬来"
   },
   {
-    "path": "lib/studio-gates-merge.js",
+    "path": "lib/concerto-gates-merge.js",
     "line": 384,
     "snippet": "try { await runCommand(`git -C \"${dir}\" merge --abort`, { cwd: dir, timeoutMs: 30000 }); } catch { /* 没冲突态时 abort 会失败，忽略 */ }",
-    "reason": "dir 是仓库根，双引号包裹。#89 从 lib/studio-dispatch.js:1802 原样搬来"
+    "reason": "dir 是仓库根，双引号包裹。#89 从 lib/concerto-dispatch.js:1802 原样搬来"
   },
   {
-    "path": "lib/studio-worktree.js",
+    "path": "lib/concerto-worktree.js",
     "line": 374,
     "snippet": "try { await runCommand(`git branch -D \"${branch}\"`, { cwd, timeoutMs: 30000 }); } catch { /* 分支删不掉不挡 */ }",
-    "reason": "branch 由调用方拼成 `issue-${normalizeIssueId(id)}` 或取自台账（分支名），双引号包裹。#89 从 lib/studio-dispatch.js:1883 原样搬来"
+    "reason": "branch 由调用方拼成 `issue-${normalizeIssueId(id)}` 或取自台账（分支名），双引号包裹。#89 从 lib/concerto-dispatch.js:1883 原样搬来"
   },
   {
-    "path": "lib/studio-worktree.js",
+    "path": "lib/concerto-worktree.js",
     "line": 379,
     "snippet": "const r = await runCommand(`git worktree remove --force \"${worktree}\"`, { cwd, timeoutMs: 60000 });",
-    "reason": "worktree 是台账记录的副本路径，双引号包裹。#89 从 lib/studio-dispatch.js:1888 原样搬来"
+    "reason": "worktree 是台账记录的副本路径，双引号包裹。#89 从 lib/concerto-dispatch.js:1888 原样搬来"
   },
   {
-    "path": "lib/studio-worktree.js",
+    "path": "lib/concerto-worktree.js",
     "line": 381,
     "snippet": "try { await runCommand(`git branch -D \"${branch}\"`, { cwd, timeoutMs: 30000 }); } catch { /* 分支删不掉不挡 */ }",
-    "reason": "同 387（同一行文本的两处调用）。#89 从 lib/studio-dispatch.js:1890 原样搬来"
+    "reason": "同 387（同一行文本的两处调用）。#89 从 lib/concerto-dispatch.js:1890 原样搬来"
   },
   {
-    "path": "lib/studio-repo.js",
+    "path": "lib/concerto-repo.js",
     "line": 109,
     "snippet": "const res = runCommand(`git ${args}`, { cwd: dir, timeoutMs: 15000 });",
     "reason": "args 是本模块内部写死的子命令串（唯一调用方 safeGit(dir, 'remote -v')），不接外部输入"
   },
   {
-    "path": "lib/studio-repo.js",
+    "path": "lib/concerto-repo.js",
     "line": 236,
     "snippet": "const res = await runCommand(`git clone ${authArg} \"${url}\" \"${destDir}\"`.trim(), { cwd: undefined, timeoutMs: 300000 });",
     "reason": "url 由 parseRepoSlug 归一后的 owner/repo 拼成 https://github.com/<slug>.git；authArg 是 base64 的 -c 头；destDir 是路径，双引号包裹"

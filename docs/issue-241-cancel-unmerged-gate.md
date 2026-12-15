@@ -24,17 +24,17 @@
 
 | 点 | 位置 |
 | --- | --- |
-| 主干/分支比较范围抽成内部 `unmergedRange`（分支不存在 = `gone`/0 个，不是判不了；`main` 没有试 `master`） | `lib/studio-worktree.js:119` |
-| `unmergedCount` 改为复用 `unmergedRange`（行为不变：判不了仍是 `null`） | `lib/studio-worktree.js:140` |
-| 新增 `unmergedCommits(dir, id, runCommand, limit=10)` → `{count, base, commits}`，回执要能点名「即将丢掉哪几笔」 | `lib/studio-worktree.js:156` |
-| 删除点闸：`WORKTREE_UNMERGED` 不再被 `force` 豁免（回执列 sha + 条数 + `code_op merge` / 人工 `git branch -D` 两条出路） | `lib/studio-worktree.js:565`–`586`（`code: 'WORKTREE_UNMERGED'` 在 `:577`） |
-| 判不出 + `force` → `WORKTREE_UNMERGED_UNKNOWN` 拒拆；非删除路径保持旧行为 | `lib/studio-worktree.js:588`–`595`（码在 `:592`） |
-| `removeWorktree` 去掉 `force` 开关：未合并分支一律只拆目录、保留分支并回报 `branchKept` | `lib/studio-worktree.js:627`、`:634` |
+| 主干/分支比较范围抽成内部 `unmergedRange`（分支不存在 = `gone`/0 个，不是判不了；`main` 没有试 `master`） | `lib/concerto-worktree.js:119` |
+| `unmergedCount` 改为复用 `unmergedRange`（行为不变：判不了仍是 `null`） | `lib/concerto-worktree.js:140` |
+| 新增 `unmergedCommits(dir, id, runCommand, limit=10)` → `{count, base, commits}`，回执要能点名「即将丢掉哪几笔」 | `lib/concerto-worktree.js:156` |
+| 删除点闸：`WORKTREE_UNMERGED` 不再被 `force` 豁免（回执列 sha + 条数 + `code_op merge` / 人工 `git branch -D` 两条出路） | `lib/concerto-worktree.js:565`–`586`（`code: 'WORKTREE_UNMERGED'` 在 `:577`） |
+| 判不出 + `force` → `WORKTREE_UNMERGED_UNKNOWN` 拒拆；非删除路径保持旧行为 | `lib/concerto-worktree.js:588`–`595`（码在 `:592`） |
+| `removeWorktree` 去掉 `force` 开关：未合并分支一律只拆目录、保留分支并回报 `branchKept` | `lib/concerto-worktree.js:627`、`:634` |
 | `cancel` 的 `removeCopy=true`：拒拆时回执写「副本没拆 + 原因（含 sha）」，机器码经 `data.code` 一路带回调用方 | `lib/runtime.js:118`、`:131` |
 | 缺省 cancel 的提示改成真实出路（`code_op merge` / 先人工 `git branch -D`），不再教人跑「removeCopy=true 一定会拒」的命令 | `lib/runtime.js:143`–`150` |
-| 备单回执补 `branchCreated/branchBase`：与派单共用 `branchNewText`（`prepareIssue` 早就返回了这三个字段，备单这条腿全丢） | `lib/tools-studio-dispatch.js:16`、`:107`、`:220` |
+| 备单回执补 `branchCreated/branchBase`：与派单共用 `branchNewText`（`prepareIssue` 早就返回了这三个字段，备单这条腿全丢） | `lib/tools-concerto-dispatch.js:16`、`:107`、`:220` |
 | 架构文档同步新口径（`force` 只丢未提交改动；判不出也拒） | `docs/scheduling-architecture.md:128`–`131` |
-| op 描述 / 失败结案提示同步（不再宣传「先记摘要再 force remove」） | `lib/ops.js:74`、`lib/ops.js:157`、`lib/tools-studio.js:30`、`lib/index-child-end.js:472` |
+| op 描述 / 失败结案提示同步（不再宣传「先记摘要再 force remove」） | `lib/ops.js:74`、`lib/ops.js:157`、`lib/tools-concerto.js:30`、`lib/index-child-end.js:472` |
 
 ### 为什么选「拒」而不是 `cancel.removedSummary`
 
@@ -46,7 +46,7 @@
 
 ### `WORKTREE_BRANCH_ABSENT` 核对结果
 
-施工单要求「码名要么落地要么删」。全仓 `grep -rn "WORKTREE_BRANCH_ABSENT"`（`lib/ test/ docs/ changelog.d/`）**零命中**，`git show main:lib/studio-worktree.js` 里也没有 —— 这个码名从未落地，没有半截可删。备单回执缺的只是 `branchCreated/branchBase` 的拼串，已补。
+施工单要求「码名要么落地要么删」。全仓 `grep -rn "WORKTREE_BRANCH_ABSENT"`（`lib/ test/ docs/ changelog.d/`）**零命中**，`git show main:lib/concerto-worktree.js` 里也没有 —— 这个码名从未落地，没有半截可删。备单回执缺的只是 `branchCreated/branchBase` 的拼串，已补。
 
 ## 丢掉的是哪条保护
 
@@ -77,6 +77,6 @@ node --import ./test/helpers/coordinate-home.mjs --test test/worktree-preserve.t
 
 ## 遗留
 
-- 「判不出」的口径比原来严：仓库默认分支既不叫 `main` 也不叫 `master` 时，`cancel removeCopy=true` 一律拒（先人工确认再删）。这是有意的取舍（`lib/studio-worktree.js:134` 的 `ponytail:` 注释写明了升级路径：把 `git symbolic-ref --short HEAD` 当第三个候选），没在本单做，因为「HEAD 在 develop、成果其实已合进 main」的老单会被新候选误判成未合并，反而卡住清理。
+- 「判不出」的口径比原来严：仓库默认分支既不叫 `main` 也不叫 `master` 时，`cancel removeCopy=true` 一律拒（先人工确认再删）。这是有意的取舍（`lib/concerto-worktree.js:134` 的 `ponytail:` 注释写明了升级路径：把 `git symbolic-ref --short HEAD` 当第三个候选），没在本单做，因为「HEAD 在 develop、成果其实已合进 main」的老单会被新候选误判成未合并，反而卡住清理。
 - 派单入口**没有**按 dangling commit 猜：`#238` 已实测这条路会把任何有悬空对象的仓库拦死，施工单也明确不做。
 - `#238` 的现场证据模型（reflog 文件 / 副本目录残留）一字未改；`assertLedgerAtRoot` 未放宽。

@@ -2,14 +2,14 @@
 node_modules/
 .pnpm-store/
 
-# 运行时数据（工作区里的工作室台账，不该进版本库）
+# 运行时数据（工作区里的 Concerto 台账，不该进版本库）
 .Concerto/
 **/.Concerto/
 .coordinate/
 **/.coordinate/
 .codewrite/
 **/.codewrite/
-.code-studio/
+.concerto/
 *.log
 unlag-reload.log
 
@@ -23,5 +23,5 @@ Thumbs.db
 *.tmp
 *.bak
 
-# 前端构建中间产物（由 scripts/mkappcss.cjs 从 web/studio.css 生成）
+# 前端构建中间产物（由 scripts/mkappcss.cjs 从 web/concerto.css 生成）
 web/src/app.css

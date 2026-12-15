@@ -210,7 +210,7 @@ test('⑦b 判据引擎在 try 内抛错 → 脚本含「自检自身出错」�
   const root = fixture();
   try {
     writeFileSync(
-      join(root, 'lib', 'studio-constraints.js'),
+      join(root, 'lib', 'concerto-constraints.js'),
       "export const GIT_STDIO = ['ignore', 'pipe', 'pipe'];\nexport const BUILTIN = [];\nexport function checkDiff() { throw new Error('engine boom (#84 ⑦b 注入)'); }\n",
       'utf8',
     );

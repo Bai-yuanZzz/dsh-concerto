@@ -10,10 +10,10 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { mergeWorkspace, delegatesToNpm } from '../lib/studio-dispatch.js';
-import { landMerge, settleAlreadyMerged } from '../lib/studio-dispatch-land.js';
+import { mergeWorkspace, delegatesToNpm } from '../lib/concerto-dispatch.js';
+import { landMerge, settleAlreadyMerged } from '../lib/concerto-dispatch-land.js';
 import { buildMergeTool } from '../lib/tools-merge.js';
-import { getIssue, upsertIssue } from '../lib/studio-store.js';
+import { getIssue, upsertIssue } from '../lib/concerto-store.js';
 import { runCommand as rc } from '../lib/runner.js';
 
 /** #93：判据闸是一次性子进程（现读盘上引擎）。假闸只该替身 npm，不该替身「跑判据」——

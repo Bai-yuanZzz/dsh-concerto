@@ -3,7 +3,7 @@
 import './helpers/coordinate-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { deliveryText, messengerAction } from '../lib/tools-studio-messenger.js';
+import { deliveryText, messengerAction } from '../lib/tools-concerto-messenger.js';
 import { markChild } from '../lib/session-roles.js';
 
 // 故意不含「来源」「Agent」「投递」任何字样：首行若是手拼的，这题不可能过。

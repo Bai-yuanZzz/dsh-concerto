@@ -9,10 +9,10 @@
 
 | # | 事项 | 现状（实测） | 补它的实际代价 |
 |---|---|---|---|
-| **1** | **文档说反了三处** | `docs/memory-architecture.md` 写「`memory.md`/`agents/` 已消失」；实际 `lib/studio-memory.js` 还在算 `memory.md` 路径、还在写 `agents/<childId>.md`。`docs/memory-architecture.md`、`docs/scheduling-architecture.md`、`docs/session-per-repo.md` 标题仍写「设计稿，未实现」 | 10 分钟，改文字 |
-| **2** | **删掉两个死状态** `PLANNING` / `AUDITING` —— **已过期（#261 裁定）：保留在册，本条只剩「文档别再说该删」** | 原写「全库无写入方、建议删」已被 #261 推翻：`lib/studio-store.js` 仍 8 值、注释陈述「插件自己只写 READY/RUNNING/REVIEW/DONE/FAILED；PLANNING/AUDITING 无人写入」、断言「#261 还原 8 值」 | 小。保留在册 + 注释陈述事实；删状态这条路已被 #261 明确否掉，别再按旧结论批 |
+| **1** | **文档说反了三处** | `docs/memory-architecture.md` 写「`memory.md`/`agents/` 已消失」；实际 `lib/concerto-memory.js` 还在算 `memory.md` 路径、还在写 `agents/<childId>.md`。`docs/memory-architecture.md`、`docs/scheduling-architecture.md`、`docs/session-per-repo.md` 标题仍写「设计稿，未实现」 | 10 分钟，改文字 |
+| **2** | **删掉两个死状态** `PLANNING` / `AUDITING` —— **已过期（#261 裁定）：保留在册，本条只剩「文档别再说该删」** | 原写「全库无写入方、建议删」已被 #261 推翻：`lib/concerto-store.js` 仍 8 值、注释陈述「插件自己只写 READY/RUNNING/REVIEW/DONE/FAILED；PLANNING/AUDITING 无人写入」、断言「#261 还原 8 值」 | 小。保留在册 + 注释陈述事实；删状态这条路已被 #261 明确否掉，别再按旧结论批 |
 | **3** | **`.github/ISSUE_TEMPLATE`** | 不存在。GitHub 上开单没有模板，正文格式全靠人记 | 5 分钟。收益直接：远端单和本地单的正文结构能对齐，`planSectionOf` 才有东西可判 |
-| **4** | **面板区分本地单 / 远端单** —— **事实过期：来源标识与绑定链已存在** | 原写「无来源标识、要加 `sourceKind`（0 处）」不成立：`issue.source`（`lib/index-child-end.js`、`lib/studio-github-writeback.js`）、`githubNumber`/`remoteIssueId`/`repoId`（`lib/remote-store.js`、`lib/remote-sync.js`）、`linkRemote`（`lib/remote-store.js`）与 `lib/remote-outbox.js` 已构成绑定链；`sourceKind` 字段名仍 0 处 | 中。只剩「面板/列表如何展示来源」的 UI 选择，不改数据模型 |
+| **4** | **面板区分本地单 / 远端单** —— **事实过期：来源标识与绑定链已存在** | 原写「无来源标识、要加 `sourceKind`（0 处）」不成立：`issue.source`（`lib/index-child-end.js`、`lib/concerto-github-writeback.js`）、`githubNumber`/`remoteIssueId`/`repoId`（`lib/remote-store.js`、`lib/remote-sync.js`）、`linkRemote`（`lib/remote-store.js`）与 `lib/remote-outbox.js` 已构成绑定链；`sourceKind` 字段名仍 0 处 | 中。只剩「面板/列表如何展示来源」的 UI 选择，不改数据模型 |
 | **5** | **`adapters/` 文档对齐** | `lib/adapters/` 实际只有 `cli.js` / `dsh.js` / `index.js`（两种执行器），文档写五种 | 10 分钟改文档。**不建议补那三种空实现**——没有第二个执行器要接，写了就是摆设 |
 | **6** | **`docs/agent-bus.md` 定性** | 整篇是设计，零落地。跟 `code_letter`（已实现）职责重叠 | 10 分钟，二选一：删掉，或在开头写「已由 `code_letter`/`letters.jsonl` 取代」。**不建议实现** |
 
@@ -56,9 +56,9 @@
 ### 逐条消化判定（按今日 main 现场）
 | # | 判定 | 现场证据 |
 |---|---|---|
-| **2** | **已失效，需改判** | #261 明确裁定不许删 `PLANNING`/`AUDITING`；`lib/studio-store.js` 仍是 8 值、断言标「#261 还原 8 值」、注释写「插件自己只写 READY/RUNNING/REVIEW/DONE/FAILED；PLANNING/AUDITING 无人写入」。正确表述变成「保留在册、注释陈述事实」，原文「建议删」与现状冲突。 |
-| **7** | **事实过期、结论仍立** | `code_op plan` 现已存在：`lib/ops.js`（只读 `action=view`，返回 `{lanes, stages, tree}`）、`lib/studio-plan.js`、`lib/tools-studio.js` 接线、`docs/implementation-plan.md` 自记「数据接口已落地」。这是 #267 的计划视图，不是当年要砍的 planner 模型层；planner 层仍无，主 Agent 仍承担拆单。故「不加 planner 层」结论不变，但「`code_op plan` 不存在、`lib/ops.js` 命中 0 次」这句已不成立。 |
-| **9** | **事实过期，需重新表述** | `issue.lane` 已被 #267 落地：`lib/studio-intake.js` 的 `normalizeLane(src.lane)`、`lib/tools-studio-set.js`、`lib/studio-plan.js`，并有 `normalizeIssue` 断言；lane 现在只用于计划视图分组，并行决策仍靠 `folders`/写域（默认并行分叉）。原文「2 处命中且是 gate.mjs 并发车道」已不成立；「砍掉按 lane 分组的并行」要按新语义重说，别照抄。 |
+| **2** | **已失效，需改判** | #261 明确裁定不许删 `PLANNING`/`AUDITING`；`lib/concerto-store.js` 仍是 8 值、断言标「#261 还原 8 值」、注释写「插件自己只写 READY/RUNNING/REVIEW/DONE/FAILED；PLANNING/AUDITING 无人写入」。正确表述变成「保留在册、注释陈述事实」，原文「建议删」与现状冲突。 |
+| **7** | **事实过期、结论仍立** | `code_op plan` 现已存在：`lib/ops.js`（只读 `action=view`，返回 `{lanes, stages, tree}`）、`lib/concerto-plan.js`、`lib/tools-concerto.js` 接线、`docs/implementation-plan.md` 自记「数据接口已落地」。这是 #267 的计划视图，不是当年要砍的 planner 模型层；planner 层仍无，主 Agent 仍承担拆单。故「不加 planner 层」结论不变，但「`code_op plan` 不存在、`lib/ops.js` 命中 0 次」这句已不成立。 |
+| **9** | **事实过期，需重新表述** | `issue.lane` 已被 #267 落地：`lib/concerto-intake.js` 的 `normalizeLane(src.lane)`、`lib/tools-concerto-set.js`、`lib/concerto-plan.js`，并有 `normalizeIssue` 断言；lane 现在只用于计划视图分组，并行决策仍靠 `folders`/写域（默认并行分叉）。原文「2 处命中且是 gate.mjs 并发车道」已不成立；「砍掉按 lane 分组的并行」要按新语义重说，别照抄。 |
 | **1** | 部分消化 | `docs/memory-architecture.md` 标题已改「设计稿 · S1/S2/S3 已落地」+ 另有状态说明；`docs/session-per-repo.md` 有「状态：A/B 档未实现（2026-12-12 按 main 复核）」；`docs/handoff-triage.md` 把「memory-architecture 指错文件」结案为「已不成立，无需修」。残留：`docs/scheduling-architecture.md` 标题仍「设计稿，未实现」、文内仍「记忆/知识 L6 设计稿已出，未实现」。 |
 | **16** | 部分消化、非本条格式 | memory-architecture / session-per-repo 各自在后续单里加了状态行；scheduling-architecture 与 agent-bus 未加；四份稿没有统一「已落地 / 已废弃 / 搁置 + 替代物」的三态格式。本条仍待批。 |
 | **17** | 仍有效 | `code_mail` 残留在 `docs/implementation-plan.md` 多处，只有一处括号注了「工具名 `code_letter`」，未统一改名。 |

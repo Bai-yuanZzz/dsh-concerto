@@ -115,16 +115,16 @@ A 行就是事故本体：一次**与本键毫无关系**的写盘把 25h 前的
 
 1. `git rev-parse ac591ba` 与 `git rev-parse ac591bae` 都解析到 `ac591bae743b8a2e6be6c36c78921a549311d953`
    —— 审校用的 base **就是**主干 tip，「base 不对」这个前提不成立；
-2. `git diff --name-status ac591bae..HEAD` 里**没有** `lib/studio-gates-merge.js`、也没有 `lib/studio-knowledge-blame.js`
+2. `git diff --name-status ac591bae..HEAD` 里**没有** `lib/concerto-gates-merge.js`、也没有 `lib/concerto-knowledge-blame.js`
    （改动清单 18 个文件：ARCHITECTURE.md / README.md / changelog.d/196.md / docs×3 / lib×9 / test×3；本报告落盘后 19 个）；
-3. `blame-code-mapped` 的归因表来源是「被扫的那棵树」的 `git show HEAD:lib/studio-knowledge-blame.js`
+3. `blame-code-mapped` 的归因表来源是「被扫的那棵树」的 `git show HEAD:lib/concerto-knowledge-blame.js`
    （`lib/constraint-defs-blame.js:97` `BLAME_SRC`、`:179` 判据定义；`ledgerCodeSites` 在 `:79`），**不是**
    进程内 import 的宿主模块 —— 宿主表停在 DSH 启动那一刻的主干（#209 实证；判据表里对这一条的描述见
    `docs/scheduling-architecture.md:418`，`lib/constraint-defs-blame.js` 文件头同口径）。
 
 所以那 6 条（`REVIEW_UNVERIFIED` / `MERGE_IN_PROGRESS` / `ALREADY_MERGED` / `MERGE_BASE_UNKNOWN` /
 `REVIEW_PARTIAL` / `MERGE_TREE_NOT_STAGED`）是**宿主进程已装载的旧归因表**对副本源码的误判：既不在本单 diff
-里，也不是主干既存红。本单**未改** `lib/studio-knowledge-blame.js`（不在写域内，也不该改）。
+里，也不是主干既存红。本单**未改** `lib/concerto-knowledge-blame.js`（不在写域内，也不该改）。
 
 ## 7. 修复后同单扫过的承诺面（「删机制要扫谁还在自称可跑」）
 
@@ -153,7 +153,7 @@ A 行就是事故本体：一次**与本键毫无关系**的写盘把 25h 前的
    可机判，但只能做 WARN/提示，因为它不区分「机制删了但文案本来就没承诺」。
 2. **词汇闭集 + 上下文窗口**：在 `error.message` / `ctx.warnings` / `throw new Error(` 后的字符串里，
    「自动过期」「自动清」「TTL 会清」这类短语若与**已不存在的机制**同现即红。需要一张「机制 → 已废弃短语」
-   的登记表（和 `lib/studio-knowledge-blame.js` 的闭集同形状），判据只读这张表 —— 这是唯一能把「自由文本」
+   的登记表（和 `lib/concerto-knowledge-blame.js` 的闭集同形状），判据只读这张表 —— 这是唯一能把「自由文本」
    变成「查表」的路，且新短语要人补登记（漏登记就漏判，这是它的上限）。
 3. **反例已知，不要做**：对全仓 `24h` / `TTL` 做正则扫描 —— `docs/collaboration.md:28-36`、`changelog.d/196.md`、
    本文件都要写这些词，全量扫必红，人会直接 skipAudit，闸作废（#189 的教训同宗）。

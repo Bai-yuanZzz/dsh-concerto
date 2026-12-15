@@ -7,9 +7,9 @@
 | 严重度 | 位置 | 发现 |
 | --- | --- | --- |
 | 高 | lib/index.js:471 | `ctx.effect(stop)` 把停止函数当 effect 回调，照既有 `ctx.effect(() => () => cleanup)` 语义会在注册当刻就 `clearInterval`，定时心跳永不 tick |
-| 中 | lib/studio-heartbeat.js:117-121 | RUNNING 且无 progress 尾条时只看 `childId` 就判超时，刚派单必误报「#N 无进度超 30m（0m）」 |
-| 低 | lib/studio-heartbeat.js:156-158,179 | `done` 先 `slice(0,5)` 再取 `.length`，台账有 12 条 DONE 也只报「完成 5」 |
-| 低 | lib/studio-heartbeat.js:41-75,191-219 | 心跳状态是无互斥 read-modify-write，并发可能丢一条心跳，且无 `ponytail:` 注释标明天花板 |
+| 中 | lib/concerto-heartbeat.js:117-121 | RUNNING 且无 progress 尾条时只看 `childId` 就判超时，刚派单必误报「#N 无进度超 30m（0m）」 |
+| 低 | lib/concerto-heartbeat.js:156-158,179 | `done` 先 `slice(0,5)` 再取 `.length`，台账有 12 条 DONE 也只报「完成 5」 |
+| 低 | lib/concerto-heartbeat.js:41-75,191-219 | 心跳状态是无互斥 read-modify-write，并发可能丢一条心跳，且无 `ponytail:` 注释标明天花板 |
 
 ## 修复
 
@@ -22,8 +22,8 @@
 
 ## 复验
 
-- `node lib/studio-heartbeat.js` → `studio-heartbeat: demo OK`（新增两条断言：刚派单 5s 不报超时；7 条 DONE 报「完成 7」）。
-- `node --check lib/index.js lib/studio-heartbeat.js` 通过。
+- `node lib/concerto-heartbeat.js` → `concerto-heartbeat: demo OK`（新增两条断言：刚派单 5s 不报超时；7 条 DONE 报「完成 7」）。
+- `node --check lib/index.js lib/concerto-heartbeat.js` 通过。
 
 ## 未观察
 
@@ -34,11 +34,11 @@
 
 | 严重度 | 位置 | 发现 |
 | --- | --- | --- |
-| 中 | lib/index.js:469、lib/studio-heartbeat.js:225-226 | 定时心跳关不掉：`Number(config.heartbeatMs) > 0 ? … : DEFAULT` 让 0/负数/非数字一律回落 2h，计划里的回滚「关定时器」没有可执行路径 |
-| 中 | lib/studio-heartbeat.js:186-209 | 报告只落 `messenger/state.json`，`readHeartbeatState` 除自检外无人调用，「risk 非空时信使提示」不成立 |
-| 中 | lib/index.js:458-466、lib/studio-workspaces.js:25、lib/studio-heartbeat.js:31-34 | `loadWorkspaces()` 返回小写路径、`process.cwd()` 是原始大小写，`new Set()` 按字符串去重 → 同一 `.coordinate` 根每 tick 产多份报告 |
+| 中 | lib/index.js:469、lib/concerto-heartbeat.js:225-226 | 定时心跳关不掉：`Number(config.heartbeatMs) > 0 ? … : DEFAULT` 让 0/负数/非数字一律回落 2h，计划里的回滚「关定时器」没有可执行路径 |
+| 中 | lib/concerto-heartbeat.js:186-209 | 报告只落 `messenger/state.json`，`readHeartbeatState` 除自检外无人调用，「risk 非空时信使提示」不成立 |
+| 中 | lib/index.js:458-466、lib/concerto-workspaces.js:25、lib/concerto-heartbeat.js:31-34 | `loadWorkspaces()` 返回小写路径、`process.cwd()` 是原始大小写，`new Set()` 按字符串去重 → 同一 `.coordinate` 根每 tick 产多份报告 |
 | 低 | lib/tools.js:1128-1131 | `capsWarnings` 只写不清，换钉得住的执行器重派也不复位，risk 第 5 条永久为真 |
-| 低 | lib/index.js:460、lib/studio-heartbeat.js:199-202 | `process.cwd()` 无条件进 dirs，空闲分支也 `writeHeartbeatState`，其 `mkdirSync` 让 cwd 凭空长出 `.coordinate/messenger/` |
+| 低 | lib/index.js:460、lib/concerto-heartbeat.js:199-202 | `process.cwd()` 无条件进 dirs，空闲分支也 `writeHeartbeatState`，其 `mkdirSync` 让 cwd 凭空长出 `.coordinate/messenger/` |
 | 低 | lib/index.js:256,301,407 | 事件强制心跳挂在每次子会话结算（实现者/审校/审计都触发），超出计划列的五类触发点；`runHeartbeat` 里每条带 `review.sha` 的单都同步 `execFileSync` 跑 git，阻塞事件线程 |
 
 ## 修复（第二轮）
@@ -55,11 +55,11 @@
 
 ## 复验（第二轮）
 
-- `node lib/studio-heartbeat.js` → `studio-heartbeat: demo OK`
+- `node lib/concerto-heartbeat.js` → `concerto-heartbeat: demo OK`
   - 新增 ⑥：`heartbeatMs` 三态——`0` 时定时器一次都不问 dirs、`-5` → 0、`undefined`/`'abc'` → 2h。
   - 新增 ⑦：`collectRisks(…, { checkSha: false })` 不报「审校结论已过期」，默认报（临时 git 仓 + `review.sha: 'deadbeef'`）。
   - 新增 ⑧：空目录跑 `runHeartbeat` 不产报告，且不建 `.coordinate`。
-- `node --check lib/studio-heartbeat.js lib/index.js lib/tools.js` 通过；`npm run smoke` 通过。
+- `node --check lib/concerto-heartbeat.js lib/index.js lib/tools.js` 通过；`npm run smoke` 通过。
 - 本仓无 `npm test`（package.json 只有 `smoke`/`build:web`/`dev:web`），无 eslint 配置。
 
 ## 仍未观察（第二轮）

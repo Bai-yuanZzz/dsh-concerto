@@ -8,8 +8,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { createTools } from '../lib/tools.js';
-import { addKnowledge, auditKnowledge, promotionCandidates, recurrenceOf, archiveStale, listKnowledge, PROMOTE_MIN } from '../lib/studio-knowledge.js';
-import { getIssue, loadIssues } from '../lib/studio-store.js';
+import { addKnowledge, auditKnowledge, promotionCandidates, recurrenceOf, archiveStale, listKnowledge, PROMOTE_MIN } from '../lib/concerto-knowledge.js';
+import { getIssue, loadIssues } from '../lib/concerto-store.js';
 
 function tmpWs() {
   const root = mkdtempSync(join(tmpdir(), 'promote-op-'));
@@ -125,7 +125,7 @@ test('promote：候选铸 READY 单（title/body/写域/标签），不改知识
       'lib/constraint-defs.js',
       // #142：判据本体按职责分文件，新 topic（changelog/blame…）要能落地，用通配而不是逐个列
       'lib/constraint-defs-*.js',
-      'lib/studio-constraints.js',
+      'lib/concerto-constraints.js',
       'test/**',
       'docs/**',
       'changelog.d/**',

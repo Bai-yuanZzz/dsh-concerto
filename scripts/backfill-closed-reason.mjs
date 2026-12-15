@@ -15,7 +15,7 @@
  * 不绕过 #228 的状态单调性守卫。仓库根必须显式传，不从 cwd 往上猜（#166 的根闸）。
  */
 import { execFileSync } from 'node:child_process';
-import { loadIssues, mutateLedger, applyIssuePatch } from '../lib/studio-store.js';
+import { loadIssues, mutateLedger, applyIssuePatch } from '../lib/concerto-store.js';
 
 /**
  * 回填表：来自 #255 对账报告 §4（每条都在 git 侧核实过）。

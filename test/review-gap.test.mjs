@@ -16,8 +16,8 @@ import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runCommand } from '../lib/runner.js';
-import { prepareIssue, mergeWorkspace, resolveReviewerOutcome } from '../lib/studio-dispatch.js';
-import { getIssue, upsertIssue } from '../lib/studio-store.js';
+import { prepareIssue, mergeWorkspace, resolveReviewerOutcome } from '../lib/concerto-dispatch.js';
+import { getIssue, upsertIssue } from '../lib/concerto-store.js';
 import { clearMarks, markChild } from '../lib/session-roles.js';
 import { createChildEnd } from '../lib/index-child-end.js';
 import { stopReasonText } from '../lib/dispatch.js';
@@ -125,12 +125,12 @@ test('#200 审校会话崩了：台账不写 review.verdict，只落 reviewGaps 
       list: async () => [],
       isLive: () => false,
     };
-    const STUDIO_CHILDREN = new Map([[REVIEWER, { dir, issueIds: [issueId] }]]);
+    const CONCERTO_CHILDREN = new Map([[REVIEWER, { dir, issueIds: [issueId] }]]);
     const { handleChildEnd } = createChildEnd({
       ctx: { get: () => undefined, logger: { info() {}, debug() {}, warn() {} } },
       config: { autoMerge: false },
-      STUDIO_CHILDREN,
-      trackStudioChild: () => {},
+      CONCERTO_CHILDREN,
+      trackConcertoChild: () => {},
       executorFor: () => executor,
       makeMemoryFor: () => (async () => ''),
       autoMergeAfterPass: async () => {},
@@ -177,7 +177,7 @@ test('#200 合并闸：只有 reviewGaps 时拒合并的理由是「审校未完
     assert.equal(prepared.ok, true, JSON.stringify(prepared));
     await upsertIssue(dir, { id: issueId, title: 't', status: 'REVIEW', worktree: prepared.worktree });
     // 走真实写盘路径落 gap（不手改 json）。
-    const { recordReviewGap } = await import('../lib/studio-dispatch.js');
+    const { recordReviewGap } = await import('../lib/concerto-dispatch.js');
     const rec = await recordReviewGap(dir, issueId, {
       reason: 'session-failed', stopReason: 'error', sessionId: 'cs-198-mxgb7ukj-r', note: '审校未完成：会话异常结束',
     });
@@ -204,7 +204,7 @@ test('#200 合并闸：只有 reviewGaps 时拒合并的理由是「审校未完
 test('#200 recordReviewGap：追加不覆盖，并且不动 verdict 字段', async () => {
   const dir = await makeRepo();
   try {
-    const { recordReviewGap } = await import('../lib/studio-dispatch.js');
+    const { recordReviewGap } = await import('../lib/concerto-dispatch.js');
     await upsertIssue(dir, { id: '20003', title: 't', status: 'REVIEW' });
     await recordReviewGap(dir, '20003', { reason: 'session-failed', stopReason: 'error' });
     await recordReviewGap(dir, '20003', { reason: 'verdict-missing' });

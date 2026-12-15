@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { createTools } from '../lib/tools.js';
-import { upsertIssue, getIssue, loadIssues, mutateLedger } from '../lib/studio-store.js';
+import { upsertIssue, getIssue, loadIssues, mutateLedger } from '../lib/concerto-store.js';
 
 // 假 git：regress 取 merge commit 的那条 log。
 // 命令串必须锚定 —— --grep 是正则子串匹配，不锚 `#6` 会撞 `#60-#69`，所以这里断言入参。
@@ -42,7 +42,7 @@ test('regress：从老单继承写域/标签，body 四段，落 READY 新单', 
       report: '返工完成，已落 REVIEW。'.repeat(60),
       write_scope: ['lib/**'],
       folders: ['lib'],
-      tags: ['studio'],
+      tags: ['concerto'],
     });
     const { opRegistry, exec } = makeContext(dir);
     // 分配器走 seq：老台账 seq 已推进到 64。
@@ -65,7 +65,7 @@ test('regress：从老单继承写域/标签，body 四段，落 READY 新单', 
     );
     assert.deepEqual(created.write_scope, ['lib/**']);
     assert.deepEqual(created.folders, ['lib']);
-    assert.deepEqual(new Set(created.tags), new Set(['回归', 'studio']));
+    assert.deepEqual(new Set(created.tags), new Set(['回归', 'concerto']));
     assert.ok(created.body.includes('来源：#64 BH 绑定能力接线'), created.body);
     assert.ok(created.body.includes('merge commit：16d36a4 merge issue-64'), created.body);
     assert.ok(created.body.includes('原单报告：'), created.body);

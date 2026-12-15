@@ -1,6 +1,6 @@
 // #269：调度包装层把两种失败分开 —— 「能力不支持」（抛错）与「服务炸了」（服务报错）。
 //
-// 真洞在 lib/tools-studio-bind.js 的 discover：以前 `catch { rows = [] }` 让服务报错和
+// 真洞在 lib/tools-concerto-bind.js 的 discover：以前 `catch { rows = [] }` 让服务报错和
 // 「没有 assignment」同形，回执安静地报「发现 0 条」。这里钉住三件事：
 //   1. 包装把抛错译成码，自己不抛；
 //   2. 带码的结构化拒绝（CHILD_CONFLICT）原样透传，不被改写成 UNSUPPORTED；
@@ -9,8 +9,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import './helpers/coordinate-home.mjs';
-import { createScheduling, describeStartup } from '../lib/studio-scheduling.js';
-import { createScheduler } from '../lib/studio-scheduler.js';
+import { createScheduling, describeStartup } from '../lib/concerto-scheduling.js';
+import { createScheduler } from '../lib/concerto-scheduler.js';
 import { createTools } from '../lib/tools.js';
 
 const fakeCtx = (core) => ({ get: (name) => (name === 'botharness' ? core : undefined) });
@@ -65,7 +65,7 @@ test('#269 bind：能力不支持与业务拒绝分开；成功时 value 带原�
   assert.match(bound.value.worktree, /issue-1$/);
 });
 
-// 活证：把 lib/studio-scheduling.js 的 available() 改回直调适配器、不归一，这条必红。
+// 活证：把 lib/concerto-scheduling.js 的 available() 改回直调适配器、不归一，这条必红。
 test('#272 ctx.get 抛错时 available() 不抛 → AVAILABLE_FAILED，启动日志不报「初始化失败」', () => {
   const exploding = { get: () => { throw new Error('ctx.get 炸了'); } };
   const scheduling = createScheduling({
@@ -86,7 +86,7 @@ test('#272 没有 available() 的适配器 → AVAILABLE_UNSUPPORTED（缺方法
   );
 });
 
-// 活证：把 lib/tools-studio-bind.js 的 asScheduling 去掉（直接调 scheduler.capabilities()），
+// 活证：把 lib/tools-concerto-bind.js 的 asScheduling 去掉（直接调 scheduler.capabilities()），
 // 裸对象这条必红（TypeError 或误报 CAPABILITIES_FAILED）。
 test('#272 传裸调度器进 createTools：按包装归位，不误报 CAPABILITIES_FAILED', async () => {
   // 裸适配器：capabilities() 返回裸 caps（不是 { ok, value }），也没有 available()。
@@ -136,7 +136,7 @@ test('#272 调度器没给 kind → 回执展示「未知」，不发明 UNKNOWN
   assert.doesNotMatch(res.text, /UNKNOWN_KIND/);
 });
 
-// 活证：把 lib/tools-studio-bind.js 的发现期改回 `catch { rows = [] }`，这条必红。
+// 活证：把 lib/tools-concerto-bind.js 的发现期改回 `catch { rows = [] }`，这条必红。
 test('#269 活证：发现期服务报错时 bindAssignments 明说失败，不写成「发现 0 条」', async () => {
   const core = { listAssignments: () => { throw new Error('botharness 503'); }, runtime: {} };
   const scheduling = wrap(core);
@@ -198,8 +198,8 @@ test('#269 该档没有 discover 能力 → UNAVAILABLE，回执写明 kind', as
   assert.match(res.text, /kind=agent/);
 });
 
-// 活证：把 lib/studio-scheduling.js 的 `await result.value` 挪回 try 之外，这四条全红（Promise 被拒冒给调用方）。
-// 消费侧 lib/tools-studio-bind.js 的 `await scheduler.discover(slug)` 没有 try/catch ——
+// 活证：把 lib/concerto-scheduling.js 的 `await result.value` 挪回 try 之外，这四条全红（Promise 被拒冒给调用方）。
+// 消费侧 lib/tools-concerto-bind.js 的 `await scheduler.discover(slug)` 没有 try/catch ——
 // 异步适配器被拒必须在这里变成码，否则整个 code_op 抛异常而不是回执 DISCOVER_FAILED。
 test('#272 异步适配器被拒 → 四个方法都归一成码，不 reject', async () => {
   const rejecting = async () => { throw new Error('adaptor rejected'); };

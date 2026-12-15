@@ -13,11 +13,11 @@ import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runCommand } from '../lib/runner.js';
-import { prepareIssue, commitWorktreePending } from '../lib/studio-dispatch.js';
-import { recordReview, stampReviewStart } from '../lib/studio-review-record.js';
-import { getIssue, upsertIssue } from '../lib/studio-store.js';
+import { prepareIssue, commitWorktreePending } from '../lib/concerto-dispatch.js';
+import { recordReview, stampReviewStart } from '../lib/concerto-review-record.js';
+import { getIssue, upsertIssue } from '../lib/concerto-store.js';
 import { buildMergeTool } from '../lib/tools-merge.js';
-import { withMergeLock } from '../lib/studio-merge-lock.js';
+import { withMergeLock } from '../lib/concerto-merge-lock.js';
 import * as pluginRoot from '../lib/index.js';
 
 const ID = '9101';

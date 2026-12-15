@@ -98,5 +98,5 @@
 
 ## 已知上限
 
-`open.json` 是读-改-写整份文件，无文件锁/CAS（`lib/studio-open-items.js` 上有 `ponytail:` 注释）。
+`open.json` 是读-改-写整份文件，无文件锁/CAS（`lib/concerto-open-items.js` 上有 `ponytail:` 注释）。
 写回只改机器那个字段、条目更新按 key merge，窗口很小；真要挡并发就上文件锁或单写者队列。

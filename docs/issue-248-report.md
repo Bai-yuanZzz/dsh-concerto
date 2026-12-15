@@ -10,7 +10,7 @@
 
 - **表面**：`< 1000` 这个墙钟阈值在全量并发下偶发红，看起来是阈值太紧。
 - **根源**：用墙钟去测一个**已经被注入点抽象掉的等待**。⑥/⑦ 要钉的是「非 EEXIST 真写故障不进重试循环、一次退避都不该被请求」；`Date.now() - started` 测的却是整条写入链总耗时，里面混着 `mkdtemp`、布局迁移、锁内重读、原子写、目录枚举。全量跑时进程被调度饿住，这些步骤各自被拉长，断言就随负载红绿，而「退避有没有被请求」一次都没变。
-- 注入链路现成：`lib/studio-store.js:685` 的 `mutateLedger(repoRoot, fn, opts = {})` 在 `lib/studio-store.js:751` 把 `opts.sleep` 透传给 `lib/studio-store.js:656` 的 `withLedgerLock`，再到 `lib/fs-lock.js:225` 的 `withFileLock`；`lib/fs-lock.js:200` 选注入实现，`lib/fs-lock.js:208` 的 `if (taken === WAIT) await backoff(RETRY_MS);` 是异步抢锁路径唯一的退避请求点。`lib/fs-lock.js:123` 对非 EEXIST 直接 `throw markLockError(...)`，根本进不到循环，所以「计数为 0」与机器忙不忙彻底无关。
+- 注入链路现成：`lib/concerto-store.js:685` 的 `mutateLedger(repoRoot, fn, opts = {})` 在 `lib/concerto-store.js:751` 把 `opts.sleep` 透传给 `lib/concerto-store.js:656` 的 `withLedgerLock`，再到 `lib/fs-lock.js:225` 的 `withFileLock`；`lib/fs-lock.js:200` 选注入实现，`lib/fs-lock.js:208` 的 `if (taken === WAIT) await backoff(RETRY_MS);` 是异步抢锁路径唯一的退避请求点。`lib/fs-lock.js:123` 对非 EEXIST 直接 `throw markLockError(...)`，根本进不到循环，所以「计数为 0」与机器忙不忙彻底无关。
 
 ## 做法
 

@@ -7,7 +7,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { BUILTIN, checkDiff } from '../lib/studio-constraints.js';
+import { BUILTIN, checkDiff } from '../lib/concerto-constraints.js';
 
 const ID = 'contract-key-added';
 

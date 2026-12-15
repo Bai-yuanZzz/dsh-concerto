@@ -7,10 +7,10 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
-import { BUILTIN, checkDiff } from '../lib/studio-constraints.js';
+import { BUILTIN, checkDiff } from '../lib/concerto-constraints.js';
 import { DEF_BY_ID } from '../lib/constraint-defs.js';
 import { loadConstraints } from '../lib/constraint-load.js';
-import { addRule } from '../lib/studio-rules.js';
+import { addRule } from '../lib/concerto-rules.js';
 
 function git(dir, args) {
   return execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });

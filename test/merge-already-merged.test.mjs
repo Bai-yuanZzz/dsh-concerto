@@ -8,9 +8,9 @@ import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runCommand } from '../lib/runner.js';
-import { prepareIssue, commitWorktreePending, mergeWorkspace, landMerge } from '../lib/studio-dispatch.js';
-import { recordReview, stampReviewStart } from '../lib/studio-review-record.js';
-import { getIssue, upsertIssue } from '../lib/studio-store.js';
+import { prepareIssue, commitWorktreePending, mergeWorkspace, landMerge } from '../lib/concerto-dispatch.js';
+import { recordReview, stampReviewStart } from '../lib/concerto-review-record.js';
+import { getIssue, upsertIssue } from '../lib/concerto-store.js';
 
 const ID = '9001';
 const SHELL_ID = '9002';

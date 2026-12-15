@@ -2,7 +2,7 @@ import './helpers/coordinate-home.mjs';
 /**
  * #283：结算入口在进程内在飞表丢 entry 时的重建路径。
  *
- * 现场：STUDIO_CHILDREN 是进程内 Map（lib/runtime.js），派单与 subagent/end 之间插件重载/重启，
+ * 现场：CONCERTO_CHILDREN 是进程内 Map（lib/runtime.js），派单与 subagent/end 之间插件重载/重启，
  * 或结束事件落到另一个插件实例，Map 里就没有这条 childId —— 旧实现 `if (!entry) return`
  * 静默返回，审校的 PASS 凭空消失（#280/#281/#282 三连复现）。
  *
@@ -18,8 +18,8 @@ import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runCommand } from '../lib/runner.js';
-import { prepareIssue } from '../lib/studio-dispatch.js';
-import { getIssue, upsertIssue } from '../lib/studio-store.js';
+import { prepareIssue } from '../lib/concerto-dispatch.js';
+import { getIssue, upsertIssue } from '../lib/concerto-store.js';
 import { clearMarks, markChild } from '../lib/session-roles.js';
 import { createChildEnd } from '../lib/index-child-end.js';
 import { childEnv } from './helpers/coordinate-home.mjs';
@@ -53,12 +53,12 @@ async function seedReviewIssue(dir, issueId) {
   return prepared.worktree;
 }
 
-function makeChildEnd({ STUDIO_CHILDREN, logs, mergeCalls }) {
+function makeChildEnd({ CONCERTO_CHILDREN, logs, mergeCalls }) {
   return createChildEnd({
     ctx: { get: () => undefined, logger: { info: (m) => logs.push(String(m)), debug() {}, warn() {} } },
     config: { autoMerge: false },
-    STUDIO_CHILDREN,
-    trackStudioChild: () => {},
+    CONCERTO_CHILDREN,
+    trackConcertoChild: () => {},
     executorFor: () => null,
     makeMemoryFor: () => (async () => ''),
     autoMergeAfterPass: async (args) => { mergeCalls.push(args); },
@@ -78,13 +78,13 @@ test('#283 在飞表为空但登记完好：审校 PASS 仍落账且触发自动
     const worktree = await seedReviewIssue(dir, issueId);
     const sha = String((await git(worktree, 'rev-parse HEAD')).stdout).trim();
     clearMarks();
-    // 派单登记的形状（lib/tools-studio-dispatch.js 的 markChild）：label 给单号、worktree 给台账目录。
+    // 派单登记的形状（lib/tools-concerto-dispatch.js 的 markChild）：label 给单号、worktree 给台账目录。
     markChild(REVIEWER, {
       role: 'reviewer', parentId: `p-${issueId}`, label: `issue:${issueId}`, worktree, repo: dir,
     });
     const logs = [];
     const mergeCalls = [];
-    const { handleChildEnd } = makeChildEnd({ STUDIO_CHILDREN: new Map(), logs, mergeCalls });
+    const { handleChildEnd } = makeChildEnd({ CONCERTO_CHILDREN: new Map(), logs, mergeCalls });
 
     // 旧实现：`if (!entry) return` → 这里什么都不发生，review.verdict 永远缺席（#280–#282 现场）。
     await handleChildEnd({ childId: REVIEWER, lastAssistantMessage: '审完了。\nVERDICT: PASS', stopReason: 'end_turn' });
@@ -116,7 +116,7 @@ test('#283 登记判不出 (issue, dir)：不写 review、不抛异常，但日�
     markChild(GHOST, { role: 'reviewer' });
     const logs = [];
     const mergeCalls = [];
-    const { handleChildEnd } = makeChildEnd({ STUDIO_CHILDREN: new Map(), logs, mergeCalls });
+    const { handleChildEnd } = makeChildEnd({ CONCERTO_CHILDREN: new Map(), logs, mergeCalls });
 
     // 不 reject 本身就是一条断言（旧实现也 return；这里钉的是**不许抛**）。
     await handleChildEnd({ childId: GHOST, lastAssistantMessage: 'VERDICT: PASS', stopReason: 'end_turn' });
@@ -152,15 +152,15 @@ test('#283 新进程冷恢复：只靠持久 marks.json 把 PASS 落进台账', 
     const libUrl = (name) => new URL(`../lib/${name}`, import.meta.url).href;
     writeFileSync(script, `
 import { createChildEnd } from ${JSON.stringify(libUrl('index-child-end.js'))};
-import { getIssue } from ${JSON.stringify(libUrl('studio-store.js'))};
+import { getIssue } from ${JSON.stringify(libUrl('concerto-store.js'))};
 const [dir, issueId, childId] = process.argv.slice(2);
 const logs = [];
 let merges = 0;
 const { handleChildEnd } = createChildEnd({
   ctx: { get: () => undefined, logger: { info: (m) => logs.push(String(m)), debug() {}, warn() {} } },
   config: { autoMerge: false },
-  STUDIO_CHILDREN: new Map(),
-  trackStudioChild: () => {},
+  CONCERTO_CHILDREN: new Map(),
+  trackConcertoChild: () => {},
   executorFor: () => null,
   makeMemoryFor: () => (async () => ''),
   autoMergeAfterPass: async () => { merges += 1; },

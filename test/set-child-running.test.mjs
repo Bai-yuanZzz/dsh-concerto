@@ -1,5 +1,5 @@
 // #178：手动派单（自己 `subagent` 起会话 + `code_op set childId=`）必须让该单进 RUNNING。
-// 并发闸 runningCount 只数 RUNNING（lib/studio-dispatch-decide.js:276；#221 起两道闸改数活写者，
+// 并发闸 runningCount 只数 RUNNING（lib/concerto-dispatch-decide.js:276；#221 起两道闸改数活写者，
 // 台账仍要写 RUNNING 才看得见这单）—— 绑定只写 childId、
 // 不动状态，闸就看不见这个真写者，上限形同虚设（#177 在飞、台账仍 READY，第三个写者照放）。
 // 反证：把 bindExisting 里的状态写入删掉，本文件第一条用例必须红。
@@ -9,12 +9,12 @@ import assert from 'node:assert/strict';
 import { mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { setAction } from '../lib/tools-studio-set.js';
-import { prepareIssue } from '../lib/studio-dispatch.js';
-import { loadIssues, getIssue, upsertIssue } from '../lib/studio-store.js';
-import { runningCount, MAX_GROUPS } from '../lib/studio-dispatch-decide.js';
-import { startNew, recordLedger } from '../lib/studio-dispatch-send.js';
-import { markRunning } from '../lib/studio-dispatch-bind.js';
+import { setAction } from '../lib/tools-concerto-set.js';
+import { prepareIssue } from '../lib/concerto-dispatch.js';
+import { loadIssues, getIssue, upsertIssue } from '../lib/concerto-store.js';
+import { runningCount, MAX_GROUPS } from '../lib/concerto-dispatch-decide.js';
+import { startNew, recordLedger } from '../lib/concerto-dispatch-send.js';
+import { markRunning } from '../lib/concerto-dispatch-bind.js';
 import { unmarkChild, markChild, markOf } from '../lib/session-roles.js';
 import { runCommand } from '../lib/runner.js';
 
@@ -35,7 +35,7 @@ async function makeRepo(ids) {
 const deps = {
   runCommand,
   resolveIssueDir: (d) => d,
-  trackStudioChild: () => {},
+  trackConcertoChild: () => {},
   executorFor: () => null,
 };
 

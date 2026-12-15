@@ -1,4 +1,4 @@
-// #191：`childId` 是身份键 —— 台账写它之前必须能在 marks.json 里解析到登记（`lib/studio-store.js`
+// #191：`childId` 是身份键 —— 台账写它之前必须能在 marks.json 里解析到登记（`lib/concerto-store.js`
 // 的 `assertChildIdResolvable`），人给的「会话名字」不许经 set/dispatch/rebind 任何一条路变成身份。
 //
 // 反证：删掉 `applyIssuePatch` 里那把闸，第 2、3 条必红（`set` 自己的形态预检只挡得住中文名字，
@@ -10,18 +10,18 @@ import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runCommand } from '../lib/runner.js';
-import { prepareIssue } from '../lib/studio-dispatch.js';
-import { getIssue, upsertIssue } from '../lib/studio-store.js';
+import { prepareIssue } from '../lib/concerto-dispatch.js';
+import { getIssue, upsertIssue } from '../lib/concerto-store.js';
 import { markChild, markOf, unmarkChild } from '../lib/session-roles.js';
 import { classify } from '../lib/session-classify.js';
-import { claimWriter } from '../lib/studio-writer.js';
-import { setAction } from '../lib/tools-studio-set.js';
+import { claimWriter } from '../lib/concerto-writer.js';
+import { setAction } from '../lib/tools-concerto-set.js';
 
 const EXEC = { agent: { id: 'lead' } };
 const deps = {
   runCommand,
   resolveIssueDir: (d) => d,
-  trackStudioChild: () => {},
+  trackConcertoChild: () => {},
   executorFor: () => null,
 };
 const set = (dir, id, extra = {}) => setAction({ deps, args: { id, ...extra }, exec: EXEC, dir });

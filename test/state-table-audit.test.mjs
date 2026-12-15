@@ -10,7 +10,7 @@
 //   9   体检结果的分母口径字段（total / withCode / withoutCode / noAnchorNotCounted）必须都在。
 //
 // 为什么注入而不是真去改 `lib/`：本单写域不含 `lib/`，测试进程也不该改被审代码。
-// 注入 = 在**临时目录**里改一份副本（`lib/studio-state.js` 零 import，单文件搬过去就能跑），
+// 注入 = 在**临时目录**里改一份副本（`lib/concerto-state.js` 零 import，单文件搬过去就能跑），
 // 真文件一个字节都没动。
 
 import assert from 'node:assert/strict';
@@ -20,10 +20,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { deriveState, STATE_ROWS } from '../lib/studio-state.js';
+import { deriveState, STATE_ROWS } from '../lib/concerto-state.js';
 import { buildCases, runAudit, diffWriteGuard, checkAnchors, parseAnchors, audit } from '../scripts/audit-state-table.mjs';
 
-const STATE_FILE = fileURLToPath(new URL('../lib/studio-state.js', import.meta.url));
+const STATE_FILE = fileURLToPath(new URL('../lib/concerto-state.js', import.meta.url));
 const readRepo = (rel) => readFileSync(fileURLToPath(new URL(`../${rel}`, import.meta.url)), 'utf8');
 
 function fixture(t) {
@@ -55,7 +55,7 @@ test('写守卫不是自证：注掉 transitionTo 里 source!==\'remote\' 那半
 
   const dir = mkdtempSync(join(tmpdir(), 'cs-state-inject-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const file = join(dir, 'studio-state.mutated.mjs');
+  const file = join(dir, 'concerto-state.mutated.mjs');
   writeFileSync(file, src.replace(half, 'true /* #268 注入：注掉这半句 */'));
   const mutated = await import(pathToFileURL(file).href);
 
@@ -90,7 +90,7 @@ test('对账不是自证：把中止单那行改回 status==="DONE" 必须报不
   const { root, cases } = fixture(t);
 
   // 倒退版表：`abandoned` 那行重新要求 `status === 'DONE'`（#265 之前的样子）。
-  // 非 DONE 的中止单于是落空、往下走成普通流程 —— 与真闸（`lib/studio-gates-merge.js:195` 只看 closedReason）分叉。
+  // 非 DONE 的中止单于是落空、往下走成普通流程 —— 与真闸（`lib/concerto-gates-merge.js:195` 只看 closedReason）分叉。
   const regressed = (record, facts = {}) => {
     const abandoned = String(record?.closedReason ?? '').trim() === 'abandoned';
     if (abandoned && String(record?.status ?? '').toUpperCase() !== 'DONE') {
@@ -135,26 +135,26 @@ test('锚体检：整张表 41 行都进分母（无码行只验锚，没有锚�
 });
 
 test('锚体检不是自证：裸锚的段落归属猜错时按同一行号跨文件定位（#271）', () => {
-  // 现场取真实行号：`lib/studio-store.js` 里 'ISSUE_ALREADY_CLOSED' 那一行，不复制会漂的常量。
-  const storeLines = readRepo('lib/studio-store.js').split('\n');
+  // 现场取真实行号：`lib/concerto-store.js` 里 'ISSUE_ALREADY_CLOSED' 那一行，不复制会漂的常量。
+  const storeLines = readRepo('lib/concerto-store.js').split('\n');
   const line = storeLines.findIndex((l) => l.includes("'ISSUE_ALREADY_CLOSED'")) + 1;
-  assert.ok(line > 0, 'lib/studio-store.js 里找不到 ISSUE_ALREADY_CLOSED，现场变了先修用例');
+  assert.ok(line > 0, 'lib/concerto-store.js 里找不到 ISSUE_ALREADY_CLOSED，现场变了先修用例');
   // 前置条件：默认归属文件（gates-merge）里没有这个码，否则用例根本没走到跨文件那条路。
-  assert.ok(!readRepo('lib/studio-gates-merge.js').includes("'ISSUE_ALREADY_CLOSED'"),
+  assert.ok(!readRepo('lib/concerto-gates-merge.js').includes("'ISSUE_ALREADY_CLOSED'"),
     'gates-merge 里已有该码，这条用例不再能证明跨文件定位');
 
   const text = [
     'export const STATE_ROWS = [',
-    '  // ---- 入场（段头不点名文件 → 裸锚默认归属 lib/studio-gates-merge.js） ----',
+    '  // ---- 入场（段头不点名文件 → 裸锚默认归属 lib/concerto-gates-merge.js） ----',
     `  { when: { status: 'FAILED' }, state: null, code: 'ISSUE_ALREADY_CLOSED', blocker: null }, // :${line}`,
     '];',
   ].join('\n');
 
   const rows = checkAnchors({ sourceText: text });
   // 旧写法：只拿段落归属文件（gates-merge）当搜索空间 → 判「码不存在」假 FAIL。
-  assert.equal(rows[0].verdict, 'ok', `裸锚应跨文件命中 studio-store.js:${line}，实得 ${rows[0].verdict}（${rows[0].detail}）`);
-  assert.ok(rows[0].detail?.includes(`lib/studio-store.js:${line}`),
-    `detail 应点名跨文件现场 lib/studio-store.js:${line}，实得 ${rows[0].detail}`);
+  assert.equal(rows[0].verdict, 'ok', `裸锚应跨文件命中 concerto-store.js:${line}，实得 ${rows[0].verdict}（${rows[0].detail}）`);
+  assert.ok(rows[0].detail?.includes(`lib/concerto-store.js:${line}`),
+    `detail 应点名跨文件现场 lib/concerto-store.js:${line}，实得 ${rows[0].detail}`);
 });
 
 test('体检结果带分母口径：total / withCode / withoutCode / noAnchorNotCounted', async (t) => {
@@ -168,12 +168,12 @@ test('体检结果带分母口径：total / withCode / withoutCode / noAnchorNot
     result.anchors.rows.filter((r) => r.verdict === '无锚（不计）').length);
 });
 
-test('锚体检不是自证：锚到 lib/studio-state.js:9999 必须报锚失效', () => {
+test('锚体检不是自证：锚到 lib/concerto-state.js:9999 必须报锚失效', () => {
   const rows = checkAnchors({
     rows: [{
       code: 'REVIEW_REQUIRED',
       rowLine: 1,
-      anchors: [{ file: 'lib/studio-state.js', line: 9999, end: 9999, raw: ':9999' }],
+      anchors: [{ file: 'lib/concerto-state.js', line: 9999, end: 9999, raw: ':9999' }],
     }],
   });
   assert.equal(rows[0].verdict, '锚失效', `越界锚应报锚失效，实得 ${rows[0].verdict}（${rows[0].detail}）`);
@@ -186,7 +186,7 @@ test('锚解析能认出裸锚的归属文件', () => {
   const rows = parseAnchors(text);
   assert.ok(rows.every((r) => r.anchors.every((a) => a.file.startsWith('lib/') && a.file.endsWith('.js'))),
     `锚的文件归属必须是 lib/*.js：${JSON.stringify(rows.flatMap((r) => r.anchors.map((a) => a.file)))}`);
-  assert.ok(rows.some((r) => r.anchors.some((a) => a.file === 'lib/studio-gate-policy.js')),
-    '`gate-policy:105` 这类短前缀必须还原到 lib/studio-gate-policy.js');
+  assert.ok(rows.some((r) => r.anchors.some((a) => a.file === 'lib/concerto-gate-policy.js')),
+    '`gate-policy:105` 这类短前缀必须还原到 lib/concerto-gate-policy.js');
   assert.ok(rows.some((r) => r.anchors.some((a) => a.end > a.line)), '`:219-235` 这类范围锚要认出终点');
 });

@@ -20,12 +20,12 @@ import { join } from 'node:path';
 const COORDINATE_DIR = process.env.DSH_COORDINATE_DIR;
 const MARKS_FILE = join(COORDINATE_DIR, 'marks.json');
 
-const { adoptStudioChild } = await import('../lib/studio-child-adopt.js');
-const { bindExisting } = await import('../lib/studio-dispatch-bind.js');
+const { adoptConcertoChild } = await import('../lib/concerto-child-adopt.js');
+const { bindExisting } = await import('../lib/concerto-dispatch-bind.js');
 const { clearMarks, markChild, appendSettledTombstone, markOf } = await import('../lib/session-roles.js');
-const { upsertIssue } = await import('../lib/studio-store.js');
+const { upsertIssue } = await import('../lib/concerto-store.js');
 const { createTools } = await import('../lib/tools.js');
-const { createToolGate } = await import('../lib/studio-tool-gate.js');
+const { createToolGate } = await import('../lib/concerto-tool-gate.js');
 
 /** 只打掉 marks.json 的原子临时文件（fs-lock 的 `.tmp` + rename），其它写盘照常。 */
 function failMarksWrites() {
@@ -78,25 +78,25 @@ function makeHarness(dir, extra = {}) {
     ctx: { get: () => null },
     config: {},
     workDir: () => dir,
-    ensureStudio: async () => {},
+    ensureConcerto: async () => {},
     resolveIssueDir: () => dir,
     makeSemanticRoute: async () => null,
     executorFor: () => undefined,
     buildIssuePrompt: () => '干活',
     rulesForRole: () => '',
     makeMemoryFor: () => undefined,
-    trackStudioChild: () => {},
+    trackConcertoChild: () => {},
     loadSessionGithub: async () => ({ repo: '', autoMerge: false }),
     ...extra,
   });
 }
 
-test('A1 adoptStudioChild：登记没落盘 → ok 仍 true，但回执带 registration=incomplete（会话是在飞的，不能说成失败）', () => {
+test('A1 adoptConcertoChild：登记没落盘 → ok 仍 true，但回执带 registration=incomplete（会话是在飞的，不能说成失败）', () => {
   clearMarks();
   const dir = mkdtempSync(join(tmpdir(), 'cs-175-adopt-'));
   const inject = failMarksWrites();
   try {
-    const r = adoptStudioChild({ childId: 'w175-adopt', dir, issueId: '17501', parentId: 'root', track: () => {} });
+    const r = adoptConcertoChild({ childId: 'w175-adopt', dir, issueId: '17501', parentId: 'root', track: () => {} });
     assert.ok(inject.attempts() >= 2, `写盘必须真的被调用过（含重试），实际 ${inject.attempts()} 次`);
     assert.equal(r.ok, true, `会话本身建出来了，不许报 ADOPT_FAILED：${JSON.stringify(r)}`);
     assert.equal(r.registration, 'incomplete');
@@ -142,11 +142,11 @@ test('A3 set childId：回执带 registration=incomplete，文案含「登记未
     await upsertIssue(dir, { id: '17503', title: 't', folders: ['lib'] });
     // #191：set 不再替外部会话造登记 —— 先按宿主起过会话登记（本用例测的是「登记没落盘」的回执）。
     markChild('w175-set', { role: 'worker', label: 'issue:17503', issue: '17503', repo: dir });
-    const { studioTool } = makeHarness(dir);
+    const { concertoTool } = makeHarness(dir);
     const inject = failMarksWrites();
     let res;
     try {
-      res = await studioTool.execute(
+      res = await concertoTool.execute(
         { action: 'set', id: '17503', childId: 'w175-set' },
         { agent: { id: 'root-175', session: { header: { id: 'root-175' } } } },
       );
@@ -169,11 +169,11 @@ test('A4 set childId：已写入但读回未校验（#193）→ 回执带 regist
     await upsertIssue(dir, { id: '19301', title: 't', folders: ['lib'] });
     // 同 A3：先按宿主起过会话登记（本用例测的是「写了但没校验」的回执，不是登记本身）。
     markChild('w193-set', { role: 'worker', label: 'issue:19301', issue: '19301', repo: dir });
-    const { studioTool } = makeHarness(dir);
+    const { concertoTool } = makeHarness(dir);
     const inject = failMarksReadbackOnce();
     let res;
     try {
-      res = await studioTool.execute(
+      res = await concertoTool.execute(
         { action: 'set', id: '19301', childId: 'w193-set' },
         { agent: { id: 'root-193', session: { header: { id: 'root-193' } } } },
       );

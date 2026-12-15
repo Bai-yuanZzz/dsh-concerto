@@ -1,6 +1,6 @@
 import { useLayoutEffect, useState } from 'react';
 
-const KEY = '__codeStudioHostModalV1';
+const KEY = '__concertoHostModalV1';
 const FRAME = {};
 const LOCAL_VARS = [
   '--bg', '--panel', '--card', '--card-2', '--line', '--line-soft', '--text', '--muted',

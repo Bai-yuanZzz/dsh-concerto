@@ -54,7 +54,7 @@ if (frame) {
   };
   try {
     await waitFor(() => dialogs().join(',') === 'inner,outer', 'two real Modal dialogs did not open');
-    assert(window.__codeStudioHostModalV1.stack.length === 2, 'host stack must contain both iframe leases');
+    assert(window.__concertoHostModalV1.stack.length === 2, 'host stack must contain both iframe leases');
     press(document.querySelector('[aria-label="close inner"]'));
     await waitFor(() => dialogs().join(',') === 'outer', 'top GitHub modal did not close');
     await sleep();

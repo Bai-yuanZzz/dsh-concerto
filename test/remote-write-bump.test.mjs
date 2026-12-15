@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { loadIssues, upsertIssue } from '../lib/studio-store.js';
+import { loadIssues, upsertIssue } from '../lib/concerto-store.js';
 import { bindRemoteIssue, importRemoteIssues, tombstoneIssue } from '../lib/remote-store.js';
 
 const BINDING = { repoId: 42, fullName: 'acme/app', defaultBranch: 'main' };

@@ -17,25 +17,25 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { upsertIssue, appendProgress, getIssue } from '../lib/studio-store.js';
-import { saveIndex, indexPath } from '../lib/studio-workspace.js';
+import { upsertIssue, appendProgress, getIssue } from '../lib/concerto-store.js';
+import { saveIndex, indexPath } from '../lib/concerto-workspace.js';
 import { fill, kbDir } from '../lib/kb.js';
 import { saveBindings, loadBindings } from '../lib/remote-store.js';
-import { saveGithub, loadGithub } from '../lib/studio-github-config.js';
-import { saveWatch, loadWatch } from '../lib/studio-watch.js';
-import { writeLive, livePath } from '../lib/studio-live.js';
-import { saveTheme, THEME_FILE } from '../lib/studio-theme.js';
-import { upsertProject } from '../lib/studio-projects.js';
-import { appendMemory } from '../lib/studio-memory.js';
-import { rollEvents, workspaceEventsFile } from '../lib/studio-memory-events.js';
-import { writeHeartbeatState, heartbeatPath } from '../lib/studio-heartbeat.js';
-import { writeRoleState, roleDir } from '../lib/studio-roles.js';
+import { saveGithub, loadGithub } from '../lib/concerto-github-config.js';
+import { saveWatch, loadWatch } from '../lib/concerto-watch.js';
+import { writeLive, livePath } from '../lib/concerto-live.js';
+import { saveTheme, THEME_FILE } from '../lib/concerto-theme.js';
+import { upsertProject } from '../lib/concerto-projects.js';
+import { appendMemory } from '../lib/concerto-memory.js';
+import { rollEvents, workspaceEventsFile } from '../lib/concerto-memory-events.js';
+import { writeHeartbeatState, heartbeatPath } from '../lib/concerto-heartbeat.js';
+import { writeRoleState, roleDir } from '../lib/concerto-roles.js';
 import { writeOpen, openPath } from '../lib/open-items-store.js';
-import { writeRulesDoc, rulesPath } from '../lib/studio-rules.js';
+import { writeRulesDoc, rulesPath } from '../lib/concerto-rules.js';
 import { resolveGithubAuthRoot } from '../lib/web-server-targeting.js';
-import { saveGithubTo, GITHUB_FILE } from '../lib/studio-github-config.js';
-import { authorizeWorkspace, workspaceKey, workspacesFile } from '../lib/studio-workspaces.js';
-import { materializeKnowledge } from '../lib/studio-knowledge-base.js';
+import { saveGithubTo, GITHUB_FILE } from '../lib/concerto-github-config.js';
+import { authorizeWorkspace, workspaceKey, workspacesFile } from '../lib/concerto-workspaces.js';
+import { materializeKnowledge } from '../lib/concerto-knowledge-base.js';
 import { writeFileAtomicAsync } from '../lib/fs-lock.js';
 
 const HOLD_MS = 150;
@@ -151,7 +151,7 @@ test('⑦ live.json 被读句柄持有 → 仍写入（不再降级成非原子�
 // 用例形状与 ①–⑦ 一致：拿真句柄，不打桩 rename。
 // #206：补上 ⑲ `authorizeWorkspace` —— 它写全局 `~/.dsh/coordinate/workspaces.json`，
 // 但 `workspacesFile()` 每次调用都走 `homedir()`，覆写 USERPROFILE/HOME 就能把落点挪进
-// 临时目录（`lib/studio-workspaces.js` 的 demo 本来就靠这条），不必碰用户真实文件。
+// 临时目录（`lib/concerto-workspaces.js` 的 demo 本来就靠这条），不必碰用户真实文件。
 // ---------------------------------------------------------------------------
 
 /** 在 root 下按文件名递归找落点（theme 的路径常量没导出，别为测试加导出面）。 */
@@ -267,7 +267,7 @@ test('⑮ rules.json 被读句柄持有 → 仍写入（含首次建目录）', 
     await held;
     const written = JSON.parse(readFileSync(file, 'utf8'));
     assert.equal(written.rules[0].id, 'r1');
-    assert.equal(written._writer, 'studio-rules', '戳不许丢');
+    assert.equal(written._writer, 'concerto-rules', '戳不许丢');
   } finally { cleanup(root); }
 });
 

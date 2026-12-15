@@ -11,12 +11,12 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { createRuntime } from '../lib/runtime.js';
 import { createTools } from '../lib/tools.js';
-import { addRule, loadRules, rulesPath, rulesSectionText, rulesReceipt, SECTION_MAX_CHARS } from '../lib/studio-rules.js';
+import { addRule, loadRules, rulesPath, rulesSectionText, rulesReceipt, SECTION_MAX_CHARS } from '../lib/concerto-rules.js';
 
 const mkws = () => mkdtempSync(join(tmpdir(), 'cs-rule-receipt-'));
 
-/** createTools + createRuntime 的最小环境；ensureStudio 走空实现（本单不测骨架创建）。 */
-function makeStudioTool(createToolsImpl, dir) {
+/** createTools + createRuntime 的最小环境；ensureConcerto 走空实现（本单不测骨架创建）。 */
+function makeConcertoTool(createToolsImpl, dir) {
   const ctx = { get: () => null };
   const runtime = createRuntime({ ctx, config: {} });
   return createToolsImpl({
@@ -24,11 +24,11 @@ function makeStudioTool(createToolsImpl, dir) {
     config: {},
     cancelIssue: runtime.cancelIssue,
     workDir: () => dir,
-    ensureStudio: async () => {},
-  }).studioTool;
+    ensureConcerto: async () => {},
+  }).concertoTool;
 }
 
-const runRule = (studio, args) => studio.execute(args, { agent: null });
+const runRule = (concerto, args) => concerto.execute(args, { agent: null });
 
 /** 第 1 条用例的断言本体；反证用例直接复用它，证明删掉 file 字段时这条会红。 */
 function assertNamesTargetFile(report, dir) {
@@ -38,8 +38,8 @@ function assertNamesTargetFile(report, dir) {
 test('rule add 回执带 root/file/total/注入字符，total 与文件里实际条数一致', async () => {
   const dir = mkws();
   try {
-    const studio = makeStudioTool(createTools, dir);
-    const res = await runRule(studio, { action: 'rule', ruleOp: 'add', text: '回执必须能核对落点', scope: 'all' });
+    const concerto = makeConcertoTool(createTools, dir);
+    const res = await runRule(concerto, { action: 'rule', ruleOp: 'add', text: '回执必须能核对落点', scope: 'all' });
     const report = res.report;
     assertNamesTargetFile(report, dir);
     assert.ok(report.includes(`root=${resolve(dir)}`), `回执必须报解析后的 root：${report}`);
@@ -55,11 +55,29 @@ test('rule list 带 role：同时说清「按角色过滤后 N 条 / 文件共 M
   try {
     await addRule(dir, { text: '只有实现者看得到', scope: 'implementer' });
     await addRule(dir, { text: '全员规则', scope: 'all' });
-    const studio = makeStudioTool(createTools, dir);
-    const res = await runRule(studio, { action: 'rule', ruleOp: 'list', role: 'reviewer' });
+    const concerto = makeConcertoTool(createTools, dir);
+    const res = await runRule(concerto, { action: 'rule', ruleOp: 'list', role: 'reviewer' });
     assert.match(res.report, /按角色过滤后 1 条 \/ 文件共 2 条（role=reviewer）/, `过滤差异必须写清：${res.report}`);
     // 首行就是落点，条目在其后
     assert.ok(res.report.split('\n')[0].startsWith(`root=${resolve(dir)}（${rulesPath(dir)}`), `首行应给出落点：${res.report}`);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('改名前的旧 writer 戳：rule list 正常列规则且不追加旁路假告警', async () => {
+  const dir = mkws();
+  try {
+    mkdirSync(dirname(rulesPath(dir)), { recursive: true });
+    writeFileSync(rulesPath(dir), JSON.stringify({
+      version: 1,
+      rules: [{ id: 'r-old', text: '旧工作区规则', scope: { kind: 'all' }, tags: [], source: 'chat' }],
+      _writer: 'stu' + 'dio-rules',
+      _writtenAt: '2026-12-01T00:00:00.000Z',
+    }, null, 2), 'utf8');
+    const concerto = makeConcertoTool(createTools, dir);
+    const res = await runRule(concerto, { action: 'rule', ruleOp: 'list' });
+    assert.ok(res.report.includes('旧工作区规则'), `旧数据规则应照常列出：${res.report}`);
+    assert.ok(!res.report.includes('writeRulesDoc') && !res.report.includes('⚠️'),
+      `旧戳不得触发旁路告警：${res.report}`);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -67,10 +85,10 @@ test('role 视角：注入字符与该角色实际注入块同源，不是文件
   const dir = mkws();
   try {
     await addRule(dir, { text: '只有实现者看得到', scope: 'implementer' });
-    const studio = makeStudioTool(createTools, dir);
+    const concerto = makeConcertoTool(createTools, dir);
     const full = rulesSectionText(dir).length;
     assert.ok(full > 0, '前置：文件全量块非空');
-    const res = await runRule(studio, { action: 'rule', ruleOp: 'list', role: 'reviewer' });
+    const res = await runRule(concerto, { action: 'rule', ruleOp: 'list', role: 'reviewer' });
     // reviewer 一条都看不到 → 该角色视角的注入块是空的；回执若印 full，就是在报一个谁都不用的数
     assert.equal(rulesSectionText(dir, { role: 'reviewer' }), '', '前置：reviewer 视角注入块为空');
     assert.ok(res.report.includes('注入 0/'), `注入字符必须是 role 视角的真值：${res.report}`);
@@ -82,15 +100,15 @@ test('角色滤空：不再补一句「尚无工作区规则」自打嘴', async
   const dir = mkws();
   try {
     await addRule(dir, { text: '只有实现者看得到', scope: 'implementer' });
-    const studio = makeStudioTool(createTools, dir);
-    const res = await runRule(studio, { action: 'rule', ruleOp: 'list', role: 'security' });
+    const concerto = makeConcertoTool(createTools, dir);
+    const res = await runRule(concerto, { action: 'rule', ruleOp: 'list', role: 'security' });
     assert.match(res.report, /按角色过滤后 0 条 \/ 文件共 1 条（role=security）/, `滤空要说清文件里其实有：${res.report}`);
     assert.ok(!res.report.includes('尚无工作区规则'), `文件里有规则时不能说「尚无」：${res.report}`);
     // 文件真的空时这句话还得留着
     const empty = mkws();
     try {
-      const studio2 = makeStudioTool(createTools, empty);
-      const res2 = await runRule(studio2, { action: 'rule', ruleOp: 'list' });
+      const concerto2 = makeConcertoTool(createTools, empty);
+      const res2 = await runRule(concerto2, { action: 'rule', ruleOp: 'list' });
       assert.ok(res2.report.includes('尚无工作区规则'), `真空表仍要说「尚无」：${res2.report}`);
     } finally { rmSync(empty, { recursive: true, force: true }); }
   } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -107,13 +125,13 @@ test('坏数据：scope.kind=roles 却没有 roles（tags 也不是数组）时�
       rules: [{ id: 'r-bad', text: '坏范围的老规则', scope: { kind: 'roles' }, tags: 'oops', createdAt: '2026-01-01T00:00:00.000Z' }],
       updatedAt: '2026-01-01T00:00:00.000Z',
     }));
-    const studio = makeStudioTool(createTools, dir);
-    const listed = await runRule(studio, { action: 'rule', ruleOp: 'list' });
+    const concerto = makeConcertoTool(createTools, dir);
+    const listed = await runRule(concerto, { action: 'rule', ruleOp: 'list' });
     assertNamesTargetFile(listed.report, dir);
     assert.ok(listed.report.includes('现共 1 条'), `坏数据下 total 仍要报：${listed.report}`);
-    const added = await runRule(studio, { action: 'rule', ruleOp: 'add', text: '坏数据之后仍能加', scope: 'all' });
+    const added = await runRule(concerto, { action: 'rule', ruleOp: 'add', text: '坏数据之后仍能加', scope: 'all' });
     assertNamesTargetFile(added.report, dir);
-    const removed = await runRule(studio, { action: 'rule', ruleOp: 'remove', text: '坏范围的老规则' });
+    const removed = await runRule(concerto, { action: 'rule', ruleOp: 'remove', text: '坏范围的老规则' });
     assertNamesTargetFile(removed.report, dir);
     assert.ok(removed.report.includes('已删 1 条规则'), `修剪出口必须还能用：${removed.report}`);
     assert.equal(loadRules(dir).rules.length, 1, '删掉的是坏规则，只剩新加的那条');
@@ -127,7 +145,7 @@ test('反证：回执里没有 file 字段时，第 1 条的「点名目标文�
     // 整份 lib 拷到临时目录再打补丁：工具层真实回执由这份副本产生，不在测试里手拼字符串。
     const libSrc = join(dirname(fileURLToPath(import.meta.url)), '..', 'lib');
     cpSync(libSrc, join(tmp, 'lib'), { recursive: true });
-    const patchedFile = join(tmp, 'lib', 'studio-rules.js');
+    const patchedFile = join(tmp, 'lib', 'concerto-rules.js');
     const before = readFileSync(patchedFile, 'utf8');
     const after = before.replace(/^[ \t]*file,\r?\n/m, '');
     assert.equal(before.match(/^[ \t]*file,\r?\n/gm)?.length, 1, '补丁目标必须唯一（rulesReceipt 返回体里的 file 字段）');
@@ -135,8 +153,8 @@ test('反证：回执里没有 file 字段时，第 1 条的「点名目标文�
     writeFileSync(patchedFile, after);
 
     const patchedTools = await import(pathToFileURL(join(tmp, 'lib', 'tools.js')).href);
-    const studio = makeStudioTool(patchedTools.createTools, dir);
-    const res = await runRule(studio, { action: 'rule', ruleOp: 'add', text: '没有 file 字段的回执', scope: 'all' });
+    const concerto = makeConcertoTool(patchedTools.createTools, dir);
+    const res = await runRule(concerto, { action: 'rule', ruleOp: 'add', text: '没有 file 字段的回执', scope: 'all' });
     assert.throws(() => assertNamesTargetFile(res.report, dir), /必须点名目标文件/, `缺 file 字段时断言必须红：${res.report}`);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
@@ -149,7 +167,7 @@ test('#284 回执分开报「可注入条数」与「已落判据条数」，gat
   try {
     await addRule(dir, { text: '普通纪律' });
     await addRule(dir, { text: '判据纪律 @gate:doc-line-ref-basis' });
-    const res = await runRule(makeStudioTool(createTools, dir), { action: 'rule', ruleOp: 'list' });
+    const res = await runRule(makeConcertoTool(createTools, dir), { action: 'rule', ruleOp: 'list' });
     // 反证：改回 stats 印 res.total 的旧写法，这里会报「现共 2 条」且没有 gate 说明。
     assert.match(res.report, /现共 1 条，另有 1 条已落判据（不进注入）/);
     assert.match(res.report, /判据纪律 @gate:doc-line-ref-basis（已落判据）/, 'ruleScopeLabel 不该把 gate 说成全 Agent');

@@ -17,7 +17,7 @@ import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createTools } from '../lib/tools.js';
 import { createRuntime } from '../lib/runtime.js';
-import { upsertIssue, getIssue } from '../lib/studio-store.js';
+import { upsertIssue, getIssue } from '../lib/concerto-store.js';
 import { markChild } from '../lib/session-roles.js';
 
 /**
@@ -88,7 +88,7 @@ test('cancel removeCopy=true 拆掉脏副本，回执带 porcelain 改动摘要'
     assert.match(text, /b\.txt/, '摘要里要点名被丢弃的文件');
     assert.ok(!existsSync(wt), '脏副本被拆掉');
     assert.equal(git(['branch', '--list', 'issue-77'], dir).trim(), '', 'issue-77 分支删除');
-    const { getIssue } = await import('../lib/studio-store.js');
+    const { getIssue } = await import('../lib/concerto-store.js');
     assert.ok(!(await getIssue(dir, '77'))?.worktree, '台账 worktree 指针清掉');
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -190,7 +190,7 @@ test('cancel removeCopy=true 遇到未合并提交 → 拒拆，回执点名 sha
     assert.equal(res.data?.code, 'WORKTREE_UNMERGED', '机器码带回调用方');
     assert.ok(existsSync(wt), '副本不动');
     assert.match(git(['branch', '--list', 'issue-77'], dir), /issue-77/, '分支不动');
-    const { getIssue } = await import('../lib/studio-store.js');
+    const { getIssue } = await import('../lib/concerto-store.js');
     assert.equal((await getIssue(dir, '77'))?.worktree, wt, '台账指针不清（现场还在）');
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -207,7 +207,7 @@ test('cancel removeCopy=true：副本目录被手删、分支还在，也要把�
     const res = await opRegistry.run('cancel', { work: dir, id: '77', removeCopy: true }, { dir, agent: null });
     assert.equal(res.ok, true, JSON.stringify(res));
     assert.equal(git(['branch', '--list', 'issue-77'], dir).trim(), '', '残留分支被删');
-    assert.ok(!(await (await import('../lib/studio-store.js')).getIssue(dir, '77'))?.worktree, '台账指针清掉');
+    assert.ok(!(await (await import('../lib/concerto-store.js')).getIssue(dir, '77'))?.worktree, '台账指针清掉');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

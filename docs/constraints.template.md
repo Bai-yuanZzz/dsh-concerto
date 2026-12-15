@@ -7,7 +7,7 @@
 
 | id | 判据 | 为什么 |
 |---|---|---|
-| _例：no-dispatch-rewrite_ | 修改 `lib/studio-dispatch.js` 的合并/冲突语义 | 这条路径出过两次数据丢失，必须走 HIGH 终审 |
+| _例：no-dispatch-rewrite_ | 修改 `lib/concerto-dispatch.js` 的合并/冲突语义 | 这条路径出过两次数据丢失，必须走 HIGH 终审 |
 
 ## 软约束（记录并继续，主管决定）
 

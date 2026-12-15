@@ -17,8 +17,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { runCommand } from '../lib/runner.js';
-import { dispatchIssue, prepareIssue } from '../lib/studio-dispatch.js';
-import { getIssue, upsertIssue } from '../lib/studio-store.js';
+import { dispatchIssue, prepareIssue } from '../lib/concerto-dispatch.js';
+import { getIssue, upsertIssue } from '../lib/concerto-store.js';
 import { clearMarks, isTombstoned, markChild, markOf, unmarkChild } from '../lib/session-roles.js';
 import { createChildEnd } from '../lib/index-child-end.js';
 
@@ -70,7 +70,7 @@ test('#154 直派：ex.start 抛异常 → 结构化 START_FAILED 且 childId �
       subagents: throwingSubagents(asked)(),
       agents: {},
       runCommand,
-      trackStudioChild: (childId, d, issueId) => tracked.push({ childId, dir: d, issueId }),
+      trackConcertoChild: (childId, d, issueId) => tracked.push({ childId, dir: d, issueId }),
     });
     assert.equal(r.ok, false, `应返回结构化失败而不是抛：${JSON.stringify(r)}`);
     assert.equal(r.code, 'START_FAILED');
@@ -114,7 +114,7 @@ test('#154/#182 落账失败：结构化回执，且会话压根不起（写者�
         start: async ({ childId }) => { started = true; return { childId }; },
       },
       runCommand,
-      trackStudioChild: (childId, d, issueId) => tracked.push({ childId, dir: d, issueId }),
+      trackConcertoChild: (childId, d, issueId) => tracked.push({ childId, dir: d, issueId }),
     });
     assert.equal(r.ok, false, `落账失败必须返回结构化回执而不是抛：${JSON.stringify(r)}`);
     assert.equal(r.code, 'LEDGER_FAILED');
@@ -154,8 +154,8 @@ test('#154 打回：审校 FAIL 触发 bounce，起会话抛异常时 reviewNote
         logger: { info() {}, debug() {}, warn() {} },
       },
       config: { autoMerge: false },
-      STUDIO_CHILDREN: new Map([[REVIEWER, { dir, issueIds: ['15402'] }]]),
-      trackStudioChild: (childId, d, issueId) => tracked.push({ childId, dir: d, issueId }),
+      CONCERTO_CHILDREN: new Map([[REVIEWER, { dir, issueIds: ['15402'] }]]),
+      trackConcertoChild: (childId, d, issueId) => tracked.push({ childId, dir: d, issueId }),
       executorFor: () => ({
         adapter: 'fake',
         caps: {},
@@ -218,7 +218,7 @@ test('#182 高危：判死换绑后 ex.start 抛出且没带回 id → 按领取
     };
     const r1 = await dispatchIssue({
       dir, issue: { id: '15404', title: 't', folders: ['lib'] }, prompt: '实现',
-      parent: { id: 'p-15404' }, executor: boom, runCommand, trackStudioChild: () => {},
+      parent: { id: 'p-15404' }, executor: boom, runCommand, trackConcertoChild: () => {},
     });
     assert.equal(r1.ok, false, JSON.stringify(r1));
     assert.equal(r1.code, 'START_FAILED');
@@ -242,7 +242,7 @@ test('#182 高危：判死换绑后 ex.start 抛出且没带回 id → 按领取
     };
     const r2 = await dispatchIssue({
       dir, issue: { id: '15404', title: 't', folders: ['lib'] }, prompt: '实现',
-      parent: { id: 'p-15404' }, executor: ok, runCommand, trackStudioChild: () => {},
+      parent: { id: 'p-15404' }, executor: ok, runCommand, trackConcertoChild: () => {},
     });
     assert.equal(r2.ok, true, `重派必须能领到写者位：${JSON.stringify(r2)}`);
     assert.notEqual(r2.childId, OLD);
@@ -280,7 +280,7 @@ test('#258 回滚：重做 FAILED 单（领取时 reopen 清理由）起会话�
     };
     const r = await dispatchIssue({
       dir, issue: { id: '15406', title: 't', folders: ['lib'] }, prompt: '实现',
-      parent: { id: 'p-15406' }, executor: boom, runCommand, trackStudioChild: () => {},
+      parent: { id: 'p-15406' }, executor: boom, runCommand, trackConcertoChild: () => {},
     });
     assert.equal(r.ok, false, JSON.stringify(r));
     assert.equal(r.code, 'START_FAILED');
@@ -322,7 +322,7 @@ test('#191 回滚：前任的登记已解析不到（TTL 清掉 / #191 之前没
     };
     const r = await dispatchIssue({
       dir, issue: { id: '15405', title: 't', folders: ['lib'] }, prompt: '实现',
-      parent: { id: 'p-15405' }, executor: boom, runCommand, trackStudioChild: () => {},
+      parent: { id: 'p-15405' }, executor: boom, runCommand, trackConcertoChild: () => {},
     });
     assert.equal(r.ok, false, JSON.stringify(r));
     assert.equal(r.code, 'START_FAILED');

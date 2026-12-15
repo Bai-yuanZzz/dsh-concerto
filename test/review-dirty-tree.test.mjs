@@ -14,12 +14,12 @@ import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runCommand } from '../lib/runner.js';
-import { prepareIssue, commitWorktreePending, mergeWorkspace, dispatchIssue } from '../lib/studio-dispatch.js';
-import { recordReview, stampReviewStart } from '../lib/studio-review-record.js';
-import { getIssue, upsertIssue } from '../lib/studio-store.js';
+import { prepareIssue, commitWorktreePending, mergeWorkspace, dispatchIssue } from '../lib/concerto-dispatch.js';
+import { recordReview, stampReviewStart } from '../lib/concerto-review-record.js';
+import { getIssue, upsertIssue } from '../lib/concerto-store.js';
 import { buildMergeTool } from '../lib/tools-merge.js';
 import { buildStateTool } from '../lib/tools-basic.js';
-import { normalizeReview } from '../lib/studio-review-parse.js';
+import { normalizeReview } from '../lib/concerto-review-parse.js';
 
 async function makeRepo(tag) {
   const dir = mkdtempSync(join(tmpdir(), `cs-review-tree-${tag}-`));

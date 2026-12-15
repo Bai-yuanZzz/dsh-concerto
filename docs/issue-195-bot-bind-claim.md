@@ -7,9 +7,9 @@
 ## 1. 现象
 
 `docs/collaboration.md` 写「写者位只有一个领取点 `claimWriter`」，但 bot 绑定是第四条直连
-`bindExisting` 的路径：`lib/studio-scheduler.js` 的 `bind` → `lib/index.js` 接的 `dispatch.bindExisting`
+`bindExisting` 的路径：`lib/concerto-scheduler.js` 的 `bind` → `lib/index.js` 接的 `dispatch.bindExisting`
 → `bindExisting`。它不过 `claimWriter`、不判活、不留 `rebind`。撞上活写者仍由
-`lib/studio-dispatch-bind.js` 的 `CHILD_CONFLICT` 兜住，所以双写者没有重演，但文案说过头了。
+`lib/concerto-dispatch-bind.js` 的 `CHILD_CONFLICT` 兜住，所以双写者没有重演，但文案说过头了。
 
 （原单引用的 `docs/collaboration.md:105` 已漂移：那行现在是标签章节。实际句子在 `:149`，本次改的就是它。）
 
@@ -37,8 +37,8 @@ readSessionEnd: {"kind":"settled","why":"turn/end 正常收尾（completed，seq
 
 ### 2.2 实测：拿 bot 绑定现场的参数跑 `classify()`，恒 `unknown`
 
-bot 绑定的现场是「只有 sessionId」：`lib/tools-studio-bind.js` 只传 `{id, repoDir}`，
-`lib/studio-scheduler.js` 的 `bind` 透传 `issue?.parentId`（undefined）→ `bindExisting` 的 `parentId` 为空。
+bot 绑定的现场是「只有 sessionId」：`lib/tools-concerto-bind.js` 只传 `{id, repoDir}`，
+`lib/concerto-scheduler.js` 的 `bind` 透传 `issue?.parentId`（undefined）→ `bindExisting` 的 `parentId` 为空。
 用插件自己的 `makeDshExecutor`（没有宿主 ctx，等价于「本进程运行集里没有这个 agent」）+ 真实的 `classify()`：
 
 ```
@@ -66,7 +66,7 @@ DEAD / RESUMABLE 结构性不可达 —— 一个根会话永远不会出现在�
 ## 3. 为什么不是路线 A
 
 接进 `claimWriter` 也不会更安全，只会更死：`claimWriter` 只在**换绑**时调 `classify`，
-判不出就是 `CHILD_LIVENESS_UNKNOWN`（`lib/studio-writer.js` 的 `decideReuse` 分支）——
+判不出就是 `CHILD_LIVENESS_UNKNOWN`（`lib/concerto-writer.js` 的 `decideReuse` 分支）——
 每次重绑一个已经结束的 assignment 都会被永久拒掉，需要人工 `rebind=true` 才能过。
 换来的是「判据看起来统一」，实际把 bot 重绑从「能用」变成「每次都要人工」。
 要真判得出，得先有「assignment → 父会话」的映射，而这东西 BotHarness 的 assignment 行里没有
@@ -78,10 +78,10 @@ DEAD / RESUMABLE 结构性不可达 —— 一个根会话永远不会出现在�
   并点名「bot 绑定是判据更弱的例外」；`:157` 行尾补例外段（根会话、无父会话死证、由 `CHILD_CONFLICT` 兜底、
   不判活不留 `rebind`）。**全文件行数不变（287 行）**，`docs/issue-188-tails-report.md`、`docs/issue-187-review-sandbox-facts.md`、
   `lib/index-child-end.js:205` 里那批 `collaboration.md:NNN` 引用不漂。
-- `lib/studio-writer.js:1`：头部从「唯一领取点」改成「**派单与换绑**的唯一领取点（bot 绑定是例外）」。
-- `lib/studio-scheduler.js` 的 `bind`：注释写明**此处不判活、不留 rebind** 及理由；
+- `lib/concerto-writer.js:1`：头部从「唯一领取点」改成「**派单与换绑**的唯一领取点（bot 绑定是例外）」。
+- `lib/concerto-scheduler.js` 的 `bind`：注释写明**此处不判活、不留 rebind** 及理由；
   代码不动（本来就直连 `bindExisting`，回执原样返回）。
-- `test/studio-scheduler.test.mjs`：新增用例钉住这条路径（此前该路径一条测试都没有）——
+- `test/concerto-scheduler.test.mjs`：新增用例钉住这条路径（此前该路径一条测试都没有）——
   `CHILD_CONFLICT` 原样透传、入参不带 `rebind`/`force`，并用源码断言钉死「scheduler 里不许出现 `claimWriter`」
   （谁若改走路线 A，必须同时改文档口径与这条用例）。
 

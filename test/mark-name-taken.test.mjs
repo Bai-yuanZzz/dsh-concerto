@@ -20,9 +20,9 @@ import { join } from 'node:path';
 import { COORDINATE_DIR, childEnv } from './helpers/coordinate-home.mjs';
 
 const { clearMarks, markChild, markOf, unmarkChild, markNameTaken } = await import('../lib/session-roles.js');
-const { createToolGate } = await import('../lib/studio-tool-gate.js');
-const { bindExisting, prepareIssue } = await import('../lib/studio-dispatch.js');
-const { getIssue, upsertIssue } = await import('../lib/studio-store.js');
+const { createToolGate } = await import('../lib/concerto-tool-gate.js');
+const { bindExisting, prepareIssue } = await import('../lib/concerto-dispatch.js');
+const { getIssue, upsertIssue } = await import('../lib/concerto-store.js');
 const { runCommand } = await import('../lib/runner.js');
 
 beforeEach(() => { clearMarks(); });
@@ -108,7 +108,7 @@ test('显式把副本路径当 repo 传（无 worktree）→ 与仓根判同一�
   assert.equal(markOf('bot-b')?.repo, 'c:/repoa');
 });
 
-// #150 四审·发现 1 的另一半：set 的预检（tools-studio-set 的 markNameTaken）不一定拿得到
+// #150 四审·发现 1 的另一半：set 的预检（tools-concerto-set 的 markNameTaken）不一定拿得到
 // 已解析的仓根，但它手上有台账里的副本路径 —— 有副本路径时以副本为准，工作区根不算跨仓。
 test('预检带副本路径、repo 传工作区根 → 同仓同号不误拦；跨仓同号仍拦', () => {
   const wt = 'C:/ws/repoA/.Concerto/worktrees/issue-7';

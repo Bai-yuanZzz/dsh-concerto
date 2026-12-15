@@ -6,7 +6,7 @@ import './helpers/coordinate-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { forgeOutgoing } from '../lib/studio-dispatch-prepare.js';
+import { forgeOutgoing } from '../lib/concerto-dispatch-prepare.js';
 
 test('worker 任务书里每条 code_op set 都带 work=<主仓>', async () => {
   const dir = 'C:\\src\\main-repo';

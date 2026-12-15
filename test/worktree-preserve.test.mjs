@@ -9,8 +9,8 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { cleanupWorkspace, ensureWorktree, unmergedCount } from '../lib/studio-dispatch.js';
-import { upsertIssue } from '../lib/studio-store.js';
+import { cleanupWorkspace, ensureWorktree, unmergedCount } from '../lib/concerto-dispatch.js';
+import { upsertIssue } from '../lib/concerto-store.js';
 
 const git = (args, cwd) =>
   execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
@@ -118,7 +118,7 @@ test('②c force + 判不出（git 跑不动）→ 拒拆，不静默强删', as
 test('③ removeWorktree 单独调用时保留未合并分支并回报 branchKept', async () => {
   const { dir, wt } = makeRepo('cs-unmerged-rw-', '92');
   try {
-    const { removeWorktree } = await import('../lib/studio-dispatch.js');
+    const { removeWorktree } = await import('../lib/concerto-dispatch.js');
     const res = await removeWorktree({ worktree: wt, branch: 'issue-92', repoRoot: dir, runCommand: rc });
     assert.equal(res.ok, true, JSON.stringify(res));
     assert.equal(res.branchKept, 'issue-92');

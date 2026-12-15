@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { BUILTIN, checkDiff } from '../lib/studio-constraints.js';
+import { BUILTIN, checkDiff } from '../lib/concerto-constraints.js';
 
 const ID = 'shell-template-injection';
 
@@ -235,10 +235,10 @@ test('条数不漂移：BUILTIN 与文档附录 A 逐条一致', () => {
 });
 
 // #76 审校遗留：工具 description 里的「内置 N 条」在 lib/tools-introspect.js（#112 拆分），附录 A 的比对抓不到它。
-// #201 审校遗留：lib/studio-constraints.js 的头注释也写条数，同样抓不到（曾停在「内置 16 条」）。
+// #201 审校遗留：lib/concerto-constraints.js 的头注释也写条数，同样抓不到（曾停在「内置 16 条」）。
 // 弱校验：扫出这两处源码里的「内置 N 条」必须等于 BUILTIN.length —— 再漂一次就能被抓到。
-test('条数不漂移：lib/tools-introspect.js 与 lib/studio-constraints.js 的「内置 N 条」跟 BUILTIN.length 对齐', () => {
-  const files = ['lib/tools-introspect.js', 'lib/studio-constraints.js'];
+test('条数不漂移：lib/tools-introspect.js 与 lib/concerto-constraints.js 的「内置 N 条」跟 BUILTIN.length 对齐', () => {
+  const files = ['lib/tools-introspect.js', 'lib/concerto-constraints.js'];
   for (const p of files) {
     const src = readFileSync(join(HERE, '..', p), 'utf8');
     const counts = [...src.matchAll(/内置 (\d+) 条/g)].map((m) => Number(m[1]));
@@ -570,19 +570,19 @@ function runGate(file, lines) {
 }
 
 const ENGINE_IMPORTS = {
-  esm: "import { checkDiff } from './studio-constraints.js';",
-  esmSideEffect: "import './studio-constraints.js';",
-  cjs: "const engine = require('./studio-constraints.js');",
-  dynamic: "const engine = await import('./studio-constraints.js');",
+  esm: "import { checkDiff } from './concerto-constraints.js';",
+  esmSideEffect: "import './concerto-constraints.js';",
+  cjs: "const engine = require('./concerto-constraints.js');",
+  dynamic: "const engine = await import('./concerto-constraints.js');",
   // #102：模板字面量形动态调用 —— 引号换成反引号就不该绕过（import 与 require 同口径）。
-  dynamicTemplate: 'const engine = await import(`./studio-constraints.js`);',
-  requireTemplate: 'const engine = require(`./studio-constraints.js`);',
+  dynamicTemplate: 'const engine = await import(`./concerto-constraints.js`);',
+  requireTemplate: 'const engine = require(`./concerto-constraints.js`);',
   // #102：插值里拼模块名，整行没有引擎名字面量 —— 只认形状、不解析插值。
   dynamicTemplateExpr: 'const engine = await import(`${name}.js`);',
   requireTemplateExpr: 'const engine = require(`./${name}.js`);',
 };
 
-const ENGINE_FILES = ['studio-gates-merge.js', 'studio-gate-policy.js'];
+const ENGINE_FILES = ['concerto-gates-merge.js', 'concerto-gate-policy.js'];
 
 for (const file of ENGINE_FILES) {
   for (const [kind, line] of Object.entries(ENGINE_IMPORTS)) {
@@ -597,7 +597,7 @@ for (const file of ENGINE_FILES) {
 }
 
 test('#98 引擎子进程导入 ./constraint-cli.mjs → 不命中', () => {
-  const res = runGate('studio-gates-merge.js', [
+  const res = runGate('concerto-gates-merge.js', [
     "import { fileURLToPath } from 'node:url';",
     "const CONSTRAINT_CLI = fileURLToPath(new URL('./constraint-cli.mjs', import.meta.url));",
   ]);
@@ -605,35 +605,35 @@ test('#98 引擎子进程导入 ./constraint-cli.mjs → 不命中', () => {
 });
 
 test('#98 gate: safe 带理由 → 放行（复用 #68 出口，非行首也认）', () => {
-  const res = runGate('studio-gate-policy.js', [
-    `import { formatReport } from './studio-constraints.js'; // gate: safe 仅做报告格式化兜底`,
+  const res = runGate('concerto-gate-policy.js', [
+    `import { formatReport } from './concerto-constraints.js'; // gate: safe 仅做报告格式化兜底`,
   ]);
   assert.equal(res.mine.length, 0, JSON.stringify(res.mine));
 });
 
 test('#98 gate: safe 空理由 → 不放行', () => {
-  const res = runGate('studio-gates-merge.js', [
-    "import { checkDiff } from './studio-constraints.js'; // gate: safe",
+  const res = runGate('concerto-gates-merge.js', [
+    "import { checkDiff } from './concerto-constraints.js'; // gate: safe",
   ]);
   assert.equal(res.mine.length, 1, JSON.stringify(res.mine));
 });
 
 test('#98 gate: safe 理由写在紧邻上一行 → 也放行（与 shell 规则同口径）', () => {
-  const res = runGate('studio-gates-merge.js', [
+  const res = runGate('concerto-gates-merge.js', [
     '// gate: safe 报告格式化兜底，判定仍走子进程',
-    "import { formatReport } from './studio-constraints.js';",
+    "import { formatReport } from './concerto-constraints.js';",
   ]);
   assert.equal(res.mine.length, 0, JSON.stringify(res.mine));
 });
 
 test('#102 模板字面量动态 import 带 gate: safe 理由 → 仍可放行（不封死出口）', () => {
-  const res = runGate('studio-gates-merge.js', [
-    'const engine = await import(`./studio-constraints.js`); // gate: safe 历史兜底，判定仍走子进程',
+  const res = runGate('concerto-gates-merge.js', [
+    'const engine = await import(`./concerto-constraints.js`); // gate: safe 历史兜底，判定仍走子进程',
   ]);
   assert.equal(res.mine.length, 0, JSON.stringify(res.mine));
 });
 
-test('#98 真仓现状：把 lib/studio-gates-merge.js 与 lib/studio-gate-policy.js 当新增行 → 0 命中', () => {
+test('#98 真仓现状：把 lib/concerto-gates-merge.js 与 lib/concerto-gate-policy.js 当新增行 → 0 命中', () => {
   // 若这里 FAIL，说明有人往两个文件里塞了新的静态引擎导入且没写 gate: safe —— 那是真残留。
   const dir = withRepo(['']);
   try {
@@ -665,7 +665,7 @@ function runProbe(lines) {
   }
 }
 
-const PROBE_HEAD = "import { worktreeState } from './studio-worktree.js';";
+const PROBE_HEAD = "import { worktreeState } from './concerto-worktree.js';";
 
 test('#201 读不出状态被 `x &&` 短路、文件里没有 fail-closed 出口 → FAIL', () => {
   const res = runProbe([
@@ -733,7 +733,7 @@ test('#201 gate: safe 带理由 → 放行（出口没被堵死）', () => {
 });
 
 // #201 审校：同名变量在文件更后面再赋值一次，不能把前面的 fail-open 用法整段跳过
-// （真仓 lib/studio-store.js:651/731/774 三处 `const data = await loadIssues(...)` 就是这么漏的）。
+// （真仓 lib/concerto-store.js:651/731/774 三处 `const data = await loadIssues(...)` 就是这么漏的）。
 test('#201 审校：同名 `const data = await loadIssues()` 出现多次 → 每处短路用法都要判', () => {
   const res = runProbe([
     PROBE_HEAD,
@@ -753,7 +753,7 @@ test('#201 审校：同名 `const data = await loadIssues()` 出现多次 → �
 });
 
 // #201 审校：`if (nowPatch.ok && …)` / `if (now.sha !== reviewedSha)` 是把探针结果的成员当布尔短路，
-// 只认裸标识符会把真仓 studio-gates-merge.js:485/:490 那形状整段漏掉。
+// 只认裸标识符会把真仓 concerto-gates-merge.js:485/:490 那形状整段漏掉。
 test('#201 审校：`if (nowPatch.ok && …)` 成员形态 → 仍命中', () => {
   const res = runProbe([
     PROBE_HEAD,
@@ -780,10 +780,10 @@ test('#201 审校：成员形态 + 同文件 `!nowPatch.ok` 出口 → 放行', 
   assert.equal(res.mine.length, 0, JSON.stringify(res.mine));
 });
 
-test('#201 真仓现状：lib/studio-gates-merge.js 当全新增行 → 0 命中（修复后的形态自己过判据）', () => {
+test('#201 真仓现状：lib/concerto-gates-merge.js 当全新增行 → 0 命中（修复后的形态自己过判据）', () => {
   const dir = withRepo(['']);
   try {
-    writeFileSync(join(dir, 'lib', 'studio-gates-merge.js'), readFileSync(join(HERE, '..', 'lib', 'studio-gates-merge.js'), 'utf8'), 'utf8');
+    writeFileSync(join(dir, 'lib', 'concerto-gates-merge.js'), readFileSync(join(HERE, '..', 'lib', 'concerto-gates-merge.js'), 'utf8'), 'utf8');
     const res = checkDiff(dir, { scope: ['lib'], constraints: BUILTIN });
     assert.equal(res.hits.filter((h) => h.id === PROBE_ID).length, 0, JSON.stringify(res.hits));
   } finally {

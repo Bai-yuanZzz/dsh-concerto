@@ -7,9 +7,9 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { mergeWorkspace } from '../lib/studio-dispatch.js';
-import { parseTestCoverage } from '../lib/studio-review-parse.js';
-import { buildReviewPrompt } from '../lib/studio-review.js';
+import { mergeWorkspace } from '../lib/concerto-dispatch.js';
+import { parseTestCoverage } from '../lib/concerto-review-parse.js';
+import { buildReviewPrompt } from '../lib/concerto-review.js';
 import { runCommand } from '../lib/runner.js';
 import { gitDouble } from './git-double.mjs';
 
@@ -82,7 +82,7 @@ test('没有 TEST-COVERAGE 行的**历史**报告（review.at 早于判据生效
 // #187 反证：去掉「按 review.at 分代」这道判据（改回无条件 legacy 放行），这条会变绿 —— 也就是
 // 「删掉 TEST-COVERAGE 那一行」重新变成一条从「部分覆盖被拒」滑到放行的后门。
 test('#187 结论晚于判据生效却没有 TEST-COVERAGE 行 → REVIEW_NO_COVERAGE 拒（不是 legacy）', async (t) => {
-  const { TEST_COVERAGE_SINCE } = await import('../lib/studio-gates-merge.js');
+  const { TEST_COVERAGE_SINCE } = await import('../lib/concerto-gates-merge.js');
   const { dir, wt, run } = setupRepo(t);
   const issue = { id: '187a', worktree: wt, write_scope: ['**'], review: reviewWith('新报告，但忘了写覆盖率行'), status: 'REVIEW' };
   const res = await mergeWorkspace({ issue, dir, runCommand: run(issue), skipAudit: true });
@@ -111,7 +111,7 @@ test('executed=0/0（一条验证都没试图执行）→ REVIEW_PARTIAL 拒放'
 });
 
 test('PASS + 部分覆盖 + skipReview=true → 放行且台账写 reviewSkip{reason:partial-coverage,cov,sandboxFact}', async (t) => {
-  const { loadIssues } = await import('../lib/studio-store.js');
+  const { loadIssues } = await import('../lib/concerto-store.js');
   const { dir, wt, run } = setupRepo(t);
   const issue = { id: '173e', worktree: wt, write_scope: ['**'], review: reviewWith('只跑了 2 条\nTEST-COVERAGE: executed=2/9'), status: 'REVIEW' };
   const res = await mergeWorkspace({ issue, dir, runCommand: run(issue), skipAudit: true, skipReview: true });
@@ -128,7 +128,7 @@ test('PASS + 部分覆盖 + skipReview=true → 放行且台账写 reviewSkip{re
 
 // #187 反证：删掉 reviewSkip 里的 cov / sandboxFact 两个字段，下面两条会红。
 test('#187 skipReview 留痕要标明沙箱结论的来源（查表，不是观测）', async (t) => {
-  const { loadIssues } = await import('../lib/studio-store.js');
+  const { loadIssues } = await import('../lib/concerto-store.js');
   const { dir, wt, run } = setupRepo(t);
   const issue = {
     id: '187c', worktree: wt, write_scope: ['**'], status: 'REVIEW',
@@ -166,7 +166,7 @@ test('#187 skipReview 留痕要标明沙箱结论的来源（查表，不是观�
 // #225：两条 reviewSkip 分支（审校 FAIL/缺席、PASS 跳过）必须同形状 ——
 // 反证：把 FAIL 分支的 cov 去掉（或把 PASS 分支多加一个键），下面一条立刻红。
 test('#225 reviewSkip 两条分支形状一致：FAIL / 缺席 / PASS 跳过 → 同一组键', async (t) => {
-  const { loadIssues } = await import('../lib/studio-store.js');
+  const { loadIssues } = await import('../lib/concerto-store.js');
   const { dir, wt, run } = setupRepo(t);
   const base = { worktree: wt, write_scope: ['**'], status: 'REVIEW' };
   const cases = [
@@ -196,7 +196,7 @@ test('#225 reviewSkip 两条分支形状一致：FAIL / 缺席 / PASS 跳过 →
 // 按新分界是漏写（REVIEW_NO_COVERAGE），按旧分界是 legacy —— 这条同时钉住常量值与行为。
 // 反证：分界调回 04:58:45，本用例变绿（loosen），也就是把半小时的拦人历史又算回 legacy。
 test('#225 分界取最早拦截时刻：04:28:02 的 #178 形状判 REVIEW_NO_COVERAGE', async (t) => {
-  const { TEST_COVERAGE_SINCE } = await import('../lib/studio-gates-merge.js');
+  const { TEST_COVERAGE_SINCE } = await import('../lib/concerto-gates-merge.js');
   assert.equal(TEST_COVERAGE_SINCE, '2026-12-09T04:28:00.000Z');
   const at = '2026-12-09T04:28:02.023Z';
   assert.ok(Date.parse(at) >= Date.parse(TEST_COVERAGE_SINCE));
@@ -235,7 +235,7 @@ const sandboxedReview = (report, spawnBlocked = true) => ({
 const NPM_RED = { code: 1, stdout: 'not ok 1 - boom\n', stderr: '' };
 
 test('#176 部分覆盖 + 沙箱事实 spawnBlocked + 测试闸绿 → 放行，台账记 reviewPartial', async (t) => {
-  const { loadIssues } = await import('../lib/studio-store.js');
+  const { loadIssues } = await import('../lib/concerto-store.js');
   const { dir, wt, run } = setupRepo(t);
   const issue = {
     id: '176a', worktree: wt, write_scope: ['**'], status: 'REVIEW',
@@ -315,7 +315,7 @@ test('#176/#187 只有 mode、没有 spawnBlocked 布尔 → 仍拒；但 sandbo
   // ① 闸只认 `spawnBlocked === true`（钉住它的是 176k：spawnBlocked:false 的部分覆盖照旧拒）；
   // ② #187：规范化**不再把整块沙箱事实摊掉**。键消失时「钉住了但没记」与「根本没钉」在台账里一模一样，
   //    事故只能靠人回忆现场；现在缺什么就写 source:'unknown' + why。
-  const { normalizeReview } = await import('../lib/studio-review-parse.js');
+  const { normalizeReview } = await import('../lib/concerto-review-parse.js');
   const fact = normalizeReview({ verdict: 'PASS', sandbox: { mode: 'workspace-write' } })?.sandbox;
   assert.deepEqual(
     fact,
@@ -363,8 +363,8 @@ async function gitCopy(dir, name = 'wt') {
 }
 
 test('#176 recordReview 只从台账搬沙箱事实：调用方传的 sandbox 一律不认', async (t) => {
-  const { upsertIssue, loadIssues } = await import('../lib/studio-store.js');
-  const { recordReview, stampReviewStart } = await import('../lib/studio-review-record.js');
+  const { upsertIssue, loadIssues } = await import('../lib/concerto-store.js');
+  const { recordReview, stampReviewStart } = await import('../lib/concerto-review-record.js');
   const dir = mkdtempSync(join(tmpdir(), 'cs-review-sandbox-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const wt = await gitCopy(dir);
@@ -389,9 +389,9 @@ test('#176 recordReview 只从台账搬沙箱事实：调用方传的 sandbox �
 });
 
 test('#176 recordLedger：没钉住的那一轮必须清掉上一轮的沙箱事实（不许继承）', async (t) => {
-  const { loadIssues, upsertIssue } = await import('../lib/studio-store.js');
-  const { recordLedger } = await import('../lib/studio-dispatch-send.js');
-  const { recordReview, stampReviewStart } = await import('../lib/studio-review-record.js');
+  const { loadIssues, upsertIssue } = await import('../lib/concerto-store.js');
+  const { recordLedger } = await import('../lib/concerto-dispatch-send.js');
+  const { recordReview, stampReviewStart } = await import('../lib/concerto-review-record.js');
   const dir = mkdtempSync(join(tmpdir(), 'cs-record-ledger-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   // 空目录会被判成「副本空壳」（isShellWorkspace）→ ALREADY_MERGED，gitCopy 给了个已提交的 README。
@@ -428,8 +428,8 @@ test('#176 recordLedger：没钉住的那一轮必须清掉上一轮的沙箱事
 });
 
 test('#176 旧证词（at 早于本轮派单）→ recordReview 不采信（写侧漏清时的第二道）', async (t) => {
-  const { upsertIssue } = await import('../lib/studio-store.js');
-  const { recordReview, stampReviewStart } = await import('../lib/studio-review-record.js');
+  const { upsertIssue } = await import('../lib/concerto-store.js');
+  const { recordReview, stampReviewStart } = await import('../lib/concerto-review-record.js');
   const dir = mkdtempSync(join(tmpdir(), 'cs-review-stale-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const wt = await gitCopy(dir);
@@ -460,9 +460,9 @@ test('#176 旧证词（at 早于本轮派单）→ recordReview 不采信（写�
 // ---------------------------------------------------------------------------
 
 test('#183 落账失败的那一轮留占位：结算判「本轮事实不可判」，不继承上一轮钉住的档位', async (t) => {
-  const { upsertIssue, loadIssues } = await import('../lib/studio-store.js');
-  const { recordLedger } = await import('../lib/studio-dispatch-send.js');
-  const { recordReview, stampReviewStart } = await import('../lib/studio-review-record.js');
+  const { upsertIssue, loadIssues } = await import('../lib/concerto-store.js');
+  const { recordLedger } = await import('../lib/concerto-dispatch-send.js');
+  const { recordReview, stampReviewStart } = await import('../lib/concerto-review-record.js');
   const { dir, run } = setupRepo(t);
   const wt = await gitCopy(dir, 'copy');
   const flow = (opts) => recordLedger({
@@ -512,9 +512,9 @@ test('#183 落账失败的那一轮留占位：结算判「本轮事实不可判
 });
 
 test('#183 占位也写不成：回执明说「本轮事实不可判」，读侧仍按无事实处理', async (t) => {
-  const { upsertIssue } = await import('../lib/studio-store.js');
-  const { recordLedger } = await import('../lib/studio-dispatch-send.js');
-  const { recordReview, stampReviewStart } = await import('../lib/studio-review-record.js');
+  const { upsertIssue } = await import('../lib/concerto-store.js');
+  const { recordLedger } = await import('../lib/concerto-dispatch-send.js');
+  const { recordReview, stampReviewStart } = await import('../lib/concerto-review-record.js');
   const dir = mkdtempSync(join(tmpdir(), 'cs-no-ledger-both-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   // 这一轮之前台账里已有这行（上一轮留下的）：两次写全失败，行还停在上一轮的样子。
@@ -545,9 +545,9 @@ test('#183 占位也写不成：回执明说「本轮事实不可判」，读侧
 });
 
 test('#183 正常两轮各拿自己那份：绑的是 sessionId，不是「最近一条」', async (t) => {
-  const { loadIssues } = await import('../lib/studio-store.js');
-  const { recordLedger } = await import('../lib/studio-dispatch-send.js');
-  const { recordReview, stampReviewStart } = await import('../lib/studio-review-record.js');
+  const { loadIssues } = await import('../lib/concerto-store.js');
+  const { recordLedger } = await import('../lib/concerto-dispatch-send.js');
+  const { recordReview, stampReviewStart } = await import('../lib/concerto-review-record.js');
   const dir = mkdtempSync(join(tmpdir(), 'cs-per-round-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const wt = await gitCopy(dir);

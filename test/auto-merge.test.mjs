@@ -11,8 +11,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { autoMergeAfterPass } from '../lib/index.js';
-import { recordReview, stampReviewStart } from '../lib/studio-review-record.js';
-import { getIssue, upsertIssue } from '../lib/studio-store.js';
+import { recordReview, stampReviewStart } from '../lib/concerto-review-record.js';
+import { getIssue, upsertIssue } from '../lib/concerto-store.js';
 import { markChild, unmarkChild } from '../lib/session-roles.js';
 import { runCommand as rc } from '../lib/runner.js';
 
@@ -185,7 +185,7 @@ test('⑦ 同仓两单同时收尾也不交叠：autoMergeAfterPass 自带串行
   const spy = async (cmd, opts) => {
     const str = String(cmd);
     // 只数会动 index/HEAD 的 git 命令：mergeWorkspace 内部本来就有两个只读探针并发
-    // （studio-dispatch.js Promise.all 跑 rev-parse，无害），锁要保证的是「会撞 index.lock
+    // （concerto-dispatch.js Promise.all 跑 rev-parse，无害），锁要保证的是「会撞 index.lock
     // 的写命令在两单之间不交叠」。
     const mutating = /^git\b/i.test(str) && /\b(add|commit|merge|reset|rm\b|worktree|branch|apply|checkout|pull|rebase)\b/i.test(str);
     if (mutating) {

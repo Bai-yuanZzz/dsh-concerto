@@ -72,7 +72,7 @@ UNKNOWN 是一等公民，下游固定三拒且调用方无权覆盖：不复用
 | UNKNOWN | 拒绝，理由写明缺哪条证据 |
 
 - 墓碑命中（E3′）⇒ 无论上表说什么，拒绝。
-- **归属回落（#185）**：E2 探测地址优先取**派单方自己的会话 id**（`lib/studio-dispatch-run.js` 的 `dispatcherId`），会话标记的 `parentId` 只当兜底。标记是生命周期产物，结算时会被抹掉 —— 所以**回落只在标记仍存在时才有值；标记不存在时回落为空 ⇒ 缺 E2 ⇒ UNKNOWN（三拒）**，不许拿别的会话去凑。`parent` 为空的调用在阶段①就回 `NO_PARENT`（不建副本、不起会话、一次判活都不问），根本走不到回落。
+- **归属回落（#185）**：E2 探测地址优先取**派单方自己的会话 id**（`lib/concerto-dispatch-run.js` 的 `dispatcherId`），会话标记的 `parentId` 只当兜底。标记是生命周期产物，结算时会被抹掉 —— 所以**回落只在标记仍存在时才有值；标记不存在时回落为空 ⇒ 缺 E2 ⇒ UNKNOWN（三拒）**，不许拿别的会话去凑。`parent` 为空的调用在阶段①就回 `NO_PARENT`（不建副本、不起会话、一次判活都不问），根本走不到回落。
 - ORPHAN 两级，均不进自动追回：
   ① 无法独立判死：**隔离（QUARANTINED）**——保留副本、发告警、待合并区标「待接管」；自动路径永不回收。人工出口：`rebind:true` 强制接管（§4 §10.1(c) 三要素）；
   ② 无登记孤儿：E1 里活着但台账/标记找不到归属 —— 心跳对账扫描（E1 全集 ∖ 台账 childId 并集）发现，只报告不处置。
@@ -91,7 +91,7 @@ UNKNOWN 是一等公民，下游固定三拒且调用方无权覆盖：不复用
   回执侧：`incomplete` = 没落盘（要换新 childId 重登记，旧键别复用）；`unverified` = 已提交未复核（键照常可用，
   **别重放这次派单、别换新 childId**，要复核就重跑同一条登记写口）。
 - 落盘先于拒绝：同批字段先原子写完，拒绝只发生在回执层；childId 校验失败不许吞同批其它字段。
-- ORPHAN 补登：`markChild` 写整表失败照样 `trackStudioChild`，并落最小登记 `{issue, childId, registration:"incomplete"}`，
+- ORPHAN 补登：`markChild` 写整表失败照样 `trackConcertoChild`，并落最小登记 `{issue, childId, registration:"incomplete"}`，
   转结构化回执、不许原样 throw。覆盖面（#179/#247）：`PRODUCTION_WRITE_REFUSED`（根本不许写）照旧上抛，
   catch 里其余失败一律落 `incomplete` —— 已确认的码是 `MARKS_PERSIST_FAILED` / `MARKS_WRITE_CONFLICT` / `MARKS_READ_FAILED` / `MARKS_LOCK_TIMEOUT`，
   外加无 `code` 的未分类异常（回执里 `registrationError` 记它的 `code`）。
@@ -107,14 +107,14 @@ UNKNOWN 是一等公民，下游固定三拒且调用方无权覆盖：不复用
 - stale = **派生标记，不落库**：`status==RUNNING && childId 非空 && classify(childId)!==LIVE`。childId 为空的 RUNNING 不算 stale，进 ORPHAN 侧。
 - stale 不挡重派，但必须出现在待合并区/心跳风险行。
 - 在飞计数派生（#221 落地）：并发闸数的是**活写者**，不是 status 字符串 ——
-  `probeWriterSlots()`（`lib/studio-dispatch-decide.js`）逐单 `classify()`：LIVE 计 1、DEAD 计 0、
+  `probeWriterSlots()`（`lib/concerto-dispatch-decide.js`）逐单 `classify()`：LIVE 计 1、DEAD 计 0、
   UNKNOWN **计 1**（缺失不是死亡证据，#174 的规矩压过本条原先的 `count(==LIVE)` 写法：判不出来就少派）。
   DEAD 只在计数里释放名额，**不改 status**、不自动 rebind（那是结算/人工的事）；
   `runningCount()` 退回「台账视图」（RUNNING 行数，面板/回执用）；三处闸都不再用它。
-  #222 收口了最后一处例外：备单闸 `prepareIssue`（`lib/studio-dispatch-bind.js:240`）同样改走
-  `probeWriterSlots()`（`lib/studio-dispatch-bind.js:260`），放行时把尸体的 DEAD 结论写进回执
-  （`deadWriterNote`，`lib/studio-dispatch-bind.js:271`）；判活装置由调用方注入 —— `code_op submit` 传
-  `ex: executorFor(parent)` 与 `parentId`（`lib/tools-studio-dispatch.js:94`，跟派单同一个执行器）。**没传执行器时一律 UNKNOWN ⇒
+  #222 收口了最后一处例外：备单闸 `prepareIssue`（`lib/concerto-dispatch-bind.js:240`）同样改走
+  `probeWriterSlots()`（`lib/concerto-dispatch-bind.js:260`），放行时把尸体的 DEAD 结论写进回执
+  （`deadWriterNote`，`lib/concerto-dispatch-bind.js:271`）；判活装置由调用方注入 —— `code_op submit` 传
+  `ex: executorFor(parent)` 与 `parentId`（`lib/tools-concerto-dispatch.js:94`，跟派单同一个执行器）。**没传执行器时一律 UNKNOWN ⇒
   按占用拒**：那是「判不出」，既不是「活着」，也不许退化成「数 status 全放行／全占用」。（行号按 main `c444553` 取，#179 复审重取）
 
 ## 7. API 面
@@ -172,7 +172,7 @@ DSH 的 continuable 目录是**宿主写、插件读**；一个刚结束的子�
 
 ### 10.4 【需明确】观测日志的落点与格式要指定，否则每个实现各写一套
 
-§2 要求「证据快照写观测日志」，但没指定位置与字段。仓库已有闸观测日志（#60 起，`lib/studio-gate-log*`）。建议直接写进那份日志，字段固定为 `{at, sid, layer, inputs, verdict}`，避免新开通道（新通道没有消费方，等于又一条无人读的日志）。
+§2 要求「证据快照写观测日志」，但没指定位置与字段。仓库已有闸观测日志（#60 起，`lib/concerto-gate-log*`）。建议直接写进那份日志，字段固定为 `{at, sid, layer, inputs, verdict}`，避免新开通道（新通道没有消费方，等于又一条无人读的日志）。
 
 ### 10.5 【需明确】Windows 上 `renameSync` 抛 EPERM 时「未提交」的断言不成立
 

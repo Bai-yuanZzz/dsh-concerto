@@ -17,9 +17,9 @@ import { runCommand } from '../lib/runner.js';
 import {
   prepareIssue, dispatchIssue, commitWorktreePending,
   mergeWorkspace, cleanupWorkspace,
-} from '../lib/studio-dispatch.js';
-import { recordReview, stampReviewStart } from '../lib/studio-review-record.js';
-import { getIssue } from '../lib/studio-store.js';
+} from '../lib/concerto-dispatch.js';
+import { recordReview, stampReviewStart } from '../lib/concerto-review-record.js';
+import { getIssue } from '../lib/concerto-store.js';
 
 const ID = '9001';
 

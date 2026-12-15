@@ -10,9 +10,9 @@ import { join } from 'node:path';
 import { existsSync } from 'node:fs';
 
 import {
-  dispatchIssue, mergeWorkspace, commitWorktreePending } from '../lib/studio-dispatch.js';
-import { recordReview } from '../lib/studio-review-record.js';
-import { getIssue } from '../lib/studio-store.js';
+  dispatchIssue, mergeWorkspace, commitWorktreePending } from '../lib/concerto-dispatch.js';
+import { recordReview } from '../lib/concerto-review-record.js';
+import { getIssue } from '../lib/concerto-store.js';
 import { runCommand as rc } from '../lib/runner.js';
 
 async function makeRepo(label) {

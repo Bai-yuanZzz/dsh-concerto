@@ -9,11 +9,11 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { foldersFromMarker } from '../lib/studio-github-config.js';
-import { deriveWriteScope } from '../lib/studio-dispatch-decide.js';
-import { normalizeIssue } from '../lib/studio-intake.js';
-import { scopeCovers } from '../lib/studio-tool-gate.js';
-import { resolveIssueFields } from '../lib/studio-dispatch-prepare.js';
+import { foldersFromMarker } from '../lib/concerto-github-config.js';
+import { deriveWriteScope } from '../lib/concerto-dispatch-decide.js';
+import { normalizeIssue } from '../lib/concerto-intake.js';
+import { scopeCovers } from '../lib/concerto-tool-gate.js';
+import { resolveIssueFields } from '../lib/concerto-dispatch-prepare.js';
 import { HISTORICAL_COUNT_DOCS } from '../scripts/self-check-constraints.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -21,7 +21,7 @@ const ROOT = join(HERE, '..');
 
 test('foldersFromMarker：散文路径不再被当文件夹', () => {
   assert.deepEqual(foldersFromMarker('把 import/export 簿记和 /schema/i 匹配改掉'), []);
-  assert.deepEqual(foldersFromMarker('见 lib/studio-dispatch.js:14-21 的实现'), []);
+  assert.deepEqual(foldersFromMarker('见 lib/concerto-dispatch.js:14-21 的实现'), []);
   assert.deepEqual(foldersFromMarker('改 `src/auth/login.js` 和 src/api/user.ts 的校验'), []);
 });
 
@@ -117,10 +117,10 @@ test('resolveIssueFields：semanticRoute 猜的目录只进 foldersHint，不进
   const r = await resolveIssueFields({
     issue: { id: '9', title: 't' },
     dir: '.',
-    semanticRoute: async () => ['lib/studio-dispatch.js'],
+    semanticRoute: async () => ['lib/concerto-dispatch.js'],
   });
   assert.deepEqual(r.folders, [], 'hint 不进写域证据');
-  assert.deepEqual(r.foldersHint, ['lib/studio-dispatch.js'], 'hint 留在 foldersHint 供路由提示');
+  assert.deepEqual(r.foldersHint, ['lib/concerto-dispatch.js'], 'hint 留在 foldersHint 供路由提示');
   // 显式 folders 在时不猜
   const explicit = await resolveIssueFields({
     issue: { id: '9', folders: ['lib'] }, dir: '.', semanticRoute: async () => ['web'],

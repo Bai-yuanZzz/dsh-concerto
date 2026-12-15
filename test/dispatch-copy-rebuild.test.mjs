@@ -19,8 +19,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { runCommand } from '../lib/runner.js';
-import { dispatchIssue, prepareIssue } from '../lib/studio-dispatch.js';
-import { getIssue, upsertIssue } from '../lib/studio-store.js';
+import { dispatchIssue, prepareIssue } from '../lib/concerto-dispatch.js';
+import { getIssue, upsertIssue } from '../lib/concerto-store.js';
 import { clearMarks, markChild } from '../lib/session-roles.js';
 
 async function git(cwd, args) {
@@ -67,7 +67,7 @@ function fakeExec(verdict) {
 function dispatch(dir, id, ex) {
   return dispatchIssue({
     dir, issue: { id, title: 't', folders: ['lib'] }, prompt: '接着干',
-    parent: { id: 'p-1' }, executor: ex, runCommand, trackStudioChild: () => {},
+    parent: { id: 'p-1' }, executor: ex, runCommand, trackConcertoChild: () => {},
   });
 }
 
@@ -137,7 +137,7 @@ test('#220 ③ spawn 必失败（会话没建出来）→ 目录拆掉、分支�
     const r = await dispatchIssue({
       dir, issue: { id, title: 't', folders: ['lib'] }, prompt: '实现',
       parent: { id: 'p-22003' }, subagents: subagents(), agents: {}, runCommand,
-      trackStudioChild: () => {},
+      trackConcertoChild: () => {},
     });
     assert.equal(r.ok, false, JSON.stringify(r));
     assert.equal(r.code, 'START_FAILED', '既有失败码不动（#154 的对外契约）');

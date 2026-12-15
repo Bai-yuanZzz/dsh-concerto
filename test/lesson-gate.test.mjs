@@ -4,9 +4,9 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, rmSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { addKnowledge, auditKnowledge, KNOWLEDGE_FILE } from '../lib/studio-knowledge.js';
-import { addRule, loadRules, listRules, isAutoRule, AUTO_RULES_MAX, MAX_TEXT, MAX_TAG, MAX_RULES, SECTION_MAX_CHARS, archivePath, rulesPath, rulesSectionText } from '../lib/studio-rules.js';
-import { harvestAndStore, harvest } from '../lib/studio-experience.js';
+import { addKnowledge, auditKnowledge, KNOWLEDGE_FILE } from '../lib/concerto-knowledge.js';
+import { addRule, loadRules, listRules, isAutoRule, AUTO_RULES_MAX, MAX_TEXT, MAX_TAG, MAX_RULES, SECTION_MAX_CHARS, archivePath, rulesPath, rulesSectionText } from '../lib/concerto-rules.js';
+import { harvestAndStore, harvest } from '../lib/concerto-experience.js';
 import { createTools } from '../lib/tools.js';
 
 function tmpWs() {

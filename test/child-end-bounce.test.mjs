@@ -1,6 +1,6 @@
 import './helpers/coordinate-home.mjs';
 /**
- * #153：`bounceToImplementer` 在子会话**已经建出**之后，`markChild` / `trackStudioChild`
+ * #153：`bounceToImplementer` 在子会话**已经建出**之后，`markChild` / `trackConcertoChild`
  * 失败不得被吞成「打回失败」。判据是「会话是否已建出」这条事实，不是错误码串。
  *
  * 走真实路径：handleChildEnd 收到 reviewer 的 `VERDICT: FAIL` → bounceToImplementer →
@@ -14,8 +14,8 @@ import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runCommand } from '../lib/runner.js';
-import { prepareIssue } from '../lib/studio-dispatch.js';
-import { getIssue, upsertIssue } from '../lib/studio-store.js';
+import { prepareIssue } from '../lib/concerto-dispatch.js';
+import { getIssue, upsertIssue } from '../lib/concerto-store.js';
 import { clearMarks, markChild, markOf, unmarkChild, isTombstoned } from '../lib/session-roles.js';
 import { createChildEnd } from '../lib/index-child-end.js';
 
@@ -103,15 +103,15 @@ async function runBounce(issueId, { taken, trackFails, seedReview, dirtyCopy, st
     isLive: () => false,
   };
   const tracked = [];
-  const STUDIO_CHILDREN = new Map([[REVIEWER, { dir, issueIds: [issueId] }]]);
+  const CONCERTO_CHILDREN = new Map([[REVIEWER, { dir, issueIds: [issueId] }]]);
   const { handleChildEnd } = createChildEnd({
     ctx: {
       get: (svc) => (svc === 'agents' ? { get: (id) => (id === parent.id ? parent : null) } : undefined),
       logger: { info() {}, debug() {}, warn() {} },
     },
     config: { autoMerge: false },
-    STUDIO_CHILDREN,
-    trackStudioChild: (...args) => { if (trackFails) throw new Error('track boom'); tracked.push(args); },
+    CONCERTO_CHILDREN,
+    trackConcertoChild: (...args) => { if (trackFails) throw new Error('track boom'); tracked.push(args); },
     executorFor: () => executor,
     makeMemoryFor: () => (async () => ''),
     autoMergeAfterPass: async () => {},
@@ -136,7 +136,7 @@ function cleanup(dir) {
   try { rmSync(dir, { recursive: true, force: true }); } catch { /* Windows 占用清不掉不影响断言 */ }
 }
 
-test('#153 markChild 撞 MARK_NAME_TAKEN：回执带 childId + 登记失败，且仍 trackStudioChild', async () => {
+test('#153 markChild 撞 MARK_NAME_TAKEN：回执带 childId + 登记失败，且仍 trackConcertoChild', async () => {
   const { dir, row, tracked, newChildId } = await runBounce('95301', { taken: true, trackFails: false });
   try {
     assert.ok(row?.reviewNote, `应落下 reviewNote，实际：${JSON.stringify(row)}`);
@@ -145,7 +145,7 @@ test('#153 markChild 撞 MARK_NAME_TAKEN：回执带 childId + 登记失败，�
     // 断言钉住「说的是登记被拒（MARK_NAME_TAKEN）」，不钉它的措辞与先后。
     assert.match(row.reviewNote, /MARK_NAME_TAKEN/, '必须明确说是登记被拒（MARK_NAME_TAKEN）');
     assert.doesNotMatch(row.reviewNote, /打回失败/, '不许吞成「打回失败」');
-    assert.equal(tracked.length, 1, 'trackStudioChild 不许被跳过');
+    assert.equal(tracked.length, 1, 'trackConcertoChild 不许被跳过');
     assert.equal(tracked[0][0], newChildId, 'track 的正是已建出的会话');
     // 这条键归属别的单 → 台账补记被拒（CHILD_ID_FOREIGN），dispatchIssue 整体回「未确认」。
     // #201 裁定：会计数 —— 会话确实建出来了，这一轮返工预算就是花掉了；旧口径（回执 ok=false 就不计数）
@@ -157,7 +157,7 @@ test('#153 markChild 撞 MARK_NAME_TAKEN：回执带 childId + 登记失败，�
   }
 });
 
-test('#153 trackStudioChild 也失败：回执明说「会话 <id> 未登记，需人工认领」', async () => {
+test('#153 trackConcertoChild 也失败：回执明说「会话 <id> 未登记，需人工认领」', async () => {
   const { dir, row, newChildId } = await runBounce('95302', { taken: false, trackFails: true });
   try {
     assert.ok(row?.reviewNote, `应落下 reviewNote，实际：${JSON.stringify(row)}`);
@@ -189,8 +189,8 @@ test('#227 结算被拒（幽灵 sha）⇒ 不把报告回写 GitHub 评论', as
     const { handleChildEnd } = createChildEnd({
       ctx: { get: () => undefined, logger: { info() {}, debug() {}, warn() {} } },
       config: { autoMerge: false },
-      STUDIO_CHILDREN: new Map([[WORKER, { dir, issueIds: [issueId] }]]),
-      trackStudioChild: () => {},
+      CONCERTO_CHILDREN: new Map([[WORKER, { dir, issueIds: [issueId] }]]),
+      trackConcertoChild: () => {},
       executorFor: () => ({ adapter: 'fake', caps: {}, start: async () => ({}), send: async () => {}, list: async () => [], isLive: () => false }),
       makeMemoryFor: () => (async () => ''),
       autoMergeAfterPass: async () => {},
@@ -273,15 +273,15 @@ test('#174 整改：实现者结算抹掉标记后，审校 FAIL 仍判活复用
       list: async () => [],
       isLive: () => false,
     };
-    const STUDIO_CHILDREN = new Map([[WORKER, { dir, issueIds: [issueId] }]]);
+    const CONCERTO_CHILDREN = new Map([[WORKER, { dir, issueIds: [issueId] }]]);
     const { handleChildEnd } = createChildEnd({
       ctx: {
         get: (svc) => (svc === 'agents' ? { get: (id) => (id === parent.id ? parent : null) } : undefined),
         logger: { info() {}, debug() {}, warn() {} },
       },
       config: { autoMerge: false },
-      STUDIO_CHILDREN,
-      trackStudioChild: () => {},
+      CONCERTO_CHILDREN,
+      trackConcertoChild: () => {},
       executorFor: () => executor,
       makeMemoryFor: () => (async () => ''),
       autoMergeAfterPass: async () => {},
@@ -296,7 +296,7 @@ test('#174 整改：实现者结算抹掉标记后，审校 FAIL 仍判活复用
 
     // ② 审校 FAIL → 打回同一实现者（bounceToImplementer）。
     markChild(REVIEWER, { role: 'reviewer', parentId: parent.id, label: `issue:${issueId}`, issue: issueId, repo: dir });
-    STUDIO_CHILDREN.set(REVIEWER, { dir, issueIds: [issueId] });
+    CONCERTO_CHILDREN.set(REVIEWER, { dir, issueIds: [issueId] });
     await handleChildEnd({ childId: REVIEWER, lastAssistantMessage: 'VERDICT: FAIL', stopReason: 'end_turn' });
     const row = await getIssue(dir, issueId);
     assert.ok(row?.reviewNote, `应落下 reviewNote，实际：${JSON.stringify(row)}`);
@@ -342,22 +342,22 @@ test('#174 整改：实现者已死 → 审校 FAIL 换绑出的新会话必须�
       list: async () => [],
       isLive: () => false,
     };
-    const STUDIO_CHILDREN = new Map();
+    const CONCERTO_CHILDREN = new Map();
     const { handleChildEnd } = createChildEnd({
       ctx: {
         get: (svc) => (svc === 'agents' ? { get: (id) => (id === parent.id ? parent : null) } : undefined),
         logger: { info() {}, debug() {}, warn() {} },
       },
       config: { autoMerge: false },
-      STUDIO_CHILDREN,
-      trackStudioChild: () => {},
+      CONCERTO_CHILDREN,
+      trackConcertoChild: () => {},
       executorFor: () => executor,
       makeMemoryFor: () => (async () => ''),
       autoMergeAfterPass: async () => {},
     });
 
     markChild(REVIEWER, { role: 'reviewer', parentId: parent.id, label: `issue:${issueId}`, issue: issueId, repo: dir });
-    STUDIO_CHILDREN.set(REVIEWER, { dir, issueIds: [issueId] });
+    CONCERTO_CHILDREN.set(REVIEWER, { dir, issueIds: [issueId] });
     await handleChildEnd({ childId: REVIEWER, lastAssistantMessage: 'VERDICT: FAIL', stopReason: 'end_turn' });
 
     const row = await getIssue(dir, issueId);

@@ -8,7 +8,7 @@ test('① 三种报告形态各抽得到', () => {
   const report = [
     '四条发现：',
     '1. **中** 判据咬自己的测试夹具：`test/constraints-injection.test.mjs:86` 的样例行',
-    '- **高** `lib/studio-tool-gate.js:50-51` `resolveTarget` 对绝对路径原样返回',
+    '- **高** `lib/concerto-tool-gate.js:50-51` `resolveTarget` 对绝对路径原样返回',
     '| 高 | `lib/tools.js:1777` | messenger 的 dir 是项目查询词 |',
   ].join('\n');
   const got = extractFindings(report);

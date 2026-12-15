@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createToolGate } from '../lib/studio-tool-gate.js';
+import { createToolGate } from '../lib/concerto-tool-gate.js';
 import { markChild, normalizePath, unmarkChild } from '../lib/session-roles.js';
 
 const BOT = { session: { header: { id: 'botharness-82d03e76-2cb5-453d-8b03-a436eaa9ed13' } } };

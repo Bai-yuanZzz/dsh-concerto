@@ -15,11 +15,11 @@ import { mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { zstdCompressSync } from 'node:zlib';
-import { startNew } from '../lib/studio-dispatch-send.js';
-import { MAX_GROUPS, probeWriterSlots } from '../lib/studio-dispatch-decide.js';
+import { startNew } from '../lib/concerto-dispatch-send.js';
+import { MAX_GROUPS, probeWriterSlots } from '../lib/concerto-dispatch-decide.js';
 import { DSH_SESSION_FILE } from '../lib/session-classify.js';
-import { prepareIssue } from '../lib/studio-dispatch.js';
-import { getIssue, saveQueue, upsertIssue } from '../lib/studio-store.js';
+import { prepareIssue } from '../lib/concerto-dispatch.js';
+import { getIssue, saveQueue, upsertIssue } from '../lib/concerto-store.js';
 import { markChild, unmarkChild } from '../lib/session-roles.js';
 import { runCommand } from '../lib/runner.js';
 

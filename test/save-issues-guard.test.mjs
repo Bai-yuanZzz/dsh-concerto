@@ -1,4 +1,4 @@
-// #160 静态守卫：`saveIssues`（整表替换写）不再是导出符号 —— lib/ 里除 studio-store.js 的私有定义外，
+// #160 静态守卫：`saveIssues`（整表替换写）不再是导出符号 —— lib/ 里除 concerto-store.js 的私有定义外，
 // 任何出现（export 声明、调用、`import { saveIssues }`、`import * as x` 后的成员访问、
 // `await import(...)` 后解构）都必须红。三种导入形态都包含这个标识符本身，所以判据收敛为：
 // 去注释后按 token 扫，白名单只剩实现文件一个。
@@ -37,7 +37,7 @@ export function scanForSaveIssues(text, file, strip = false) {
   return hits;
 }
 
-test('lib/** 里除 studio-store.js 外不许出现 saveIssues（导出/调用/任何导入形态，#160）', () => {
+test('lib/** 里除 concerto-store.js 外不许出现 saveIssues（导出/调用/任何导入形态，#160）', () => {
   const offenders = [];
   for (const full of listJsFiles(LIB)) {
     const rel = full.slice(LIB.length + 1).replace(/\\/g, '/');
@@ -45,7 +45,7 @@ test('lib/** 里除 studio-store.js 外不许出现 saveIssues（导出/调用/�
     offenders.push(...scanForSaveIssues(readFileSync(full, 'utf8'), rel, true));
   }
   assert.deepEqual(offenders, [], [
-    '整表写口 saveIssues 已私有化（#160）：除 studio-store.js 外任何 lib 文件',
+    '整表写口 saveIssues 已私有化（#160）：除 concerto-store.js 外任何 lib 文件',
     '不得 import / 调用 / 再导出它；生产路径一律 mutateLedger（锁内读→校验→就地改）。',
     '命中位置：',
     offenders.join('\n'),
@@ -54,9 +54,9 @@ test('lib/** 里除 studio-store.js 外不许出现 saveIssues（导出/调用/�
 
 test('守卫的区分力：三种导入/调用形态都必须被扫出来（#102 教训）', () => {
   const forms = [
-    "import { loadIssues, saveIssues } from './studio-store.js';",
-    "import * as store from './studio-store.js';\nconst x = store.saveIssues;",
-    "const { saveIssues } = await import('./studio-store.js');",
+    "import { loadIssues, saveIssues } from './concerto-store.js';",
+    "import * as store from './concerto-store.js';\nconst x = store.saveIssues;",
+    "const { saveIssues } = await import('./concerto-store.js');",
   ];
   for (const [i, form] of forms.entries()) {
     assert.ok(
@@ -68,6 +68,6 @@ test('守卫的区分力：三种导入/调用形态都必须被扫出来（#102
   assert.deepEqual(scanForSaveIssues('// saveIssues 已私有（#160）', 'c', true), []);
   // #163：整表写口 saveIssues 已整个删掉（一实体一文件后不存在「整表落盘」这个动作），
   // 实现文件自身也必须一处都没有 —— 谁要把它加回来，这条先红。
-  const store = readFileSync(join(LIB, 'studio-store.js'), 'utf8');
-  assert.deepEqual(scanForSaveIssues(store, 'studio-store.js', true), [], 'studio-store.js 不许再有整表写口 saveIssues（#163）');
+  const store = readFileSync(join(LIB, 'concerto-store.js'), 'utf8');
+  assert.deepEqual(scanForSaveIssues(store, 'concerto-store.js', true), [], 'concerto-store.js 不许再有整表写口 saveIssues（#163）');
 });

@@ -19,8 +19,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { ensureFactoryRules, loadFactoryRules } from '../lib/studio-factory-rules.js';
-import { addRule, loadRules, removeRule, rulesPath, writeJsonAtomic } from '../lib/studio-rules.js';
+import { ensureFactoryRules, loadFactoryRules } from '../lib/concerto-factory-rules.js';
+import { addRule, loadRules, removeRule, rulesPath, writeJsonAtomic } from '../lib/concerto-rules.js';
 
 // 逐条硬编码：id → 出厂文件里的规范化正文（loadFactoryRules 会压平空白，这里写的就是压平后的样子）。
 const EXPECTED = [
