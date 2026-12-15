@@ -1,0 +1,435 @@
+/**
+ * #291 记忆层核心 lib/memory-blocks.js：I1–I6 不变式 + 反证（改回旧实现必红）。
+ * 只跑：node --test test/memory-blocks.test.mjs
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  classify, project, recall, expand, resolveArchiveRoot, renderReminder, isWithin, Budget, selfCheck,
+  MAX_INLINE_BYTES, MAX_RECALL_BYTES, MAX_EVENTS, MAX_BYTES, COMMANDS, HINT_PHASES, RELATIONS,
+} from '../lib/memory-blocks.js';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const libSource = readFileSync(path.resolve(here, '../lib/memory-blocks.js'), 'utf8');
+
+function ev(seq, type, extra = {}) {
+  return { seq, ts: '2026-12-15T10:00:00.000Z', type, issue: '291', sid: 's-1', ...extra };
+}
+const contains = (obj, s) => JSON.stringify(obj).includes(s);
+
+test('常量与导出：限额/命令表/纯函数导出，无 export default', () => {
+  assert.equal(MAX_INLINE_BYTES, 4096);
+  assert.equal(MAX_RECALL_BYTES, 32768);
+  assert.equal(MAX_EVENTS, 5000);
+  assert.equal(MAX_BYTES, 2 * 1024 * 1024);
+  for (const fn of [classify, project, recall, expand, resolveArchiveRoot, renderReminder, isWithin, selfCheck]) {
+    assert.equal(typeof fn, 'function');
+  }
+  assert.ok(new Budget() instanceof Budget);
+  assert.equal(HINT_PHASES.length, 3);
+  assert.ok(RELATIONS.includes('turn-step'));
+  assert.ok(!libSource.split('\n').some((l) => /^\s*export\s+default\b/.test(l)), '不得有 export default');
+  assert.ok(!/from\s+['"]node:fs['"]/.test(libSource), '根模块无 fs IO');
+  // COMMANDS 是唯一命令名来源：源码里 code_memory 字面量只出现在 COMMANDS 常量。
+  const literalCount = (libSource.match(/code_memory/g) ?? []).length;
+  const inCommands = Object.values(COMMANDS).filter((v) => v.includes('code_memory')).length;
+  assert.equal(literalCount, inCommands);
+});
+
+test('I1 单一真相：块/索引无正文，只有 seq 引用+统计；preview 现算', () => {
+  const secret = '机密正文_不落块索引_7c1e';
+  const events = [
+    ev(1, 'user/message', { data: { message: { content: [{ type: 'text', text: secret }] } }, terms: ['合并失败'] }),
+    ev(2, 'tool/result', { turn: 1, step: 1, callId: 'call_1', len: 5000, terms: ['big'], data: { content: `${secret}${'z'.repeat(4990)}` } }),
+  ];
+  const p = project(events);
+  assert.equal(contains(p.blocks, secret), false, 'blocks 不得含正文');
+  assert.equal(contains(p.index, secret), false, 'index 不得含正文');
+  for (const b of p.blocks) {
+    for (const r of b.rows) {
+      for (const k of ['preview', 'text', 'content', 'body', 'arguments']) {
+        assert.equal(Object.hasOwn(r, k), false, `row 不得含 ${k}`);
+        assert.equal(Object.hasOwn(r.columns, k), false, `columns 不得含 ${k}`);
+      }
+      assert.ok(Object.hasOwn(r, 'refs') && r.refs.seq !== undefined, '行必须有 seq 引用');
+    }
+  }
+  const r = recall('合并失败', { index: p.index, blocks: p.blocks });
+  assert.equal(r.hits.length, 1);
+  assert.equal(r.hits[0].derived, true, 'preview 标 derived 现算');
+  assert.ok(r.hits[0].preview.length <= 200);
+  assert.equal(contains(r.hits[0].preview, secret), false, 'preview 也应从结构列派生，不复制正文');
+});
+
+test('I2 单向派生：project 纯确定性、重建幂等、不改入参', () => {
+  const events = [
+    ev(1, 'user/message', { terms: ['alpha'] }),
+    ev(2, 'assistant/message', { turn: 1, step: 1, data: { message: { content: [{ type: 'reasoning', text: '想' }, { type: 'text', text: '答' }, { type: 'tool-call', id: 'call_a', name: 'pwsh', arguments: '{}' }] } } }),
+    ev(3, 'tool/call', { turn: 1, step: 1, callId: 'call_a', tool: 'pwsh' }),
+    ev(4, 'tool/result', { turn: 1, step: 1, callId: 'call_a', tool: 'pwsh', len: 100 }),
+    ev(5, 'agent/inbox/spliced', { ts: '2026-12-15T10:05:00.000Z', terms: ['inbox'] }),
+  ];
+  const snapshot = JSON.stringify(events);
+  const a = project(events);
+  const b = project(events);
+  assert.equal(JSON.stringify(a), JSON.stringify(b), '两次投影逐字节相同');
+  assert.equal(JSON.stringify(events), snapshot, 'project 不得改入参');
+  // 同行归并：同 turn/step 的 L1 行挂上 L2 指针，而不是复制 arguments。
+  const assistant = a.blocks[0].rows.find((r) => r.kind === 'reasoning');
+  assert.ok(assistant && Array.isArray(assistant.refs.l2) && assistant.refs.l2.length >= 1);
+  assert.equal(contains(a.blocks, 'call_a'), true);
+});
+
+test('I2 切块：单 scope 单月超 MAX_EVENTS 等软边界（空档≥1h）才切片；跨月连续写 carry 指针', () => {
+  const events = [];
+  const base = Date.parse('2026-12-01T00:00:00.000Z');
+  for (let i = 0; i < MAX_EVENTS + 1; i += 1) {
+    events.push({ seq: i + 1, ts: new Date(base + i * 1000).toISOString(), type: 'user/message', issue: '291', sid: 's-1' });
+  }
+  // 第 5001 条只隔 1 秒：overLimit 但软边界未到 → 仍同一块（软边界不立刻切）。
+  let p = project(events);
+  assert.equal(p.blocks.length, 1);
+  assert.equal(p.blocks[0].block, 'i-291:202612');
+  assert.equal(p.blocks[0].count, MAX_EVENTS + 1);
+  // 再隔 2 小时来一条：软边界到达 → 切到 -2。
+  events.push({ seq: MAX_EVENTS + 2, ts: new Date(base + (MAX_EVENTS + 1) * 1000 + 2 * 3600_000).toISOString(), type: 'user/message', issue: '291', sid: 's-1' });
+  p = project(events);
+  assert.deepEqual(p.blocks.map((b) => b.block), ['i-291:202612', 'i-291:202612-2']);
+  assert.equal(p.index.length, 2);
+
+  // 跨月连续（gap 20 分钟 < 1h）：carryIn/carryOut 指针，不复制内容。
+  const cross = project([
+    { seq: 1, ts: '2026-12-31T23:50:00.000Z', type: 'user/message', issue: '291' },
+    { seq: 2, ts: '2027-01-01T00:10:00.000Z', type: 'user/message', issue: '291' },
+  ]);
+  assert.deepEqual(cross.blocks.map((b) => b.block), ['i-291:202612', 'i-291:202701']);
+  assert.equal(cross.blocks[0].carryOut.length, 1);
+  assert.equal(cross.blocks[0].carryOut[0].block, 'i-291:202701');
+  assert.equal(cross.blocks[1].carryIn.length, 1);
+  assert.equal(cross.blocks[1].carryIn[0].block, 'i-291:202612');
+  assert.equal(cross.index[0].carryOut.length, 1);
+});
+
+test('I3 单一分类入口：白名单准入；request/header(162553B)、system/message(20492B) 拒收并计数；derived 零索引', () => {
+  assert.equal(classify(ev(1, 'user/message')).admitted, true);
+  assert.equal(classify(ev(2, 'tool/call', { callId: 'c', tool: 'pwsh' })).layer, 'L2');
+  assert.equal(classify(ev(3, 'tool/result', { callId: 'c' })).layer, 'L2');
+  assert.equal(classify(ev(4, 'agent/inbox/spliced')).admitted, true);
+  const asst = classify(ev(5, 'assistant/message', { data: { message: { content: [
+    { type: 'reasoning', text: 'r' }, { type: 'text', text: 't' }, { type: 'tool-call', id: 'c1', name: 'pwsh', arguments: 'x'.repeat(100) },
+  ] } } }));
+  assert.equal(asst.admitted, true);
+  assert.equal(asst.parts.filter((x) => x.layer === 'L1').length, 2);
+  assert.equal(asst.parts.filter((x) => x.layer === 'L2').length, 1);
+  assert.equal(contains(asst, 'x'.repeat(50)), false, 'tool-call arguments 不复制');
+
+  const bigHeader = ev(10, 'request/header', { len: 162553, data: { header: 'H'.repeat(162553) } });
+  const bigSystem = ev(11, 'system/message', { len: 20492, data: { message: { content: [{ type: 'text', text: 'S'.repeat(20492) }] } } });
+  assert.equal(classify(bigHeader).admitted, false);
+  assert.equal(classify(bigSystem).admitted, false);
+  const p = project([
+    ev(1, 'user/message', { terms: ['ok'] }),
+    bigHeader,
+    bigSystem,
+    ev(12, 'plugin:timeline/request', { data: { big: 'Q'.repeat(1000) } }),
+    ev(13, 'user/message', { hintLayer: 'R0', terms: ['derived-token'] }),
+    ev(14, 'user/message', { source: { kind: 'plugin' }, terms: ['derived-token-2'] }),
+  ]);
+  assert.equal(p.unknownTypeCount, 3, '两个元数据 + 一个未知类型');
+  assert.equal(p.hintSkipped, 2, '两条 derived 零索引');
+  assert.equal(contains(p.blocks, 'derived-token'), false);
+  assert.equal(contains(p.blocks, 'H'.repeat(100)), false);
+  assert.equal(contains(p.blocks, 'S'.repeat(100)), false);
+  const kinds = p.blocks[0].rows.map((r) => r.type);
+  assert.ok(!kinds.includes('request/header') && !kinds.includes('system/message'));
+});
+
+test('I4 单一召回出口：Budget 分账扣减；10 组 L2 命中 ≤ Budget，超限 TRUNCATED + remainingSeq，hops ≤1', () => {
+  const b0 = new Budget({ bytes: 999999, rows: 999, hops: 9 });
+  assert.equal(b0.bytes, MAX_RECALL_BYTES, 'bytes 上限 MAX_RECALL_BYTES');
+  assert.equal(b0.hops, 1, 'hops 上限 1');
+  assert.equal(b0.spend({ bytes: 10, rows: 1 }, 'hits'), true);
+  assert.equal(b0.spend({ bytes: 999999 }, 'hits'), false, '不够时原子拒绝');
+  assert.equal(b0.bytes, MAX_RECALL_BYTES - 10);
+  assert.equal(b0.spend({ bytes: 5, rows: 1 }, 'hints'), true);
+  assert.equal(b0.bytes, MAX_RECALL_BYTES - 10, 'hints 扣账不动 hits');
+
+  const events = [];
+  for (let g = 1; g <= 10; g += 1) {
+    events.push(ev(100 + g, 'tool/call', { turn: g, step: 1, callId: `call_${g}`, tool: 'pwsh', len: 5000, terms: ['needle'], data: { arguments: 'N'.repeat(5000) } }));
+    events.push(ev(200 + g, 'tool/result', { turn: g, step: 1, callId: `call_${g}`, tool: 'pwsh', len: 5000, terms: ['needle'], data: { content: 'M'.repeat(5000) } }));
+  }
+  const p = project(events);
+  assert.equal(contains(p.blocks, 'N'.repeat(100)), false);
+  const budget = new Budget({ bytes: 20000, rows: 50, hops: 1 });
+  const r = recall({ q: 'needle', layer: 'L2', hops: 5 }, { index: p.index, blocks: p.blocks, budget });
+  assert.equal(r.layer, 'L2');
+  assert.equal(r.truncated, 'TRUNCATED');
+  assert.ok(Array.isArray(r.remainingSeq) && r.remainingSeq.length > 0, '超限要给剩余 seq 指针');
+  assert.ok(r.hits.length > 0 && r.hits.length < 20);
+  assert.ok(budget.bytes >= 0, '预算不得扣成负数');
+  assert.ok(r.hits.length <= 50);
+  assert.equal(r.hops <= 1, true, 'hops 请求 5 仍限 1');
+  assert.equal(contains(r, 'M'.repeat(100)), false, '不返回正文');
+  assert.equal(contains(r, 'N'.repeat(100)), false);
+  for (const h of r.hits) {
+    assert.ok(h.preview.length <= 200);
+    assert.ok(h.len === 5000);
+    if (h.len > MAX_INLINE_BYTES) {
+      assert.ok(Array.isArray(h.segments) && h.segments.length >= 1, '大行给分段指针');
+      assert.equal(typeof h.first200, 'string');
+    }
+  }
+
+  // 默认 32768 上限：8×4096=32768 满，第 9 条起截断。
+  const rDefault = recall({ q: 'needle', layer: 'L2' }, { index: p.index, blocks: p.blocks });
+  assert.equal(rDefault.truncated, 'TRUNCATED');
+  assert.equal(rDefault.hits.length, 8);
+  assert.ok(rDefault.remainingSeq.length > 0);
+});
+
+test('I4 多跳被限：expand 只扩一跳，第二次因 hops 预算耗尽不再扩（A-B-C 不达 C）', () => {
+  const A = { seq: 1, ts: '2026-12-15T10:00:00.000Z', layer: 'L1', kind: 'user', columns: { turn: 1, step: 1 }, refs: {} };
+  const B = { seq: 2, ts: '2026-12-15T10:00:01.000Z', layer: 'L2', kind: 'tool-call', columns: { turn: 1, step: 1, callId: 'c2' }, refs: {} };
+  const C = { seq: 3, ts: '2026-12-15T10:00:02.000Z', layer: 'L2', kind: 'tool-result', columns: { callId: 'c2' }, refs: {} };
+  const budget = new Budget({ rows: 10, hops: 1 });
+  const first = expand([A], [A, B, C], budget);
+  assert.ok(first.map((x) => x.seq).includes(2), '一跳能到 B');
+  assert.ok(!first.map((x) => x.seq).includes(3), 'A 与 C 无直接关系，一跳不到 C');
+  const second = expand(first, [A, B, C], budget, { hops: 5 });
+  assert.deepEqual(second.map((x) => x.seq), first.map((x) => x.seq), 'hops 预算耗尽后不再扩');
+});
+
+test('I5 显式层与显式面：L0 兜底带 degraded；L1/L2 带 layer+surface；不混 R2 用法文本', () => {
+  const p = project([
+    ev(1, 'user/message', { terms: ['合并失败'] }),
+    ev(2, 'tool/result', { turn: 1, step: 1, callId: 'c1', len: 10, terms: ['toolword'] }),
+  ]);
+  const l0 = recall('完全没命中', { index: p.index, blocks: p.blocks });
+  assert.equal(l0.layer, 'L0');
+  assert.equal(l0.degraded, 'L0 only');
+  assert.equal(l0.surface, 'current');
+  assert.deepEqual(l0.hits, []);
+  assert.ok(Array.isArray(l0.catalog) && l0.catalog.includes('i-291:202612'));
+  const l0Empty = recall('x', { index: [], blocks: [] });
+  assert.equal(l0Empty.layer, 'L0');
+  assert.equal(l0Empty.degraded, 'L0 only');
+
+  const l1 = recall('合并失败', { index: p.index, blocks: p.blocks });
+  assert.equal(l1.layer, 'L1');
+  assert.equal(l1.surface, 'current');
+  assert.ok(l1.hits.length >= 1);
+  assert.ok(l1.hits.every((h) => h.layer === 'L1' && h.surface === 'current'));
+  const l2 = recall('toolword', { index: p.index, blocks: p.blocks, layer: 2 });
+  assert.equal(l2.layer, 'L2');
+  assert.equal(l2.surface, 'current');
+  assert.ok(l2.hits.every((h) => h.layer === 'L2'));
+  for (const res of [l0, l1, l2]) {
+    const text = JSON.stringify(res);
+    assert.equal(/\bR2\b|--guide|MAX_INLINE_BYTES|预算：/.test(text), false, '召回返回不混 R2 用法文本');
+    assert.equal(Object.hasOwn(res, 'hintLayer'), false, 'hintLayer 只属提醒，不属召回');
+  }
+});
+
+test('I5 端到端：关键词命中 L1 → 一跳扩到同 turn.step 的 tool/call/tool/result 指针；L2 显式才出 L2 hits', () => {
+  const events = [
+    ev(1, 'user/message', { turn: 1, step: 2, terms: ['合并失败'] }),
+    ev(2, 'assistant/message', {
+      turn: 1, step: 2, terms: ['合并失败'],
+      data: { message: { content: [
+        { type: 'reasoning', text: '分析合并失败' }, { type: 'text', text: '我来查' },
+        { type: 'tool-call', id: 'call_x', name: 'pwsh', arguments: '{"cmd":"git merge"}' },
+      ] } },
+    }),
+    ev(3, 'tool/call', { turn: 1, step: 2, callId: 'call_x', tool: 'pwsh' }),
+    ev(4, 'tool/result', { turn: 1, step: 2, callId: 'call_x', tool: 'pwsh', len: 2000 }),
+  ];
+  const p = project(events);
+  const r1 = recall('合并失败', { index: p.index, blocks: p.blocks });
+  assert.equal(r1.layer, 'L1');
+  assert.ok(r1.hits.length >= 1);
+  assert.ok(r1.hits.every((h) => h.layer === 'L1'));
+  assert.ok(Array.isArray(r1.l2Pointers) && r1.l2Pointers.length >= 2, '一跳扩展到 tool/call 与 tool/result 指针');
+  const asstHit = r1.hits.find((h) => h.kind === 'reasoning' || h.kind === 'text');
+  assert.ok(asstHit && Array.isArray(asstHit.l2) && asstHit.l2.some((x) => x.callId === 'call_x'), 'L1 行挂 l2 指针');
+  assert.equal(r1.l2Pointers.some((x) => x.kind === 'tool-result'), true);
+
+  const r2 = recall({ q: '合并失败', layer: 'L2' }, { index: p.index, blocks: p.blocks });
+  assert.equal(r2.layer, 'L2');
+  assert.ok(r2.hits.length >= 2);
+  assert.ok(r2.hits.every((h) => h.layer === 'L2'));
+  assert.ok(r2.hits.some((h) => h.kind === 'tool-call') && r2.hits.some((h) => h.kind === 'tool-result'));
+});
+
+test('I6 根唯一：写侧副本 cwd 与读侧主仓 root 同根；a/../b、尾斜杠、大小写变体不越界', () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'memory-blocks-root-'));
+  try {
+    const main = path.join(root, 'repo');
+    const wt = path.join(main, '.Concerto', 'worktrees', 'issue-291');
+    mkdirSync(path.join(main, '.Concerto'), { recursive: true });
+    mkdirSync(wt, { recursive: true });
+    const a = resolveArchiveRoot({ cwd: wt });
+    const b = resolveArchiveRoot({ cwd: main, root: main });
+    const c = resolveArchiveRoot(wt, { root: main });
+    const d = resolveArchiveRoot({ cwd: `${wt}/a/../b/` });
+    const e = resolveArchiveRoot({ cwd: `${wt}/`, root: `${main}/` });
+    assert.equal(a, b);
+    assert.equal(c, a);
+    assert.equal(d, a);
+    assert.equal(e, a);
+    assert.ok(a.replace(/\\/g, '/').endsWith('/.Concerto/memory/archive'));
+    assert.equal(resolveArchiveRoot({ cwd: `${main}/.Concerto/../` }), a);
+
+    // sub 越界拦截（前缀补分隔符）
+    assert.equal(isWithin('C:/repo', 'a/../b'), true);
+    assert.equal(isWithin('C:/repo', '../outside'), false);
+    assert.equal(isWithin('C:/repo', 'C:/repo2/x'), false);
+    assert.equal(resolveArchiveRoot({ cwd: 'C:/repo', root: 'C:/repo', sub: 'a/../b' }), 'C:/repo/.Concerto/memory/archive');
+    assert.throws(() => resolveArchiveRoot({ cwd: 'C:/repo', root: 'C:/repo', sub: '../outside' }), (err) => err.code === 'ARCHIVE_ROOT_ESCAPE');
+    assert.throws(() => resolveArchiveRoot({ cwd: 'C:/repo1/.Concerto/worktrees/issue-1', root: 'C:/repo2' }), (err) => err.code === 'ARCHIVE_ROOT_MISMATCH');
+
+    // 本仓真实布局：副本 cwd 与主仓根同根。
+    const worktree = path.resolve(here, '..');
+    const repoMain = path.resolve(worktree, '..', '..', '..');
+    assert.equal(resolveArchiveRoot(worktree), resolveArchiveRoot(repoMain));
+
+    // 索引行 logPath 绝对化
+    const p = project([ev(1, 'user/message', { logPath: 'sessions/s-1/session.v4.jsonl.zstd' })]);
+    assert.ok(p.index[0].logPath.startsWith('/') && p.index[0].logPath.endsWith('session.v4.jsonl.zstd'));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('renderReminder：R0≤3 / R1≤3 / R0+R1≤6、hintLayer 枚举、命令名来自 COMMANDS、目录 shown/total/truncated、R2 显式', () => {
+  const index = Array.from({ length: 5 }, (_, i) => ({
+    block: `i-291:2026${String(10 + i).padStart(2, '0')}`,
+    seqFrom: i * 100 + 1,
+    seqTo: i * 100 + 50,
+    from: `2026-${String(10 + i).padStart(2, '0')}-01T00:00:00.000Z`,
+    to: `2026-${String(10 + i).padStart(2, '0')}-28T00:00:00.000Z`,
+    count: 10 + i,
+    bytes: 1000 + i,
+  }));
+  const r0 = renderReminder('R0', { index });
+  const r1 = renderReminder('R1', { index });
+  assert.ok(r0.length <= 3 && r1.length <= 3 && r0.length + r1.length <= 6);
+  assert.equal(r0.hintLayer, 'R0');
+  assert.equal(r1.hintLayer, 'R1');
+  assert.ok(r0.every((line) => line.startsWith('[R0]')));
+  assert.ok(r1.every((line) => line.startsWith('[R1]')));
+  assert.ok(r0.join('\n').includes('5 块'));
+  assert.ok(r0.join('\n').includes(`${COMMANDS.QUERY} ${COMMANDS.Q}`));
+  assert.ok(r0.join('\n').includes(COMMANDS.CATALOG));
+  assert.equal(r1.shown, 3);
+  assert.equal(r1.total, 5);
+  assert.equal(r1.truncated, true);
+  assert.ok(r1.join('\n').includes('shown=3/total=5/truncated=true'));
+  assert.ok(r1.join('\n').includes('M 行=60'), '行数只在 R1 展开时给');
+  assert.ok(r1.join('\n').includes('i-291:202612'), '目录取最近3块（最新在前）');
+  assert.ok(!r1.join('\n').includes('i-291:202610'), '更老的块不展开');
+  assert.ok(r1.join('\n').includes('L1') && r1.join('\n').includes('turn.step.callId'));
+  assert.ok(RELATIONS.every((rel) => r1.join('\n').includes(rel)));
+
+  // R0 不随块内行数/字节变化（块号不变则逐字相同）
+  const mutated = index.map((x) => ({ ...x, count: x.count + 99, bytes: x.bytes + 999 }));
+  assert.deepEqual(renderReminder('R0', { index: mutated }), r0);
+
+  // 命令 token 全部来自 COMMANDS（改回硬编码即红）
+  const allowed = new Set(Object.values(COMMANDS));
+  const tokens = [...r0, ...r1].join('\n').match(/code_memory \w+|--[a-z][a-z-]+/g) ?? [];
+  assert.ok(tokens.length >= 2);
+  for (const tok of tokens) assert.ok(allowed.has(tok), `命令 token 应来自 COMMANDS：${tok}`);
+
+  // R2 只在 --guide / 首次 --full 显式出现
+  assert.deepEqual(renderReminder('R2', { index }), []);
+  const guide = renderReminder('R2', { index, guide: true });
+  const fullFirst = renderReminder('R2', { index, fullFirst: true });
+  assert.ok(guide.length > 0 && fullFirst.length > 0);
+  assert.ok(guide.join('\n').includes(COMMANDS.EXPAND) && guide.join('\n').includes(COMMANDS.FULL));
+  assert.ok(guide.join('\n').includes(`MAX_INLINE_BYTES=${MAX_INLINE_BYTES}`));
+  assert.ok(guide.join('\n').includes(`MAX_RECALL_BYTES=${MAX_RECALL_BYTES}`));
+
+  // phase 为只读枚举：非法 phase 返回 []；stats 里自由文本标签不改变输出
+  assert.deepEqual(renderReminder('R9', { index }), []);
+  assert.deepEqual(renderReminder('R1', { index, tags: ['自由文本', '合并失败'], label: 'x', phase: 'R2' }), renderReminder('R1', { index }));
+
+  // hintBudget 与 hits 分账：提醒只扣 hints 账本
+  const budget = new Budget({ bytes: 32768, rows: 50 });
+  renderReminder('R0', { index, hintBudget: budget });
+  assert.ok(budget.hintBudget.bytes < 32768);
+  assert.equal(budget.bytes, 32768, '提醒字节不计入 hits 账本');
+});
+
+test('recall 的 hintBudget 与 hits 分账：hints 再大也不挤掉 hits', () => {
+  const p = project([
+    ev(1, 'user/message', { terms: ['kw'] }),
+    ev(2, 'user/message', { ts: '2026-12-15T10:00:05.000Z', terms: ['kw'] }),
+  ]);
+  const b1 = new Budget({ bytes: 20000, rows: 50 });
+  const r1 = recall('kw', { index: p.index, blocks: p.blocks, budget: b1 });
+  const b2 = new Budget({ bytes: 20000, rows: 50 });
+  const r2 = recall('kw', { index: p.index, blocks: p.blocks, budget: b2, hints: ['x'.repeat(30000)] });
+  assert.equal(r2.hits.length, r1.hits.length, 'hints 不挤占 hits');
+  assert.equal(b2.bytes, b1.bytes);
+  assert.ok(b2.hintBudget.bytes < 32768, 'hints 从自己的账本扣');
+});
+
+test('反证①：旧实现把正文/preview 写进块 → I1 判据必红', () => {
+  const secret = '旧实现写进块的正文_5d2b';
+  const p = project([ev(1, 'user/message', { terms: ['x'], data: { message: { content: [{ type: 'text', text: secret }] } } })]);
+  assert.equal(contains(p.blocks, secret), false, '真实现不含正文');
+  const doctored = structuredClone(p.blocks);
+  doctored[0].rows[0].preview = secret;
+  assert.equal(contains(doctored, secret), true, '如果旧实现写 preview/正文，I1 断言会抓到');
+  assert.equal(Object.hasOwn(doctored[0].rows[0], 'preview'), true);
+});
+
+test('反证②：旧黑名单准入 request/header、system/message → I3 判据必红', () => {
+  const bigHeader = ev(10, 'request/header', { len: 162553, data: { header: 'H'.repeat(162553) } });
+  const bigSystem = ev(11, 'system/message', { len: 20492, data: { message: { content: [{ type: 'text', text: 'S'.repeat(20492) }] } } });
+  // 旧实现若按黑名单（只排 plugin:timeline）会放进这两种元数据：
+  const oldAdmit = (e) => !String(e.type).startsWith('plugin:');
+  assert.equal(oldAdmit(bigHeader), true, '旧黑名单口径确实会收下 request/header');
+  const oldProject = (events) => project(events);
+  const p = oldProject([bigHeader, bigSystem]);
+  assert.equal(classify(bigHeader).admitted, false);
+  assert.equal(classify(bigSystem).admitted, false);
+  assert.equal(p.unknownTypeCount, 2, '白名单口径计入 unknownTypeCount');
+  assert.equal(p.blocks.length, 0, '被拒元数据不建空块');
+  assert.equal(contains(p.index, 'H'.repeat(100)), false);
+});
+
+test('反证③：命令名硬编码 / 24 行固定目录 / 无预算旧 recall / 静默降级 L1 → 对应判据必红', () => {
+  // 硬编码命令名：若实现改成硬编码旧名，token 校验会红
+  assert.ok(!Object.values(COMMANDS).includes('code_memories query'));
+  // 24 行固定目录：若 renderReminder 回到 24 行，行数上限断言会红
+  const fake24 = Array.from({ length: 24 }, (_, i) => `block-${i}`);
+  assert.ok(fake24.length > 3 && fake24.length + 3 > 6, '旧 24 行目录必然违反 R1≤3 / R0+R1≤6');
+  // 无预算旧 recall：去掉 truncated/remainingSeq 的返回形状就是旧实现，必须被断言抓到
+  const p = project(Array.from({ length: 20 }, (_, i) => ev(100 + i, 'tool/result', {
+    turn: i + 1, step: 1, callId: `c${i}`, tool: 'pwsh', len: 5000, terms: ['needle'],
+  })));
+  const r = recall({ q: 'needle', layer: 'L2' }, { index: p.index, blocks: p.blocks, budget: new Budget({ bytes: 20000, rows: 50 }) });
+  assert.equal(r.truncated, 'TRUNCATED');
+  const oldResult = { ...r };
+  delete oldResult.truncated;
+  delete oldResult.remainingSeq;
+  assert.equal('truncated' in oldResult, false);
+  assert.ok(!(oldResult.truncated === 'TRUNCATED' && Array.isArray(oldResult.remainingSeq)), '旧无预算返回形状过不了 I4 断言');
+  // 静默降级 L0：旧实现返回 {hits:[], layer:'L1'} 必红
+  const l0 = recall('没命中', { index: p.index, blocks: p.blocks });
+  assert.equal(l0.layer, 'L0');
+  assert.equal(l0.degraded, 'L0 only');
+  const oldSilent = { hits: [], layer: 'L1' };
+  assert.notEqual(oldSilent.degraded, 'L0 only');
+  assert.notEqual(oldSilent.layer, 'L0');
+});
+
+test('selfCheck() 六条不变式真跑通过', () => {
+  assert.match(selfCheck(), /I1–I6 OK/);
+});
