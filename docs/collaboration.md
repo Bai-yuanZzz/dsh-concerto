@@ -1,6 +1,7 @@
 # 协作与合并规范（concerto）
 
 > 本文是开发规则：多人协作、GitHub 同步、PR 合并、CI 红处理、预防措施的定稿。
+> GitHub 侧状态标签、`/claim` 机器人、分支与 PR 约定见 [github-workflow.md](github-workflow.md)（#297；§4「状态不进标签」旧口径以该文为准）。
 > 2026-11-27 与用户讨论定稿。SKILL.md 的开工五阶段是「怎么开发」，本文是「怎么合流」。行号按本单提交 `6c86eca` 取（#285 按落地树重取；跨 commit 会漂，引用前先重 grep）。
 
 ## 0. 总原则
@@ -127,6 +128,8 @@
 涉及目录：（只进 folders，不再转 tags）
 ```
 **模板是预填不是校验**：只有标题必填。
+
+**任务书边界清单与投稿前自查（#295）**：派单/备单写 `## 怎么做` 时附一份边界清单（组合过滤、回落/降级、并发与锁、坏输入/坏索引/半写尾帧、宿主真实行为先读后写、跨 scope/块隔离、预算分账、口径冲突预拍），并让实现者交稿前逐条填自查；模板与正反例见 [docs/rework-prevention.md](<./rework-prevention.md>)。口径冲突由 lead 预拍后落字，实现者不自行选边。这是流程约定，不新增判据、不改闸链。
 
 **PR 模板**：`Closes #编号` + 验收清单。
 
@@ -358,3 +361,35 @@ flowchart TD
 人只出现在三点：修两轮还红、普通功能确认、核心/安全审查。
 
 行号按本单提交 `329b65b` 取（本文件中的 path:line 引用；#278 整篇按落地树重取，banner 与取值同源）。
+
+## 13. 批量迁移未完成本地单到 GitHub（#300）
+
+工具：`scripts/migrate-issues-to-github.mjs`（逻辑在 `lib/studio-github-migrate.js`）。**默认 dry-run，不调网络**。
+
+```bash
+node scripts/migrate-issues-to-github.mjs --work <仓库根>                         # 预演：打印将创建/跳过清单
+node scripts/migrate-issues-to-github.mjs --work <仓库根> --repo OWNER/REPO --apply  # 真实创建（token 取 .Concerto/github-token 或 --token）
+node scripts/migrate-issues-to-github.mjs --work <仓库根> --json                 # 机器可读结果
+```
+
+纳入/排除规则：
+
+- 纳入：本地台账里 status **非 DONE** 的单（READY / RUNNING / REVIEW / APPROVING / FAILED；PLANNING / AUDITING 与未知/空状态也算未完成）。
+- 排除：status=DONE（历史已完单不导）；已有 `githubNumber`（已链接）跳过；标题为空跳过。
+
+字段映射：
+
+- title / body：原样带过去；正文尾部追加 `<!-- concerto:local-issue:<本地id> -->` 标记与「写域（write_scope）」段（`write_scope` 优先，否则由 `folders` 派生 `<folder>/**`）。
+- labels：只写一枚机器标签 `status:*`（READY→status:ready、RUNNING/PLANNING/AUDITING→status:running、REVIEW→status:review、APPROVING→status:approving、FAILED→status:failed；未知/空状态按 READY 兜底）。#298 落地后换用其单一来源映射。
+- assignees：只认本地单上显式写的 `assignee` / `assignees`；`childId` 是本地会话 id，**不映射**为 GitHub 用户。
+
+执行语义：
+
+- `--apply` 先解析仓库绑定（拿不到 repoId 时一条都不建）→ 按台账顺序逐条 POST，单条失败不中断其余；每条记录成功/失败与错误码（CREATE_FAILED / NETWORK / BAD_REMOTE_RESPONSE / 回写失败等）。
+- 成功后回写走 linkRemote 的同一核心 `bindRemoteIssue`（写 githubNumber / remoteIssueId / source=github，不改本地 status）；下次运行凭 githubNumber 跳过 → 重复运行幂等。
+- 已知边界：POST 已被 GitHub 接受但响应丢失、或创建后回写失败的条目，重跑可能再次创建 —— 回执在回写失败时会带 GitHub 号，先用 `code_op linkRemote` 人工绑定再重跑。
+
+本次迁移的预演清单（2026-12-15 台账快照；`--work` 指向主工作树）：
+
+- 将创建 6 条：`#295`（review）、`#296`（review）、`#297`（review）、`#298`（ready）、`#299`（ready）、`#300`（running）。
+- 跳过 7 条：`#288`–`#294` 全部为 `DONE`。
