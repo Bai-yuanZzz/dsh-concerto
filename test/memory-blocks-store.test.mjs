@@ -6,7 +6,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -313,4 +313,168 @@ test('⑪ 多会话日志同步互相保留：第二份日志不抹掉第一份�
   assert.deepEqual(snapshot(root), snap, '合并后 rebuild 仍字节一致');
   writeProjection(main, readSessionLog(logA), { logPath: logA });
   assert.deepEqual(snapshot(root), snap, '重同步 A 幂等且保留 B');
+}));
+
+test('⑫ 坏索引行/读错拒绝覆盖：上抛且 index/terms/块原样；ENOENT 正常走空', () => withTmp((main) => {
+  const logA = path.join(main, '.dsh', 'sessions', 's-1', 'session.v4.jsonl');
+  writeProjection(main, fixture(), { logPath: logA });
+  const root = resolveArchiveRoot(main);
+  const indexPath = path.join(root, 'index.jsonl');
+  const termsPath = path.join(root, 'terms', 'index.json');
+  const good = readFileSync(indexPath, 'utf8');
+  const termsBefore = readFileSync(termsPath, 'utf8');
+  const blockFiles = () => Object.keys(snapshot(root)).filter((r) => r.startsWith('blocks/'));
+  const blocksBefore = blockFiles();
+
+  writeFileSync(indexPath, `${good}{broken\n`, 'utf8');
+  const corrupted = readFileSync(indexPath, 'utf8');
+  assert.throws(
+    () => writeProjection(
+      main,
+      fixture().map((e) => ({ ...e, issue: '999', seq: (e.seq ?? 0) + 100 })),
+      { logPath: path.join(main, '.dsh', 'sessions', 's-2', 'session.v4.jsonl') },
+    ),
+    (err) => err && err.code === 'INDEX_CORRUPT',
+    '坏 JSON 行应抛 INDEX_CORRUPT',
+  );
+  assert.equal(readFileSync(indexPath, 'utf8'), corrupted, '坏索引原样不被覆盖');
+  assert.equal(readFileSync(termsPath, 'utf8'), termsBefore, 'terms 原样不动');
+  assert.deepEqual(blockFiles(), blocksBefore, '不写新块');
+
+  // 读错误（非 ENOENT）：把 index.jsonl 做成目录 → 读盘错误上抛，不吞成空索引再覆盖。
+  const main2 = path.join(main, 'readerr');
+  const root2 = resolveArchiveRoot(main2);
+  mkdirSync(path.join(root2, 'index.jsonl'), { recursive: true });
+  assert.throws(
+    () => writeProjection(main2, fixture(), { logPath: path.join(main2, '.dsh', 'sessions', 's-1', 'session.v4.jsonl') }),
+    (err) => err && err.code && err.code !== 'ENOENT' && err.code !== 'INDEX_CORRUPT',
+    '读错误应上抛而非吞成空索引',
+  );
+  assert.ok(statSync(path.join(root2, 'index.jsonl')).isDirectory(), 'index 原样保留');
+  assert.equal(existsSync(path.join(root2, 'terms', 'index.json')), false, '拒绝时不写 terms');
+
+  // ENOENT：归档尚无索引，走空正常投影。
+  const fresh = writeProjection(path.join(main, 'fresh'), fixture(), { logPath: logA });
+  assert.ok(fresh.index.length > 0, 'ENOENT 按空索引正常投影');
+}));
+
+test('⑬ 同一 logPath 再同步产出 0 块：清该 logPath 名下旧块/旁注/索引项，别家保留', () => withTmp((main) => {
+  const logA = path.join(main, '.dsh', 'sessions', 'ws-a', 'cs-a', 'session.v4.jsonl');
+  const logB = path.join(main, '.dsh', 'sessions', 'ws-a', 'cs-b', 'session.v4.jsonl');
+  const t0 = '2026-12-15T10:00:00.000Z';
+  const evs = (issue, term) => [{ seq: 1, ts: t0, type: 'user/message', issue, sid: 's-1', terms: [term] }];
+  const readEntries = (root) => readFileSync(path.join(root, 'index.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  writeProjection(main, evs('292', 'alpha'), { logPath: logA });
+  writeProjection(main, evs('293', 'beta'), { logPath: logB });
+  const root = resolveArchiveRoot(main);
+
+  writeProjection(main, [], { logPath: logA });
+  let snap = snapshot(root);
+  assert.deepEqual(readEntries(root).map((e) => e.block), ['i-293:202612'], 'A 索引项清除、B 保留');
+  assert.equal(Object.keys(snap).some((r) => r.startsWith('blocks/i-292/')), false, 'A 的块与旁注都清除');
+  assert.ok(existsSync(path.join(root, 'blocks/i-293/202612.jsonl')), 'B 的块保留');
+  assert.equal(snap['terms/index.json'].includes('alpha'), false, 'A 的 terms 清除');
+  assert.equal(snap['terms/index.json'].includes('beta'), true, 'B 的 terms 保留');
+
+  // 事件全被拒（无块产出）同样按 logPath 归属清理。
+  writeProjection(main, evs('292', 'alpha'), { logPath: logA });
+  writeProjection(main, [{ seq: 9, ts: t0, type: 'request/header', issue: '292' }], { logPath: logA });
+  snap = snapshot(root);
+  assert.deepEqual(readEntries(root).map((e) => e.block), ['i-293:202612'], '全被拒也清 A');
+  assert.ok(snap['terms/index.json'].includes('beta'), 'B 仍保留');
+  rebuild(root);
+  assert.deepEqual(snapshot(root), snap, '清理后 rebuild 一致');
+}));
+
+test('⑭ 两个子进程并发 --sync 不同 logPath：两份索引项/块/terms 都在（跨进程锁）', async () => {
+  const run = (log, root) => new Promise((resolve) => {
+    const child = spawn(process.execPath, [storeScript, '--sync', log, '--root', root], { cwd: root });
+    let err = '';
+    child.stderr.on('data', (d) => { err += d; });
+    child.on('close', (code) => resolve({ code, err }));
+  });
+  for (let round = 0; round < 3; round += 1) {
+    const dir = mkdtempSync(path.join(tmpdir(), 'cs-mem-store-conc-'));
+    try {
+      const t0 = Date.parse('2026-12-15T10:00:00.000Z');
+      const writeLog = (sid, term) => {
+        const file = path.join(dir, '.dsh', 'sessions', 'ws-a', sid, 'session.v4.jsonl');
+        mkdirSync(path.dirname(file), { recursive: true });
+        const events = [
+          { type: 'session', version: 4, id: sid, createdAt: t0 },
+          { type: 'user/message', seq: 1, time: t0, issue: '292', sid, terms: [term], data: { content: [{ type: 'text', text: '正文' }] } },
+        ];
+        writeFileSync(file, `${events.map((e) => JSON.stringify(e)).join('\n')}\n`, 'utf8');
+        return file;
+      };
+      const logA = writeLog('cs-a', 'alpha');
+      const logB = writeLog('cs-b', 'beta');
+      const [ra, rb] = await Promise.all([run(logA, dir), run(logB, dir)]);
+      assert.equal(ra.code, 0, `A 并发 sync 失败: ${ra.err}`);
+      assert.equal(rb.code, 0, `B 并发 sync 失败: ${rb.err}`);
+      const root = resolveArchiveRoot(dir);
+      const snap = snapshot(root);
+      const entries = snap['index.jsonl'].trim().split('\n').map((l) => JSON.parse(l));
+      assert.deepEqual(
+        entries.map((e) => e.logPath).sort(),
+        [logA.replace(/\\/g, '/'), logB.replace(/\\/g, '/')].sort(),
+        '两进程各自的索引项都在',
+      );
+      assert.equal(Object.keys(snap).filter((r) => r.startsWith('blocks/') && r.endsWith('.jsonl')).length, 2, '两份块文件都在');
+      assert.ok(snap['terms/index.json'].includes('alpha') && snap['terms/index.json'].includes('beta'), 'terms 两份都在');
+      rebuild(root);
+      assert.deepEqual(snapshot(root), snap, '并发合并后 rebuild 一致');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  // 锁原语实测：.archive.lock 被占时子进程的读-改-写必须等锁，释放后才落盘。
+  const dir2 = mkdtempSync(path.join(tmpdir(), 'cs-mem-store-lock-'));
+  try {
+    const log = path.join(dir2, '.dsh', 'sessions', 's-1', 'session.v4.jsonl');
+    mkdirSync(path.dirname(log), { recursive: true });
+    writeFileSync(log, `${JSON.stringify({ seq: 1, ts: '2026-12-15T10:00:00.000Z', type: 'user/message', issue: '292', sid: 's-1' })}\n`, 'utf8');
+    const root2 = resolveArchiveRoot(dir2);
+    const lockDir = path.join(root2, '.archive.lock');
+    mkdirSync(lockDir, { recursive: true });
+    const child = spawn(process.execPath, [storeScript, '--sync', log, '--root', dir2], { cwd: dir2 });
+    await new Promise((r) => setTimeout(r, 500));
+    assert.equal(existsSync(path.join(root2, 'index.jsonl')), false, '持锁期间子进程不得落盘');
+    rmSync(lockDir, { recursive: true, force: true });
+    const code = await new Promise((r) => child.on('close', r));
+    assert.equal(code, 0, '释放锁后 sync 成功');
+    assert.ok(existsSync(path.join(root2, 'index.jsonl')), '释放后落盘');
+  } finally {
+    rmSync(dir2, { recursive: true, force: true });
+  }
+});
+
+test('⑮ 同 scope×period 不同 logPath 共存：后到块路径/块 id 带归属短哈希，顺序无关且 rebuild 一致', () => withTmp((main) => {
+  const t0 = '2026-12-15T10:00:00.000Z';
+  const logA = path.join(main, '.dsh', 'sessions', 'ws-a', 'cs-a', 'session.v4.jsonl');
+  const logB = path.join(main, '.dsh', 'sessions', 'ws-a', 'cs-b', 'session.v4.jsonl');
+  const eventsA = [{ seq: 1, ts: t0, type: 'user/message', issue: '292', sid: 'cs-a', terms: ['alpha'] }];
+  const eventsB = [{ seq: 1, ts: t0, type: 'user/message', issue: '292', sid: 'cs-b', terms: ['beta'] }];
+  const orders = [['ab', [[logA, eventsA], [logB, eventsB]]], ['ba', [[logB, eventsB], [logA, eventsA]]]];
+  for (const [tag, order] of orders) {
+    const base = path.join(main, `order-${tag}`);
+    const root = resolveArchiveRoot(base);
+    for (const [log, evs] of order) writeProjection(base, evs, { logPath: log });
+    let snap = snapshot(root);
+    const readEntries = () => readFileSync(path.join(root, 'index.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    const entries = readEntries();
+    assert.equal(entries.length, 2, `${tag}: 两份索引项都在`);
+    assert.equal(new Set(entries.map((e) => e.block)).size, 2, `${tag}: 块 id 不冲突`);
+    assert.equal(new Set(entries.map((e) => e.path)).size, 2, `${tag}: 块路径不冲突`);
+    assert.equal(entries.filter((e) => /~\w+$/.test(e.block)).length, 1, `${tag}: 一份留原名、一份带归属短哈希`);
+    assert.equal(Object.keys(snap).filter((r) => r.startsWith('blocks/') && r.endsWith('.jsonl')).length, 2, `${tag}: 两份块文件都在`);
+    assert.ok(snap['terms/index.json'].includes('alpha') && snap['terms/index.json'].includes('beta'), `${tag}: terms 含两份日志`);
+    for (const [log, evs] of order) writeProjection(base, evs, { logPath: log });
+    assert.deepEqual(snapshot(root), snap, `${tag}: 重同步幂等`);
+    rmSync(path.join(root, 'index.jsonl'), { force: true });
+    rmSync(path.join(root, 'terms', 'index.json'), { force: true });
+    rebuild(root);
+    assert.deepEqual(snapshot(root), snap, `${tag}: 删 index+terms 后 rebuild 逐字节一致`);
+  }
 }));
