@@ -1,5 +1,6 @@
 // #299 PR 审校回写：PASS→approve、FAIL→request-changes、幂等重放不重发、
-// 失败不回滚本地 verdict、无 PR 零 gh 调用、报告截断并注明完整版位置。
+// 失败不回滚本地 verdict、无 PR 零 gh 调用、报告截断显式注明、分页拉全量 marker、
+// PR 模式首次审校（PASS 时无 PR）在建 PR 落账后补触发回写一次。
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
@@ -11,6 +12,7 @@ import { upsertIssue, getIssue } from '../lib/studio-store.js';
 import { recordReview, stampReviewStart } from '../lib/studio-review-record.js';
 import { buildPrReviewBodies, syncPrReview, reviewMarker } from '../lib/studio-pr-review.js';
 import { REPORT_MAX } from '../lib/studio-review-parse.js';
+import { submitPrForIssue } from '../lib/studio-pr-create.js';
 
 async function git(cwd, args) {
   const r = await rc(`git -C "${cwd}" ${args}`, { timeoutMs: 60000 });
@@ -18,7 +20,7 @@ async function git(cwd, args) {
   return r;
 }
 
-async function makeFixture({ withPr = true, report } = {}) {
+async function makeFixture({ withPr = true, report, withRemote = false } = {}) {
   const repo = mkdtempSync(join(tmpdir(), 'cs-prrev-'));
   await git(repo, 'init -q -b main');
   writeFileSync(join(repo, '.gitignore'), '.Concerto/\n');
@@ -29,6 +31,12 @@ async function makeFixture({ withPr = true, report } = {}) {
   writeFileSync(join(wt, 'src.txt'), 'changed\n');
   await git(wt, 'add -A');
   await git(wt, '-c user.name=t -c user.email=t@t commit -q -m work');
+  let remote = '';
+  if (withRemote) {
+    remote = `${repo}-remote.git`;
+    await git(repo, `init --bare -q "${remote}"`);
+    await git(wt, `remote add origin "${remote}"`);
+  }
   const sha = String((await git(wt, 'rev-parse HEAD')).stdout).trim();
   await upsertIssue(repo, {
     id: '299', title: 'PR 审校回写', status: 'REVIEW', worktree: wt,
@@ -36,22 +44,33 @@ async function makeFixture({ withPr = true, report } = {}) {
     ...(report ? { report } : {}),
   });
   await stampReviewStart(repo, '299', { sha });
-  return { repo, wt, sha };
+  return { repo, wt, sha, remote };
 }
 
 function cleanup(fx) {
   rmSync(fx.repo, { recursive: true, force: true });
   rmSync(fx.wt, { recursive: true, force: true });
+  if (fx.remote) rmSync(fx.remote, { recursive: true, force: true });
 }
 
 /** 有状态的 gh 替身：记住已发的 review / comment，重放时读回来。 */
-function makeGhStub({ sha, viewFail = false, viewState = 'OPEN', viewHead, ownPrOnFirst = false, list = [] } = {}) {
+function makeGhStub({ sha, viewFail = false, viewState = 'OPEN', viewHead, ownPrOnFirst = false, list = [], commentPages = null, reviewPages = null } = {}) {
   const calls = [];
   const state = { reviews: [], comments: [] };
   const run = async (command, opts) => {
     calls.push({ command: [...command], opts });
     if (!(Array.isArray(command) && command[0] === 'gh')) {
       throw new Error(`unexpected non-gh command: ${JSON.stringify(command)}`);
+    }
+    if (command[1] === 'api') {
+      const path = String(command[2] ?? '');
+      if (path.includes('/issues/') && path.includes('/comments')) {
+        return { code: 0, stderr: '', stdout: JSON.stringify(commentPages ?? [state.comments]) };
+      }
+      if (path.includes('/pulls/') && path.includes('/reviews')) {
+        return { code: 0, stderr: '', stdout: JSON.stringify(reviewPages ?? [state.reviews]) };
+      }
+      return { code: 1, stdout: '', stderr: `unexpected gh api path: ${path}` };
     }
     const sub = command[2];
     const num = command[3];
@@ -61,14 +80,18 @@ function makeGhStub({ sha, viewFail = false, viewState = 'OPEN', viewHead, ownPr
       return {
         code: 0, stderr: '',
         stdout: JSON.stringify({
-          state: viewState, url: `https://github.com/acme/app/pull/${num}`,
+          id: `PR_${num}`, number: Number(num), state: viewState, url: `https://github.com/acme/app/pull/${num}`,
           headRefOid: viewHead ?? sha, headRefName: 'issue-299', baseRefName: 'main',
-          reviews: state.reviews, comments: state.comments,
+          headRepository: { name: 'app' }, headRepositoryOwner: { login: 'acme' },
+          mergedAt: null, mergeCommit: null,
         }),
       };
     }
     if (sub === 'list') {
       return { code: 0, stderr: '', stdout: JSON.stringify(list) };
+    }
+    if (sub === 'create') {
+      return { code: 0, stderr: '', stdout: 'https://github.com/acme/app/pull/42\n' };
     }
     if (sub === 'review') {
       const flag = command.find((c) => ['--approve', '--request-changes', '--comment'].includes(c));
@@ -203,7 +226,7 @@ test('无 PR：recordReview 零 gh 调用，不落 prReview 字段', async () =>
   } finally { cleanup(fx); }
 });
 
-test('报告超长：按 REPORT_MAX 截断并在评论里注明完整版位置', async () => {
+test('报告超长：按 REPORT_MAX 截断并在评论里注明已截断；正文自带截断串不误判为截断', async () => {
   const longReport = `${'A'.repeat(4000)}MIDDLE_DROPPED${'B'.repeat(4500)}`;
   const bodies = buildPrReviewBodies({
     id: '299', sha: 'a'.repeat(40), review: { verdict: 'PASS', by: 'main', report: longReport },
@@ -211,9 +234,18 @@ test('报告超长：按 REPORT_MAX 截断并在评论里注明完整版位置',
   assert.equal(bodies.truncated, true);
   assert.ok(bodies.commentBody.includes('…(truncated)…'));
   assert.ok(bodies.commentBody.includes(`按 ${REPORT_MAX} 字上限截断`));
-  assert.ok(bodies.commentBody.includes('.Concerto/issues/299.json'));
+  assert.ok(!bodies.commentBody.includes('.Concerto/issues/'), '不再指向台账里并不存在的完整版');
   assert.ok(bodies.commentBody.includes(reviewMarker('299', 'a'.repeat(40), 'PASS')));
   assert.ok(!bodies.commentBody.includes('MIDDLE_DROPPED'));
+
+  // 正文自带截断串、长度未超上限：不算被截断，不加截断提示
+  const withLiteral = '短报告里引用了一句 …(truncated)… 但不是被截断。';
+  const plain = buildPrReviewBodies({
+    id: '299', sha: 'a'.repeat(40), review: { verdict: 'PASS', by: 'main', report: withLiteral },
+  });
+  assert.equal(plain.truncated, false);
+  assert.ok(plain.commentBody.includes('…(truncated)…'), '原文里的串保留');
+  assert.ok(!plain.commentBody.includes(`按 ${REPORT_MAX} 字上限截断`), '不应误标为已截断');
 
   const fx = await makeFixture();
   try {
@@ -225,9 +257,75 @@ test('报告超长：按 REPORT_MAX 截断并在评论里注明完整版位置',
     const commentCall = gh.calls.find((c) => c.command[2] === 'comment');
     const commentBody = commentCall.command[commentCall.command.indexOf('--body') + 1];
     assert.ok(commentBody.includes('…(truncated)…'));
-    assert.ok(commentBody.includes('.Concerto/issues/299.json'));
+    assert.ok(commentBody.includes(`按 ${REPORT_MAX} 字上限截断`));
+    assert.ok(!commentBody.includes('.Concerto/issues/'));
     const row = await getIssue(fx.repo, '299');
     assert.ok(row.review.report.length <= REPORT_MAX, `report length ${row.review.report.length}`);
+    assert.equal(row.review.reportTruncated, true, '截断事实显式落字段');
+  } finally { cleanup(fx); }
+});
+
+test('分页：comments/reviews 走 gh api --paginate --slurp，marker 在后续页也不重发', async () => {
+  const sha = 'a'.repeat(40);
+  const marker = reviewMarker('299', sha, 'PASS');
+  const gh = makeGhStub({
+    sha,
+    reviewPages: [[], [], [{ state: 'APPROVED', body: marker }]],
+    commentPages: [[], [{ body: marker }]],
+  });
+  const res = await syncPrReview({
+    dir: tmpdir(),
+    issue: { id: '299', prUrl: 'https://github.com/acme/app/pull/42' },
+    review: { verdict: 'PASS', by: 'main', report: '报告', headSha: sha },
+    runCommand: gh.run,
+  });
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.equal(res.already, true);
+  assert.equal(writes(gh).length, 0, '后续页已含 marker 时不重发');
+  const apiCalls = gh.calls.filter((c) => c.command[1] === 'api');
+  assert.equal(apiCalls.length, 2);
+  for (const c of apiCalls) {
+    assert.ok(c.command.includes('--paginate'));
+    assert.ok(c.command.includes('--slurp'));
+  }
+});
+
+test('PR 模式首次审校：PASS 时无 PR → 建 PR 落账后自动回写一次 → 重放不重发', async () => {
+  const fx = await makeFixture({ withPr: false, withRemote: true });
+  try {
+    const noGh = async (cmd) => { throw new Error(`审校时还没有 PR，不应调用 gh：${JSON.stringify(cmd)}`); };
+    const rec = await recordReview(fx.repo, '299', {
+      verdict: 'PASS', by: 'main', byRole: 'main', report: '首次审校通过', runCommand: noGh,
+    });
+    assert.equal(rec.ok, true, JSON.stringify(rec));
+    assert.equal(rec.prReview, undefined, 'PR 还没建：走 NO_PR，不落 prReview');
+    const before = await getIssue(fx.repo, '299');
+    assert.equal(before.review.verdict, 'PASS');
+    assert.equal(before.prReview, undefined);
+
+    const gh = makeGhStub({ sha: fx.sha });
+    const runCommand = (command, opts) => (Array.isArray(command) && command[0] === 'gh'
+      ? gh.run(command, opts)
+      : rc(command, opts));
+    const opened = await submitPrForIssue({ dir: fx.repo, issue: before, runCommand });
+    assert.equal(opened.ok, true, JSON.stringify(opened));
+    assert.equal(opened.prReviewWarning, undefined, JSON.stringify(opened.prReview));
+    const row = await getIssue(fx.repo, '299');
+    assert.equal(row.prUrl, 'https://github.com/acme/app/pull/42');
+    assert.equal(row.review.verdict, 'PASS', '本地审校结论保留');
+    assert.equal(row.prReview.ok, true, JSON.stringify(row.prReview));
+    assert.equal(row.prReview.event, 'APPROVE');
+    assert.equal(row.prReview.verdict, 'PASS');
+    assert.equal(writes(gh).length, 2, 'PR 建好后自动补发 review + 评论');
+    assert.deepEqual(writes(gh).map((c) => c.command[2]).sort(), ['comment', 'review']);
+
+    // 重放同一审校结论：marker 命中，不再重发
+    const replay = await recordReview(fx.repo, '299', {
+      verdict: 'PASS', by: 'main', byRole: 'main', report: '首次审校通过', runCommand,
+    });
+    assert.equal(replay.ok, true, JSON.stringify(replay));
+    assert.equal(replay.prReview.already, true, JSON.stringify(replay.prReview));
+    assert.equal(writes(gh).length, 2, '重放不得重复发');
   } finally { cleanup(fx); }
 });
 
