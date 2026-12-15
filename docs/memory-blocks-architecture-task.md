@@ -39,7 +39,7 @@
 - `lib/studio-memory-events.js`（`rollEvents` 按月下沉）**不动**：它写的是 L0 摘要热层，与块投影两条独立写入线。
 - `lib/index-child-end.js:456-458`（`appendEvent` 旁）挂一条只读追加触发；或由 `memory-blocks` 直接读宿主日志增量投影，二选一在开工时按现场写侧定，报告需写明选了哪条。
 - `code_memory query` / `lib/tools-studio.js` 接 `recall(query, budget)`，旧 `queryEvents` 线性扫保留为 L0 路径并显式标层。
-- 落盘物：`archive/blocks/<scope>/<period>[-n].jsonl`、`archive/blocks/<scope>/<period>[-n].meta.json`（块行里没有的索引字段旁注）、`archive/index.jsonl`、`archive/terms/index.json`（派生物，可重建）。写侧同步宿主日志时把 `time`（毫秒）归一成 `ts`、缺 issue/sid 时补会话 sid；索引按 `logPath` 合并，多会话同步互不抹掉；块路径必须落在 `archive/blocks` 内。同一 `scope×period` 被不同 `logPath` 同时投影时不再冲突：后到者的块路径/块 id 追加 `logPath` 归属短哈希（`<period>~<hash>.jsonl` / `<scope>:<period>~<hash>`），两份块共存且 `rebuild()` 逐字节一致（#292 返工）。写侧整段读-改-写由 `lib/fs-lock.js` 的跨进程目录锁 `archive/.archive.lock` 保护（带超时与陈旧锁接管）；`index.jsonl` 的坏 JSON 行/读取错误一律上抛拒绝覆盖，只有 ENOENT 当作空索引；同一 `logPath` 再同步即便产出 0 块，也按该 `logPath` 归属清掉旧块、旁注与索引项。
+- 落盘物：`archive/blocks/<scope>/<period>[-n].jsonl`、`archive/blocks/<scope>/<period>[-n].meta.json`（块行里没有的索引字段旁注）、`archive/index.jsonl`、`archive/terms/index.json`（派生物，可重建）。写侧同步宿主日志时把 `time`（毫秒）归一成 `ts`、缺 issue/sid 时补会话 sid；索引按 `logPath` 合并，多会话同步互不抹掉；块路径必须落在 `archive/blocks` 内。同一 `scope×period` 被不同 `logPath` 同时投影时不再冲突：后到者的块路径/块 id 追加 `logPath` 归属短哈希（`<period>~<hash>.jsonl` / `<scope>:<period>~<hash>`），两份块共存且 `rebuild()` 逐字节一致（#292 返工）。同批块因路径冲突改名时，`carryIn`/`carryOut` 的改名映射作用于整批所有块（含未改名块），返回对象与盘上 meta/index 一致。宿主会话日志是多帧 zstd 且尾帧可能半写：按帧头魔数逐帧解码、丢弃坏尾帧，前面完整帧事件照常读回与落盘；缓冲非空且一帧都解不出时明确抛错，不写半行垃圾。写侧整段读-改-写由 `lib/fs-lock.js` 的跨进程目录锁 `archive/.archive.lock` 保护（带超时与陈旧锁接管）；`index.jsonl` 的坏 JSON 行/读取错误一律上抛拒绝覆盖，只有 ENOENT 当作空索引；同一 `logPath` 再同步即便产出 0 块，也按该 `logPath` 归属清掉旧块、旁注与索引项。
 
 ### 注入分层（用户 12:31 拍板：小于 6 行够用，但要分成多层提醒）
 

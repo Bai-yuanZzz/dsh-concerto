@@ -478,3 +478,89 @@ test('⑮ 同 scope×period 不同 logPath 共存：后到块路径/块 id 带�
     assert.deepEqual(snapshot(root), snap, `${tag}: 删 index+terms 后 rebuild 逐字节一致`);
   }
 }));
+
+test('⑯ 多帧 zstd 尾帧半写：完整帧事件照常读回并落盘；单帧截断明确上抛且不落盘半行垃圾', () => withTmp((main) => {
+  assert.equal(typeof zlib.zstdCompressSync, 'function', 'Node 需支持 zstd（测试前提）');
+  const sid = 'cs-multi-292';
+  const log = path.join(main, '.dsh', 'sessions', 'ws-a', sid, 'session.v4.jsonl.zstd');
+  mkdirSync(path.dirname(log), { recursive: true });
+  const t0 = Date.parse('2026-12-15T10:00:00.000Z');
+  const frame1 = [
+    { type: 'session', version: 4, id: sid, createdAt: t0 },
+    { type: 'user/message', seq: 1, time: t0, data: { content: [{ type: 'text', text: SECRET }] } },
+    { type: 'assistant/message', seq: 2, time: t0 + 1000, data: { message: { content: [{ type: 'text', text: `答 ${SECRET}` }, { type: 'tool-call', id: 'call_1', name: 'pwsh', arguments: '{}' }] } } },
+  ];
+  const frame2 = [
+    { type: 'user/message', seq: 3, time: t0 + 2000, data: { content: [{ type: 'text', text: SECRET }] } },
+    { type: 'user/message', seq: 4, time: t0 + 3000, data: { content: [{ type: 'text', text: SECRET }] } },
+  ];
+  const z = (list) => zlib.zstdCompressSync(Buffer.from(`${list.map((e) => JSON.stringify(e)).join('\n')}\n`, 'utf8'));
+  const b1 = z(frame1);
+  const b2 = z(frame2);
+  writeFileSync(log, Buffer.concat([b1, b2.subarray(0, b2.length - 3)]));
+
+  const events = readSessionLog(log);
+  assert.deepEqual(events.filter((e) => e.seq !== undefined).map((e) => e.seq), [1, 2], '完整帧事件全部读回，半写尾帧丢弃');
+  assert.equal(events.length, 3, 'session 头 + 完整帧两条事件');
+
+  const root = resolveArchiveRoot(main);
+  writeProjection(main, events, { logPath: log });
+  const snap = snapshot(root);
+  const rows = Object.keys(snap)
+    .filter((rel) => rel.startsWith('blocks/') && rel.endsWith('.jsonl'))
+    .flatMap((rel) => snap[rel].trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+  const seqs = rows.map((r) => r.refs?.seq);
+  assert.ok(seqs.includes(1) && seqs.includes(2), '完整帧事件进入块');
+  assert.equal(seqs.includes(3) || seqs.includes(4), false, '半写尾帧事件不落盘');
+  for (const text of Object.values(snap)) assert.equal(text.includes(SECRET), false, '不落正文');
+
+  // CLI --sync 走同一路径：坏尾帧不拖垮整份日志，产物与直接投影逐字节一致。
+  const cliRoot = path.join(main, 'cli-root');
+  const r = spawnSync(process.execPath, [storeScript, '--sync', log, '--root', cliRoot], { encoding: 'utf8', cwd: main });
+  assert.equal(r.status, 0, `--sync 多帧坏尾日志失败: ${r.stderr}`);
+  assert.deepEqual(snapshot(resolveArchiveRoot(cliRoot)), snap, 'CLI 多帧坏尾日志输出与直接投影一致');
+
+  // 纯截断帧（没有任何完整帧）：明确上抛；sync 非 0 退出且不写块/索引。
+  const badLog = path.join(main, '.dsh', 'sessions', 'ws-a', 'cs-trunc-292', 'session.v4.jsonl.zstd');
+  mkdirSync(path.dirname(badLog), { recursive: true });
+  writeFileSync(badLog, b1.subarray(0, b1.length - 3));
+  assert.throws(() => readSessionLog(badLog), /no complete frame|zstd decompress failed/, '纯截断帧明确上抛');
+  const badRoot = path.join(main, 'trunc-root');
+  const rb = spawnSync(process.execPath, [storeScript, '--sync', badLog, '--root', badRoot], { encoding: 'utf8', cwd: main });
+  assert.notEqual(rb.status, 0, '纯截断帧 --sync 明确失败');
+  assert.equal(existsSync(path.join(resolveArchiveRoot(badRoot), 'index.jsonl')), false, '失败时不落盘块/索引');
+}));
+
+test('⑰ 同批一块因路径冲突改名：未改名块的 carry 指针同步指向新 id，与盘上 meta/index 一致', () => withTmp((main) => {
+  const logA = path.join(main, '.dsh', 'sessions', 'ws-a', 'cs-a', 'session.v4.jsonl');
+  const logB = path.join(main, '.dsh', 'sessions', 'ws-a', 'cs-b', 'session.v4.jsonl');
+  const ev = (seq, ts, sid) => ({ seq, ts, type: 'user/message', issue: '292', sid });
+  writeProjection(main, [ev(1, '2026-12-15T10:00:00.000Z', 'cs-a')], { logPath: logA });
+  const res = writeProjection(main, [
+    ev(1, '2026-11-30T23:50:00.000Z', 'cs-b'),
+    ev(2, '2026-12-01T00:10:00.000Z', 'cs-b'),
+  ], { logPath: logB });
+
+  const nov = res.blocks.find((b) => b.block === 'i-292:202611');
+  const dec = res.blocks.find((b) => b.block.startsWith('i-292:202612'));
+  assert.ok(nov && dec, '同批产出跨月两块');
+  assert.notEqual(dec.block, 'i-292:202612', '202612 与已有块路径冲突被改名');
+  assert.equal(nov.carryOut.length, 1);
+  assert.equal(nov.carryOut[0].block, dec.block, '未改名块的 carryOut 指向改名后的 id');
+  assert.equal(dec.carryIn[0].block, nov.block, '改名块的 carryIn 指向未改名块');
+
+  const root = resolveArchiveRoot(main);
+  const entries = readFileSync(path.join(root, 'index.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  const diskNov = entries.find((e) => e.block === nov.block);
+  const diskDec = entries.find((e) => e.block === dec.block);
+  assert.ok(diskNov && diskDec, '盘上 index 有这两块');
+  assert.deepEqual(nov.carryOut, diskNov.carryOut, '返回块与盘上 index 的 carryOut 一致');
+  assert.deepEqual(dec.carryIn, diskDec.carryIn, '返回块与盘上 index 的 carryIn 一致');
+  const metaNov = JSON.parse(readFileSync(path.join(root, 'blocks/i-292/202611.meta.json'), 'utf8'));
+  assert.deepEqual(metaNov.carryOut, diskNov.carryOut, '返回块与盘上 meta 的 carryOut 一致');
+  assert.equal(metaNov.carryOut[0].block, diskDec.block);
+
+  const snap = snapshot(root);
+  rebuild(root);
+  assert.deepEqual(snapshot(root), snap, '改名后 rebuild 逐字节一致');
+}));
