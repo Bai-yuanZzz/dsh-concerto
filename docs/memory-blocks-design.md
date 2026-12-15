@@ -4,7 +4,7 @@
 
 > 状态：设计稿，待用户拍板后开工。落盘 2026-12-15 11:10 +08:00，11:30 按用户澄清改正全量口径，11:55 用户定稿**三层精度索引**（L0 精简历史 / L1 叙事 / L2 探究）。回应时间线讨论 `note-f6dc0859dd9448d1`。
 > 定位：`docs/memory-architecture.md` §8 冷层升级的落地形态——底层全量记忆（**会话全部信息**）分块可召回、上层最近记忆会更新。只服务主管 `code_memory query`，不进派单 prompt。
-> 现场：写侧 `lib/index-child-end.js:444-458`（`appendEvent`+`rollEvents`）与 `lib/studio-memory-events.js:239`（按月下沉 `events-YYYY-MM.jsonl`，写归档→读回校验行数→再重写热层）；读侧 `queryEvents`:147 线性扫、`readRecentEvents`:131 尾 3 条；注入侧 `lib/preset.js:30/92/144`；索引层 `lib/studio-memory-index.js` 目前只列旧 `.md`，与事件块无关。
+> 现场：写侧 `lib/index-child-end.js:456-458`（`appendEvent`+`rollEvents`）与 `lib/studio-memory-events.js:239`（按月下沉 `events-YYYY-MM.jsonl`，写归档→读回校验行数→再重写热层）；读侧 `queryEvents`:147 线性扫、`readRecentEvents`:131 尾 3 条；注入侧 `lib/preset.js:21-68`；索引层 `lib/studio-memory-index.js` 目前只列旧 `.md`，与事件块无关。
 
 ## 一、块怎么分
 
@@ -121,7 +121,7 @@
 - 读侧：新增 `lib/memory-blocks.js`（读索引、选块、块内扫描、原文回取），`lib/studio-memory-index.js` 只保留旧 `.md` 清单，互不混用；`queryEvents` 改为「索引→块」两段式，保留旧线性扫作兜底（块目录缺失时）。原文回取优先用宿主原生 `session_event_read(seq)` / `session_event_search`；宿主对跨工作区会话报 `outside caller workspace` 时兜底 `zstd.exe -d -c <logPath>` 按 seq 取行（本会话实测过该路径）。
 - 注入侧：`lib/preset.js` 的记忆段只调 `renderReminder(phase, stats)`（R0/R1/R2 分层，合计 ≤6 行），不拼块目录字面量；派单 prompt 不注入。
 - 迁移：旧 `events-YYYY-MM.jsonl` 首次读时懒生成块（或一次性 `migrate`），生成后旧文件保留只读，不删。
-- 校验：`lib/studio-memory-events.js:327-379` 现有 demo 扩两条——「索引与块一致性（行数/字节/sha256）」「块内事件可被 query 命中且指针正确」；改回旧实现必红。
+- 校验：`lib/studio-memory-events.js:313-388` 现有 demo 扩两条——「索引与块一致性（行数/字节/sha256）」「块内事件可被 query 命中且指针正确」；改回旧实现必红。
 
 ## 六、全量边界释义（2026-12-15 用户澄清后改正）
 
@@ -177,7 +177,7 @@
 剩余三处：
 
 1. **已拍（用户 12:31，m33663）**：「小于6行确实够用了，但是我觉得完全可以分成多层提醒告知模型，有多少块可以查，怎么按需查」→ ≤6 行分层提醒：R0 规模+入口、R1 目录+层义+边、R2 用法（显式查询才出）。详见 [任务书 §三 注入分层](<./memory-blocks-architecture-task.md>) 与验收 8/9。
-   - 现场（`lib/preset.js:30` workspace memory、`:49` #279 按标签按需注入、`:78` 信件注入无 limit 截断、`:98` to=director）：注入是**每轮重复**的，本会话 `turn/start=632`。一行索引行约 300B：6 行 ≈1.8KB/轮 ≈1.1MB 累计，24 行 ≈7.2KB/轮 ≈4.5MB 累计；规则层 44 条超预算教训在前，24 行档排除。
+   - 现场（`lib/preset.js:26-43` workspace memory、`lib/preset.js:37-42` #279 按标签按需注入、`lib/preset.js:53-65` 信件注入无 limit 截断、`lib/preset.js:56` to=director）：注入是**每轮重复**的，本会话 `turn/start=632`。一行索引行约 300B：6 行 ≈1.8KB/轮 ≈1.1MB 累计，24 行 ≈7.2KB/轮 ≈4.5MB 累计；规则层 44 条超预算教训在前，24 行档排除。
 2. 是否现在就开单（实现 `lib/memory-blocks.js` + 改 `rollEvents`/`queryEvents` + 扩 demo），还是先只做索引行与迁移、检索留旧线性扫。
 3. `system/message` 归属（事实已由 12:24 补测纠正）：它是系统提示词逐轮快照、属请求元数据，按 I3 排除，走 `--meta <seq>` 显式回取——**这一半不再待拍**。仍待拍的是 `<system-reminder>`（149 行，含交接/时间采样/台账摘要/锚点）默认入 L1 还是 `--no-reminders` 才排除；默认按「入，标 `derived`」。
 

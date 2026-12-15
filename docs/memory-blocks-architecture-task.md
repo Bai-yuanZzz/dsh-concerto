@@ -15,7 +15,7 @@
 | **I4 单一召回出口** | `recall(query)` 是唯一取原文路径，持一个 `Budget{bytes, rows, hops}`；命中、邻域扩展、L2 展开、兜底全从同一预算扣，扣完 `TRUNCATED` + 剩余指针 | 多次 `--expand` 累计绕过单次回取上限；关系扩展扇出 |
 | **I5 显式层与显式面** | 每次返回必带 `layer: "L0"|"L1"|"L2"` 与 `surface`；L0 兜底是「明确返回 L0」，不是「降级成别的层」 | 静默降级成摘要；`current/shadowed/log-only` 取错面 |
 | **I6 根唯一** | `resolveArchiveRoot()` 一次 `resolve + normalize` 定根，索引行 `logPath` 绝对化；写侧/读侧都调它，路径判定锚点显式 | 副本 cwd 与主仓 root 落点分叉 |
-| **I7 静态前缀** | `prompt.section` 的 `text` 只收恒定字符串/字符串数组；状态、台账、信件、锚点、时间等现算事实一律走尾部追加消息或工具按需读，不进 system prompt 前缀 | 13:10 用户裁定：`lib/preset.js:143` 主管锚点这类动态段每轮改前缀，660 次 prompt rewrite / 70.47M tok re-billed；杜绝「内容变了 → 前缀断 → tools 与历史全重付」 |
+| **I7 静态前缀** | `prompt.section` 的 `text` 只收恒定字符串/字符串数组；状态、台账、信件、锚点、时间等现算事实一律走尾部追加消息或工具按需读，不进 system prompt 前缀 | 13:10 用户裁定：`lib/preset.js:45-51` 主管锚点这类动态段每轮改前缀，660 次 prompt rewrite / 70.47M tok re-billed；杜绝「内容变了 → 前缀断 → tools 与历史全重付」 |
 
 一句话核心：**单一真相 + 单向派生 + 单一分类入口 + 单一召回出口 + 显式层 + 唯一根**。§八八条隐患里六条源于「内容副本 / 双写点 / 多出口」，收口后不再需要后期补丁。
 
@@ -36,7 +36,7 @@
 
 - 新增 `lib/memory-blocks.js`：`classify` / `project` / `recall` / `resolveArchiveRoot` / `expand`（纯函数，无状态单例）。
 - `lib/studio-memory-events.js`（`rollEvents` 按月下沉）**不动**：它写的是 L0 摘要热层，与块投影两条独立写入线。
-- `lib/index-child-end.js:444-458`（`appendEvent` 旁）挂一条只读追加触发；或由 `memory-blocks` 直接读宿主日志增量投影，二选一在开工时按现场写侧定，报告需写明选了哪条。
+- `lib/index-child-end.js:456-458`（`appendEvent` 旁）挂一条只读追加触发；或由 `memory-blocks` 直接读宿主日志增量投影，二选一在开工时按现场写侧定，报告需写明选了哪条。
 - `code_memory query` / `lib/tools-studio.js` 接 `recall(query, budget)`，旧 `queryEvents` 线性扫保留为 L0 路径并显式标层。
 - 落盘物：`archive/blocks/<seqFrom>-<seqTo>.jsonl`、`archive/index.jsonl`、`archive/terms/<token>.idx`（派生物，可重建）。
 
@@ -76,7 +76,7 @@
 
 实测（`acp_cache` summary，`cs-16ql9mb`，4334 requests）：`total input 542.41M tok / cached 444.72M`（hit 82.0%）；miss 分解 `new content 6.61M`（~1526 tok/req fresh append）、`compress re-pay 2.30M`（374 folds）、`upstream-ttl-or-client-rewrite 88.78M`；`CACHE INVALIDATION` 里 **prompt rewrite 660 次 = 70.47M tok re-billed**，占 charged 71.47M 的 98.6%；`BODY STABILITY` 4288 对：`0 byte-identical`、`tail-append 0`、`mid-history 1090`、`tail(params/notes) 3196`。
 
-- **结论**：前缀缓存按前缀，稳定前缀 + 尾部追加只付尾巴；用户说的「一点点」就是那 1526 tok/req。现状把动态事实放进 `systemPrompt.section`（`lib/preset.js:29`/`:91`/`:143`/`:189`，order 3060/3070/3065/3055，都排在 `TOOL_SUBAGENT` 附近、消息历史之前），`text()` 每轮惰性重读 `state.md`/`live.json`/`pendingLetters`，返回值一变，其后 tools + 全部历史一起重付 → 70.47M。`lib/preset.js:130` 的 ponytail 注释已记下这个取舍：「这段在 system prompt 前缀里，state.md 一变就掉 cache；只在心跳时变，可接受」。
+- **结论**：前缀缓存按前缀，稳定前缀 + 尾部追加只付尾巴；用户说的「一点点」就是那 1526 tok/req。现状把动态事实放进 `systemPrompt.section`（`lib/preset.js:26-43`/`lib/preset.js:53-65`/`lib/preset.js:45-51`/`lib/preset.js:117-148`，order 3060/3070/3065/3055，都排在 `TOOL_SUBAGENT` 附近、消息历史之前），`text()` 每轮惰性重读 `state.md`/`live.json`/`pendingLetters`，返回值一变，其后 tools + 全部历史一起重付 → 70.47M。`lib/preset.js` 的 ponytail 注释已记下这个取舍：「这段在 system prompt 前缀里，state.md 一变就掉 cache；只在心跳时变，可接受」。
 - **机制收口**：注入层只保留恒定文本；动态事实按内容 hash 缓存、变了才换；换的那份从 `prompt.section` 挪到**请求尾部**（`agent/inbox/spliced` 的 `start` 指向消息数组末尾，或 `ctx.inject` 的尾部消息），不进 `tail(params/notes)` 区。核对口径（非机器闸，按 13:37 裁定）：BODY STABILITY 的 `tail-append > 0`、`mid-history` 下降、prompt rewrite 次数下降。
 - **边界**：88.78M unattributed 主要是上游 TTL/eviction 与 client wire rewrite，挪尾部修不了。承诺只到 prompt rewrite 这 70.47M，不承诺 82% → 100%。
 
@@ -113,7 +113,7 @@
 
 **本地段级 diff（本轮执行）**：`zstd.exe -d -c` 会话日志取相邻两条 `system/message` 快照（`seq=9`/`seq=198`，正文 19961/20003 字符），比对 `data.message.content[0].text`：首个差异 `firstContentDiff=15476`，落在**主管锚点的台账摘要**里 —— A 为 `- state：RUNNING 0 / REVIEW 0 / APPROVING 0 / READY 0 / DONE 98 / FAILED 4` 与 `### 台账摘要 RUNNING 0 … DONE 126 / FAILED 4`；B 为 `### 台账摘要 RUNNING 1 … DONE 126 / FAILED 4` 并新增 `#135 RUNNING mergeWor…`。`request/header`（`seq=16/200/215`）三份同为 162553B、只含 `config/adapterDefaults/tools`，没有 system 字段，证明 system prompt 由 `system/message` 单独承载、每轮重建。
 
-**因果链（verified 部分）**：`code_op set` / 合并闸 / `code_role_heartbeat` 改 `issues.json`、`live.json`、`.Concerto/memory/roles/director/state.md` → 下一轮 `lib/preset.js:143` 的 `prompt.section`（order 3065）`text()` 重读并现算锚点 + 台账摘要 → system prompt 正文在 15476 字符处字节变化 → 按前缀命中的缓存从该点断开，其后 tools 定义与全部历史重付（单次 `attributed` 100–165K tok，660 次合计 70.47M）。`lib/preset.js:130` 注释自承：「这段在 system prompt 前缀里，state.md 一变就掉 cache；只在心跳时变，可接受」——这是设计取舍，不是偶发故障。另外三段（`:29` 记忆/规则层、`:91` 信件、`:189` 纪律）同属每轮读盘的 `prompt.section`，是同类候选。
+**因果链（verified 部分）**：`code_op set` / 合并闸 / `code_role_heartbeat` 改 `issues.json`、`live.json`、`.Concerto/memory/roles/director/state.md` → 下一轮 `lib/preset.js:45-51` 的 `prompt.section`（order 3065）`text()` 重读并现算锚点 + 台账摘要 → system prompt 正文在 15476 字符处字节变化 → 按前缀命中的缓存从该点断开，其后 tools 定义与全部历史重付（单次 `attributed` 100–165K tok，660 次合计 70.47M）。`lib/preset.js` 注释自承：「这段在 system prompt 前缀里，state.md 一变就掉 cache；只在心跳时变，可接受」——这是设计取舍，不是偶发故障。另外三段（`lib/preset.js:26-43` 记忆/规则层、`lib/preset.js:53-65` 信件、`lib/preset.js:117-148` 纪律）同属每轮读盘的 `prompt.section`，是同类候选。
 
 **不是它引起的**：`user/message seq=14` 的 `<scenario_skills>` 状态块与 `seq=15` 的 time-context 快照是 `surfaceOp:"append"` 的尾部 user 消息，落在 `tail(params/notes)` 区，不改前缀；`head<1KiB 2` 只有 2 次 model/tools/sampling 变更，量级 368.8K。
 
@@ -121,9 +121,9 @@
 
 ### 归属判定（13:06：「这个引起源是我们自己的插件是吗？」）
 
-**是，段级实锤的那一处属于本仓插件**：`package.json:2`  `"name": "concerto"`、`"version": "0.2.0"`；`lib/preset.js:143-159` 注册 `prompt.section({ name: 'concerto: director anchor', order: base-35|3065, text: (context) => ... })`，`text()` 每轮 `roleStateSectionText(repoRoot, 'director')` + `liveSummaryText(readLiveSync(repoRoot))` 现算 —— 15476 处差异的 `- delta/- state/- risk/- next` 与 `### 台账摘要` 正是这段的产物。`lib/preset.js:130-131` 自承取舍：「这段在 system prompt 前缀里，state.md 一变就掉 cache；只在心跳时变，可接受。要更省 cache 就改成工具按需读，但那样换会话第一眼又接不上」。
+**是，段级实锤的那一处属于本仓插件**：`package.json:2-3`  `"name": "concerto"`、`"version": "0.2.0"`；`lib/preset.js:45-51` 注册 `prompt.section({ name: 'concerto: director anchor', order: base-35|3065, text: (context) => ... })`，`text()` 每轮 `roleStateSectionText(repoRoot, 'director')` + `liveSummaryText(readLiveSync(repoRoot))` 现算 —— 15476 处差异的 `- delta/- state/- risk/- next` 与 `### 台账摘要` 正是这段的产物。`lib/preset.js` 自承取舍：「这段在 system prompt 前缀里，state.md 一变就掉 cache；只在心跳时变，可接受。要更省 cache 就改成工具按需读，但那样换会话第一眼又接不上」。
 
-**但「660 次全是本仓插件」未证实，改写动作在宿主**：报告口径是 `host rewrote its system prompt between requests (#2350)`，`system/message` 986 条逐轮快照由宿主产出、`request/header` 只带 config/tools；宿主自身注入段（时间采样、scenario_skills、规则层、workspace memory）与 `mid-history 1092`、`CACHE SEAM 149 samples 13.58M` 都可能贡献。四段里 `:189 'concerto: copy discipline'` 的 `text` 是静态字符串数组（不引起变化），动态的是 `:29` 记忆/规则层、`:91` 信件、`:143` 主管锚点。
+**但「660 次全是本仓插件」未证实，改写动作在宿主**：报告口径是 `host rewrote its system prompt between requests (#2350)`，`system/message` 986 条逐轮快照由宿主产出、`request/header` 只带 config/tools；宿主自身注入段（时间采样、scenario_skills、规则层、workspace memory）与 `mid-history 1092`、`CACHE SEAM 149 samples 13.58M` 都可能贡献。四段里 `lib/preset.js:117-148` 的 'concerto: copy discipline' 的 `text` 是静态字符串数组（不引起变化），动态的是 `lib/preset.js:26-43` 记忆/规则层、`lib/preset.js:53-65` 信件、`lib/preset.js:45-51` 主管锚点。
 
 **结论**：主因归属本仓 concerto（有段级证据、有源码自承），修它应在**本仓开单**把动态段搬出前缀；不需要改宿主，也不需要停用那两个尾部注入。**未执行**：660 次的逐次段级归因（样本只证明锚点段一次）。
 
@@ -138,7 +138,7 @@
 | `<scenario_skills>` 状态块 | `user/message` `seq=14`，`source.kind:"scenario-skills"`, `form:"status"`, `digest:'["apk-reverse","ego-browser"]'`, `surfaceOp:"append"`, `role:"user"`，703B | **消息流尾部追加的独立 user 消息**，紧接 `request/header` `seq=16` 之前；内容恒定（digest 不变则文本不变） |
 | 时间感知 | `user/message` `seq=15`，`source.kind:"time-context"`, `form:"snapshot"`, `sections:[{name:"time-context",text:…}]`, `surfaceOp:"append"`, `role:"user"`，803B | **同一位置、紧随 skill 块之后**；内容每轮变（`Time sampled while preparing turn N, step M` / `Browser time zone` / `Elapsed`） |
 | 交接书 | `agent/inbox/spliced` `seq=5`，`target:"next-turn"`, `start:0`, `inserted:[{role:"user", source.kind:"user", rpcId:"cs:cs-16ql9mb:1bwjm17"}]` | **插到下一轮消息数组最前面**（`start:0`），一次性 |
-| 本插件四段 | `lib/preset.js:29`/`:91`/`:143`/`:189` 的 `prompt.section`，order 3060/3070/3065/3055 | **system prompt 前缀段**（`TOOL_SUBAGENT` 附近、tools 与历史之前） |
+| 本插件四段 | `lib/preset.js:26-43`/`lib/preset.js:53-65`/`lib/preset.js:45-51`/`lib/preset.js:117-148` 的 `prompt.section`，order 3060/3070/3065/3055 | **system prompt 前缀段**（`TOOL_SUBAGENT` 附近、tools 与历史之前） |
 
 - 结论：两类注入**已经在请求尾部**（`surfaceOp:"append"` 的 user 消息），与 `prompt.section` 前缀段是两个位置；时间注入是每轮变化的尾部内容，skill 状态块是恒定的尾部内容。它们对应 `BODY STABILITY` 的 `tail(params/notes) 3196` 区（报告 `tail-append 0`），所以 70.47M prompt rewrite 不能算到这两者头上。
 - 插件侧：`@deepseek-ai/dsh-skill`、`@deepseek-ai/dsh-skill-filesystem`、`@deepseek-ai/dsh-upstream-skills` 是宿主内置（`plugin_manager list_plugins` 全 `enabled:true`/`fiberPhase:"active"`）；`cordis_inspect Config.listConfigs` 前 100 条无用户自装插件，共 311 条。`<scenario_skills>` 的 `source.kind:"scenario-skills"` 属宿主技能状态注入器，非本仓 `lib/preset.js`。「没完成的插件」身份未由这两份目录证实，需 `plugin_manager list_plugins` 余下 209 条或 `Config.listConfigs` 余页再核（**未执行**）。
@@ -187,7 +187,7 @@
 - 三个前提：① 只追加不插入 —— `agent/inbox/spliced` 的 `start` 指向消息数组末尾，`start:0` 会把后面全部历史推走（`mid-history 1092`）；② 顺序每轮固定 —— 一轮在前一轮在后，同组内容位置交替会改尾部字节，落到 `tail(params/notes)` 3206 次，`tail-append 0` 说明现状一次都没做到；③ 放在 user 之后时模型把它当最新输入，按 #286 口径带 `[工作室]` 之类来源前缀，插件事实不自称用户。
 - 倾向放在真实 user **之后**：直接复用宿主 `surfaceOp:"append"` 的独立 user 消息通道（`<scenario_skills>` `seq=14`、`time-context` `seq=15` 已如此），不新造注入通道、不碰 tools/params 区。
 - 核对口径（非判据、不硬拦）：`BODY STABILITY` 出现 `tail-append > 0`、`mid-history` 与 prompt rewrite 计数下降。
-- 开单范围（**13:50 用户选「调整口径后再开」，施工单未提交，等新口径重写**）：一单改 `lib/preset.js` 三段动态段（`:29` 记忆/规则层、`:91` 信件、`:143` 锚点）迁出 `prompt.section` 的 `text()`；`:189` 静态段保留；含 `test/**`、`docs/**`、`changelog.d/**` 与验收 13/14 的本次核对。并发上限 4 用不上：同一文件并行分叉必冲突，一单最省。
+- 开单范围（**13:50 用户选「调整口径后再开」，施工单未提交，等新口径重写**）：一单改 `lib/preset.js` 三段动态段（`lib/preset.js:26-43` 记忆/规则层、`lib/preset.js:53-65` 信件、`lib/preset.js:45-51` 锚点）迁出 `prompt.section` 的 `text()`；`lib/preset.js:117-148` 静态段保留；含 `test/**`、`docs/**`、`changelog.d/**` 与验收 13/14 的本次核对。并发上限 4 用不上：同一文件并行分叉必冲突，一单最省。
 - 顺序（用户 13:48 定）：**先做前缀变动修复，再排记忆层改动实现**；skill 主管会话那边的规则学习搁置。
 
 ### 13:59「所有注入全放 user 头」评估（用户追问「为什么不考虑」）
@@ -202,8 +202,8 @@
 
 ### 14:03 用户口径定稿（「就本仓内容放到 user 头，时间感知这些默认追加到 user 尾部，之前不是说索引这块就是这么来吗？」）
 
-- **本仓动态段 → user 头**：`lib/preset.js` 三段动态段（`:29` 记忆/规则层、`:91` 信件、`:143` 主管锚点）迁出 `prompt.section`，改为独立 user 消息追加在消息流尾部、**排在真实 user 之前**；每轮顺序固定（…历史 → 本仓动态块 → 真实 user → 宿主尾部注入 → request）。刷新频率 = 每 turn 一次。
-- **静态段留前缀**：`:189` `'concerto: copy discipline'` 是恒定 `text` 数组，按 I7 保留在 `prompt.section` 不动（搬它只增 token，无缓存收益）。
+- **本仓动态段 → user 头**：`lib/preset.js` 三段动态段（`lib/preset.js:26-43` 记忆/规则层、`lib/preset.js:53-65` 信件、`lib/preset.js:45-51` 主管锚点）迁出 `prompt.section`，改为独立 user 消息追加在消息流尾部、**排在真实 user 之前**；每轮顺序固定（…历史 → 本仓动态块 → 真实 user → 宿主尾部注入 → request）。刷新频率 = 每 turn 一次。
+- **静态段留前缀**：`lib/preset.js:117-148` `'concerto: copy discipline'` 是恒定 `text` 数组，按 I7 保留在 `prompt.section` 不动（搬它只增 token，无缓存收益）。
 - **宿主注入不动**：`<scenario_skills>`、`time-context` 保持现状（`surfaceOp:"append"`，user 之后，seq=14/15）；它们的内容由宿主生成，本单不改宿主。
 - **索引归属**：用户提醒「之前不是说索引这块就是这么来吗」——指 `docs/memory-blocks-design.md` 与任务书 §三 的既有设计：记忆块索引/动态事实走**尾部追加**或工具按需读，与 `time-context` 同形态（user 之后）。所以将来索引注入口归「user 尾追加」类，不随本仓动态三段搬去 user 头。两处都在全部历史之后，缓存前缀都保得住；差别只在 recency 顺序与刷新点。
 - **不在本单**：交接书 `agent/inbox/spliced` 的 `start:0`（跨会话投递，属来信层；改动另算）、宿主 skill/time 注入、记忆层实现（排本单之后）。
