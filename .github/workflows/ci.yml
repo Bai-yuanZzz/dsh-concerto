@@ -12,6 +12,10 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Ensure main baseline
+        run: git fetch --no-tags origin +refs/heads/main:refs/heads/main
       - uses: actions/setup-node@v4
         with:
           # 版本依据：package.json 无顶层 engines.node；本地回归实测 Node v24.22.1；
