@@ -66,6 +66,7 @@
 - **`submit` 与 `dispatch`**：都要 body 含非空 `## 怎么做` 段，点名的仓库路径须落在 `write_scope` 内（reviewer / auditor 豁免），否则拒 `BODY_NO_PLAN` / `BODY_PLAN_OUT_OF_SCOPE`（`不在写域：`路径`（理由）` 可放行）。`submit` 只备单：建副本 + READY 台账，不起会话，之后主 Agent 自己起子会话用 `set childId=` 登记；`dispatch` 建副本并直接起子会话。
 - **region 已退役**：不再按 region 复用子会话或分组，`regions/` 记忆目录已无生产者（读写函数仍在，仅自测调用），`regions.json` 代码已无引用。在飞新建实现者派单仍受活写者上限 `MAX_GROUPS = 2` 约束（`LIVE` / `RESUMABLE` / `UNKNOWN` 占名额，`DEAD` 释放，超限拒 `TOO_MANY_GROUPS`），审校 / 审计不吃这道闸；这与 region 分组无关。
 - **`/concerto-watch` 子命令**：`on` / `off` / `init` / `scan` / `interval <ms>` / `github <owner/repo>` / `github off` / `token <pat>` / `token off` / `pr <issueId>` / `cancel <issueId>`（`stop` 同义）/ `inherit <newSid>`（从当前会话继承）或 `inherit <fromSid> <newSid>`（显式指定旧会话）/ `unlink`；无参看状态。
+- **`/concerto-mode` 子命令**：`on [工作区]` / `off [工作区]` / `status [工作区]`（无参按 `status`），按工作区开关协作模式（PR 模式，落该工作区 `.Concerto/issues/_meta.json` 的 `prMode`）。工作区省略 = 当前会话工作区；可给相对会话 cwd 的相对路径或绝对路径，目标必须存在、是目录且在授权工作区清单内。`on` 后 `code_merge` 过闸后 push 分支并建 PR，`off` 走本地合并；`status` 只读回执。与 `code_op set prMode` / 面板操作等效。
 - **面板**：DSH 右栏 iframe `/concerto/?sid=…&dir=…`，入口在侧栏底部启动器（`sidebar.footer.action` → `sidebarRight.openTab('concerto')`，旧宿主回退为左侧面板图标）。页面在 `web/`：React + heroUI，Vite 构建到 `lib/web-dist/` 内联进 HTML；含监控计数卡、仓库列表、issue 列表与详情、设置（界面偏好）弹窗与待办悬浮窗（原生 DOM）。BotHarness 宿主经 `dockPanels` 多注册两个面板：「仓库列表」（左栏，`/concerto/?view=repos`）与「监控」（右栏，`/concerto/?view=monitor`），设置通过 `botharness.settings.section` 插入。面板内保存的「界面偏好」存在浏览器 `localStorage`，不落 `.Concerto`。
 - 操作手册随包分发：`skills/agent-team-autonomy/SKILL.md`。
 
@@ -81,7 +82,7 @@
 ### 建 PR
 
 - 对已完成的 issue 用 `/concerto-watch pr <issueId>`、`concerto` 的 `pr` action 或面板的建 PR 按钮；走本机 `gh` CLI（`gh auth status` 检查登录，分支 `issue/<id>`，`git push` 后 `gh pr create --base main --head issue/<id>`，PR 链接评论回原 issue）。gh 凭据在 gh 自己的 hosts.yml；`watch` / 面板里的 GitHub PAT 只用于 REST 拉取与回写，不用于建 PR。
-- **PR 模式**（`code_op set prMode=true`，不带 id）：`code_merge` 过闸后不本地合 main，改为 push 副本分支并建 PR（需绑定 GitHub 源）；PR 审校结论回写 PR（review + 报告评论，带幂等标记）。`prRepo` / `prHeadOwner` 可显式覆盖。
+- **PR 模式**（`code_op set prMode=true` 或 `/concerto-mode on [工作区]`，不带 id）：`code_merge` 过闸后不本地合 main，改为 push 副本分支并建 PR（需绑定 GitHub 源）；PR 审校结论回写 PR（review + 报告评论，带幂等标记）。`prRepo` / `prHeadOwner` 可显式覆盖。
 - **fork 自动识别**：`git remote -v` 同时有 `origin`（fork）和 `upstream`（原仓库）时，自动提上游、`--head` 用 `origin` 的 owner。
 - `autoMerge` action 可对某条 issue 请求条件式 PR 自动合并（仅在 GitHub 配置 `autoMerge=true` 且全部资格通过时排队）。
 
