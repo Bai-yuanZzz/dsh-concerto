@@ -10,7 +10,7 @@ import './helpers/coordinate-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -26,7 +26,9 @@ function git(cwd, ...args) {
 
 /** 临时主仓库 + 一条真副本（`git worktree add`，副本根带 `.git` 文件）。 */
 function makeRepoWithCopy() {
-  const base = mkdtempSync(join(tmpdir(), 'cs-ledger-root-'));
+  // Windows 上 mkdtempSync 可能返回 8.3 短路径，而 `git worktree list` 输出长路径；
+  // 先展开真实路径，夹具与 git 的输出才同形（#308）。
+  const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'cs-ledger-root-')));
   const main = join(base, 'main');
   const copy = join(base, 'copy');
   mkdirSync(main);
@@ -52,7 +54,8 @@ test('① 主工作树放行，副本被拒且回执给出主工作树路径', (
     assert.equal(refused.code, 'LEDGER_NOT_AT_ROOT');
     assert.match(refused.message, /台账只在主工作树/);
     // 回执必须给出能照着改的东西：主工作树路径 + work= 的写法；只说「不许写」等于让人自己猜。
-    // 路径来自 `git worktree list`（Windows 上是正斜杠），按分隔符/大小写归一后比。
+    // 路径来自 `git worktree list`（Windows 上是展开后的长路径、正斜杠）；
+    // 夹具已用 realpathSync.native 展开短路径，这里只按分隔符/大小写归一后比。
     const flat = (p) => p.replace(/\\/g, '/').toLowerCase();
     assert.ok(flat(refused.message).includes(flat(`work=${repo.main}`)), `回执应含 work=${repo.main}：${refused.message}`);
     assert.ok(flat(refused.message).includes(flat(`${repo.main}/.Concerto/issues/`)), '回执应指出真台账在哪');
