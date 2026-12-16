@@ -47,7 +47,7 @@
     "cordis.patch.yml",
     "README.md"
   ],
-  "license": "MIT",
+  "license": "BUSL-1.1",
   "keywords": [
     "dsh",
     "dsh-plugin",

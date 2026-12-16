@@ -276,4 +276,4 @@ Claude Desktop 等客户端配置示例：
 
 ## 许可
 
-MIT。
+本仓库以 Business Source License 1.1（`BUSL-1.1`）发布：非生产用途可复制、修改、再分发；生产或商业使用需向 Licensor 获取授权。自 Change Date（2030-12-16）起转为 Apache License 2.0，详见 [`LICENSE`](LICENSE)。
