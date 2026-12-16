@@ -2,7 +2,7 @@
 
 > 本文是开发规则：多人协作、GitHub 同步、PR 合并、CI 红处理、预防措施的定稿。
 > GitHub 侧状态标签、`/claim` 机器人、分支与 PR 约定见 [github-workflow.md](github-workflow.md)（#297；状态标签与认领规则以该文为准，§4 已按 #298 改写）。
-> 2026-11-27 与用户讨论定稿。SKILL.md 的开工五阶段是「怎么开发」，本文是「怎么合流」。行号按本单提交 `6c86eca` 取（#285 按落地树重取；跨 commit 会漂，引用前先重 grep）。
+> 2026-11-27 与用户讨论定稿。SKILL.md 的开工五阶段是「怎么开发」，本文是「怎么合流」。行号按 main `64b1902a` 取（#307 整篇按落地树重取；跨 commit 会漂，引用前先重 grep）。
 
 ## 0. 总原则
 
@@ -78,7 +78,7 @@
 | issue 标题/正文/标签 | GitHub | 远程改 → 刷新本地快照 |
 | status `status:*` 标签 | GitHub | 远程标签 → 本地 `status`/`executionStatus`（仅本轮真实抓取的快照；缓存快照的 labels 不作状态真源）；本地状态变化（含 watcher 驱动的 PR 合并 → DONE、关闭未合并 PR → READY）→ 只写 `status:*`（单枚 add / 逐枚 remove，绝不整表替换、不 PATCH） |
 | 负责人 assignees | GitHub | 远程改 → 本地 `assignee`/`assignees`/`assigneeWarning`：0 人 = 未认领、1 人 = 认领者、>1 人 = 告警（取列表第一个，告警落 `runtime/remote-writeback-warnings.jsonl`） |
-| issue open/closed | GitHub | 远程关 → 只记 `closedByRemote`（`lib/watcher-remote.js:58` 早返回，`status`/`closedReason` 都不动）；远程重开 → 本地回 READY |
+| issue open/closed | GitHub | 远程关 → 只记 `closedByRemote`（`lib/watcher-remote.js:86` 早返回，`status`/`closedReason` 都不动）；远程重开 → 本地回 READY |
 | 状态映射（#298） | GitHub 标签 | 单一来源 `lib/status-labels.js`：`status:ready/running/review/approving/failed/done` ↔ `READY/RUNNING/REVIEW/APPROVING/FAILED/DONE`；`PLANNING`/`AUDITING` 写入时并入 `status:running`，读回为 `RUNNING`。open issue 没有 `status:*` 标签按 READY 口径：本地快照曾带过 `status:*` 又被移除 → 回落 READY；从未带过标签的老单保持本地状态（不误降级）。标签驱动的状态写不改用 `source:'remote'`/`reopen`：不重开本地终态（DONE/FAILED），`RUNNING → READY` 按本地守卫拒绝；被拒时把 `status:*` 标签收敛回本地状态。多枚 `status:*` 冲突（如 `status:ready` + `status:done`）取第一个已知标签、记 `status-label-conflict` 告警并把标签收敛为单枚。生命周期事件优先于标签真源：远端重开（`newAttempt`）当轮跳过一切标签覆盖，本地落 READY 后由 watcher 把远端旧 `status:*` 收敛成 `status:ready`。**写回失败留 `statusLabelPending` 标记**：本地状态已推进但 `status:*` 写回失败时记下该状态，下一轮 fresh 抓取的旧标签不当真源（否则会把 REVIEW/APPROVING 回退成旧 running），写回成功后清标记；远端标签与本地一致时也会清掉残留标记 |
 | 本机字段（childId/worktree/会话/marks/报告） | 本地 | 远端对账不覆盖；远端写回失败（标签 add/remove 出错）不回滚本地状态，只留告警与回执 |
 | 终态与关单理由 | status 走 `status:*` 标签；`closedReason` 本地 | 远程 PR 合并 → 本地 DONE + `closedReason=merged` + 关单 + 回写 `status:done`；结算/改状态（含 watcher 驱动的状态变化）→ 同步 `status:*` 标签。远端 close 仍只记 `closedByRemote`（不改本地 status，故不写 `status:done`） |
@@ -93,7 +93,7 @@
   blocked`（外部阻塞）`/ failed`（跑挂）。写入方只有结算（`lib/concerto-dispatch-land.js` 的 `settleIssue`）；
   非 `merged` 的理由同时记 `closedReasonBy` / `closedReasonAt` / `reason`（谁、何时、为什么）。
 - 人工中止不再借 `FAILED`：`code_op cancel` 与收件箱的 `cancel|stop` 都落 `DONE + closedReason=abandoned`。
-- 远端 `state_reason=not_planned`：action 层（`lib/remote-sync.js:174`）算 `DONE + abandoned`，但走到落盘时被 `lib/watcher-remote.js:58` 的 `REMOTE_CLOSE_STATUSES` 早返回拦住 —— 实际只写 `closedByRemote:true`，`status` 不动、`closedReason` 被丢。所以「远端关单 → 本地状态跟着变」目前**没有生效**；要不要让它真正落 `DONE` 属行为变更，**未开单**，等用户拍板。本地不再自造 `CANCELLED` 这个第九状态（两端都不再产出它）。
+- 远端 `state_reason=not_planned`：action 层（`lib/remote-sync.js:225`）算 `DONE + abandoned`，但走到落盘时被 `lib/watcher-remote.js:86` 的 `REMOTE_CLOSE_STATUSES` 早返回拦住 —— 实际只写 `closedByRemote:true`，`status` 不动、`closedReason` 被丢。所以「远端关单 → 本地状态跟着变」目前**没有生效**；要不要让它真正落 `DONE` 属行为变更，**未开单**，等用户拍板。本地不再自造 `CANCELLED` 这个第九状态（两端都不再产出它）。
 - 读模型在 `lib/concerto-outcome.js`（纯函数，不读盘不跑 git）：`code_state` 每行显示 `｜关单 <理由>`，
   说不通的组合挂 `｜⚠ GAP`，五条：`DONE_UNEXPLAINED` / `FAILED_BORROWED` / `FAILED_UNWRITTEN` / `ORPHAN_MERGE` / `MERGED_NO_EVIDENCE`。
   其中 `FAILED_BORROWED`（FAILED 但 error 写的是「人工中止」）与 `FAILED_UNWRITTEN`（FAILED 但 error 是空的 = 现役代码写不出来）
@@ -151,7 +151,7 @@
 - 规则层（`.Concerto/memory/rules.json`）是 **per-workspace** 的：`code_op` / `concerto` 的 `rule` 回执会给出 `root=…（…/rules.json）`、`现共 N 条`、`注入 X/2000`（带 role 时标「role=… 视角」，注入量按该视角算）；跨工作区比较规则前先对 `root`，两个 root 不同就不是同一份规则层（#181）。
 - GitHub 评论 → 不落地，面板给「GitHub 原单」链接
 - **信件（`code_letter`）不进台账**：一信一文件，落 `<工作区根>/.Concerto/letters/inbox/<safe-from>__<at-UTC紧凑>.json`（`lib/letter-mailbox.js` 的 `letterFileName`，如 `u1__20261213T073709Z.json`，撞名加 `-1`）；信封规范 `dsh-letter/v1`（同文件 `LETTER_SCHEMA`）= `{schema,id,at,from,to,body,state,re?,project?}`，`from` 由插件按会话身份判、`to` 可填会话 id（缺省 `director`）。同目录 tmp 写全 + `linkSync` **排他落地**（`writeLetter`：目标已存在即 `EEXIST` 才试 `-1`；不能换回 `renameSync` —— 它会静默覆盖同名目标，两个进程同秒同 `from` 写会丢一封）；缺字段/坏 JSON 跳过并计 `bad`，绝不删文件。老 `letters.jsonl` / `.moved.jsonl` 只读兼容（`scanMailbox`），不重写不删除、不做存量迁移。`lib/concerto-letters.js` 是兼容门面，导出名/入参/返回形状不变。
-- 「信箱：N 封未读 + 最新一封」动态块（`lib/preset.js:21` 的 `dynamicText`，走 `agent/pre-step` 的 user 头注入，不再进 system prompt）读 `lib/concerto-letters.js:41` 的 `pendingLetters`：未读 = `inbox/` 里的信文件 + 老 jsonl 未归档行，按 `to` 精确过滤，**不按 limit 截断、不按 `state` 判未读**（`replied` 只是展示用的派生值，回过信不等于读过信）。注入只显示计数与最新一封，**没注入到不等于没人写过信**。
+- 「信箱：N 封未读 + 最新一封」动态块（`lib/preset.js:23` 的 `dynamicText`，走 `agent/pre-step` 的 user 头注入，不再进 system prompt）读 `lib/concerto-letters.js:41` 的 `pendingLetters`：未读 = `inbox/` 里的信文件 + 老 jsonl 未归档行，按 `to` 精确过滤，**不按 limit 截断、不按 `state` 判未读**（`replied` 只是展示用的派生值，回过信不等于读过信）。注入只显示计数与最新一封，**没注入到不等于没人写过信**。
 - **读侧缺省 = 你自己的信箱**：`code_letter action=inbox`（`lib/tools-letter.js:65`）不带 `to` 时按调用者身份取键（`lib/tools-letter.js:46` 的 `selfKeys`）—— 普通会话只有自己的会话 id，主 Agent（根会话，`lib/concerto-review-identity.js` 的 `auditIdentityOf` 判 `main`）再并上缺省收件键 `director`。这条是闭环的前提：`to=<会话 id>` 投来的信若读侧只认 `director`，收件人读不到、信永不归档，轮询只按「未读周期开始」唤醒这一组一次，之后不再叫。`to` 显式给了就只认它。
 - **读即归档**：`code_letter action=inbox` 把本批信文件 `renameSync` 进 `.Concerto/letters/archive/`，并在 `.Concerto/letters/archive.md` 按 `## <id>` 幂等追加完整正文，两步在同一把 `withFileLock` 目录锁里（`lib/letter-mailbox.js` 的 `archiveLetters`）；**文件位置就是已读状态**，不再写 `.moved.jsonl`。回看历史用 `all=true` 或带 `since`，这两条只读不归档，且**不按收件人收窄**（承诺是「回看全部历史」，收窄会静默改口径）。
 - **读即归档的失效场景（必须记住）**：主管取完信还没处理就断（宿主重启 / 429 / 会话被中止），信已经搬出 `inbox/` —— 注入段计数直接归零、下个会话看不到这封信，但事并没办。此时 `archive/` 里那份信封与 `archive.md` 那条的 `- archivedAt` / `- archivedBy` 是唯一痕迹，按 `## <id>` 或 grep 找回；**信箱空了 ≠ 事办了**。归档失败（`LETTER_ARCHIVE_FAILED`）时回执带「归档失败：…」，信文件留在 `inbox/`，下次读会重试（只补没写过的 `## <id>` 摘录），不会静默丢信。
@@ -159,7 +159,7 @@
 ### 信件方案 C：轮询唤醒（#277）
 
 - `lib/watcher-poll.js:81` 的 tick 每 `intervalMs` 读 `lib/letter-mailbox.js` 的 `scanMailbox(dir)` 取全部未读，按 `groupByTo` 分组，只投**未读周期开始**的组（`lib/watcher-poll.js:87`）：watcher entry（`lib/watcher-poll.js:64`）上的 `letterWakeSent` 按 `to` 记「已提醒」集合，只有投递成功的组才进集合（`lib/watcher-poll.js:91`），某组 pending 清空（读侧归档）时从集合删掉复位（`lib/watcher-poll.js:82`）。#285 之后**去重是机制、不是文案**：不靠 `letterBackoffUntil` 拉长冷却，也不设 `noWake` 标记；同一未读周期 N 轮 tick 只叫一次，短期来两封也只占一次唤醒。轮询节拍仍由 `lib/concerto-watch.js:41` 的 `normalizeWatch` 与会话 GitHub 配置取较快的一档夹到 `MIN_INTERVAL_MS`，轮询器 key 仍是 `lib/watcher-poll.js:55` 的 `canonicalWorkspace(dir) + '::' + sid`。
-- 与注入段**同源的 pending 集合**：`lib/preset.js:21` 的 `dynamicText` 也走 `pendingLetters`（同一份 `scanMailbox`），只是注入按 `to:'director'` 过滤、唤醒按 `to` 分组；C 只读，不动信文件、不改归档语义。
+- 与注入段**同源的 pending 集合**：`lib/preset.js:23` 的 `dynamicText` 也走 `pendingLetters`（同一份 `scanMailbox`），只是注入按 `to:'director'` 过滤、唤醒按 `to` 分组；C 只读，不动信文件、不改归档语义。
 - 消息**只报「有来信」且带来源前缀**：`lib/watcher-poll.js:136` 的 `letterWakeText` 固定输出一句「[Concerto] 你有来信。」（#286：方括号前缀取面板名「Concerto」，用来与用户手发的一句话区分，不用旧插件 id），不带封数、不带逐封 `id` / `from` / 摘要，不含「请回信 / 请处理 / 请查看 / 回复 / code_letter / VERDICT」等要求回应或指令的字样，也没有任何自动回信动作；仍按 `to` 分组投递，每组只投本组，别组正文不外泄。被唤醒方读得回自己的信靠读侧缺省（上面「读侧缺省 = 你自己的信箱」），不靠这段文案。**唤醒不等于必须回信**，回不回由收信方按场景判断。
 - 「读没读」与「回没回」分开：前者是 `inbox/` → `archive/` 的文件搬运，后者只是读取时派生的 `state:'replied'`，**不参与唤醒**；已归档的信即便派生了 replied 也不再投。
 - 投递复用 GitHub 唤醒那条 `env.promptText(sid,text)` 路径（`lib/watcher-poll.js:118` 的 `deliver(parent,text,to)`）：sid 由 `to` 经 `lib/watcher-poll.js:22` 的可替换钩子 `env.resolveRecipient` 解析，默认恒等（`to` 原样当 session id），`to:'director'` 或解析不出时退回 `sessionIdOf(parent)`；拿不到 sid 或 `promptText` 抛错静默跳过，单次失败不打断 `entry.busy` 保护的轮询，下一轮照判。#282 换钩子去查 `.Concerto/projects.json` 的 `directorSessionId` 即可，不动 `deliver`；投递失败的组不进 `letterWakeSent`，照 #282 的 `letterBackoffUntil`（`lib/watcher-poll.js:93`）冷却后补投，信仍留在 `inbox/`。
@@ -175,7 +175,7 @@
 ```
 
 - tag 段只在 issue 有显式 tags 时出现；folders 不进标题。
-- **报告里的提交号必须可解析**（#227）：`settleIssue`（`lib/concerto-dispatch-land.js:233`，判定在 `lib/report-sha-check.js:109` 的 `unresolvedReportShas`）把报告里每个像提交号的 token 逐个在「副本 → 主仓」两级里 `git cat-file` 验（大小写不敏感，比对前归一为小写）。副本已合完被拆掉时先试主仓 —— 引用主干 merge commit 照常放行；两级都解析不出来 ⇒ 结算拒绝（`REPORT_SHA_UNVERIFIED`，status 不前移），报告正文与幽灵 sha 照录进 `reportUnverified` 留证，且这一轮**不回写 GitHub 评论**（幽灵 sha 不对外发）。出口只有一条：把报告里的号换成 `git -C <副本> log --oneline -1` 的真值，再 `code_op set id=N status=REVIEW report='<修正后的报告>'` 重落（`reportUnverified` 由这次重算清掉）。外部仓库的提交写 `owner/repo@<sha>`：`@` 后的 sha 不纳入本仓校验，但结算与 `set report=` 的回执会列出「豁免了哪几个 token」。纯十进制 7–39 位（日期 `20261211`、单号 `#1234567`、计数）不算提交号形态；`executed=21/24`、`VERDICT:` 协议行同理不误判。行号按本单提交 `329b65b` 取（`settleIssue` 与 `unresolvedReportShas` 两处已按该树核对）。
+- **报告里的提交号必须可解析**（#227）：`settleIssue`（`lib/concerto-dispatch-land.js:237`，判定在 `lib/report-sha-check.js:109` 的 `unresolvedReportShas`）把报告里每个像提交号的 token 逐个在「副本 → 主仓」两级里 `git cat-file` 验（大小写不敏感，比对前归一为小写）。副本已合完被拆掉时先试主仓 —— 引用主干 merge commit 照常放行；两级都解析不出来 ⇒ 结算拒绝（`REPORT_SHA_UNVERIFIED`，status 不前移），报告正文与幽灵 sha 照录进 `reportUnverified` 留证，且这一轮**不回写 GitHub 评论**（幽灵 sha 不对外发）。出口只有一条：把报告里的号换成 `git -C <副本> log --oneline -1` 的真值，再 `code_op set id=N status=REVIEW report='<修正后的报告>'` 重落（`reportUnverified` 由这次重算清掉）。外部仓库的提交写 `owner/repo@<sha>`：`@` 后的 sha 不纳入本仓校验，但结算与 `set report=` 的回执会列出「豁免了哪几个 token」。纯十进制 7–39 位（日期 `20261211`、单号 `#1234567`、计数）不算提交号形态；`executed=21/24`、`VERDICT:` 协议行同理不误判。行号按 main `64b1902a` 取（`settleIssue` 与 `unresolvedReportShas` 两处已按该树核对）。
 - reviewer 报告的发现表放在「做法」，「需人工确认」写进「遗留」，`- [经验]` 行在 `VERDICT:` 之前，`VERDICT:` 仍是最后一行。
 - 面板渲染只把 `问题/做法/验证/遗留` 四个标签行加粗换色，正文与段落顺序不动（不引 markdown 渲染库）。
 
@@ -386,7 +386,7 @@ flowchart TD
 
 人只出现在三点：修两轮还红、普通功能确认、核心/安全审查。
 
-行号按本单提交 `329b65b` 取（本文件中的 path:line 引用；#278 整篇按落地树重取，banner 与取值同源）。
+行号按 main `64b1902a` 取（本文件中的 path:line 引用；#307 整篇按落地树重取，banner 与取值同源）。
 
 ## 13. 批量迁移未完成本地单到 GitHub（#300）
 
