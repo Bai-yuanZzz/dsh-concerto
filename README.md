@@ -16,8 +16,8 @@
       name: 'concerto'
 ```
 
-- 包名 `concerto`；peerDependencies：`dsh >=0.2.0-rc.1`、`cordis >=4.0.4 <5.0.0`。
-- 插件不注册主 Agent 预设，也不提供「角色 → 模型」指派页；派出去的子 Agent 直接用主管（当前会话）的模型与 reasoning effort。
+- 包名 `concerto`；peerDependencies：`@deepseek-ai/dsh >=0.2.0-rc.1`、`@deepseek-ai/cordis >=4.0.4 <5.0.0`、`@deepseek-ai/schemastery >=3.18.4 <4.0.0`。
+- 插件不注册主 Agent 预设，也不提供「角色 → 模型」指派页；派出去的子 Agent 请求不传 `agentOptions`（`lib/dispatch.js` 的 `buildDispatchRequest`，route 为空），由宿主继承父 Agent（主管）的模型与 reasoning effort。
 - 面板前端源码在 `web/`，`npm run build:web` 构建到 `lib/web-dist/`（`concerto.js` / `concerto.css`，由 `lib/concerto-web.js` 内联进页面）。改 `web/` 后要重建，刷新页面才会看到新界面。
 
 ## 多仓怎么用
@@ -42,7 +42,7 @@
 | `code_map` | 依赖图：扫各包清单（package.json / go.mod / Cargo.toml / pyproject.toml / requirements.txt / pom.xml）建内部依赖图、列外部依赖、找循环依赖。 |
 | `code_kb` | 代码范例库：`status` / `add` / `fill` / `search`，存 `<repo>/.Concerto/kb/index.json`。`search` 优先用本机 ollama 的 `bge-m3` 向量检索（`http://127.0.0.1:11434/api/embeddings`，1024 维），失败退词法。 |
 | `code_memory` | 记忆索引：`recent` 读事件热层尾部；`query` 有块索引走 recall（默认 L1，`layer:2` / `expand` 显式 L2，`hops` 最多 1），无索引或给了 `repos` 回落线性扫热冷两层；`knowledge` 列知识条目；省略 action 则列各层记忆文件。层：workspace / session / agent / region（已休眠）/ legacy。 |
-| `code_letter` | 信件层：`send` 投一封 / `inbox` 收件箱 / `reply` 回信；一信一 JSON，存 `<repo>/.Concerto/letters/`，读后归档到 `letters/archive/`。`from` / `by` 由插件按会话身份判，`to` 缺省 `director`，回信把原信置 `replied`。 |
+| `code_letter` | 信件层：`send` 投一封 / `inbox` 收件箱 / `reply` 回信；一信一 JSON，落 `<repo>/.Concerto/letters/inbox/`，读后移到 `letters/archive/`（另幂等追加 `letters/archive.md`）。`from` / `by` 由插件按会话身份判，`to` 缺省 `director`，回信把原信置 `replied`。 |
 | `code_role_heartbeat` | 主管锚点：写 `<ws>/.Concerto/memory/roles/<role>/state.md`（delta / state / risk / next，超 200 行留最后 200）；可选 `decision` 追加到 `decisions.md`（超 500 行轮转到 `.1`）；`role` 默认 `director`。 |
 
 ## 合并闸
@@ -59,12 +59,12 @@
 
 ## 监听 → 派单 → 报告
 
-- **配置**：`<repo>/.Concerto/watch.json`（`enabled`、`inbox` 默认 `.Concerto/inbox`、`intervalMs` 默认 60000、最小 10000）。
+- **配置**：`<repo>/.Concerto/watch.json`（`enabled`、`repo`（可选，仓库内的子目录）、`inbox` 默认 `.Concerto/inbox`（叠在 `repo` 之上）、`intervalMs` 默认 60000、最小 10000）。
 - **收件**：`<dir>/.Concerto/inbox/*.json`，形状 `{ id?, title, body, folders?, ... }`；轮询扫到后规范化派单，已派成功/重复的归档移出收件箱，被拒的留到下一轮重试。
-- **规范化**：`lib/concerto-intake.js` 的 `normalizeIssue` 是统一入口（本地收件 / GitHub issue / `submit` / HTTP intake 都走它）。`folders` 只认显式字段或正文里的 `folders: …` 标记；`write_scope` 由 `folders` 派生 `<folder>/**`（`folders` 含 `lib` 时并入 `README.md` / `ARCHITECTURE.md` / `skills/**`，**不含** `CHANGELOG.md`，只许写 `changelog.d/<id>.md` 碎片）；也可显式传 `write_scope` / `declaredDeletes`。
+- **规范化**：`lib/concerto-intake.js` 的 `normalizeIssue` 是统一入口（本地收件 / GitHub issue / `submit` / HTTP intake 都走它）。`folders` 只认显式字段或正文里的 `folders: …` 标记；`write_scope` 显式传了就以它为准，未传时由 `folders` 派生 `<folder>/**`（`folders` 含 `lib` 时并入 `README.md` / `ARCHITECTURE.md` / `skills/**`，**不含** `CHANGELOG.md`，只许写 `changelog.d/<id>.md` 碎片）；另有 `declaredDeletes` 声明有意删除的文件。
 - **派单**：一条 issue 一份独立副本（git worktree `.Concerto/worktrees/issue-<id>`），不同 issue 默认并行分叉、不预判冲突，撞车在 `code_merge` 时暴露。非 git 目录命中硬闸 `NOT_GIT_REPO`。`set queue=true` 可开仓库级串行（有在飞单就不接新单），默认关。每条 issue 挂一个持久子会话，结算把报告回写台账（`issues/<id>.json`，一实体一文件，序/版本/队列开关在 `issues/_meta.json`）。
 - **`submit` 与 `dispatch`**：都要 body 含非空 `## 怎么做` 段，点名的仓库路径须落在 `write_scope` 内（reviewer / auditor 豁免），否则拒 `BODY_NO_PLAN` / `BODY_PLAN_OUT_OF_SCOPE`（`不在写域：`路径`（理由）` 可放行）。`submit` 只备单：建副本 + READY 台账，不起会话，之后主 Agent 自己起子会话用 `set childId=` 登记；`dispatch` 建副本并直接起子会话。
-- **region 已退役**：不再按 region 复用子会话，没有 ≤2 分组与区域目录了；`regions.json` / `TOO_MANY_GROUPS` 是遗留物（后者只作队列错误码兼容），`regions/` 记忆目录已无生产者。
+- **region 已退役**：不再按 region 复用子会话或分组，`regions/` 记忆目录已无生产者（读写函数仍在，仅自测调用），`regions.json` 代码已无引用。在飞新建实现者派单仍受活写者上限 `MAX_GROUPS = 2` 约束（`LIVE` / `RESUMABLE` / `UNKNOWN` 占名额，`DEAD` 释放，超限拒 `TOO_MANY_GROUPS`），审校 / 审计不吃这道闸；这与 region 分组无关。
 - **`/concerto-watch` 子命令**：`on` / `off` / `init` / `scan` / `interval <ms>` / `github <owner/repo>` / `github off` / `token <pat>` / `token off` / `pr <issueId>` / `cancel <issueId>`（`stop` 同义）/ `inherit <newSid>`（从当前会话继承）或 `inherit <fromSid> <newSid>`（显式指定旧会话）/ `unlink`；无参看状态。
 - **面板**：DSH 右栏 iframe `/concerto/?sid=…&dir=…`，入口在侧栏底部启动器（`sidebar.footer.action` → `sidebarRight.openTab('concerto')`，旧宿主回退为左侧面板图标）。页面在 `web/`：React + heroUI，Vite 构建到 `lib/web-dist/` 内联进 HTML；含监控计数卡、仓库列表、issue 列表与详情、设置（界面偏好）弹窗与待办悬浮窗（原生 DOM）。BotHarness 宿主经 `dockPanels` 多注册两个面板：「仓库列表」（左栏，`/concerto/?view=repos`）与「监控」（右栏，`/concerto/?view=monitor`），设置通过 `botharness.settings.section` 插入。面板内保存的「界面偏好」存在浏览器 `localStorage`，不落 `.Concerto`。
 - 操作手册随包分发：`skills/agent-team-autonomy/SKILL.md`。
@@ -73,7 +73,7 @@
 
 ### GitHub 源
 
-- **配置跟着会话走**：`<repo>/.Concerto/sessions/<sid>/github.json`（`enabled`、`repo`、`labels`（可选，只用带这些标签的 issue）、`assignee`（可选）、`intervalMs` 默认 120000、最小 30000）与同目录 `github-token`（0600，不进版本库）。会话目录没有配置时回退读工作区旧配置 `<workspace>/.Concerto/github.json` / `github-token`；首次写会话配置时把旧配置迁入会话目录。
+- **配置跟着会话走**：`<repo>/.Concerto/sessions/<sid>/github.json`（`enabled`、`autoMerge` 默认 false、`repo`、`labels`（可选，只用带这些标签的 issue）、`assignee`（可选）、`intervalMs` 默认 120000、最小 30000）与同目录 `github-token`（0600，不进版本库）。会话目录没有配置时回退读工作区旧配置 `<workspace>/.Concerto/github.json` / `github-token`；首次写会话配置时把旧配置迁入会话目录。
 - **绑定**：`/concerto-watch github owner/repo` 或完整 URL；`github off` 关掉。PAT：`/concerto-watch token <pat>`（或面板顶部 PAT 输入框），`token off` 清除；面板只显示已存/未存。`github.json` 的 `enabled` 要显式为 `true` 且给了 `repo` 才开启；只读 / 同步 op 会校验 `repoDir` 必须落在已授权仓库内。
 - **拉取**：`state=open` 且排除 PR；带 ETag（304 不重拉），内存 FIFO 缓存 500 条；`/concerto-watch scan` 立即拉一次；已派过的记在台账，不重派。`folders` 只取正文显式 `folders: …` 标记（或 `<!-- folders: … -->`）。
 - **回写**：`source === 'github'` 的 issue 结算后把处理结果评论回写原 issue；建 PR 成功后评论 PR 链接。状态标签写 `status:ready / running / review / approving / failed / done`；认领按 assignee——0 个未认领、1 个为认领人、>1 取第一个并告警。
@@ -148,9 +148,9 @@ Content-Type: application/json
 ## 工作区规则
 
 - **操作**：`concerto { action: "rule", ruleOp: "add", text: "走副本，不直改主工作树", scope: "all" }`；`ruleOp: "list"` 看规则，`remove` 删（可带 text）。`scope` 取 `all`（默认）、逗号分隔的角色（如 `tech-lead,reviewer`）或 `session`（写会话记忆，不进 `rules.json`）。规则按本主管注入，子会话只收到匹配自己角色的。
-- **容量**：单条 200 字、单工作区 50 条、tag ≤12 字。自动规则（`source` 以 `lesson:` 开头）只能占自动预算（`AUTO_BUDGET_CHARS = 666`，≤5 条 `source:auto`）；写满拒 `RULES_BUDGET_EXCEEDED`；自动规则不能改人工规则的 scope / tags。
+- **容量**：单条 200 字、单工作区 50 条、tag ≤12 字。自动规则（`source` 以 `lesson:` 开头）只占自动预算：字符 ≤`AUTO_BUDGET_CHARS`（666，`SECTION_MAX_CHARS / 3`），可注入的自动规则 ≤5 条，超出最老的滚进 `rules.archive.json`；超字符预算（自动 666 / 整块 2000）在 `addRule` 写入期拒 `RULES_BUDGET_EXCEEDED`；自动规则不能改人工规则的 scope / tags。
 - **归 gate 判**：带 `@gate:<id>` 的经验写入时校验 id 必须存在于 `loadConstraints` 三层合并结果；合法即归 gate 类（不再按普通规则注入）；`@nongate:` 说明机器判不了。
-- **注入**：主管侧（`tech-lead`）按标签取 `director` / `dispatch` / `gate` / `证据` / `台账`，无 tags 的核心规则照常进；section 超 2000 字从尾部截断。
+- **注入**：主管侧（`tech-lead`）按标签取 `director` / `dispatch` / `gate` / `证据` / `台账`，无 tags 的核心规则照常进。读取期不再裁剪任何一条：注入块超 2000 字时原文照常返回并追加一条超预算提示（请人 `rule remove` 精简）；自动规则超预算在写入期就拒。
 
 ### 出厂规则
 
@@ -166,13 +166,13 @@ Content-Type: application/json
 
 ## 会话级 GitHub 与继承
 
-- **会话级 GitHub**：`/concerto-watch github owner/repo` 绑的是本会话的源（`sessions/<sid>/github.json` + `sessions/<sid>/github-token`）；新建会话或继承得到的会话各带自己的 GitHub 源，各拉各的、互不串台。
-- **继承**：`/concerto-watch inherit <newSid>`（从当前会话继承）或 `inherit <fromSid> <newSid>`。`linkInherit` 把旧会话标 `readonly`（之后写操作被拒），新会话 `inheritFrom` 指向旧会话的根（沿链解析出 `rootSessionId`，防环），不复制文件，两者读同一份记忆与规则；台账（`issues.json`）本就按仓库共享。`unlink` 删掉指针并把旧会话恢复可写。
+- **会话级 GitHub**：`/concerto-watch github owner/repo` 绑的是本会话的源（`sessions/<sid>/github.json` + `sessions/<sid>/github-token`）；未继承的新建会话各自独立；继承会话与根会话共用 `sessions/<rootSid>/` 那份 GitHub 源与 PAT（`sessionConcertoDir` 沿 `inheritFrom` 解析 `rootSessionId`）。
+- **继承**：`/concerto-watch inherit <newSid>`（从当前会话继承）或 `inherit <fromSid> <newSid>`。`linkInherit` 把旧会话标 `readonly`（之后写操作被拒），新会话 `inheritFrom` 指向旧会话的根（沿链解析出 `rootSessionId`，防环），不复制文件，两者读同一份记忆与规则；台账（`issues/`）本就按仓库共享。`unlink` 删掉指针并把旧会话恢复可写。
 - 继承时会把 `CONCERTO_CHILDREN` 里归属旧会话的在跑子会话重挂到新会话；旧会话被判只读。
 
 ## 预设注入与记忆块
 
-- **动态上下文**：插件在 `agent/pre-step` 的第一个 step，把一条独立 user 消息 prepend 到 `decision.messages` 头部（每 turn 只一次，读不到/读坏当空，不打断主流程）；`source` 是 producer-owned 的 `{ kind: "concerto-context", form: "snapshot", sections: [...] }`。内容顺序：工作区记忆 + 本主管记忆 + 规则 → 主管锚点（`state.md` + `live.json` 摘要）→ 未读信摘要 → 记忆块提醒 R0 / R1（首次召回时展开）。
+- **动态上下文**：插件在 `agent/pre-step` 的第一个 step，把一条独立 user 消息 prepend 到 `decision.messages` 头部（每 turn 只一次，读不到/读坏当空，不打断主流程）；`source` 是 producer-owned 的 `{ kind: "concerto-context", form: "snapshot", sections: [...] }`。内容顺序：本主管记忆 + 工作区记忆 + 规则 → 主管锚点（`state.md` + `live.json` 摘要）→ 未读信摘要 → 记忆块提醒 R0 / R1（首次召回时展开）。
 - **静态副本纪律**：留在 system prompt 的 `prompt.section` 里（`concerto: copy discipline`）。
 - **记忆层投影**：`lib/memory-blocks*.js` 把事件流投影成块：`<repo>/.Concerto/memory/archive/blocks/<scope>/<period>[-n].jsonl` + `.meta.json`，索引 `index.jsonl`、`terms/index.json`，跨进程锁 `.archive.lock`；可 `--rebuild` 只凭块文件重建，坏索引行拒绝覆盖。
 
@@ -241,14 +241,14 @@ onEnd(handler)                                        → unsubscribe   // 可�
 - `makeDshExecutor({ subagents, agents, parent, route, signal })`（`lib/executor.js`）走进程内 DSH 子 Agent：`lib/adapters/dsh.js` 的 `start` 走 `subagents.startActivation`；结算事件来自宿主 `subagent/end`（由 `lib/index.js` 监听后喂给 `handleChildEnd`）。
 - `makeCliExecutor({ command, args, cwdOf, timeoutMs, spawnFn, ... })` 走本机 CLI：`prompt` 走 stdin（不经命令行，免引号与长度上限），stdout/stderr 当报告、退出码看成败，默认超时 30 分钟；`send` 往 stdin 写一行。
 - 结算：`onEnd({ childId, lastAssistantMessage, stopReason })` 规整后进 `handleChildEnd` 回写台账；`send` 会把 `signal` 往下传。
-- `list` / `isLive` 判活：DSH 侧以运行集为主证（`agents.get` 在=活；dispose 之后可能判死或 unknown）；CLI 侧看进程表，`list` 只列 `CONCERTO_CHILDREN` 里记着的子会话；判活失败按 unknown 保守拒换绑（`CHILD_LIVENESS_UNKNOWN`）。
+- `list` / `isLive` 判活：DSH 侧以运行集为主证（`agents.get` 在=活；dispose 之后可能判死或 unknown）；CLI 侧不做进程表探测，`list` 返回本实例内存 live 集，`liveness` 判活 = live 集→alive、gone 集→dead、其余 unknown；心跳文件写 `.Concerto/runtime/live-cli-<bootId>.json` 供跨进程 classify；判活失败按 unknown 保守拒换绑（`CHILD_LIVENESS_UNKNOWN`）。
 
 ## MCP
 
 `lib/mcp.js` 把同一批 op 暴露成 MCP stdio server（JSON-RPC over stdio，一行一条 NDJSON；不监听端口不联网）：
 
 - 启动：`node <插件目录>/lib/mcp.js --root <仓库目录>`（省略 `--root` 用 `cwd`）。宿主没加载插件也能跑。
-- 协议：`initialize` 回 `serverInfo = { name: "concerto", version }`，协议版本 `2024-11-05`；支持 `notifications/initialized`、`ping`、`tools/list`、`tools/call`、`resources/list`、`resources/read`。
+- 协议：`initialize` 回 `serverInfo = { name: "concerto", version }`，协议版本取客户端传入的 `params.protocolVersion`（原样回显），缺省回 `2024-11-05`；支持 `notifications/initialized`、`ping`、`tools/list`、`tools/call`、`resources/list`、`resources/read`。
 - 工具名就是 op 名（26 个，`tools/list` 由 `OPS` 自动生成，说明与参数来自 `ops.js`）：`dispatch`、`merge`、`watch`、`pr`、`issues` 等。缺参数由 `opSchema` 报错；宿主相关 op 在无宿主时返回 `ok:false`（`isError: true`），不崩 stdio。
 - 资源：`concerto://skill`（`skills/agent-team-autonomy/SKILL.md`）与 `concerto://role/<role>`（`ROLE_CARDS` 角色卡全文）。
 
@@ -270,7 +270,7 @@ Claude Desktop 等客户端配置示例：
 
 ## 已知坑（踩过的）
 
-- **宿主加载**：权威清单是 profile 的 `package.json`（`dependencies` + `dsh.bundles`），**不是** `cordis.patch.yml`。改包名时需同时同步 junction / node_modules 目录名、profile `package.json`、profile `cordis.patch.yml` 里的 insert `name` 三处。当前包名就是 `concerto`。
+- **宿主加载**：权威清单是 profile 的 `package.json`（`dependencies` + `dsh.profile.bundles`），**不是** `cordis.patch.yml`。改包名时需同时同步 junction / node_modules 目录名、profile `package.json`、profile `cordis.patch.yml` 里的 insert `name` 三处。当前包名就是 `concerto`。
 - **仓库侧 GitHub 配置**：`saveGithubTo(dir, …)` 的 `dir` 是配置目录不是仓库根；对仓库绑定用 `saveGithub(repoRoot, …)`，落 `<repoRoot>/.Concerto/github.json`。会话级配置用 `saveSessionGithub`（写 `sessions/<sid>/github.json`），PAT 用 `saveGithubTo(sdir, …)`（0600，不进版本库）。
 - **热重载**：宿主没有插件热重载，改 `lib/`（尤其工具注册、cordis patch）必须完全退出 DSH 宿主进程再启动；刷新页面不算。改 `web/` 要 `npm run build:web`（或 `dev:web` 监听重建）。
 
