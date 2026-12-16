@@ -242,7 +242,9 @@
 ### PR 模式（#296，协作仓库用）
 
 单人仓库走上面的本地合并：`code_merge` 过闸后在主目录提交 merge commit 并拆副本。协作仓库打开仓库级开关
-`code_op set prMode=true`（不带 id，落 `.Concerto/issues/_meta.json`，默认 `false`）后，同一个 `code_merge`
+`code_op set prMode=true`（不带 id，落 `.Concerto/issues/_meta.json`，默认 `false`）或输入框命令
+`/concerto-mode on [工作区]`（`off` 关闭、`status` 只读回执；省略工作区 = 当前会话工作区，可给相对会话 cwd
+的相对路径或绝对路径，目标须存在、是目录且在授权工作区清单内）后，同一个 `code_merge`
 走 PR 路径，与 GitHub 的「PR + CI + required review」对齐：
 
 1. **闸照旧全跑**（审校、判据、漂移、副本脏、测试闸、放行策略都在 `mergeWorkspace` 里原样执行），一步不少。
