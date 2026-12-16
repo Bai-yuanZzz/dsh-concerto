@@ -7,7 +7,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { resolveBase } from '../lib/constraint-diff.js';
+import { collectDiff, resolveBase } from '../lib/constraint-diff.js';
 
 function git(dir, ...args) {
   return execFileSync('git', ['--no-optional-locks', '-C', dir, ...args], {
@@ -40,6 +40,7 @@ test('#308：只有 origin/main 时 resolveBase 回退到该远程跟踪分支',
 
     git(dir, 'update-ref', '-d', 'refs/remotes/origin/main');
     assert.equal(resolveBase(dir), null, '连 origin/main 也没有时必须返回 null，不退回 HEAD');
+    assert.match(collectDiff(dir).error, /origin\/main\/origin\/master/, '报错文案要列出全部候选基线');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
