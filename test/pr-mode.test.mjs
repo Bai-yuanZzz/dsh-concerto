@@ -271,7 +271,7 @@ test('重复调用：同分支 OPEN PR 且本地无新提交 → 幂等复用，
   }
 });
 
-test('PR 合并后：reconcile 转 DONE + 清副本，本地 main 不 pull、分支保留', async () => {
+test('PR 合并后：reconcile 转 DONE + 清副本并删本地分支，本地 main 不 pull', async () => {
   const { repo, wt } = await makeRepo('merged');
   try {
     await upsertIssue(repo, {
@@ -300,7 +300,61 @@ test('PR 合并后：reconcile 转 DONE + 清副本，本地 main 不 pull、分
     assert.equal((await getIssue(repo, '296')).worktree, '', 'worktree 指针清空');
     assert.equal(await headSha(repo), mainBefore, 'main HEAD 不变（不自动 pull）');
     const br = await rc(['git', '-C', repo, 'show-ref', '--verify', '--quiet', 'refs/heads/issue-296'], { timeoutMs: 30000 });
+    assert.notEqual(br.code, 0, '本地分支已删');
+  } finally {
+    cleanup(repo);
+  }
+});
+
+test('DONE 但无 remoteMerged：cleanupMergedPrCopies 不动副本与分支', async () => {
+  const { repo, wt } = await makeRepo('unmergedflag');
+  try {
+    await upsertIssue(repo, { id: '296', status: 'DONE' });
+    const res = await cleanupMergedPrCopies(repo, {}, (cmd, opts) => rc(cmd, opts));
+    assert.deepEqual(res.cleanedCopies, []);
+    assert.deepEqual(res.failed, []);
+    assert.ok(existsSync(wt), '副本保留');
+    const br = await rc(['git', '-C', repo, 'show-ref', '--verify', '--quiet', 'refs/heads/issue-296'], { timeoutMs: 30000 });
     assert.equal(br.code, 0, '分支保留');
+    assert.equal((await getIssue(repo, '296')).worktree, wt, 'worktree 指针不动');
+  } finally {
+    cleanup(repo);
+  }
+});
+
+test('remoteMerged 收尾：删分支失败不吞报，下轮重试（副本已拆）把分支删掉', async () => {
+  const { repo, wt } = await makeRepo('branchfail');
+  try {
+    await upsertIssue(repo, {
+      id: '296', status: 'DONE', remoteMerged: true,
+      remoteState: { state: 'closed', stateReason: 'completed', updatedAt: '2026-01-02T00:00:00Z' },
+    });
+    const failing = async (command, opts) => {
+      if (typeof command === 'string' && /^git branch -D /.test(command)) {
+        return { code: 1, stdout: '', stderr: 'simulated branch delete failure' };
+      }
+      return rc(command, opts);
+    };
+    const first = await cleanupMergedPrCopies(repo, {}, failing);
+    assert.deepEqual(first.cleanedCopies, []);
+    assert.equal(first.failed.length, 1);
+    assert.equal(first.failed[0].id, '296');
+    assert.equal(first.failed[0].status, 'cleanup-failed');
+    assert.match(first.failed[0].reason, /删除失败/);
+    assert.equal(existsSync(wt), false, '副本已拆');
+    let br = await rc(['git', '-C', repo, 'show-ref', '--verify', '--quiet', 'refs/heads/issue-296'], { timeoutMs: 30000 });
+    assert.equal(br.code, 0, '删分支失败时分支保留');
+    assert.equal((await getIssue(repo, '296')).worktree, wt, '指针保留，等下轮重试');
+
+    const second = await cleanupMergedPrCopies(repo, {}, (cmd, opts) => rc(cmd, opts));
+    assert.deepEqual(second.cleanedCopies, ['296']);
+    assert.deepEqual(second.failed, []);
+    br = await rc(['git', '-C', repo, 'show-ref', '--verify', '--quiet', 'refs/heads/issue-296'], { timeoutMs: 30000 });
+    assert.notEqual(br.code, 0, '下轮重试分支已删');
+    assert.equal((await getIssue(repo, '296')).worktree, '', '指针清空');
+
+    const third = await cleanupMergedPrCopies(repo, {}, (cmd, opts) => rc(cmd, opts));
+    assert.deepEqual(third, { cleanedCopies: [], failed: [] }, '已清理的单幂等跳过');
   } finally {
     cleanup(repo);
   }
@@ -417,6 +471,8 @@ test('本地自建单按 prUrl 归属轮询：PR 合并后转 DONE，脏副本�
     assert.equal(first.cleanedCopies.includes('296'), false, '脏副本不拆');
     assert.ok(first.results.some((r) => r.id === '296' && r.status === 'cleanup-failed'), `应记失败项：${JSON.stringify(first.results)}`);
     assert.ok(existsSync(wt), '脏副本保留');
+    const dirtyBr = await rc(['git', '-C', repo, 'show-ref', '--verify', '--quiet', 'refs/heads/issue-296'], { timeoutMs: 30000 });
+    assert.equal(dirtyBr.code, 0, '脏副本保护命中时分支保留');
     const mid = await getIssue(repo, '296');
     assert.equal(mid.status, 'DONE');
     assert.equal(mid.mergeCommit, 'deadbeef');
@@ -430,7 +486,7 @@ test('本地自建单按 prUrl 归属轮询：PR 合并后转 DONE，脏副本�
     assert.equal(existsSync(wt), false, '副本已拆');
     assert.equal((await getIssue(repo, '296')).worktree, '', '指针清空');
     const br = await rc(['git', '-C', repo, 'show-ref', '--verify', '--quiet', 'refs/heads/issue-296'], { timeoutMs: 30000 });
-    assert.equal(br.code, 0, '分支保留');
+    assert.notEqual(br.code, 0, '脏副本清干净后重试：本地分支已删');
   } finally {
     globalThis.fetch = prevFetch;
     cleanup(repo);

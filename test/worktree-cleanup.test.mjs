@@ -95,6 +95,13 @@ function okButKeep(runCommand) {
     : runCommand(cmd, opts));
 }
 
+/** 让 `git worktree remove` 假装失败（exit 1）且不动磁盘，走「残留目录被 rmSync 清掉」的成功腿。 */
+function failButKeep(runCommand) {
+  return async (cmd, opts) => (/^git worktree remove\b/.test(String(cmd))
+    ? { code: 1, stdout: '', stderr: 'simulated remove failure' }
+    : runCommand(cmd, opts));
+}
+
 test('④ git remove 退出 0 但只剩空壳 → 顶目录补删，ok:true', async () => {
   const { dir, wt } = makeRepo('cs-zero-shell-', '133a');
   try {
@@ -121,6 +128,35 @@ test('⑤ git remove 退出 0 但目录非空 → ok:false，带 path，如实�
     assert.equal(res.path, wt);
     assert.match(String(res.reason), /非空/);
     assert.ok(existsSync(wt), '真残留不静默');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(wt, { recursive: true, force: true });
+  }
+});
+
+test('⑤b deleteBranch=true 但 worktree 残留非空 → ok:false 且分支保留（移除失败绝不删分支）', async () => {
+  const { dir, wt } = makeRepo('cs-clean-keepbr-', '133c');
+  try {
+    writeFileSync(join(wt, 'residue.txt'), 'x\n');
+    const res = await removeWorktree({ worktree: wt, branch: 'issue-133c', repoRoot: dir, runCommand: okButKeep(rc), deleteBranch: true });
+    assert.equal(res.ok, false, JSON.stringify(res));
+    assert.equal(res.branchKept, 'issue-133c');
+    assert.match(git(['branch', '--list', 'issue-133c'], dir), /issue-133c/, '分支保留');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(wt, { recursive: true, force: true });
+  }
+});
+
+test('⑤c git remove 非零退出但残留目录被手动清掉 → keepBranch=true 仍回 branchKept', async () => {
+  const { dir, wt } = makeRepo('cs-clean-fail-clear-', '133d');
+  try {
+    const res = await removeWorktree({ worktree: wt, branch: 'issue-133d', repoRoot: dir, runCommand: failButKeep(rc), keepBranch: true });
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.match(String(res.reason), /手动清掉/);
+    assert.equal(res.branchKept, 'issue-133d', '与旧实现字段一致（dispatch-send 靠它记分支）');
+    assert.ok(!existsSync(wt), '残留目录已清掉');
+    assert.match(git(['branch', '--list', 'issue-133d'], dir), /issue-133d/, 'keepBranch=true 时分支保留');
   } finally {
     rmSync(dir, { recursive: true, force: true });
     rmSync(wt, { recursive: true, force: true });
