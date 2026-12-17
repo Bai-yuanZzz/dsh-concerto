@@ -1,6 +1,6 @@
 # 记忆与知识架构（设计稿 · S1/S2/S3 与记忆块已落地）
 
-> 行号按 main `98394ee` 取（#250 全篇重取；本文件里的 `path:line` 均按该树）。
+> 行号按 main `388cb9f34c2d91c405fbb8f5a6c69c433504db3d` 取（#310 按收尾时的 main 树重核；本文件里的 `path:line` 均按该树）。
 
 > **文档状态（三态格式：已落地 / 已废弃 / 搁置）**
 > - **已落地**：S1 `lib/concerto-memory-events.js`（events 写入 + 热冷下沉 + `code_memory query`）、S2 `lib/concerto-knowledge.js`（`knowledge.json` + 三处采集 + 派单注入）、S3 `lib/concerto-roles.js`（角色锚点 + 轮换注入）；记忆块（#291–#294）：`lib/memory-blocks.js`（`classify`/`project`/`recall`/`renderReminder`）、写侧 `lib/memory-blocks-store.js`（`writeProjection`/`rebuild`，落 `<主仓>/.Concerto/memory/archive/` 的 `index.jsonl`、`blocks/**`、`terms/index.json`；自动触发未接线，靠 CLI `--sync` 手动同步）、读侧 `lib/memory-blocks-read.js`（`loadArchive`/`queryMemoryBlocks`）与 `lib/tools-memory.js` 的 `code_memory query` 接线、注入侧 `lib/preset.js` 调 `renderReminder` 注入 R0/R1（R2 不进注入）。
@@ -80,7 +80,7 @@
 
 `roles/director/` **已实现**（`lib/concerto-roles.js`，issue #23）：
 
-- `state.md`：主管心跳时整份覆盖（≤200 行，只留最后 200 行）；换会话后由 `lib/preset.js:21` 的 `dynamicText` 经 `agent/pre-step` user 头注入自动带入。
+- `state.md`：主管心跳时整份覆盖（≤200 行，只留最后 200 行）；换会话后由 `lib/preset.js:23` 的 `dynamicText` 经 `agent/pre-step` user 头注入自动带入。
 - `decisions.md`：拆单/取舍判据追加一行（换行压成空格）；超 500 行轮转到 `decisions.md.1`。
 - 读取时机：每轮 turn 首个 step 注入时读 `state.md` + 台账摘要（`code_role_heartbeat` 写，`roleStateSectionText` 读）；文件缺失/读失败返回 `''`，不阻塞派单。
 - 台账摘要：状态计数 + 未决单（REVIEW / FAILED / RUNNING 优先，最多 30 行）。
