@@ -108,7 +108,7 @@
 
 **验收（按现状）**
 - 现有 DSH 子会话路径经新桥跑通一单（回归：#11 的 reviewer 只读沙箱仍生效，写文件被内核拒）。
-- 桥的单测：`caps ⊇ need` 三种组合（`test/` 下适配器相关用例）。历史计划里的「`caps.skills:['apk-reverse']` 的单派给无 skills 的适配器 → 拒派并列出可用适配器」未按该形态实现（caps 是布尔位）。
+- 桥的自检：`lib/executor.js` 的 demo 自检里断言 `caps` 六项以及 `checkCaps` 的缺项 / 通过 / 未注册三种情形（`test/` 下没有适配器或 `checkCaps` 用例）。历史计划里的「`caps.skills:['apk-reverse']` 的单派给无 skills 的适配器 → 拒派并列出可用适配器」未按该形态实现（caps 是布尔位）。
 
 **回滚**：保留旧 `executor.js` 导出不动。
 

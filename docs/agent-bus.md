@@ -2,8 +2,8 @@
 
 > **文档状态（三态格式：已落地 / 已废弃 / 搁置）**
 > - **已落地**：无（本文整篇是设计备忘，零落地）。
-> - **已废弃（被取代）**：总线职责已由 `code_letter` 承担——工具名 `code_letter`，动作 `send` / `inbox` / `reply`，落盘目录 `<工作区根>/.Concerto/letters/`：来信一信一文件 `inbox/<safe-from>__<at-UTC紧凑>.json`，读即归档到 `archive/` 并幂等追加 `archive.md`（`lib/letter-mailbox.js`、`lib/concerto-letters.js`；`from`/`by` 由插件按会话身份判，`to` 缺省 `director`）。
-> - **搁置**：未开工。用户 2026-12-02 定下方向，要求先记下来，当前优先级是「本地 DSH 同时处理多个仓库」；整篇保留作历史设计。
+> - **已废弃**：无。
+> - **搁置**：未开工。用户 2026-12-02 定下方向，要求先记下来，当前优先级是「本地 DSH 同时处理多个仓库」；整篇保留作历史设计。替代物：总线职责现由 `code_letter` 承担——工具名 `code_letter`，动作 `send` / `inbox` / `reply`，落盘 `<工作区根>/.Concerto/letters/`：来信一信一文件 `inbox/<safe-from>__<at-UTC紧凑>.json`，读即归档到 `archive/` 并幂等追加 `archive.md`（`lib/letter-mailbox.js`、`lib/concerto-letters.js`；`from`/`by` 由插件按会话身份判，`to` 缺省 `director`）。
 
 ## 目标
 
