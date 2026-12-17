@@ -1,6 +1,11 @@
 # 实施阶段计划（记忆/知识 → 角色 → 关卡 → 桥 → 信件）
 
 > **存档：以下 `path:line` 是当时那棵工作树上取的值，不保证在今日 main 上复现（本轮修复后行号已整体位移）。要核现状请按符号名 `grep -n`，不要按本文行号。**
+>
+> **文档状态（三态格式：已落地 / 已废弃 / 搁置）**：本文是**历史实施计划**，各节保留当时的计划口径；与当前实现的差异已在总览与 S5/S6 的「现状注」标出。
+> - **已落地**：S1/S2/S3/S7/S7a/S7b；S5 执行器桥（实际只有 `lib/adapters/{dsh,cli,index}.js`、两种执行器，见 §S5）；S6 信件层（`code_letter`，见 §S6）。
+> - **已废弃**：S5 历史计划里的五适配器方案与 `{name, caps, spawn, wait, interrupt, resume?, deliver?}` 契约（未按此落地）。
+> - **搁置**：S4 中未落地部分（planner 角色层、`path: direct|standard|full`、自动放行等）与其余未批设计项。
 
 > 配套 `docs/memory-architecture.md`（记忆知识定义）与 `docs/scheduling-architecture.md`（金字塔调度）。
 > 原则：每个阶段独立可交付、可回滚，上阶段验收物是下阶段的输入。粒度按「能独立审校的一单」切，不按文件数切。
@@ -14,8 +19,8 @@
 | S2 | 知识层（#22） | S1（同套落盘约定） | knowledge.json + 三处采集 + 派单注入 | 停注入即回旧行为 | 已落（`lib/concerto-knowledge.js`） |
 | S3 | 角色层锚点 + 主管常驻会话 | S1 | `memory/roles/director/*` + 轮换注入 | 删 roles/ 退回会话内记忆 | 已落（`lib/concerto-roles.js`） |
 | S4 | planner/auditor 角色 + 审计闸 | S2（知识注入）/ S3 | `AUDITING` 状态 + 三层判据 + 直派通道 | 状态机加回直连 | 已落（`lib/concerto-constraints.js`） |
-| S5 | 执行器桥 adapters 化 | S4（派单路径要能换执行器） | 五动作 + 能力清单 + 适配器 | 退回 `lib/executor.js` 单实现 | 已落（`lib/adapters/`） |
-| S6 | 信件层 + 信使锚点 | S4/S5 | `code_mail` + `messenger/state.json` | 信使不启用，lead 直接对话 | 已落（`lib/concerto-letters.js`，工具名 `code_letter`） |
+| S5 | 执行器桥 adapters 化 | S4（派单路径要能换执行器） | 执行器契约（`start`/`wait`/`interrupt`/`resume?`）+ `caps` + 适配器 | 退回 `lib/executor.js` 单实现 | 已落（`lib/adapters/{dsh,cli,index}.js`，两种执行器：DSH 子会话 + 本机 CLI；五适配器与五动作契约是历史计划，未落地） |
+| S6 | 信件层 + 信使锚点 | S4/S5 | `code_letter` + `messenger/state.json` | 信使不启用，lead 直接对话 | 已落（`lib/concerto-letters.js` / `lib/letter-mailbox.js`，工具名 `code_letter`，动作 send/inbox/reply；信使投递会话按需起并绑定复用） |
 | S7 | 双项目并行 + 心跳 | 全部 | 定时心跳 + 隔离验证 | 关定时器 | 已落（`lib/concerto-heartbeat.js`） |
 | S7a | 计划视图（前端数据接口） | S7b | `code_op plan action=view` 的 stages/lanes | 面板退回列表 | 已落（`code_op plan action=view`，`lib/concerto-plan.js` + `lib/tools-op.js` 的 `planOp`；面板未画） |
 | S7b | 子会话进度上报 | S7 | `issue.progress` 三里程碑 | 不写 progress 即退化 | 已落（`lib/concerto-store.js` 的 `progress`，`lib/ops.js` 的 `set progress`） |
@@ -28,7 +33,7 @@
 
 **做什么**
 1. `lib/concerto-memory-events.js`：`appendEvent(root, {scope:'workspace'|'session', sid, ev})`，一行一 JSON，`summary` 硬截 120 字符；写用 `appendFileSync`（单行 ≤ PIPE_BUF 免锁）。
-2. 结算钩子（现 `lib/index.js:288-304`）改：**只**追加事件 + 调 S2 的经验采集；移除 `appendSessionMemory`/`appendAgentMemory` 的 md 写法，删 `agents/` 与 `memory.md`（迁移脚本先把旧 8 条转事件）。
+2. 结算钩子（现 `lib/index.js:288-304`）改：**只**追加事件 + 调 S2 的经验采集；移除 `appendSessionMemory`/`appendAgentMemory` 的 md 写法，删 `agents/` 与 `memory.md`（迁移脚本先把旧 8 条转事件）。**现状**：结算钩子已只追加 events，但 `lib/concerto-memory.js` 仍保留这些路径与函数（落在 `.Concerto/directors/<key>/memory.md` 与 `agents/<childId>.md`，见 `docs/memory-architecture.md` §5），未删除。
 3. 热冷下沉：`rollEvents(root)` —— 进新月份把旧月份段挪 `archive/workspace-<yyyy-mm>.jsonl`；会话结束整份下沉；热层 > 200 条兜底下沉。
 4. `code_memory` 工具扩展 `action: 'query'`，扫热 + 冷按时间倒序合并。**同一 API 供三方用**：主管开工读尾部（`since` 缺省=最近 3 条）、面板查、复盘翻旧账。
 5. 主管轮换/新会话的注入钩子：`readRecentEvents(root, 3)` → 首条上下文「最近活动」。
@@ -65,7 +70,7 @@
 1. `memory/roles/director/{state.md, decisions.md}` 读写（`lib/concerto-roles.js` 加 `readRoleState/writeRoleState`）。
 2. 心跳写 state.md（§6.3 schedule 在 S7 接，这里先做手工触发 `code_role_heartbeat`）。
 3. 轮换：会话超阈值（`usage > 0.7 * contextWindow` 或固定轮数）时，主管收尾写 state.md → 新会话首条注入 `{state.md, 台账 ≤30 行摘要, 未决清单}`。
-4. 迁移：现有 `.coordinate/sessions/*` 的结算流水保留为历史，不再追加。
+4. 迁移：现有 `.Concerto/sessions/*` 的结算流水保留为历史，不再追加。
 
 **验收**
 - 手工触发心跳 → state.md 更新，含 delta/state/risk/next 四行。
@@ -93,33 +98,36 @@
 
 ## S5 执行器桥 adapters 化
 
-**做什么**
-1. `lib/executor.js` 抽 `adapters/{dsh-subagent,dsh-cli,cli-codex,cli-claude,bot}.mjs`，每个导出 `{name, caps, spawn, wait, interrupt, resume?, deliver?}`。
-2. `caps`：`{tools:[], skills:[], sandbox:'read-only'|'write', memory:'own'|'hosted', persist:bool, interrupt:bool}`。
-3. 派单前校验「任务书必需能力 ⊆ 适配器能力」，缺则拒派并给可替换清单。
+> **现状注（历史计划 vs 当前实现）**：历史计划原定抽五个适配器 `dsh-subagent` / `dsh-cli` / `cli-codex` / `cli-claude` / `bot`；实际以 `lib/adapters/` 下**三个源文件、两种执行器**落地：`dsh.js`（DSH 子 Agent）、`cli.js`（本机 CLI）、`index.js`（注册表：`ADAPTERS`、`resolveAdapter`、`capsFor`、`checkCaps`、`normalizeOutcome`）。那三个不存在的适配器不补空实现。适配器导出契约是 `name` / `caps` / `start` / `wait` / `interrupt` / `resume?`——不是旧计划里的 `{name, caps, spawn, wait, interrupt, resume?, deliver?}`，也没有「五动作」枚举；`caps` 是六个布尔能力位 `{tools, skills, sandbox, memory, persist, interrupt}`（`dsh.js` 全 true；`cli.js` 只有 `interrupt:true`）。
+
+**做什么（历史计划）**
+1. `lib/executor.js` 抽 `adapters/{dsh-subagent,dsh-cli,cli-codex,cli-claude,bot}.mjs`，每个导出 `{name, caps, spawn, wait, interrupt, resume?, deliver?}`。**实际落地**：`lib/adapters/{dsh,cli,index}.js`，契约见上方现状注。
+2. `caps`：`{tools:[], skills:[], sandbox:'read-only'|'write', memory:'own'|'hosted', persist:bool, interrupt:bool}`。**实际落地**：布尔位 `{tools, skills, sandbox, memory, persist, interrupt}`（没有列表项，也没有 `'read-only'|'write'` 或 `'own'|'hosted'` 枚举）。
+3. 派单前校验「任务书必需能力 ⊆ 适配器能力」：`lib/adapters/index.js` 的 `checkCaps(adapterName, required)`，缺项返回 `{ok:false, missing, code:'CAPS_MISSING'}`，未注册适配器返回 `CAPS_UNKNOWN_ADAPTER`。
 4. `pinReadOnly`/审校身份铸造留在桥里，不泄漏给适配器。
 
-**验收**
+**验收（按现状）**
 - 现有 DSH 子会话路径经新桥跑通一单（回归：#11 的 reviewer 只读沙箱仍生效，写文件被内核拒）。
-- 声明 `caps.skills:['apk-reverse']` 的单派给无 skills 的适配器 → 拒派并列出可用适配器。
-- 桥的单测：`caps ⊇ need` 三种组合。
+- 桥的单测：`caps ⊇ need` 三种组合（`test/` 下适配器相关用例）。历史计划里的「`caps.skills:['apk-reverse']` 的单派给无 skills 的适配器 → 拒派并列出可用适配器」未按该形态实现（caps 是布尔位）。
 
-**回滚**：保留旧 `executor.js` 导出不动，新桥旁路开关 `BRIDGE=0` 回退。
+**回滚**：保留旧 `executor.js` 导出不动。
 
 ## S6 信件层 + 信使锚点
 
-**做什么**
-1. `code_mail` 工具：`send/recv/ack`，落 `<workspace>/.coordinate/messenger/{state.json,inbox/,outbox/}`；信件 envelope 按 §5 双 schema（只放摘要）。
-2. 信使角色卡（§6.8）落成 `lib/concerto-roles.js` 的 `messenger` 卡；工具最小集只给 `code_mail`。
+> **现状注**：工具名 `code_letter`（现行唯一名），动作 `send` / `inbox` / `reply`；落盘 `<工作区根>/.Concerto/letters/`，来信一信一文件 `inbox/<safe-from>__<at-UTC紧凑>.json`（`lib/letter-mailbox.js`），`action=inbox` 读即归档到 `archive/` 并幂等追加 `archive.md`；`from`/`by` 由插件按会话身份判、不收调用方填写，`to` 缺省 `director`（`lib/concerto-letters.js`）。`code_op messenger` 投给项目主管时：项目未绑定主管会话或传 `new=true` 时用 `ensureSession` 按需起会话，并把 `directorSessionId` 写进 `projects.json` 绑定，之后复用该会话——既不是无条件常驻，也不是用完即弃（`lib/tools-concerto-messenger.js`）。
+
+**做什么（历史计划，工具名按现名）**
+1. `code_letter` 工具：`send` / `inbox` / `reply`（历史计划里的 `send/recv/ack` 与把信件放 `.Concerto/messenger/{inbox/,outbox/}` 的落盘未按该形态落地；现信件落 `.Concerto/letters/`，`.Concerto/messenger/state.json` 由心跳写）；信件 envelope 按 §5 双 schema（只放摘要）。
+2. 信使角色卡（§6.8）落成 `lib/concerto-roles.js` 的 `messenger` 卡；工具最小集给 `code_letter`。
 3. 主管回执 → 信使汇总 → 用户；risk 非空机械提示。
-4. `memory.mode: own|hosted`（§6.2）开关读取，hosted 下禁角色自建文件。
+4. `memory.mode: own|hosted`（§6.2）开关读取，hosted 下禁角色自建文件。**未落地**（`lib/` 无此开关）。
 
 **验收**
 - 用户一句话 → 信件进 inbox → 主管处理后回执 → 信使汇总一句话（全程无 lead 介入）。
 - 信使会话给它的工具清单里没有 shell/code_op/写文件（越权测试：让它写文件应失败）。
 - 主管不可用时信件排队，信使回「已排队」。
 
-**回滚**：不启用 messenger 会话，lead 仍直接对话（`code_mail` 保留不影响）。
+**回滚**：不启用 messenger 会话，lead 仍直接对话（`code_letter` 保留不影响）。
 
 ## S7 双项目并行 + 心跳定时器
 

@@ -1,4 +1,9 @@
-# 调度架构（金字塔模型，设计稿，未实现）
+# 调度架构（金字塔模型 · 设计稿，整体未实现；记忆/知识层部分已落地）
+
+> **文档状态（三态格式：已落地 / 已废弃 / 搁置）**
+> - **已落地**：上下文供给层——事件/知识/角色锚点 `lib/concerto-memory-events.js`、`lib/concerto-knowledge.js`、`lib/concerto-roles.js`；记忆块 `lib/memory-blocks.js`（`renderReminder`）、写侧 `lib/memory-blocks-store.js`（`writeProjection`/`rebuild`，CLI 手动同步）、读侧 `lib/memory-blocks-read.js`（`queryMemoryBlocks`）与 `lib/tools-memory.js` 的 `code_memory query` 接线、注入侧 `lib/preset.js` 注入 R0/R1（#291–#294）；信件层库 `lib/concerto-letters.js` + `lib/letter-mailbox.js` 的 `code_letter`（send/inbox/reply）、执行器桥 `lib/adapters/{dsh,cli,index}.js`。
+> - **已废弃**：无。
+> - **搁置**：整篇金字塔调度仍是设计稿，未按此落地——L2 规划者层、L3 前置方案审计、常驻独立信使/主管会话、`budget`/`memory.mode` 开关等未实现；下方各节保留为设计记录，与代码冲突时以代码为准。
 
 > 行号引用基准：行号按本单提交 d335276 取（本文件所有 `path:line` 均为该树的坐标；#282 改了被引用的 `lib/watcher-poll.js`，按会落地的本单提交重取三处引用，banner 与取值同源，见 #235/#239）。
 >
@@ -208,7 +213,7 @@ flowchart TD
 
 ### 6.2 信使的记忆供给模式（用户补充：需要一项开关）
 
-信使是**常驻 + 本地记忆**的会话。但宿主形态不同，记忆的落盘方不同：
+信使是**常驻 + 本地记忆**的会话（设计目标；现状见 §8：信使投递由 `code_op messenger` 按需起主管会话并绑定复用，不是无条件常驻）。但宿主形态不同，记忆的落盘方不同：
 
 - **Bot 形态**（如 Bot Harness）：Bot 自己有记忆文件读写，方案已是「本地文件 + git」——自己存、自己管版本。
 - **Agent 会话形态**（如 DSH 插件会话）：会话本身**不落自有记忆文件**，记忆必须由插件的记忆层供给（`events/*.jsonl` + `knowledge.json` + `rules.json`，即 `docs/memory-architecture.md`），Agent 只通过工具读写。
@@ -532,8 +537,8 @@ export function resume?(childId)       // 可选：dsh 有（常驻会话按 id 
 | `rules.json` role 过滤注入 | L1/L2 上下文 | 已有 |
 | 无规划者 | L2 | **缺** |
 | 无前置方案审计 | L3 | **缺**（只有事后代码审查） |
-| 信件信封 + `code_letter`（send/inbox/reply） | L0 | 已有（S6；信使常驻会话未起） |
-| 记忆/知识 | L6 | 设计稿已出，未实现 |
+| 信件信封 + `code_letter`（send/inbox/reply） | L0 | 已有（S6；`lib/concerto-letters.js` + `lib/letter-mailbox.js`，落 `<工作区>/.Concerto/letters/`；主管会话由 `code_op messenger` 按需起并绑定复用，见 `lib/tools-concerto-messenger.js`） |
+| 记忆/知识 | L6 | 部分已落地（#291–#294）：块写侧 `lib/memory-blocks-store.js`（`writeProjection`/`rebuild`，CLI 手动同步）、读侧 `lib/memory-blocks-read.js`（`queryMemoryBlocks`，`code_memory query` 接线）、注入 R0/R1 `lib/memory-blocks.js` 的 `renderReminder` + `lib/preset.js`（R2 不进注入）；events/knowledge/角色层见 `lib/concerto-memory-events.js`、`lib/concerto-knowledge.js`、`lib/concerto-roles.js`；未落地：L6 自动归档接线 |
 | 主管终审 | L1 | 现在等价于 lead 拍板，无显式关卡 |
 
 ## 9. 实施顺序（建议）
@@ -541,14 +546,14 @@ export function resume?(childId)       // 可选：dsh 有（常驻会话按 id 
 1. **上下文层**：#21 记忆 / #22 知识（已被本架构依赖，先落地）
 2. **角色层**：`planner` / `auditor` 两个角色卡 + 派单路径（`code_op dispatch role=planner|auditor`）
 3. **关卡层**：方案审计闸（`AUDITING` 状态 + FAIL 打回规划者），接在 dispatch 之前
-4. **信件层**：信使会话 + envelope 投递（最小：一个 `code_letter` 工具 + 队列文件）——**已落库层**（`lib/concerto-letters.js` + `ROLE_CARDS.messenger` + `code_letter`），信使常驻会话待起
+4. **信件层**：信使会话 + envelope 投递（最小：一个 `code_letter` 工具 + 队列文件）——**已落库层**（`lib/concerto-letters.js` / `lib/letter-mailbox.js` + `ROLE_CARDS.messenger` + `code_letter`）；信使会话由 `code_op messenger` 按需起、起后把 `directorSessionId` 写进项目登记复用（`lib/tools-concerto-messenger.js` 的 `ensureSession` + `upsertProject`）
 5. **并行验证**：两项目同时跑全链路，验证隔离
 
 ## 10. 待定
 
 **已定（2026-11-30 用户拍板）**
-- ~~信使是不是独立会话~~ → 常驻独立会话，供给模式见 §6.2。
-- ~~主管是否隔离到独立会话~~ → **是**：隔离独立常驻会话，记忆跟角色走不跟会话走，超阈值轮换（§6.4）。
+- ~~信使是不是独立会话~~ → 常驻独立会话（设计决定；现状由 `code_op messenger` 按需起主管会话并绑定复用，见 §8），供给模式见 §6.2。
+- ~~主管是否隔离到独立会话~~ → **是**：隔离独立常驻会话（设计决定；现状主管会话由 `code_op messenger` 按需起并绑定复用），记忆跟角色走不跟会话走，超阈值轮换（§6.4）。
 - ~~终审是否可自动化~~ → **是**：审计 PASS + 判据全过 + 风险 ≤MED 自动放行，仅 HIGH/例外进 `APPROVING`（§6.6）。
 - ~~小改动是否免规划~~ → **是**：直派快速通道，跳 L2/L3，但**不免审校**（§6.6）。
 - ~~token 预算~~ → 每单 `budget: small|normal|large`，超额升路径不硬杀（§6.6）。

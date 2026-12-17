@@ -145,7 +145,7 @@ code 分布: ALREADY_MERGED 243 / NO_WORKSPACE 4 / (无) 8
 
 三单的 sha 都真实存在（`git cat-file -t` = commit），但都不在**任何分支**上（`git branch -a --contains` 为空），也不是 `main` 的祖先（`git merge-base --is-ancestor <sha> main` 退出 1）——「曾经合进某个分支，分支后来没了」。台账字段与状态互相矛盾是**台账脏**，不是表该替它编一个 DONE；真要合并 #50，`lib/concerto-gates-merge.js:213` 会先答 `NO_WORKSPACE`（副本为空），也不是 `ALREADY_MERGED`。改成 DONE 是另一单的事（改台账不是本单写域）。
 
-复跑：脚本未入库（写域只有 `lib/docs/test`）。做法是把 `deriveState` 动态 import 进来，遍历 `.coordinate/issues/*.json`，忽略 `_` 开头文件，`facts` 传 `{ worktree: record.worktree ? 'present' : 'missing' }`。本单的 sweep 在副本内跑、跑完即删。
+复跑：脚本未入库（写域只有 `lib/docs/test`）。做法是把 `deriveState` 动态 import 进来，遍历 `.Concerto/issues/*.json`，忽略 `_` 开头文件，`facts` 传 `{ worktree: record.worktree ? 'present' : 'missing' }`。本单的 sweep 在副本内跑、跑完即删。
 
 ## 6. 已知上限
 

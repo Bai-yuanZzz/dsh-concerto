@@ -234,9 +234,11 @@
 
 **单人模式（默认）**：本地 `code_merge` 直接合，可直推远程。
 
-**协作模式（仓库级开关）**：
+**协作模式（历史设计描述；`collabMode` 开关全仓 0 处、未实现）**：
+> **现状（2026-12-17）**：现役协作是 GitHub 协作——仓库级 PR 模式开关 `code_op set prMode=true`（或输入框命令 `/concerto-mode on`，见下文 §PR 模式），`code_merge` 过闸后 push 分支并建 PR、不本地合 main；GitHub 侧 ruleset 只许 squash 合并、要求 linear history、required check 为 `test`、开启 strict（分支必须最新）。`git pull --ff-only` 只是人工可用的拉取方式，不是自动合入机制；PR 合并后由 watcher 轮询把本地台账转 DONE 并拆副本，不自动 pull。
+
 1. 本地 code_merge 不再合进主干；一切改动走 PR（包括自己 Agent 的）
-2. REVIEW = 等 PR 评审；本地 main 只读，落后远程时 `git pull --ff-only`
+2. REVIEW = 等 PR 评审；本地 main 只读，落后远程时人工 `git pull --ff-only`
 3. 冲突派回副本解（rebased 流程复用），解完 push 更新 PR
 
 ### PR 模式（#296，协作仓库用）
@@ -282,7 +284,7 @@
 2. 选合并方式：**默认 Squash**（提交碎时主干最干净）；保留过程用 merge commit；要线性用 rebase
 3. 点合并（`Closes #n` 自动关 issue）
 4. 删 PR 分支；各方 `git pull`
-5. 插件侧自动：同步机见 merged → 本地 DONE + 回写 + ff-only 落地
+5. 插件侧自动：watcher 轮询见 merged → 本地台账 DONE + 回写 + 拆副本（`remote-sync.js` reconcile；**不自动 pull**，本地 main 更新由人工拉取——`git pull --ff-only` 只是人工可用的拉取方式）
 
 **审校结论回写 PR（#299）**：本地审校结论落账（`review.verdict` PASS/FAIL，绑定了本轮 `headSha`）后，若 issue 有 PR，
 自动回写 GitHub：PASS → 提交 Approve review，FAIL → 提交 Request changes（gh 对自家 PR 有
@@ -381,7 +383,7 @@ flowchart TD
     L --> M
     J --> M
     M --> N[远程 main 更新<br/>自动关闭关联 issue]
-    N --> O[同步机: PR merged<br/>本地 DONE + git pull --ff-only<br/>清理副本和分支]
+    N --> O[watcher 轮询: PR merged<br/>本地 DONE + 回写<br/>拆副本（不自动 pull）]
 ```
 
 人只出现在三点：修两轮还红、普通功能确认、核心/安全审查。
