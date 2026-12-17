@@ -127,6 +127,20 @@ test('⑤ git remove 退出 0 但目录非空 → ok:false，带 path，如实�
   }
 });
 
+test('⑤b deleteBranch=true 但 worktree 残留非空 → ok:false 且分支保留（移除失败绝不删分支）', async () => {
+  const { dir, wt } = makeRepo('cs-clean-keepbr-', '133c');
+  try {
+    writeFileSync(join(wt, 'residue.txt'), 'x\n');
+    const res = await removeWorktree({ worktree: wt, branch: 'issue-133c', repoRoot: dir, runCommand: okButKeep(rc), deleteBranch: true });
+    assert.equal(res.ok, false, JSON.stringify(res));
+    assert.equal(res.branchKept, 'issue-133c');
+    assert.match(git(['branch', '--list', 'issue-133c'], dir), /issue-133c/, '分支保留');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(wt, { recursive: true, force: true });
+  }
+});
+
 test('③ landMerge：cleanupWorkspace ok:false → 台账落进度「副本清理失败」，不静默转 DONE', async () => {
   const { dir, wt } = makeRepo('cs-clean-land-', '130c');
   const child = lockCwd(wt);
