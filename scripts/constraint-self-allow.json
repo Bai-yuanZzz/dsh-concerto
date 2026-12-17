@@ -91,21 +91,9 @@
   },
   {
     "path": "lib/concerto-worktree.js",
-    "line": 374,
-    "snippet": "try { await runCommand(`git branch -D \"${branch}\"`, { cwd, timeoutMs: 30000 }); } catch { /* 分支删不掉不挡 */ }",
-    "reason": "branch 由调用方拼成 `issue-${normalizeIssueId(id)}` 或取自台账（分支名），双引号包裹。#89 从 lib/concerto-dispatch.js:1883 原样搬来"
-  },
-  {
-    "path": "lib/concerto-worktree.js",
     "line": 379,
     "snippet": "const r = await runCommand(`git worktree remove --force \"${worktree}\"`, { cwd, timeoutMs: 60000 });",
     "reason": "worktree 是台账记录的副本路径，双引号包裹。#89 从 lib/concerto-dispatch.js:1888 原样搬来"
-  },
-  {
-    "path": "lib/concerto-worktree.js",
-    "line": 381,
-    "snippet": "try { await runCommand(`git branch -D \"${branch}\"`, { cwd, timeoutMs: 30000 }); } catch { /* 分支删不掉不挡 */ }",
-    "reason": "同 387（同一行文本的两处调用）。#89 从 lib/concerto-dispatch.js:1890 原样搬来"
   },
   {
     "path": "lib/concerto-repo.js",
