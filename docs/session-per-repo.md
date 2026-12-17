@@ -1,9 +1,11 @@
-# 每个仓库一个常驻主会话（能力备忘）
+# 每个仓库一个常驻主会话（能力备忘 · 搁置）
 
 > 行号按 main `98394ee` 取（#250 全篇重取；本文件里的 `path:line` 均按该树）。
 
-**状态：A/B 档未实现**（2026-12-02 记方案，2026-12-12 按 main 复核）；常驻 root 会话由人在 GUI 里创建、插件可绑定并按项目投递
-（`directorSession`：`lib/concerto-projects.js`、`lib/tools-concerto-messenger.js`）。
+> **文档状态（三态格式：已落地 / 已废弃 / 搁置）**
+> - **已落地**：无（A/B 档均未实现：`ensureRepoSession` / `repoSessions` 在 `lib/` 下零命中）。
+> - **已废弃**：无。
+> - **搁置**：A/B 档未实现（2026-12-02 记方案，2026-12-12 按 main 复核）；常驻 root 会话由人在 GUI 里创建、插件可绑定并按项目投递（`directorSessionId`：`lib/concerto-projects.js`、`lib/tools-concerto-messenger.js`）。现行 `code_op messenger` 是**按需起主管会话、起后在项目登记里绑定复用**（见 `lib/tools-concerto-messenger.js` 的 `ensureSession` + `upsertProject`），本方案「每仓一个常驻会话 + 派单投进常驻会话」未落地。
 
 ## 结论
 

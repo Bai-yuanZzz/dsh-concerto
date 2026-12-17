@@ -1,10 +1,11 @@
-# 记忆与知识架构（设计稿 · S1/S2/S3 已落地）
+# 记忆与知识架构（设计稿 · S1/S2/S3 与记忆块已落地）
 
-> 行号按 main `98394ee` 取（#250 全篇重取；本文件里的 `path:line` 均按该树）。
+> 行号按 main `388cb9f34c2d91c405fbb8f5a6c69c433504db3d` 取（#310 按收尾时的 main 树重核；本文件里的 `path:line` 均按该树）。
 
-> 落地状态（#21 / #22 / #23）：S1 `lib/concerto-memory-events.js`（events 写入 + 热冷下沉 + `code_memory query`）、
-> S2 `lib/concerto-knowledge.js`（`knowledge.json` + 三处采集 + 派单注入）、S3 `lib/concerto-roles.js`（角色锚点 + 轮换注入）
-> 均已落地；**本文其余仍是设计描述**，与代码冲突时以代码为准。
+> **文档状态（三态格式：已落地 / 已废弃 / 搁置）**
+> - **已落地**：S1 `lib/concerto-memory-events.js`（events 写入 + 热冷下沉 + `code_memory query`）、S2 `lib/concerto-knowledge.js`（`knowledge.json` + 三处采集 + 派单注入）、S3 `lib/concerto-roles.js`（角色锚点 + 轮换注入）；记忆块（#291–#294）：`lib/memory-blocks.js`（`classify`/`project`/`recall`/`renderReminder`）、写侧 `lib/memory-blocks-store.js`（`writeProjection`/`rebuild`，落 `<主仓>/.Concerto/memory/archive/` 的 `index.jsonl`、`blocks/**`、`terms/index.json`；自动触发未接线，靠 CLI `--sync` 手动同步）、读侧 `lib/memory-blocks-read.js`（`loadArchive`/`queryMemoryBlocks`）与 `lib/tools-memory.js` 的 `code_memory query` 接线、注入侧 `lib/preset.js` 调 `renderReminder` 注入 R0/R1（R2 不进注入）。
+> - **已废弃**：无（`memory.md`/`agents/*.md` 仅保留路径与读写函数作历史/显式调用，结算钩子不再自动写，见 §5）。
+> - **搁置**：本文其余仍是设计描述（如 §6.0 信使记忆锚点与 `memory.mode: own|hosted` 开关），未落地；与代码冲突时以代码为准。
 
 > 状态：设计记录。用户在设计过程中逐步修正，本文件是当前共识，实现前可继续改。
 > 取代：`lib/concerto-memory.js` 现有 `appendSessionMemory` / `appendAgentMemory` / `appendWorkspaceMemory` 三函数与 `memory.md` 落盘方式。
@@ -73,13 +74,13 @@
   issues/<id>.json                 台账：报告全文留这里（已存在，不重复存）
 ```
 
-`memory.md` 与 `agents/` 一并消失。
+**现状（与代码一致）**：`memory.md` 与 `agents/` 并未消失。`lib/concerto-memory.js` 仍保留并计算这些路径：经 `memoryDirOf`（`lib/concerto-workspace.js`，主管记忆根为 `.Concerto/directors/<key>/`）落到 `sessionMemoryPath` → `.Concerto/directors/<key>/memory.md`、`agentMemoryPath` → `.Concerto/directors/<key>/agents/<childId>.md`、`sessionRegionMemoryPath` → `.Concerto/directors/<key>/regions/<region>.md`；`appendSessionMemory`/`appendAgentMemory`/`appendSessionRegionMemory` 仍提供写入，`sessionMemorySectionText` 的 `includeAgents`/`includeRegions` 仍会读。区别在于结算钩子（`lib/index-child-end.js`）只追加 events，不再自动写这些 md；上面的 `.Concerto/sessions/<sid>/memory.md` 只是设计稿里的旧布局——`memoryDirOf` 只调用 `directorDir` 并 `mkdirSync(dir, { recursive: true })`，**不做旧目录自动迁移**（旧布局不会被自动 rename 到 `directors/<key>/`；`lib/concerto-memory.js` 注释里「会 rename」的说法与实现不符，待另单修正）。
 
 ### 5.0 实现落点
 
 `roles/director/` **已实现**（`lib/concerto-roles.js`，issue #23）：
 
-- `state.md`：主管心跳时整份覆盖（≤200 行，只留最后 200 行）；换会话后由 `lib/preset.js:21` 的 `dynamicText` 经 `agent/pre-step` user 头注入自动带入。
+- `state.md`：主管心跳时整份覆盖（≤200 行，只留最后 200 行）；换会话后由 `lib/preset.js:23` 的 `dynamicText` 经 `agent/pre-step` user 头注入自动带入。
 - `decisions.md`：拆单/取舍判据追加一行（换行压成空格）；超 500 行轮转到 `decisions.md.1`。
 - 读取时机：每轮 turn 首个 step 注入时读 `state.md` + 台账摘要（`code_role_heartbeat` 写，`roleStateSectionText` 读）；文件缺失/读失败返回 `''`，不阻塞派单。
 - 台账摘要：状态计数 + 未决单（REVIEW / FAILED / RUNNING 优先，最多 30 行）。

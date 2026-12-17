@@ -74,3 +74,14 @@
 ### 2026-12-15 用户裁定（改正）
 - **真实网络请求纪律不属于本仓**：它是别的插件的约束，已从台账 `user-decisions` 整条删除，本仓不再把它当欠账或纪律挂账。
 - **2、4 为过期内容**：2 按 #261 改判为「保留在册、不再建议删」；4 按现场改判为「来源标识与绑定链已存在（`issue.source`/`githubNumber`/`remoteIssueId`/`repoId` + `linkRemote`/`remote-store`），`sourceKind` 字段名 0 处，只剩面板展示待批」。
+
+### 2026-12-17 复核（#310 文档整理）
+
+> 本节只追加复核记录，不改写上面的历史段。
+
+- **3 已落地（#297）**：`.github/ISSUE_TEMPLATE/` 已有 `bug.yml` / `feature.yml` / `docs.yml` 三表单（各自顶层 `labels` 为 `["status:ready"]`）+ `config.yml`（仅 `blank_issues_enabled: false`，关闭空 issue），另有 `.github/workflows/claim.yml`（`/claim`、`/unclaim` 机器人）、`.github/pull_request_template.md`、`CODEOWNERS` 与 `docs/github-workflow.md`；核实：目录在场，changelog.d 的 297 条记有落地内容。
+- **7 事实已过期**：`code_op plan` 已存在，为**只读视图**——`lib/ops.js` 注册 `plan`（`action` 仅 `view`），`lib/tools-op.js` 的 `planOp` 返回 `{ok, text, data}`，其中 `data` 是 `planOf` 产物 `{lanes, stages, tree}`，`lib/concerto-plan.js` 负责分组；L2 planner 模型/角色卡仍未落地（`lib/concerto-roles.js` 的 `ROLE_CARDS` 目前只有 `messenger` 一张）。
+- **9 部分事实过期**：`issue.lane` 已落地——`lib/concerto-intake.js` 的 `normalizeIssue` 用 `lib/concerto-plan.js` 的 `normalizeLane`/`normalizeStage` 归一（`lib/ops.js` 提供 `lane`/`stage` 参数）；lane 仅用于计划视图分组，并行决策仍靠 `folders`/写域（默认并行分叉），不是自动并行车道。
+- **4 数据层已存在，只剩面板 UI**：来源标识与绑定链已在 `issue.source`、`githubNumber`/`remoteIssueId`/`repoId`（`lib/index-child-end.js`、`lib/remote-store.js`、`lib/remote-sync.js`、`lib/concerto-github-writeback.js`）+ `linkRemote`；web 端检索不到 `githubNumber`/`remoteIssueId`/`sourceKind` 的展示 → 面板区分 UI 未做，仍待批。
+- **本批文档整理由 #310 处理 1 / 5 / 6 / 16 / 17 / 18 / 19**：四份设计稿（`docs/memory-architecture.md`、`docs/scheduling-architecture.md`、`docs/session-per-repo.md`、`docs/agent-bus.md`）开头统一为「已落地 / 已废弃 / 搁置」三态说明 + 落地文件或替代物；`docs/implementation-plan.md` 同步 S5 执行器桥（实为 `lib/adapters/{dsh,cli,index}.js` 两种执行器，不是五种）与 S6 信件层（`code_letter` 落 `<工作区根>/.Concerto/letters/`，`code_op messenger` 按需起主管会话并绑定复用——不是用完即弃，也不是无条件常驻；旧表 18 写的「按需起，用完即弃」按此纠正）；`docs/collaboration.md` 标明现行是 PR 模式 `code_op set prMode=true` + GitHub ruleset（只许 squash、linear history、required check `test`、strict 分支最新），`git pull --ff-only` 只是人工拉取方式、不是自动合入机制，`collabMode` 全仓 0 处未实现；现行唯一工具名是 `code_letter`，活文档（如 `docs/implementation-plan.md`）已统一改名，上面历史表第 17 项保留旧名 `code_mail` 作为当时原文、不改写。
+- **其余功能项仍待用户批准**：4 的面板 UI、10–15 等未获批准，保持「待批 / 建议砍」；本次只做文档口径整理，不替用户批准或砍掉任何编号。
