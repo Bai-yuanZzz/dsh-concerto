@@ -35,7 +35,7 @@
 | # | 事项 | 处理方式 |
 |---|---|---|
 | **16** | `docs/memory-architecture.md` / `scheduling-architecture.md` / `session-per-repo.md` / `agent-bus.md` 四份设计稿 | 各自开头加一行状态：**已落地**（列出落地在哪些文件）/ **已废弃**（替代物是什么）/ **搁置**（搁置原因）。不删——留着能解释历史决策 |
-| **17** | **信使工具名统一** | 旧文档里工具名与代码不一致；统一用代码里的 `code_letter`，别留两个名字 |
+| **17** | `code_mail` → 实际叫 `code_letter` | 文档统一改名，别留两个名字 |
 | **18** | 信使「常驻会话」 | 文档改成「按需起，用完即弃」，与实际一致 |
 | **19** | `docs/collaboration.md` 的 ff-only / 协作模式开关 | 文档里写了 `collabMode`/`ff-only`，代码 0 处。改成「目前靠人工守则，未做机器开关」——别让文档看起来像已经生效的硬闸 |
 
@@ -61,7 +61,7 @@
 | **9** | **事实过期，需重新表述** | `issue.lane` 已被 #267 落地：`lib/concerto-intake.js` 的 `normalizeLane(src.lane)`、`lib/tools-concerto-set.js`、`lib/concerto-plan.js`，并有 `normalizeIssue` 断言；lane 现在只用于计划视图分组，并行决策仍靠 `folders`/写域（默认并行分叉）。原文「2 处命中且是 gate.mjs 并发车道」已不成立；「砍掉按 lane 分组的并行」要按新语义重说，别照抄。 |
 | **1** | 部分消化 | `docs/memory-architecture.md` 标题已改「设计稿 · S1/S2/S3 已落地」+ 另有状态说明；`docs/session-per-repo.md` 有「状态：A/B 档未实现（2026-12-12 按 main 复核）」；`docs/handoff-triage.md` 把「memory-architecture 指错文件」结案为「已不成立，无需修」。残留：`docs/scheduling-architecture.md` 标题仍「设计稿，未实现」、文内仍「记忆/知识 L6 设计稿已出，未实现」。 |
 | **16** | 部分消化、非本条格式 | memory-architecture / session-per-repo 各自在后续单里加了状态行；scheduling-architecture 与 agent-bus 未加；四份稿没有统一「已落地 / 已废弃 / 搁置 + 替代物」的三态格式。本条仍待批。 |
-| **17** | 仍有效 | 旧工具名（与代码里的 `code_letter` 不一致）残留在 `docs/implementation-plan.md` 多处，未统一改名。 |
+| **17** | 仍有效 | `code_mail` 残留在 `docs/implementation-plan.md` 多处，只有一处括号注了「工具名 `code_letter`」，未统一改名。 |
 | **19** | 部分消化 | `collabMode` 全仓现已 0 处（只在清单自己里出现）；`ff-only` 在 `docs/collaboration.md` 仍是 PR 同步流程描述，`docs/collaboration-review.md` 明确 ff-only 对本地 main 只读无保证、也证明不了已落地。口径仍未改成「靠人工守则，未做机器开关」。 |
 | **3 / 4 / 5 / 6** | 仍待批 | `.github/ISSUE_TEMPLATE` 只在 `docs/collaboration.md` 被引用、目录未建；`sourceKind` 全仓 0 处（只清单自己）；adapters 五种与 agent-bus 定性未见处理。 |
 | **8 / 10 / 11 / 12 / 13 / 14 / 15** | 结论未变 | 后续没引入 `waived`、`budget`、path 分级授权、`memory.mode`、`ensureRepoSession`、`decideForm` 系、issue `parentId`，仍按「建议砍」归档即可；用户尚未批准任何编号，这些是待批条目，不是既成决定。 |
@@ -79,9 +79,9 @@
 
 > 本节只追加复核记录，不改写上面的历史段。
 
-- **3 已落地（#297）**：`.github/ISSUE_TEMPLATE/` 已有 `bug.yml` / `feature.yml` / `docs.yml` 三表单 + `config.yml`（默认 `status:ready`、关闭空 issue），另有 `.github/workflows/claim.yml`（`/claim`、`/unclaim` 机器人）、`.github/pull_request_template.md`、`CODEOWNERS` 与 `docs/github-workflow.md`；核实：目录在场，changelog.d 的 297 条记有落地内容。
+- **3 已落地（#297）**：`.github/ISSUE_TEMPLATE/` 已有 `bug.yml` / `feature.yml` / `docs.yml` 三表单（各自顶层 `labels` 为 `["status:ready"]`）+ `config.yml`（仅 `blank_issues_enabled: false`，关闭空 issue），另有 `.github/workflows/claim.yml`（`/claim`、`/unclaim` 机器人）、`.github/pull_request_template.md`、`CODEOWNERS` 与 `docs/github-workflow.md`；核实：目录在场，changelog.d 的 297 条记有落地内容。
 - **7 事实已过期**：`code_op plan` 已存在，为**只读视图**——`lib/ops.js` 注册 `plan`（`action` 仅 `view`），`lib/tools-op.js` 的 `planOp` 返回 `{lanes, stages, tree}`，`lib/concerto-plan.js` 负责分组；L2 planner 模型/角色卡仍未落地（`lib/concerto-roles.js` 的 `ROLE_CARDS` 目前只有 `messenger` 一张）。
 - **9 部分事实过期**：`issue.lane` 已落地——`lib/concerto-intake.js` 的 `normalizeIssue` 用 `lib/concerto-plan.js` 的 `normalizeLane`/`normalizeStage` 归一（`lib/ops.js` 提供 `lane`/`stage` 参数）；lane 仅用于计划视图分组，并行决策仍靠 `folders`/写域（默认并行分叉），不是自动并行车道。
 - **4 数据层已存在，只剩面板 UI**：来源标识与绑定链已在 `issue.source`、`githubNumber`/`remoteIssueId`/`repoId`（`lib/index-child-end.js`、`lib/remote-store.js`、`lib/remote-sync.js`、`lib/concerto-github-writeback.js`）+ `linkRemote`；web 端检索不到 `githubNumber`/`remoteIssueId`/`sourceKind` 的展示 → 面板区分 UI 未做，仍待批。
-- **本批文档整理由 #310 处理 1 / 5 / 6 / 16 / 17 / 18 / 19**：四份设计稿（`docs/memory-architecture.md`、`docs/scheduling-architecture.md`、`docs/session-per-repo.md`、`docs/agent-bus.md`）开头统一为「已落地 / 已废弃 / 搁置」三态说明 + 落地文件或替代物；`docs/implementation-plan.md` 同步 S5 执行器桥（实为 `lib/adapters/{dsh,cli,index}.js` 两种执行器，不是五种）与 S6 信件层（`code_letter` 落 `<工作区根>/.Concerto/letters/`，`code_op messenger` 按需起主管会话并绑定复用——不是用完即弃，也不是无条件常驻；旧表 18 写的「按需起，用完即弃」按此纠正）；`docs/collaboration.md` 标明现行是 PR 模式 `code_op set prMode=true` + GitHub ruleset（只许 squash、linear history、required check `test`、strict 分支最新），`git pull --ff-only` 只是人工拉取方式、不是自动合入机制，`collabMode` 全仓 0 处未实现；旧工具名统一为 `code_letter`。
+- **本批文档整理由 #310 处理 1 / 5 / 6 / 16 / 17 / 18 / 19**：四份设计稿（`docs/memory-architecture.md`、`docs/scheduling-architecture.md`、`docs/session-per-repo.md`、`docs/agent-bus.md`）开头统一为「已落地 / 已废弃 / 搁置」三态说明 + 落地文件或替代物；`docs/implementation-plan.md` 同步 S5 执行器桥（实为 `lib/adapters/{dsh,cli,index}.js` 两种执行器，不是五种）与 S6 信件层（`code_letter` 落 `<工作区根>/.Concerto/letters/`，`code_op messenger` 按需起主管会话并绑定复用——不是用完即弃，也不是无条件常驻；旧表 18 写的「按需起，用完即弃」按此纠正）；`docs/collaboration.md` 标明现行是 PR 模式 `code_op set prMode=true` + GitHub ruleset（只许 squash、linear history、required check `test`、strict 分支最新），`git pull --ff-only` 只是人工拉取方式、不是自动合入机制，`collabMode` 全仓 0 处未实现；现行唯一工具名是 `code_letter`，活文档（如 `docs/implementation-plan.md`）已统一改名，上面历史表第 17 项保留旧名 `code_mail` 作为当时原文、不改写。
 - **其余功能项仍待用户批准**：4 的面板 UI、10–15 等未获批准，保持「待批 / 建议砍」；本次只做文档口径整理，不替用户批准或砍掉任何编号。

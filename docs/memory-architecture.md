@@ -74,7 +74,7 @@
   issues/<id>.json                 台账：报告全文留这里（已存在，不重复存）
 ```
 
-**现状（与代码一致）**：`memory.md` 与 `agents/` 并未消失。`lib/concerto-memory.js` 仍保留并计算这些路径：经 `memoryDirOf`（`lib/concerto-workspace.js`，主管记忆根为 `.Concerto/directors/<key>/`）落到 `sessionMemoryPath` → `.Concerto/directors/<key>/memory.md`、`agentMemoryPath` → `.Concerto/directors/<key>/agents/<childId>.md`、`sessionRegionMemoryPath` → `.Concerto/directors/<key>/regions/<region>.md`；`appendSessionMemory`/`appendAgentMemory`/`appendSessionRegionMemory` 仍提供写入，`sessionMemorySectionText` 的 `includeAgents`/`includeRegions` 仍会读。区别在于结算钩子（`lib/index-child-end.js`）只追加 events，不再自动写这些 md；上面的 `.Concerto/sessions/<sid>/memory.md` 是旧布局（`memoryDirOf` 首次访问会 rename 到 `directors/<key>/`）。
+**现状（与代码一致）**：`memory.md` 与 `agents/` 并未消失。`lib/concerto-memory.js` 仍保留并计算这些路径：经 `memoryDirOf`（`lib/concerto-workspace.js`，主管记忆根为 `.Concerto/directors/<key>/`）落到 `sessionMemoryPath` → `.Concerto/directors/<key>/memory.md`、`agentMemoryPath` → `.Concerto/directors/<key>/agents/<childId>.md`、`sessionRegionMemoryPath` → `.Concerto/directors/<key>/regions/<region>.md`；`appendSessionMemory`/`appendAgentMemory`/`appendSessionRegionMemory` 仍提供写入，`sessionMemorySectionText` 的 `includeAgents`/`includeRegions` 仍会读。区别在于结算钩子（`lib/index-child-end.js`）只追加 events，不再自动写这些 md；上面的 `.Concerto/sessions/<sid>/memory.md` 只是设计稿里的旧布局——`memoryDirOf` 只调用 `directorDir` 并 `mkdirSync(dir, { recursive: true })`，**不做旧目录自动迁移**（旧布局不会被自动 rename 到 `directors/<key>/`；`lib/concerto-memory.js` 注释里「会 rename」的说法与实现不符，待另单修正）。
 
 ### 5.0 实现落点
 
