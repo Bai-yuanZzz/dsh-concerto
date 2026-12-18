@@ -1,43 +1,43 @@
 # 19 项设计清单（逐项批准用）
 
-> 状态：**待用户按编号批准**。回复编号即可（如「做 1、2、5；3 砍掉」）。本清单是历史设计结论的存档，不代表已实施。
+> 状态：**2026-12-18 用户已裁定，19 项全部有结论、不再是未决**（第 4 项暂不做，第 10–15 项砍掉；逐项结论见各表「结论」列与文末「2026-12-18 用户裁定」段）。本清单是历史设计结论的存档，不代表已实施；下文 2026-12-17 及更早的「待批」文字为当时历史记录，原样保留。
 > 来源：旧会话 `session-b0301012-e0c5-4714-bc84-49beb70ae787`（工作区 `--C-Users-White-Documents-deepseek-harness-default-workspace--`）turn 1069 的 `assistant/message` **seq 93418**，用户原始要求 m50978「将上面那些设计的内容整理成一张单子我逐个批」。清单交付后用户未批复（同会话 seq 93632 记「They haven't replied yet」），旧交接里的「编号体系已失传」是误记：编号体系就是下表 1–19 分三组。
 > **核现状口径**：下文引用源码/文档时只给路径、不带行号（行号随代码树漂移）；核现状请按符号名或原句 `grep -n`。
 > 档内证据：会话日志 `C:\Users\White\.dsh\sessions\--C-Users-White-Documents-deepseek-harness-default-workspace--\session-b0301012-e0c5-4714-bc84-49beb70ae787\session.v4.jsonl.zstd`；提取产物 `C:\Users\White\AppData\Local\Temp\design-19.txt`（3474 字符，逐字取自 seq 93418 的 text）；提取命令 `zstd.exe -d -c <日志> | Select-String -Pattern '19 项'` 定位后按 `"turn":1069` 过滤。落盘时间 2026-12-14 17:18 +08:00。
 
 ## 一、建议做（6 项）
 
-| # | 事项 | 现状（实测） | 补它的实际代价 |
-|---|---|---|---|
-| **1** | **文档说反了三处** | `docs/memory-architecture.md` 写「`memory.md`/`agents/` 已消失」；实际 `lib/concerto-memory.js` 还在算 `memory.md` 路径、还在写 `agents/<childId>.md`。`docs/memory-architecture.md`、`docs/scheduling-architecture.md`、`docs/session-per-repo.md` 标题仍写「设计稿，未实现」 | 10 分钟，改文字 |
-| **2** | **删掉两个死状态** `PLANNING` / `AUDITING` —— **已过期（#261 裁定）：保留在册，本条只剩「文档别再说该删」** | 原写「全库无写入方、建议删」已被 #261 推翻：`lib/concerto-store.js` 仍 8 值、注释陈述「插件自己只写 READY/RUNNING/REVIEW/DONE/FAILED；PLANNING/AUDITING 无人写入」、断言「#261 还原 8 值」 | 小。保留在册 + 注释陈述事实；删状态这条路已被 #261 明确否掉，别再按旧结论批 |
-| **3** | **`.github/ISSUE_TEMPLATE`** | 不存在。GitHub 上开单没有模板，正文格式全靠人记 | 5 分钟。收益直接：远端单和本地单的正文结构能对齐，`planSectionOf` 才有东西可判 |
-| **4** | **面板区分本地单 / 远端单** —— **事实过期：来源标识与绑定链已存在** | 原写「无来源标识、要加 `sourceKind`（0 处）」不成立：`issue.source`（`lib/index-child-end.js`、`lib/concerto-github-writeback.js`）、`githubNumber`/`remoteIssueId`/`repoId`（`lib/remote-store.js`、`lib/remote-sync.js`）、`linkRemote`（`lib/remote-store.js`）与 `lib/remote-outbox.js` 已构成绑定链；`sourceKind` 字段名仍 0 处 | 中。只剩「面板/列表如何展示来源」的 UI 选择，不改数据模型 |
-| **5** | **`adapters/` 文档对齐** | `lib/adapters/` 实际只有 `cli.js` / `dsh.js` / `index.js`（两种执行器），文档写五种 | 10 分钟改文档。**不建议补那三种空实现**——没有第二个执行器要接，写了就是摆设 |
-| **6** | **`docs/agent-bus.md` 定性** | 整篇是设计，零落地。跟 `code_letter`（已实现）职责重叠 | 10 分钟，二选一：删掉，或在开头写「已由 `code_letter`/`letters.jsonl` 取代」。**不建议实现** |
+| # | 事项 | 现状（实测） | 补它的实际代价 | 结论（截至 2026-12-18） |
+|---|---|---|---|---|
+| **1** | **文档说反了三处** | `docs/memory-architecture.md` 写「`memory.md`/`agents/` 已消失」；实际 `lib/concerto-memory.js` 还在算 `memory.md` 路径、还在写 `agents/<childId>.md`。`docs/memory-architecture.md`、`docs/scheduling-architecture.md`、`docs/session-per-repo.md` 标题仍写「设计稿，未实现」 | 10 分钟，改文字 | 已落地（#310 已纠正文档口径） |
+| **2** | **删掉两个死状态** `PLANNING` / `AUDITING` —— **已过期（#261 裁定）：保留在册，本条只剩「文档别再说该删」** | 原写「全库无写入方、建议删」已被 #261 推翻：`lib/concerto-store.js` 仍 8 值、注释陈述「插件自己只写 READY/RUNNING/REVIEW/DONE/FAILED；PLANNING/AUDITING 无人写入」、断言「#261 还原 8 值」 | 小。保留在册 + 注释陈述事实；删状态这条路已被 #261 明确否掉，别再按旧结论批 | 已过期（#261 裁定：保留在册，不再建议删） |
+| **3** | **`.github/ISSUE_TEMPLATE`** | 不存在。GitHub 上开单没有模板，正文格式全靠人记 | 5 分钟。收益直接：远端单和本地单的正文结构能对齐，`planSectionOf` 才有东西可判 | 已落地（#297） |
+| **4** | **面板区分本地单 / 远端单** —— **事实过期：来源标识与绑定链已存在** | 原写「无来源标识、要加 `sourceKind`（0 处）」不成立：`issue.source`（`lib/index-child-end.js`、`lib/concerto-github-writeback.js`）、`githubNumber`/`remoteIssueId`/`repoId`（`lib/remote-store.js`、`lib/remote-sync.js`）、`linkRemote`（`lib/remote-store.js`）与 `lib/remote-outbox.js` 已构成绑定链；`sourceKind` 字段名仍 0 处 | 中。只剩「面板/列表如何展示来源」的 UI 选择，不改数据模型 | 暂不做（2026-12-18 用户裁定；数据层已存在，仅面板展示 UI 不做） |
+| **5** | **`adapters/` 文档对齐** | `lib/adapters/` 实际只有 `cli.js` / `dsh.js` / `index.js`（两种执行器），文档写五种 | 10 分钟改文档。**不建议补那三种空实现**——没有第二个执行器要接，写了就是摆设 | 已落地（#310：文档对齐两种执行器） |
+| **6** | **`docs/agent-bus.md` 定性** | 整篇是设计，零落地。跟 `code_letter`（已实现）职责重叠 | 10 分钟，二选一：删掉，或在开头写「已由 `code_letter`/`letters.jsonl` 取代」。**不建议实现** | 已定性（#310：已由 `code_letter` 承担，文档标注搁置与替代物） |
 
 ## 二、建议砍掉，永不实现（9 项）
 
-| # | 事项 | 现状 | 为什么砍 |
-|---|---|---|---|
-| **7** | **planner（L2）整层 + `code_op plan`** | `ROLE_CARDS` 只有 `messenger` 一个键（运行时打印确认）；`ops` 的 role 枚举只有 `worker`/`reviewer`/`auditor`；`code_op plan` **不存在**（`lib/ops.js` 里 `plan` 命中 0 次） | 主 Agent 现在已经承担 planner 的活：拆单、写 `## 怎么做`、派单、审不过就打回。加一层 planner 等于在主 Agent 和子会话之间再插一个模型调用，多一次上下文传递、多一处能编数据的地方。**除非要同时跑 5 个以上项目、主 Agent 一个人盯不过来** |
-| **8** | `waived` 字段 | 0 处 | 判据豁免已有三条路：`constraint-self-allow.json`、`declaredDeletes`、`skipAudit`。再加一个 per-issue `waived` 等于给三条路各开一个后门 |
-| **9** | `issue.lane` | 2 处命中，但那是 `gate.mjs` 的并发车道，与文档里「issue 分组并行」无关 | 现在靠 `folders` 撞不撞来决定能不能并行，够用。真按 lane 分组得先有准确的写域，而写域本身还在出问题（见 #117/#118 的 scope 事故） |
-| **10** | `budget`（每单 token/时间预算） | 0 处 | 单的价值不在省 token。真跑超了主 Agent 会看见，不需要开关 |
-| **11** | `path` 分级授权 | 未实现 | `write_scope` + 判据闸已经在管这件事，虽然它自己还有 bug（垃圾路径），但那是修不是重做 |
-| **12** | `memory.mode: hosted/perRole` | 0 处 | 记忆分层已经落到磁盘（`roles/*/state.md`、`sessions/*/memory.md`），再加一层 mode 开关是配置项通胀 |
-| **13** | `ensureRepoSession` / `docs/session-per-repo.md` | 函数 0 处，文档整篇未开工 | 「每仓库一个常驻会话」解决的是重复冷启动。实际用起来 `code_op messenger` 按需起一个就够，常驻会话在没人说话时纯烧钱 |
-| **14** | `decideForm` / `form_parts` / `serial` / `coordination` | 全部 0 处（`docs/forms-comparison.md` 的设计） | 这是「一单要不要再切成几单」的自动决策。人工判这个比模型判准，切错了代价还高 |
-| **15** | issue 父子单 `parentId` | 32 处命中，但**全在会话标记**（`lib/session-roles.js`），issue 上无父子关系 | 现有替代：`blocked_by` + 单号引用（#121 就写明了「#123 在改，别撞」）。真做父子单要连带改面板、判据、合并顺序 |
+| # | 事项 | 现状 | 为什么砍 | 结论（截至 2026-12-18） |
+|---|---|---|---|---|
+| **7** | **planner（L2）整层 + `code_op plan`** | `ROLE_CARDS` 只有 `messenger` 一个键（运行时打印确认）；`ops` 的 role 枚举只有 `worker`/`reviewer`/`auditor`；`code_op plan` **不存在**（`lib/ops.js` 里 `plan` 命中 0 次） | 主 Agent 现在已经承担 planner 的活：拆单、写 `## 怎么做`、派单、审不过就打回。加一层 planner 等于在主 Agent 和子会话之间再插一个模型调用，多一次上下文传递、多一处能编数据的地方。**除非要同时跑 5 个以上项目、主 Agent 一个人盯不过来** | 已有替代/不需要：L2 planner 层不实现；`code_op plan` 只读视图已落地（#267），与 planner 模型层无关 |
+| **8** | `waived` 字段 | 0 处 | 判据豁免已有三条路：`constraint-self-allow.json`、`declaredDeletes`、`skipAudit`。再加一个 per-issue `waived` 等于给三条路各开一个后门 | 已有替代/不需要 |
+| **9** | `issue.lane` | 2 处命中，但那是 `gate.mjs` 的并发车道，与文档里「issue 分组并行」无关 | 现在靠 `folders` 撞不撞来决定能不能并行，够用。真按 lane 分组得先有准确的写域，而写域本身还在出问题（见 #117/#118 的 scope 事故） | 已有替代：`issue.lane` 仅用于计划视图分组（#267 已落地）；不按 lane 分组并行，并行仍靠 `folders`/写域 |
+| **10** | `budget`（每单 token/时间预算） | 0 处 | 单的价值不在省 token。真跑超了主 Agent 会看见，不需要开关 | 砍掉（2026-12-18 用户裁定）/不需要 |
+| **11** | `path` 分级授权 | 未实现 | `write_scope` + 判据闸已经在管这件事，虽然它自己还有 bug（垃圾路径），但那是修不是重做 | 砍掉（2026-12-18 用户裁定）/不需要 |
+| **12** | `memory.mode: hosted/perRole` | 0 处 | 记忆分层已经落到磁盘（`roles/*/state.md`、`sessions/*/memory.md`），再加一层 mode 开关是配置项通胀 | 砍掉（2026-12-18 用户裁定）/不需要 |
+| **13** | `ensureRepoSession` / `docs/session-per-repo.md` | 函数 0 处，文档整篇未开工 | 「每仓库一个常驻会话」解决的是重复冷启动。实际用起来 `code_op messenger` 按需起一个就够，常驻会话在没人说话时纯烧钱 | 砍掉（2026-12-18 用户裁定）/不需要 |
+| **14** | `decideForm` / `form_parts` / `serial` / `coordination` | 全部 0 处（`docs/forms-comparison.md` 的设计） | 这是「一单要不要再切成几单」的自动决策。人工判这个比模型判准，切错了代价还高 | 砍掉（2026-12-18 用户裁定）/不需要 |
+| **15** | issue 父子单 `parentId` | 32 处命中，但**全在会话标记**（`lib/session-roles.js`），issue 上无父子关系 | 现有替代：`blocked_by` + 单号引用（#121 就写明了「#123 在改，别撞」）。真做父子单要连带改面板、判据、合并顺序 | 砍掉（2026-12-18 用户裁定）/不需要 |
 
 ## 三、只改文档，别写代码（4 项）
 
-| # | 事项 | 处理方式 |
-|---|---|---|
-| **16** | `docs/memory-architecture.md` / `scheduling-architecture.md` / `session-per-repo.md` / `agent-bus.md` 四份设计稿 | 各自开头加一行状态：**已落地**（列出落地在哪些文件）/ **已废弃**（替代物是什么）/ **搁置**（搁置原因）。不删——留着能解释历史决策 |
-| **17** | `code_mail` → 实际叫 `code_letter` | 文档统一改名，别留两个名字 |
-| **18** | 信使「常驻会话」 | 文档改成「按需起，用完即弃」，与实际一致 |
-| **19** | `docs/collaboration.md` 的 ff-only / 协作模式开关 | 文档里写了 `collabMode`/`ff-only`，代码 0 处。改成「目前靠人工守则，未做机器开关」——别让文档看起来像已经生效的硬闸 |
+| # | 事项 | 处理方式 | 结论（截至 2026-12-18） |
+|---|---|---|---|
+| **16** | `docs/memory-architecture.md` / `scheduling-architecture.md` / `session-per-repo.md` / `agent-bus.md` 四份设计稿 | 各自开头加一行状态：**已落地**（列出落地在哪些文件）/ **已废弃**（替代物是什么）/ **搁置**（搁置原因）。不删——留着能解释历史决策 | 已落地（#310：四份设计稿均已补「已落地 / 已废弃 / 搁置」三态状态说明） |
+| **17** | `code_mail` → 实际叫 `code_letter` | 文档统一改名，别留两个名字 | 已落地（#310：活文档已统一为 `code_letter`；上方历史表第 17 项原名保留作历史记录） |
+| **18** | 信使「常驻会话」 | 文档改成「按需起，用完即弃」，与实际一致 | 已落地（#310 纠正：核实现行为「按需起主管会话并在项目登记里绑定复用」，`docs/implementation-plan.md` 已按此写明；不是用完即弃，也不是无条件常驻） |
+| **19** | `docs/collaboration.md` 的 ff-only / 协作模式开关 | 文档里写了 `collabMode`/`ff-only`，代码 0 处。改成「目前靠人工守则，未做机器开关」——别让文档看起来像已经生效的硬闸 | 已落地（#310：标明现行 PR 模式 `code_op set prMode=true` + GitHub ruleset，`git pull --ff-only` 仅人工拉取方式；`collabMode` 全仓 0 处） |
 
 ## 排序建议（原文）
 
@@ -85,3 +85,12 @@
 - **4 数据层已存在，只剩面板 UI**：来源标识与绑定链已在 `issue.source`、`githubNumber`/`remoteIssueId`/`repoId`（`lib/index-child-end.js`、`lib/remote-store.js`、`lib/remote-sync.js`、`lib/concerto-github-writeback.js`）+ `linkRemote`；web 端检索不到 `githubNumber`/`remoteIssueId`/`sourceKind` 的展示 → 面板区分 UI 未做，仍待批。
 - **本批文档整理由 #310 处理 1 / 5 / 6 / 16 / 17 / 18 / 19**：四份设计稿（`docs/memory-architecture.md`、`docs/scheduling-architecture.md`、`docs/session-per-repo.md`、`docs/agent-bus.md`）开头统一为「已落地 / 已废弃 / 搁置」三态说明 + 落地文件或替代物；`docs/implementation-plan.md` 同步 S5 执行器桥（实为 `lib/adapters/{dsh,cli,index}.js` 两种执行器，不是五种）与 S6 信件层（`code_letter` 落 `<工作区根>/.Concerto/letters/`，`code_op messenger` 按需起主管会话并绑定复用——不是用完即弃，也不是无条件常驻；旧表 18 写的「按需起，用完即弃」按此纠正）；`docs/collaboration.md` 标明现行是 PR 模式 `code_op set prMode=true` + GitHub ruleset（只许 squash、linear history、required check `test`、strict 分支最新），`git pull --ff-only` 只是人工拉取方式、不是自动合入机制，`collabMode` 全仓 0 处未实现；现行唯一工具名是 `code_letter`，活文档（如 `docs/implementation-plan.md`）已统一改名，上面历史表第 17 项保留旧名 `code_mail` 作为当时原文、不改写。
 - **其余功能项仍待用户批准**：4 的面板 UI、10–15 等未获批准，保持「待批 / 建议砍」；本次只做文档口径整理，不替用户批准或砍掉任何编号。
+
+## 2026-12-18 用户裁定（全部 19 项结项）
+
+> 本节只追加裁定记录，不改写上面的历史段；此前各段中的「待批」「仍待用户批准」是当时口径，原样保留。
+
+- **第 4 项（面板区分本地单 / 远端单，展示来源）**：**暂不做（用户裁定）**——重心不在前端 UI；数据层来源标识与绑定链已在，本轮不动面板。
+- **第 10–15 项**：**砍掉（用户裁定）/不需要**——`budget`（#10）、`path` 分级授权（#11）、`memory.mode`（#12）、`ensureRepoSession`（#13）、`decideForm` / `form_parts` / `serial` / `coordination`（#14）、issue 父子单 `parentId`（#15）全部不实现，各自已有替代或不需要。
+- **其余项**：保持上表结论——已落地（#1/#3/#5/#16/#17/#18/#19，见 #297/#310 等）、已过期（#2 按 #261 保留在册）、已有替代或已定性（#6 由 `code_letter` 承担；#7–#9 对应 L2 planner 层不加、`waived` 不需要、`issue.lane` 仅作计划视图分组）。本轮不改代码、不引入新功能设计。
+- **结项口径**：19 项至此**全部有结论，不再是未决**；后续若要重启某项，按新需求另开单，不沿用本清单的「待批」状态。
