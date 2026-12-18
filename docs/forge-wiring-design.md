@@ -1,5 +1,7 @@
 # Forge 接线设计（#316）
 
+> 行号按 main `2f8160270eb1cfc7b9d63ebd2597759420d6440a` 取（本文件所有 `lib/...:行` 引用均为该树的坐标；本单只改文档，未改 lib）。
+
 用 DSH Forge 的 PR 观测（`ctx.forge.watch`）替代 Concerto 自建 PR 状态轮询/提醒方案，只解决「PR 合并 / 关闭未合入 / 重开」三件事怎么进台账。依据：本机 `dsh-experimental-forge@0.3.0-rc.1` 源码（`src/index.ts` 的 `watch/refresh`、`src/types.ts` 的 `ChangeRequestSnapshot`）。
 
 ## 1. 职责边界（谁干什么，明确不干什么）
@@ -70,13 +72,13 @@ sequenceDiagram
 ## 3. Forge 接口事实（接线必须按这个来）
 
 - **可选依赖用动态 inject，不写进静态 `inject`**：`lib/index.js:51` 维持 `['tools','commands','webServer']`。`initForgeWatch(ctx)` 内部调用 `ctx.inject(['forge'], (forgeCtx) => { … })` 建子上下文：Forge 缺失时回调不执行、插件照常加载；Forge 出现/热启用/换实例时 Cordis 重新执行回调；Forge 被禁用或卸载时子 fiber 被 dispose，回调里的 effect（watcher）随之清理。`ctx.get('forge')` 只用于无副作用的可用性探测，不作为长期绑定。
-- `const ref = forge.changeRequestFromUrl(issue.prUrl)`；本机 `dsh-experimental-forge@0.3.0-rc.1` 的 `src/index.ts:261-267` 在没有 provider 时返回 `undefined`、不抛异常；仍包 try/catch 并把 `ref == null` 一律视为「Forge 不可用」跳过。
+- `const ref = forge.changeRequestFromUrl(issue.prUrl)`；本机 `dsh-experimental-forge@0.3.0-rc.1` 的 `src/index.ts` 第 261–267 行在没有 provider 时返回 `undefined`、不抛异常；仍包 try/catch 并把 `ref == null` 一律视为「Forge 不可用」跳过。
 - `const dispose = forge.watch(ref, listener, options?)`：返回 disposer，effect 挂在**调用时的 ctx fiber**（即 `forgeCtx`）上。`listener(update)` 同步调用，抛错会被 Forge 记日志后吞掉，所以回调内只入队、不抛。
-- **已有 Watch 的复用语义（接线必须补读取）**：`open(ref)` 按 `changeRequestKey(ref)` 复用同一个 Watch（`src/index.ts:829-840`）；首个 listener 使 `outdated=true` 并立即 poll（`dueAt=now`，`:733-740`）。已有 `latest` 且调用方未传 `options.maxAgeMs` 时 `outdated=false`：**既不立即 poll，也不把旧快照补发给新 listener**（`:735-741`）；`merged` 的 `nextPollDelay` 为 `undefined`（`src/schedule.ts:32`），此后无任何轮询 → 后加入的 listener 永远收不到 merged 快照。因此注册 `watch` 后必须同步读 `forge.latest(ref)`（`:824-826`，无 watch/首 poll 未落则为 `undefined`），有值就立即入队重放；非 merged 再调 `forge.refresh(ref)` 补一次 poll。注意 `refresh(ref, {maxAgeMs:0})` 对已无 `dueAt`/`reading` 的 merged 直接跳过（`:794-797`），只有不传 options 的 `refresh(ref)` 才「including after a terminal state」（`:781-801`）。
+- **已有 Watch 的复用语义（接线必须补读取）**：`open(ref)` 按 `changeRequestKey(ref)` 复用同一个 Watch（`src/index.ts` 第 829–840 行）；首个 listener 使 `outdated=true` 并立即 poll（`dueAt=now`，`src/index.ts` 第 733–740 行）。已有 `latest` 且调用方未传 `options.maxAgeMs` 时 `outdated=false`：**既不立即 poll，也不把旧快照补发给新 listener**（`src/index.ts` 第 735–741 行）；`merged` 的 `nextPollDelay` 为 `undefined`（`src/schedule.ts` 第 32 行），此后无任何轮询 → 后加入的 listener 永远收不到 merged 快照。因此注册 `watch` 后必须同步读 `forge.latest(ref)`（`src/index.ts` 第 824–826 行，无 watch/首 poll 未落则为 `undefined`），有值就立即入队重放；非 merged 再调 `forge.refresh(ref)` 补一次 poll。注意 `refresh(ref, {maxAgeMs:0})` 对已无 `dueAt`/`reading` 的 merged 直接跳过（`src/index.ts` 第 794–797 行），只有不传 options 的 `refresh(ref)` 才「including after a terminal state」（`src/index.ts` 第 781–801 行）。
 - `update = { key, fetchedAt, snapshot } | { key, fetchedAt, failure }`；`failure.code` 取 `not-found|unauthenticated|too-large|stale|rate-limited|unsupported|tool-missing|unavailable`。failure 不是状态变化，台账不动。
 - `snapshot.state` 为小写 `open|closed|merged`；有 `headSha/baseBranch/closedAt/checksRollup/autoMerge/...`，**没有 `mergeCommit`、没有 `mergedAt`**。
 - `merged` 后自动轮询停止（终态）；`refresh(ref)` 可强制再 poll 一次（含终态）；`closed` 仍按空闲节奏轮询以发现 reopen。
-- **多次 `watch` 只加 listener，不加订阅**：同 ref 的 `watch` 复用同一 Watch，每次只往 `watch.listeners` Set 加一个回调，轮询共享（`src/index.ts:730-747,829-840`）。按 key 去重要防的是**同一快照被多个 listener 重复处理**，不是重复轮询订阅；Entry 仍须记所属 `forge` 实例与 generation。
+- **多次 `watch` 只加 listener，不加订阅**：同 ref 的 `watch` 复用同一 Watch，每次只往 `watch.listeners` Set 加一个回调，轮询共享（`src/index.ts` 第 730–747、829–840 行）。按 key 去重要防的是**同一快照被多个 listener 重复处理**，不是重复轮询订阅；Entry 仍须记所属 `forge` 实例与 generation。
 
 ## 4. 接线方案（最小改动清单）
 
@@ -124,7 +126,7 @@ sequenceDiagram
 
 ## 5. 重放与幂等（必须成立的规则）
 
-- **重启/重载自动恢复**：Forge watcher 表在进程内存，插件重载即清空。`apply(ctx)` 内既有的启动收敛块（`lib/index.js:260-292`）算出授权工作区 + 宿主 cwd + `listRepos` 一级仓目录后，异步调 `ensureForgeWatchesForDirs(dirs)`：对每目录扫 `REVIEW+prUrl`（不要求 `prNumber`、不扩 `READY`）补登记 `watch`；`READY` 单仅进程内继续观察，进程重载后由既有 `runGithubSync` 按 `prNumber` 轮询兜底（`lib/watcher-sync.js:218-228`）；这一步在插件加载生命周期内自动发生，不依赖 `ensureWatcher`/`runGithubSync` 的命令/工具/Web 触发。若插件启动时 Forge 还没就绪，`ctx.inject(['forge'])` 回调在服务出现/重新启用时再次执行 `ensureForgeWatchesForDirs(listDirs())`。新建 watcher（Forge 中该 ref 无现存 watch）首次 poll 立即，重启期间发生的合并会立刻补上；但若 Forge 已为该 ref 保有共享 watch（同进程内插件重载/热启用，或别的 listener 还在），`watch()` 复用同一 Watch：已有 `latest` 且未传 `maxAgeMs` 时既不立即 poll 也不补发旧快照，而 merged 已无后续轮询（`src/schedule.ts:32`），新 listener 永收不到 merged，单子卡 `REVIEW`（本地单连 `runGithubSync` 兜底都没有）。机制层收口：注册 watch 后同步读 `forge.latest(ref)`，有快照立即重放（覆盖 `latest=merged`）；非 merged 再调 `forge.refresh(ref)`（不传 `maxAgeMs`）补一次 poll。`ensureWatcher`/`runGithubSync` 尾部仍调 `ensureForgeWatches(dir)`，用于之后新授权的工作区。
+- **重启/重载自动恢复**：Forge watcher 表在进程内存，插件重载即清空。`apply(ctx)` 内既有的启动收敛块（`lib/index.js:260-292`）算出授权工作区 + 宿主 cwd + `listRepos` 一级仓目录后，异步调 `ensureForgeWatchesForDirs(dirs)`：对每目录扫 `REVIEW+prUrl`（不要求 `prNumber`、不扩 `READY`）补登记 `watch`；`READY` 单仅进程内继续观察，进程重载后由既有 `runGithubSync` 按 `prNumber` 轮询兜底（`lib/watcher-sync.js:218-228`）；这一步在插件加载生命周期内自动发生，不依赖 `ensureWatcher`/`runGithubSync` 的命令/工具/Web 触发。若插件启动时 Forge 还没就绪，`ctx.inject(['forge'])` 回调在服务出现/重新启用时再次执行 `ensureForgeWatchesForDirs(listDirs())`。新建 watcher（Forge 中该 ref 无现存 watch）首次 poll 立即，重启期间发生的合并会立刻补上；但若 Forge 已为该 ref 保有共享 watch（同进程内插件重载/热启用，或别的 listener 还在），`watch()` 复用同一 Watch：已有 `latest` 且未传 `maxAgeMs` 时既不立即 poll 也不补发旧快照，而 merged 已无后续轮询（`src/schedule.ts` 第 32 行），新 listener 永收不到 merged，单子卡 `REVIEW`（本地单连 `runGithubSync` 兜底都没有）。机制层收口：注册 watch 后同步读 `forge.latest(ref)`，有快照立即重放（覆盖 `latest=merged`）；非 merged 再调 `forge.refresh(ref)`（不传 `maxAgeMs`）补一次 poll。`ensureWatcher`/`runGithubSync` 尾部仍调 `ensureForgeWatches(dir)`，用于之后新授权的工作区。
 - **重放安全**：状态写全部走 `upsertIssue`（终态守卫 + 单调性）；`reconcile` 对已是 `DONE + 同 mergeCommit` 的单 `setStatus` 返回 null（`lib/remote-sync.js:130-133`，demo `:272` 已断言重复 merged 不再落 DONE）。重复 merged 更新不会重复写账。
 - **清理幂等**：`cleanupMergedPrCopies` 仅处理 `worktree` 非空的行，成功后清空 `worktree`；失败行保持原样，下一次 `ensureForgeWatches`/同步轮再试。副本/分支清理并非只有这一个入口（`lib/tools-concerto-pr.js:71-73`、`lib/watcher-command.js:160-166`、`lib/concerto-dispatch-land.js:222-223`、`lib/runtime.js:166`、`lib/concerto-dispatch-send.js:309`、`lib/index-child-end.js:495` 都调用 `cleanupWorkspace`/`cleanupAfterPr`）；Forge 接线只复用 `cleanupMergedPrCopies` 承担 PR 合并态的幂等重试，不改其它入口，删除操作本身均由 `cleanupWorkspace` 的脏副本/未合并提交闸兜底。
 - **去重注册 ≠ 吞掉重试**：`active.pending` 占位 + 同步落 Map/watch 保证并发两次 `ensure` 只注册一次 `watch`；Entry 存在且同 gen/同 refKey/同 attempt 时不再调 `forge.watch`；但 `entry.failed || entry.dirty` 时必须 `retryEntry`（重放已保存的 `latestSnapshot` + 对 merged 调 `forge.refresh(ref)`），所以「守卫拒绝/`upsertIssue` 抛错后下一次 `ensure` 收敛」不依赖 Forge 再发事件。refKey/forge/attempt 变化先 dispose 旧 handle 再 watch；回调先比 `entries.get(key) === entry` 再比 `gen/forge`，旧实例的迟到事件丢弃。
@@ -189,7 +191,7 @@ sequenceDiagram
   - 根源处理：merged 分支唯一入口先读详情，要求非空 `mergeCommit` 与 `mergedAt`；不满足不写 DONE，不放宽 `reconcile/landMerge` 的证据约束。
   - 表面做法：写空 `mergeCommit` 或拿 `closedAt` 当合并证据。
   - 可断言验收：详情读失败/缺 oid 时 `getIssue().status !== 'DONE'` 且 `mergeCommit` 保持空。
-- **H3 本地单被额外 action 清空字段**：直接 `reconcile(issue, cachedRemote(issue), pr)` 会为无 `githubNumber` 本地单产生 `updateSnapshot`，经 `watcher-remote.js:59-76` 把 `tags:['keep']` 写成 `[]`。
+- **H3 本地单被额外 action 清空字段**：直接 `reconcile(issue, cachedRemote(issue), pr)` 会为无 `githubNumber` 本地单产生 `updateSnapshot`，经 `lib/watcher-remote.js:59-76` 把 `tags:['keep']` 写成 `[]`。
   - 根源处理：两条路径共用 `prActionsForLocal` 的同一白名单 `local.githubNumber || action.type === 'setStatus'`（源自 `lib/watcher-sync.js:224-225`）；不改 `cachedRemote` 也不在 Forge 分支另写一条过滤。
   - 表面做法：只在 Forge 分支拷一份 `if` 或事后回填 `tags`。
   - 可断言验收：本地单 merged/closed 后 `tags` 仍为 `['keep']`，且 `applyRemoteActions` 未收到 `updateSnapshot`。
