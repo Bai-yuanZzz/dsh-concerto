@@ -289,6 +289,8 @@ flowchart TD
 
 **桥的接口（五动作 + 一份能力清单）**
 
+> **现状注（历史计划 vs 当前实现）**：本节的「五动作」（`spawn` / `wait` / `interrupt` / `resume` / `deliver`）是历史计划，从未落地。当前实现是 `lib/adapters/` 下三个源文件（`dsh.js`、`cli.js`、`index.js`）的导出契约 `name` / `caps` / `start` / `wait` / `interrupt` / `resume?` 加 `normalizeOutcome`，执行器由 `lib/executor.js` 以 `start` / `send` / `list` / `isLive` / `onEnd` / `stop` 对外；详细契约见本节下文「适配器契约（当前实现）」段与 `docs/implementation-plan.md` 的 S5 现状注。
+
 ```
 spawn(role, brief, opts)  → handle   起一个该角色的执行体（进程/会话/ACP 连接）
 wait(handle, timeout)     → result   等到终态或超时
@@ -557,7 +559,7 @@ export function resume?(childId)       // 可选：dsh 有（常驻会话按 id 
 - ~~终审是否可自动化~~ → **是**：审计 PASS + 判据全过 + 风险 ≤MED 自动放行，仅 HIGH/例外进 `APPROVING`（§6.6）。
 - ~~小改动是否免规划~~ → **是**：直派快速通道，跳 L2/L3，但**不免审校**（§6.6）。
 - ~~token 预算~~ → 每单 `budget: small|normal|large`，超额升路径不硬杀（§6.6）。
-- ~~主管与团队跑在哪~~ → 无所谓，由执行器桥（五动作 + 能力清单 + 适配器）统一对接（§6.5）。
+- ~~主管与团队跑在哪~~ → 无所谓，由执行器桥（五动作 + 能力清单 + 适配器；历史计划，现行为 adapter 契约）统一对接（§6.5）。
 
 **仍待定**
 - **实施阶段计划**：本节偏设计稿，落地需要一份可执行的阶段计划（依赖排序、每阶段的验收物、可回滚点）。待设计稿定稿后单独出 `docs/implementation-plan.md`。
