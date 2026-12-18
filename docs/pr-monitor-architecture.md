@@ -7,15 +7,15 @@
 
 ---
 
-## 1. 现状断点（对照 #313 四条）
+## 1. 现状断点（对照 #313 五条验收）
 
 | # | 断点 | 现场（main c273528） | 后果 |
 |---|---|---|---|
 | B1 | watcher 未启用时无轮询、无提醒 | `ensureWatcher` 只在本地 `watch.enabled` 或会话 GitHub `gh.enabled` 都为假时直接 `delete` 定时器（`lib/watcher-poll.js:54-60`）；触发点全是手动命令/面板动作/建 PR（`lib/web-server-actions.js:97-110`、`lib/tools-concerto-pr.js:109`）。进程重启/会话恢复不会自动重装定时器 | 配置写着 enabled，进程里却没在转；PR 合并后本地停在 REVIEW、副本不清理，无人知道 |
 | B2 | CI/PR 运行状态不落账 | `runGithubSync` 会经 `readPrFor`（`lib/watcher-sync.js:31-35`）调用 `gh pr view --json …statusCheckRollup`（`lib/concerto-github-read.js:211-226`），但 `pr` 只交给 `reconcile`（只认 merged/closed，`lib/remote-sync.js:212-237`）与 `prCandidates`（自动合并资格）；`pending/running/success/failure`、失败 check 名、`mergeable`、`reviewDecision`、观测时间都不进台账 | 面板/心跳看不到 CI 失败或冲突 |
 | B3 | 无失败通知 | 轮询的唤醒只有两路：`wakeOnNewIssues`（仅新导入的 issue，`lib/watcher-poll.js:77`、`:129-132`）与 `wakeOnLetters`（`:142-150`）；`tick` 对同步结果只取 `retryAfterMs` 与 `created`，单发异常被 `catch {}` 吞掉（`:72-77`、`:95`） | CI 失败、冲突、review required、auto-merge 排队/失败无人被叫醒 |
-| B4 | 资格判定口径与失败原因不落账 | `evaluateAutoMerge` 返回的 `reason`（`lib/auto-merge.js:8-43`）只在 `requestAutoMerge` 当轮返回值里（`:46-61`）；`gh.autoMerge` 缺省 false（README.md:85-87），本地审校 PASS ≠ GitHub `reviewDecision===APPROVED` | 不知道「为什么没自动合」；`autoMergeStatus/autoMergeEnabledAt/autoMergeHeadSha` 只在排队成功时写（`lib/auto-merge.js:51-60`） |
-| B5 | 同步健康度不落盘 | `runGithubSync` 的多个失败早退分支（`lib/watcher-sync.js:149`、`:153`、`:162`）不写 `saveSyncState`（只在 `:256` 成功路径写 `{didFullList, since}`）；存储层也只保留这两个字段（`lib/remote-store.js:65-79`） | 重启后分不清「没开」「在转」「失败了在退避」「卡死了」 |
+| B4 | 资格判定口径与失败原因不落账 | `evaluateAutoMerge` 返回的 `reason`（`lib/auto-merge.js:8-43`）只在 `requestAutoMerge` 当轮返回值里（`:46-61`）；`gh.autoMerge` 默认 false（`README.md:77`；`:87` 的 `autoMerge` action 也要求 `autoMerge=true` 才排队），本地审校 PASS ≠ GitHub `reviewDecision===APPROVED` | 不知道「为什么没自动合」；`autoMergeStatus/autoMergeEnabledAt/autoMergeHeadSha` 只在排队成功时写（`lib/auto-merge.js:51-60`） |
+| B5 | 同步健康度不落盘 | `runGithubSync` 的多个失败早退分支（`lib/watcher-sync.js:149`、`:153`、`:162`）不写 `saveSyncState`（只在 `:256` 成功路径写 `{didFullList, since}`）；存储层 `loadSyncState`/`saveSyncState` 只认这两个字段，且 `saveSyncState` 是整条替换 `data.sync[id] = next`（`lib/remote-store.js:65-79`） | 重启后分不清「没开」「在转」「失败了在退避」「卡死了」 |
 
 ---
 
@@ -63,7 +63,7 @@ flowchart TD
   AM --> GH["GitHub PR"]
 
   SYNC -->|"◆=B5 每次退出（成功/失败）都记"| HEALTH["★ sync[key].health<br/>&lt;repo&gt;/.Concerto/bindings.json 既有 sync 段<br/>lastAttemptAt / lastOkAt / lastError / consecutiveFailures / retryAfterMs"]
-  SYNC -->|"★ 本轮 notices（纯数据）"| WAKE["★ wakeOnPrNotices → env.promptText<br/>仅 tick 内投递；去重表 sync[key].notices"]
+  SYNC -->|"★ 串行段内：产 notices（纯数据）→ deps.deliverNotice → env.promptText<br/>（tick 注入；未注入的调用方只产不投）"| WAKE["★ 同一 syncKey 串行段内完成<br/>查指纹 → 投递 → 记指纹；去重表 sync[key].notices"]
   WAKE -->|"投递成功才落指纹"| HEALTH
   WAKE -.->|"投递失败只落 warning + 退避"| WARN["runtime/remote-writeback-warnings.jsonl<br/>lib/watcher-remote.js:26-39"]
   TICK -->|"仅 created 非空（既有）"| WAKE1["wakeOnNewIssues"]
@@ -82,7 +82,7 @@ flowchart TD
 - **B1**：`ensureWatcher` 只在手动动作里被调；没有任何「启动/会话恢复重建定时器」的机制。面板 `/state` 当前只回 `{issues, repos, watch, githubByRepo, github, hasToken}`（`lib/web-server-panel.js:130`），没有「在不在转」。
 - **B2/B4**：`pr` 数据已经拉到手（`lib/concerto-github-read.js:217` 的 `--json` 字段列表），缺的只是「摘要 → 台账字段」这一层纯投影，以及把 `evaluateAutoMerge` 的判定结果也存下来。
 - **B3**：`tick` 没有第三路唤醒；`runGithubSync` 返回值里的失败/阻塞没有承载结构。
-- **B5**：`loadSyncState/saveSyncState` 是 `bindings.json` 的既有 `sync` 段（`lib/remote-store.js:19`、`:65-79`）；只扩字段，不新建文件。
+- **B5**：`loadSyncState/saveSyncState` 是 `bindings.json` 的既有 `sync` 段（`lib/remote-store.js:19`、`:65-79`）；只扩字段，不新建文件。注意现有 `saveSyncState` 是整条替换（`:76`），扩字段前必须先改成合并写，见 §4.2。
 
 ---
 
@@ -140,19 +140,20 @@ stateDiagram-v2
 stateDiagram-v2
   direction LR
   state "auto-merge 资格（纯评估，每轮；未排队不改本地 status）" as AM {
-    [*] --> Disabled: 插件 github.json 的 autoMerge=false（默认）
-    Disabled --> Blocked: autoMerge=true 进入评估
-    Blocked --> Blocked: reason ∈ disabled / identity-mismatch / not-open / draft /<br/>conflicts / missing-label / review-required / changes-requested /<br/>independent-approval-required / ci-empty / ci-failed / ci-pending
+    [*] --> Blocked: 每轮 evaluateAutoMerge(issue, pr, {enabled:true, repo:gh.repo})<br/>autoMergeReason = ok ? 'eligible' : verdict.reason（与 gh.autoMerge 开关无关）
+    Blocked --> Blocked: reason ∈ identity-mismatch / not-open / draft /<br/>conflicts / missing-label / review-required / changes-requested /<br/>independent-approval-required / ci-empty / ci-failed / ci-pending
     Blocked --> Eligible: 条件全部满足（evaluateAutoMerge ok）
     Eligible --> Blocked: 条件失效（新提交 / 取消批准 / CI 转红）
-    Eligible --> Queued: requestAutoMerge：gh pr merge --auto --squash --match-head-commit 成功<br/>写 autoMergeStatus=queued / autoMergeEnabledAt / autoMergeHeadSha
-    Eligible --> Rejected: gh 命令失败（merge-command-failed，不写 queued）
-    Rejected --> Eligible: 下轮重新评估（同 head 不重复尝试，除非条件变化）
+    Eligible --> Queued: gh.autoMerge===true 时 requestAutoMerge：gh pr merge --auto --squash --match-head-commit 成功<br/>写 autoMergeStatus=queued / autoMergeEnabledAt / autoMergeHeadSha
+    Eligible --> Rejected: gh.autoMerge===true 时 gh 命令失败（返回值 reason=merge-command-failed，不落台账）
+    Rejected --> Eligible: 下一轮仍满足条件时重新评估并重试（现状：失败不落账、不跨轮抑制；仅通知按指纹去重）
     Queued --> Merged: GitHub 执行合并 → PR MERGED<br/>watcher reconcile → DONE + 清副本
     Queued --> Eligible: PR 新 head / autoMergeRequest 被撤销
     Merged --> [*]
   }
 ```
+
+> `autoMergeEligible = gh.autoMerge===true && verdict.ok`（开关没开时恒 false，插件不会排队）；`autoMergeReason` 恒为本轮 PR 条件的判定码，与开关无关，供面板/通知回答「为什么没自动合」。`disabled` 不进入 `autoMergeReason`（评估恒传 `enabled:true`）；`merge-command-failed` 也不进入，它只来自 `requestAutoMerge` 的返回值。
 
 **触发者口径**（写清楚，防止实现时混写）：
 - 所有 `prMonitor*` 字段的唯一写入方 = `runGithubSync`（经 `upsertIssue`），来源只有 `gh pr view` 的真实返回；失败的 `readPrFor` 不写任何快照（保留旧值，靠 `observedAt` 过期暴露）。
@@ -174,8 +175,8 @@ stateDiagram-v2
 | `ciFailedChecks` | string[]（去重、排序、上限 20） | 同上 | 失败项名称取 `name ?? context ?? workflowName ?? '(unnamed)'`；状态只有非失败/非成功时为空数组 |
 | `prMergeable` | `MERGEABLE` \| `CONFLICTING` \| `UNKNOWN` | 同上 | `null`/缺字段/其他 → `UNKNOWN` |
 | `prReviewDecision` | string（GitHub 原值，如 `APPROVED`/`REVIEW_REQUIRED`/`CHANGES_REQUESTED`），缺失为 `''` | 同上 | 不翻译，展示层映射中文 |
-| `autoMergeEligible` | boolean | 同上 | 仅当本会话 `gh.autoMerge===true` 时跑 `evaluateAutoMerge`；否则 false |
-| `autoMergeReason` | string（`evaluateAutoMerge` 的 reason 码，或 `''`/`eligible`） | 同上 | 失败原因直接复用 `lib/auto-merge.js:8-43` 的码，不另造一套 |
+| `autoMergeEligible` | boolean | 同上 | `gh.autoMerge===true && verdict.ok`——插件本轮是否会去排队；开关没开时恒 false |
+| `autoMergeReason` | string：`'eligible'` 或 `evaluateAutoMerge` 的失败码（不含 `'disabled'`/`'merge-command-failed'`） | 同上 | 每轮恒以 `evaluateAutoMerge(issue, pr, {enabled:true, repo:gh.repo})` 计算（与 `gh.autoMerge` 开关无关，供面板/通知读「为什么没自动合」）；`ok` 写 `'eligible'`；失败码直接复用 `lib/auto-merge.js:8-43`，不另造一套。`'merge-command-failed'` 不是本字段取值（见 §5.1） |
 | `autoMergeSource` | `plugin` \| `manual` \| `none` | 同上 | 判定：PR 有 `autoMergeRequest` 且台账 `autoMergeStatus==='queued'` 且 `autoMergeHeadSha===pr.headRefOid` → `plugin`；有 `autoMergeRequest` 但不匹配 → `manual`；无 → `none` |
 
 **「只写变化字段」的机制**（防噪声写、防覆盖）：纯函数 `prMonitorPatch(local, pr, gh)` 返回**只含将要变化字段**的 patch；无变化返回 `null`，调用方不调 `upsertIssue`。patch 永远不含 `status`/`executionStatus`/`report`/`reviewNote` 等手写或状态字段，与同轮 `applyRemoteActions` 的写入互不覆盖（`upsertIssue` 按 id 合并字段）。
@@ -213,10 +214,14 @@ stateDiagram-v2
 | `health.lastResult` / `lastCode` / `lastReason` | `ok` / `failed` / `skipped` + 错误码（`NO_REPO`、`PR_UNAVAILABLE`、`NETWORK` 等）+ 截断 200 字原因 | 同上 |
 | `health.consecutiveFailures` | 连续失败次数；成功清零 | 同上 |
 | `health.retryAfterMs` | 本轮 GitHub 给的退避（`runGithubSync` 返回的 `retryAfterMs`，见 `lib/watcher-sync.js:260`） | 同上 |
-| `notices[<issueId>:<kind>]` | 已成功投递的通知指纹（见 §5） | 通知投递层（`wakeOnPrNotices`，仅 tick 内）——与 health 同处一个 `sync` 段但不同键、不同写入点 |
+| `notices[<issueId>:<kind>]` | 已成功投递的通知指纹（见 §5） | `runGithubSync` 串行段内（tick 注入的 `deliverNotice` 投递成功后经 `recordNotice` 写入）——与 health 同处一个 `sync` 段但不同键 |
 
 实现要求：
-- `remote-store.js` 增 `recordSyncHealth(repoRoot, key, patch)` 与 `recordNotice(repoRoot, key, noticeKey, fingerprint)`（或合并成一个 `updateSyncEntry`），都只改对应子键，保留 `didFullList/since`；**已有 `saveSyncState` 只写 `{didFullList, since}` 的行为要保兼容**（#235/#237 等的现有测试依赖它）。
+- **存储层必须改合并写，不能沿用整条替换**：现状 `saveSyncState`（`lib/remote-store.js:70-79`）执行 `data.sync[id] = next`（`next` 只有 `didFullList/since`），而成功路径 `lib/watcher-sync.js:256` 每轮都调用它。按现状扩字段，已写入的 `health`/`notices` 会被每轮成功同步清空——健康度丢失、通知指纹丢失、同一失败每轮重发。实现要求：
+  - `saveSyncState` 改为**只更新 `didFullList`/`since`、展开保留同 entry 的其它子键**：`data.sync[id] = { ...(data.sync[id] ?? {}), didFullList: next.didFullList, since: next.since }`；返回值保持 `{didFullList, since}`（现有唯一调用 `lib/watcher-sync.js:256` 兼容；`:158` 的 `loadSyncState` 语义不变）。
+  - `loadSyncState` 保持只回 `{didFullList, since}` 不改；新增 `loadSyncEntry(repoRoot, key)` 返回整条 entry（含 `health`/`notices` 及其它子键），供健康度/通知层/面板读。
+  - `recordSyncHealth(repoRoot, key, patch)`、`recordNotice(repoRoot, key, noticeKey, fingerprint)`、清理通知的 `clearNotice(repoRoot, key, noticeKey)` 统一经 `updateSyncEntry(repoRoot, key, fn)` 做「读整条 → 只改对应子键 → 写回」，不碰 `didFullList/since`。
+  - 断言：`saveSyncState` 写入后，`recordSyncHealth` 与 `recordNotice` 各写一次，再用 `saveSyncState` 推进 `since`——`health` 与 `notices` 必须原样保留。
 - `runGithubSync` 拆成「外层薄壳记 health + 内层原逻辑」，所有返回路径都经外层落一次 health，不在每个 `return` 处手写。
 - `syncKey` 的生成抽成共享纯函数（如 `githubSyncKey(dir, sid, gh)`），`watcher-sync.js` 与面板 `/state` 共用同一公式，避免两处各拼一份键导致面板读不到健康度。
 
@@ -227,6 +232,7 @@ stateDiagram-v2
 3. 失败读 PR（`readPrFor` 返回 null）**不**写 `ciState='none'`、不写任何快照字段——旧 `prObservedAt` 自然过期，避免「假绿」。
 4. 运行态字段不参与 `reconcile` 的状态迁移判定（`reconcile` 目前只看 remote issue 与 `pr` 原始对象；不读 issue 上的 `ciState` 等）。
 5. `evaluateAutoMerge` 的通过条件一条不改；本地 `review` PASS 仍然不等于 GitHub `reviewDecision===APPROVED`（用户已知的口径差异）。
+6. `autoMergeReason` 只来自 `evaluateAutoMerge` 的返回码与常量 `'eligible'`；`'merge-command-failed'` 只存在于 `requestAutoMerge` 的当轮返回值和据此产生的通知/warning，不落台账字段。
 
 ---
 
@@ -241,18 +247,18 @@ stateDiagram-v2
 | `conflict` | `prMergeable` 进入 `CONFLICTING`（同 head 只通知一次） | `headSha\|conflict` | — |
 | `review-blocked` | 存在 auto-merge 诉求（`gh.autoMerge===true` 或 PR 有 `automerge` 标签或台账 `autoMergeStatus==='queued'`），且 `autoMergeReason ∈ {review-required, changes-requested, independent-approval-required}` | `headSha\|reason` | 本地审校 PASS 但 GitHub 未批准时提醒人工/独立 reviewer 操作 |
 | `auto-merge-eligible` / `auto-merge-queued` | `autoMergeSource` 从非 plugin 变为 `plugin`，或 `requestAutoMerge` 返回 `ok && queued && !alreadyQueued` | `headSha\|queued` | 一次即可 |
-| `auto-merge-failed` | `requestAutoMerge` 返回 `merge-command-failed`，或台账观测到 `autoMergeReason==='merge-command-failed'` | `headSha\|merge-command-failed` | 失败原因落 `autoMergeReason` |
+| `auto-merge-failed` | `runGithubSync` 的自动合并循环里 `requestAutoMerge` 返回 `ok:false && reason==='merge-command-failed'`（仅 `gh.autoMerge===true` 时可达；该码只存在于返回值，不写 `autoMergeReason`） | `headSha\|merge-command-failed` | 同轮另写 `logRemoteWarning` 留痕；每 head 只通知一次 |
 | `cleanup-failed` | `cleanupMergedPrCopies` 返回的 `failed` 行 | `reason`（同单同因去重） | 只对仍存在 DONE 副本的轮次产生 |
 
-不通知的情况（刻意的）：`missing-label`、`draft`、`not-open`、`ci-pending`（尚未到失败，等它收敛）；`ciState` 的 `pending` 阶段不提醒。`disabled`/`identity-mismatch` 不提醒（配置没开/不是同一次尝试，不产生噪声）。
+不通知的情况（刻意的）：`missing-label`、`draft`、`not-open`、`ci-pending`（尚未到失败，等它收敛）；`ciState` 的 `pending` 阶段不提醒。`identity-mismatch` 不提醒（不是同一次尝试，不产生噪声）；`gh.autoMerge===false` 且无 `automerge` 标签且非 `queued` 时没有 auto-merge 诉求，不产生 `review-blocked`（配置没开/没有诉求，不产生噪声）。
 
 ### 5.2 产生与投递分工（复用现有 `promptText` 路径）
 
-- **产生**：`runGithubSync` 返回 `notices: [{ issueId, kind, fingerprint, text }]`（纯数据；不在这里调 `promptText`——同步层保持与宿主投递解耦，也让测试可用假 `issueStore`/假 `runCommand` 直接断言）。
-- **判断「新」与去重**：在产生前读取 `sync[key].notices`，只有 `notices[key]?.fingerprint !== fingerprint`（或不存在）才进 `notices`；这一步与 `prMonitorPatch` 同一轮内完成，避免同轮重复。
-- **投递**：`lib/watcher-poll.js` 的 `tick` 在 `runGithubSync` 成功后调 `wakeOnPrNotices(entry.parent, result.notices)`，复用既有 `deliver(parent, text, to)`（`lib/watcher-poll.js:118-126`，内部调 `env.promptText`，`to` 缺省 `director`、解析不到退回 `sessionIdOf(parent)`）。与 `wakeOnNewIssues` 同一条路。
-- **成功后记账**：`deliver` 返回 `{ok !== false && !error}` 时，按 `sync[key].notices[`${issueId}:${kind}`] = {fingerprint, at}` 落盘（写入方 = 投递层，表见 §4.2）。
-- **失败处理**：投递失败/抛错不记指纹（下一轮重试），用 `logRemoteWarning({type:'pr-notify', id, kind, warning, at})` 落 `runtime/remote-writeback-warnings.jsonl`（复用 `lib/watcher-remote.js:31-39`），并在 `entry` 上置一个 `noticeBackoffUntil = Date.now() + max(tickMs, 30000)`（与 `letterBackoffUntil` 同形，`lib/watcher-poll.js:85-93`），退避期不重试；不阻断轮询。
+- **产生**：`runGithubSync` 在按 `syncKey` 的串行段内，基于本轮真实 PR 观测与 `requestAutoMerge` 返回值产出 `notices: [{ issueId, kind, fingerprint, text }]`（纯数据；不直接调 `env.promptText`——投递通过注入的 `deps.deliverNotice` 完成，测试仍可用假 `issueStore`/假 `runCommand`/假 `deliverNotice` 直接断言）。
+- **判断「新」与去重**：串行段内读 `sync[key].notices`（经 `loadSyncEntry`），只有 `notices[`${issueId}:${kind}`]?.fingerprint !== fingerprint`（或不存在）才进本轮投递列表；与 `prMonitorPatch` 同一轮内完成，避免同轮重复。
+- **投递与记指纹（同一串行段内）**：`runGithubSync` 的 `deps` 增加可选 `deliverNotice(notice) → {ok?, error?}`；`lib/watcher-poll.js` 的 `tick` 调用 `runGithubSync` 时注入它（内部复用既有 `deliver(parent, notice.text)`，`lib/watcher-poll.js:118-126`，走 `env.promptText`，`to` 缺省 `director`、解析不到退回 `sessionIdOf(parent)`）。`runGithubSync` 逐条 `await deps.deliverNotice(notice)`，返回成功（`ok !== false && !error`）才经 `recordNotice` 落指纹 `{fingerprint, at}`；投递与指纹记录都发生在 `runGithubSync` 的串行段内，所以「查指纹→投递→落指纹」不可被面板「立即同步」或另一轮 tick 插队。
+- **未注入 `deliverNotice` 的调用方**（如面板「立即同步」`lib/web-server-actions.js:115-117`）：只产生、不投递、不记指纹；下一轮带 `deliverNotice` 的 tick 仍判定该指纹为「新」并补投。
+- **失败处理**：投递失败/抛错不记指纹（下一轮重试），用 `logRemoteWarning({type:'pr-notify', id, kind, warning, at})` 落 `runtime/remote-writeback-warnings.jsonl`（复用 `lib/watcher-remote.js:31-39`），并在 `tick` 注入的 `deliverNotice` 闭包里置 `entry.noticeBackoffUntil = Date.now() + max(tickMs, 30000)`（与 `letterBackoffUntil` 同形，`lib/watcher-poll.js:85-93`），退避期内 `deliverNotice` 直接返回失败（不投递、不记指纹）；不阻断轮询。
 - **watcher 未启用**：`tick` 根本不会跑，`runGithubSync` 不被调，`notices` 不产生、`promptText` 不被调 —— 满足 #313 测试 ①「未启用时无轮询且无提醒」。（心跳的过期 risk 是被动报告、不是唤醒，见 §6；心跳本身由 `config.heartbeatMs` 控制。）
 - **多会话语义**：去重键在 `sync[key]` 内，`key` 含 `sid`；两个会话盯同一仓库互不压制通知，台账上的 PR 快照是同一份观测（同一真相，后写覆盖相同值）。
 - **通知文案模板**（一行一条事实，供投递拼装）：
@@ -314,7 +320,7 @@ stateDiagram-v2
 |---|---|---|
 | 1 watcher 心跳落盘 + 心跳告警 | §4.2、§6.1 | `lib/watcher-sync.js` 外层记 health；`lib/remote-store.js` 扩 `sync` 段；`lib/concerto-heartbeat.js` 的 `collectRisks` |
 | 2 CI 状态落账 + reason + auto-merge 来源 | §3.2、§4.1 | 新增 `lib/pr-monitor.js`（纯）→ `runGithubSync` 调 `upsertIssue` 只写变化字段 |
-| 3 主动通知（按会话去重，复用 `promptText`） | §5 | `runGithubSync` 产出 `notices`；`lib/watcher-poll.js` tick 投递 + `sync.notices` 去重 + warning 退避 |
+| 3 主动通知（按会话去重，复用 `promptText`） | §5 | `runGithubSync` 串行段内产出 `notices` 并经注入的 `deps.deliverNotice` 投递、记指纹；tick 注入 `deliverNotice`（走 `deliver`→`promptText`）+ `sync.notices` 去重 + warning 退避 |
 | 4 面板展示 | §6.2 | `lib/web-server-panel.js` API_STATE 扩展；`web/src/App.jsx` |
 | 5 测试 | 下表 | `test/` 新增/扩用例 |
 | 6 文档 | 本文件 + `README.md` 更新（实现单） | 不改 `.Concerto` 运行数据 |
@@ -324,7 +330,7 @@ stateDiagram-v2
 | ① watcher 未启用时无轮询且无提醒 | `ensureWatcher` 在 `gh.enabled!==true && watch.enabled!==true` 时直接删定时器（现状 `lib/watcher-poll.js:60`）；notices 只在 `tick` 调 `runGithubSync` 后投递；`/state` 显式标「同步未开启」 | 假 parent/假 `promptText`：未启用 → 无计时器、`promptText` 调用 0 次；配置开启但从未启动 → 面板 `running:false`；`collectRisks` 在 `now < issueTime+PR_STALE_MS` 不报 |
 | ② CI pending→failure→success 的字段迁移与一次通知 | `prMonitorPatch` 按轮输出变化字段；notices 的 `ci-failed` 指纹 = `headSha\|失败 check 集`，只在进入 failure（或指纹变化）产生 | 三轮 fake `gh pr view`：`ciState` 依次 `pending/failure/success`；`ciFailedChecks` failure 轮有值、success 轮清空；通知只 1 条；同 failure 再来一轮不重复 |
 | ③ PR 合并后一轮内转 DONE 并清副本 | 现有 `reconcile` merged→DONE（`lib/remote-sync.js:212-219`）+ `cleanupMergedPrCopies`（`lib/watcher-sync.js:239`）；`prMonitorPatch` 不写 `status` | 一轮 `runGithubSync` 后 issue `status==='DONE' && remoteMerged===true && mergeCommit`，worktree 清理调用 1 次；再写监测字段不回退 DONE |
-| ④ `evaluateAutoMerge` reason 展示 | `autoMergeEligible/autoMergeReason` 直接来自 `evaluateAutoMerge`（`lib/auto-merge.js:8-43`）；面板/通知/心跳读同一字段 | 用 `lib/auto-merge.js` 的 rejected 夹具（如 `missing-label`、`review-required`、`ci-failed`）断言字段值；面板 API 响应里可读到 reason 与 source |
+| ④ `evaluateAutoMerge` reason 展示 | 每轮以 `enabled:true` 调 `evaluateAutoMerge`（`lib/auto-merge.js:8-43`）得 `autoMergeReason`（开关未开也照算，`review-blocked` 才有依据）；`autoMergeEligible = gh.autoMerge===true && ok`；面板/通知/心跳读同一字段 | 用 `lib/auto-merge.js` 的 rejected 夹具（如 `missing-label`、`review-required`、`ci-failed`）断言字段值；`gh.autoMerge=false` 且 PR 带 `automerge` 标签、`reviewDecision=REVIEW_REQUIRED` 时 `autoMergeReason==='review-required'` 且 `autoMergeEligible===false`；面板 API 响应里可读到 reason 与 source |
 | ⑤ 新旧 PR 数据缺字段不崩 | `prMonitorPatch` 对缺字段容错：`statusCheckRollup` 非数组/空 → `ciState:'none'`、`ciFailedChecks:[]`；`mergeable` 缺 → `UNKNOWN`；`reviewDecision` 缺 → `''`；`autoMergeRequest` 缺 → `autoMergeSource:'none'`；`fetchPrByNumber` 失败 → 不写快照 | 用缺字段/旧形状 PR 夹具跑 `prMonitorPatch` 与同步不抛错，旧值不被污染 |
 
 ---
@@ -346,8 +352,8 @@ stateDiagram-v2
 |---|---|---|---|
 | S0 | 纯函数层：`prMonitorPatch`、`summarizePrNotices`、共享的 checks 分类（`classifyPrChecks` 供 `evaluateAutoMerge` 与监测共用，避免两处分叉）、`PR_STALE_MS` | 新增 `lib/pr-monitor.js`（纯）；`lib/auto-merge.js` 若抽分类则仅内部重构、行为不变 | 单测：缺字段夹具、check 状态迁移、通知指纹去重；`auto-merge` 原有 demo/测试全绿 |
 | S1 | 快照落账：`runGithubSync` 在 `applyRemoteActions`/自动合并循环之后调 `applyPrMonitor`（只写变化字段） | `lib/watcher-sync.js`、`lib/pr-monitor.js` | 假 `gh pr view` 三轮 pending→failure→success：台账字段迁移 + merged→DONE 不回退（验收 ②③⑤） |
-| S2 | 同步健康：`githubSyncKey` 共享、`recordSyncHealth`；`runGithubSync` 外层薄壳在所有退出路径记 health；保留 `saveSyncState` 兼容 | `lib/remote-store.js`、`lib/watcher-sync.js` | 失败早退（`NO_REPO`/`NETWORK`）也写入 `lastAttemptAt/lastError/consecutiveFailures`；成功写 `lastOkAt` 并清零 |
-| S3 | 通知：`notices` 产出 + `wakeOnPrNotices` 投递 + `notices` 指纹去重 + 失败 warning/退避 | `lib/watcher-poll.js`、`lib/watcher-sync.js`、`lib/remote-store.js` | ① 未启用 0 次 `promptText`；② 同 failure 只 1 条、success 不再发；投递抛错不记指纹且下轮/退避后重试 |
+| S2 | 同步健康：`githubSyncKey` 共享、`recordSyncHealth`、`loadSyncEntry`/`updateSyncEntry`；`saveSyncState` 改合并写（只更新 `didFullList/since`，保留 `health`/`notices`）；`runGithubSync` 外层薄壳在所有退出路径记 health | `lib/remote-store.js`、`lib/watcher-sync.js` | 失败早退（`NO_REPO`/`NETWORK`）也写入 `lastAttemptAt/lastError/consecutiveFailures`；成功写 `lastOkAt` 并清零；`saveSyncState` 后 `health`/`notices` 原样保留 |
+| S3 | 通知：`notices` 产出 + `deps.deliverNotice` 注入（tick 走 `deliver`/`promptText`）+ `sync.notices` 指纹去重 + 失败 warning/退避；投递、记指纹均在 `runGithubSync` 串行段内 | `lib/watcher-poll.js`、`lib/watcher-sync.js`、`lib/remote-store.js` | ① 未启用 0 次 `promptText`；② 同 failure 只 1 条、success 不再发；③ 投递抛错不记指纹且下轮/退避后重试；④ 面板立即同步（未注入 `deliverNotice`）不投递不记指纹，下一轮 tick 补投；⑤ `gh.autoMerge=false` + `automerge` 标签 + `REVIEW_REQUIRED` 产生且只产生 1 条 `review-blocked`；⑥ `merge-command-failed` 同 head 只通知一次、不写 `autoMergeReason` |
 | S4 | 心跳 + 面板：`collectRisks` 三条新 risk；`/state` 加 `watcher`/`health`；`App.jsx` 展示 CI/冲突/auto-merge reason/来源/过期 | `lib/concerto-heartbeat.js`、`lib/watcher-poll.js`（暴露只读查询）、`lib/web-server-panel.js`、`lib/web-server.js`、`web/src/App.jsx` | `collectRisks` 纯函数用例（未同步/过期/CI 失败/冲突）；API 返回含 `watcher.running` 与 `health`；旧字段缺省渲染不崩 |
 | S5 | 文档与 README：PR 模式状态说明 + 开启 watcher 的配置指引（会话级 `github.json` + PAT） | `README.md`（以及实现单的 CHANGELOG 碎片） | README 行文与实际字段一致 |
 
@@ -360,7 +366,7 @@ stateDiagram-v2
 | 序 | 隐患 | 根源（机制层） | 收口 | 可断言验收 |
 |---|---|---|---|---|
 | H1 | **配置开了但不转**：重启后 `ensureWatcher` 不被调，`WATCHERS` 空、`gh.enabled` 仍为 true，用户以为在监控；PR 合并后本地永远 REVIEW | 定时器生命周期挂在「手动动作」上，进程启动/会话恢复没有所有权；且没有「在不在转」的可观测面 | 本期：面板 `watcher.running=false` + 心跳 `prObservedAt` 过期（这是被动的「被看见」，不是自动恢复）。自动重装单开一单：在插件启动/会话恢复/授权工作区扫描任一入口统一调 `ensureWatcher`，并给出一条幂等依据（配置读盘 + 已有 timer 跳过） | 新进程、配置 enabled、不调任何动作：`/state` 报 `configured:true, running:false`；超过 `PR_STALE_MS` 后心跳 risk 出现；独立单补：恢复后 `running:true` |
-| H2 | **两路并发写同一台账/去重表**：面板「立即同步」`githubSync`（`lib/web-server-actions.js:115-117`）与轮询 `tick` 都调 `runGithubSync`；poller 的 `busy` 只挡 tick 自身；`health`/`notices`/快照是 read-modify-write，可能互相覆盖或同条件发两次通知 | 没有按 `syncKey` 的互斥；`saveBindings` 也不持锁（`lib/remote-store.js:52-63`） | 在 `runGithubSync` 入口按 `syncKey` 串行化（进程内 promise 链，仿 `lib/remote-store.js:11` 的 `BIND_LOCKS`；跨进程场景靠 `bindings.json` 的原子替换兜底，不追求分布式锁），通知「查指纹→投递→落指纹」需在同一串行段内 | 并发两次调用（一次模拟 tick、一次面板）：同条件只产生 1 条通知；最终 `health` 是两次调用里更晚一次的成功/失败事实（不丢 `lastOkAt`） |
+| H2 | **两路并发写同一台账/去重表**：面板「立即同步」`githubSync`（`lib/web-server-actions.js:115-117`）与轮询 `tick` 都调 `runGithubSync`；poller 的 `busy` 只挡 tick 自身；`health`/`notices`/快照是 read-modify-write，可能互相覆盖或同条件发两次通知 | 没有按 `syncKey` 的互斥；`saveBindings` 也不持锁（`lib/remote-store.js:52-63`） | 在 `runGithubSync` 入口按 `syncKey` 串行化（进程内 promise 链，仿 `lib/remote-store.js:11` 的 `BIND_LOCKS`；跨进程场景靠 `bindings.json` 的原子替换兜底，不追求分布式锁）。**串行段边界 = 整个 `runGithubSync` 调用**，覆盖「快照/health 读改写 + 通知产生 + 通知投递（经注入的 `deps.deliverNotice`，内部走 `env.promptText`）+ 记指纹」；投递在 `runGithubSync` 内部完成而非返回后由 tick 另做，所以「查指纹→投递→落指纹」同处一个串行段。面板立即同步未注入 `deliverNotice` 时只产不投不记指纹，下一轮 tick 在串行段内补投 | 并发两次调用（一次模拟 tick、一次面板）：同条件只产生 1 条通知、只投递 1 次；最终 `health` 是两次调用里更晚一次的成功/失败事实（不丢 `lastOkAt`） |
 | H3 | **监测 patch 覆盖终态/手写字段**：若 `applyPrMonitor` 顺手带 `status` 或整对象覆盖，会把 DONE 改回 REVIEW 或抹掉 report | 写入面没有白名单 | patch 白名单只含 §4.1 字段；`upsertIssue` 既有守卫不动；`applyPrMonitor` 对 DONE/FAILED 的 issue 也**可以**更新观测字段（DONE 后 PR 仍可被观察），但绝不带状态字段 | merged→DONE 一轮后再跑 S1 快照：`status` 仍 DONE，`report/reviewNote` 原样；`upsertIssue` 单测断言 patch keys ⊆ 白名单 |
 | H4 | **读失败被写成 `ciState='none'`（假绿）**：`readPrFor` 返回 null 或 `fetchPrByNumber` 报 `PR_UNAVAILABLE`，若照样算摘要会误导面板/心跳 | 把「没读到」和「读到了但没有 checks」混为一谈 | `readPrFor` 失败 → 跳过该单的全部 PR 快照写入（保留旧值），`prObservedAt` 不前进 → 过期告警；仅当成功拿到 PR 对象且 `statusCheckRollup` 为空/非数组时才写 `none` | 先写成功快照（failure），再让下一轮 `gh pr view` 返回失败：字段保持原值、`prObservedAt` 不变，下一轮成功后恢复更新 |
 | H5 | **通知风暴 / 重复**：每轮 tick 都会看到同样的 `ciState=failure`；投递失败若循环重试会刷屏 | 没有「已通知指纹」与退避 | 指纹 = `headSha + kind + 失败集/原因`，只在新指纹时通知；投递成功才写 `notices`；失败只落 warning 并置 `noticeBackoffUntil`（同 `letterBackoffUntil` 形状）；`notices` 在 issue DONE 或条目过期（如 30 天）时清理，防无限增长 | 同 failure 连跑 3 轮：通知 1 条、`notices` 1 项；投递失败 N 轮内 `promptText` 只在退避窗边缘重试；DONE 后清掉该单 `notices` |
