@@ -11,7 +11,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 import { queryMemoryBlocks, loadArchive, readEventBySeq } from '../lib/memory-blocks-read.js';
-import { writeProjection } from '../lib/memory-blocks-store.js';
+import { projectHostSessionLog, writeProjection } from '../lib/memory-blocks-store.js';
 import { resolveArchiveRoot } from '../lib/memory-blocks.js';
 import { createTools } from '../lib/tools.js';
 
@@ -480,6 +480,113 @@ test('⑰ 跨会话同 seq 不静默取错：无 sid 报 SEQ_AMBIGUOUS，带 sid
     assert.ok(!report.includes('正文-a') && !report.includes('正文-b'), '歧义时不返回任何会话正文');
     const narrowed = String((await mem.execute({ action: 'query', seq: 1, sid: 'session-s-b' }, {})).report ?? '');
     assert.ok(narrowed.includes(JSON.stringify(evB[0])), '带 sid 后工具层返回该会话原文');
+  } finally {
+    if (before === undefined) delete process.env.DSH_HOME;
+    else process.env.DSH_HOME = before;
+  }
+}));
+
+test('⑱ 工具层 seq 回取不被当前会话隐式收窄：双会话同 seq 报歧义带候选、显式 sid/logPath 精确、仅另一会话有该 seq 时返回并标 sid', async () => withTmpAsync(async (main) => {
+  const home = path.join(main, 'home');
+  const writeHostLog = (sid, events) => {
+    const dir = path.join(home, 'sessions', 'ws', `session-${sid}`);
+    mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, 'session.v4.jsonl');
+    writeFileSync(file, `${events.map((e) => JSON.stringify(e)).join('\n')}\n`, 'utf8');
+    return file;
+  };
+  const mk = (sid, seq, text, terms = []) => ({
+    seq, ts: `2026-12-15T10:00:0${seq}.000Z`, type: 'user/message', issue: '318', sid, terms,
+    data: { message: { content: [{ type: 'text', text }] } },
+  });
+  writeHostLog('cur', [mk('cur', 1, 'cur-first', ['curterm']), mk('cur', 2, 'A-cur-event')]);
+  const otherLog = writeHostLog('other', [mk('other', 1, 'other-first'), mk('other', 2, 'A-other-event'), mk('other', 3, 'B-other-event')]);
+  const before = process.env.DSH_HOME;
+  process.env.DSH_HOME = home;
+  try {
+    // other 先投影（模拟已被别处投影）；cur 由本次工具调用懒投影进索引
+    projectHostSessionLog(main, 'other');
+    const tools = createTools({ workDir: () => main, isAuthorizedWorkspace: () => true });
+    const mem = tools.tools.find((x) => x.name === 'code_memory');
+    const exec = { agent: { session: { header: { id: 'cur' } } } };
+    const run = async (args) => String((await mem.execute({ action: 'query', ...args }, exec)).report ?? '');
+
+    // 当前会话也是 cur，且 cur 与 other 都有 seq 2：必须报歧义，不得静默返回 cur 的正文
+    const amb = await run({ seq: 2 });
+    assert.match(amb, /SEQ_AMBIGUOUS/);
+    assert.ok(amb.includes('cur') && amb.includes('other'), `候选 sid 应列出 cur 与 other：${amb}`);
+    assert.ok(!amb.includes('A-cur-event') && !amb.includes('A-other-event'), '歧义时不返回任何正文');
+
+    // 只有 other 有 seq 3：当前会话没有也必须按已登记索引返回 other，并标出 sid
+    const onlyOther = await run({ seq: 3 });
+    assert.match(onlyOther, /seq: 3/);
+    assert.match(onlyOther, /sid: other/);
+    assert.ok(onlyOther.includes('B-other-event'));
+    assert.ok(!/EVENT_NOT_IN_LOG/.test(onlyOther), '不得把范围差异误报成日志截断/替换');
+
+    // 显式 sid 精确收窄
+    const pinned = await run({ seq: 2, sid: 'cur' });
+    assert.match(pinned, /sid: cur/);
+    assert.ok(pinned.includes('A-cur-event'));
+    assert.ok(!pinned.includes('A-other-event'));
+
+    // 显式已登记 logPath 精确收窄
+    const byLog = await run({ seq: 2, logPath: otherLog });
+    assert.match(byLog, /sid: other/);
+    assert.ok(byLog.includes('A-other-event'));
+    assert.ok(!byLog.includes('A-cur-event'));
+
+    // 确实不存在的 seq → NOT_FOUND
+    const nf = await run({ seq: 99 });
+    assert.match(nf, /SEQ_NOT_FOUND/);
+
+    // 普通 L1 命中行必须带 seq 与 sid，调用方才能走原文回取
+    const q = await run({ q: 'curterm' });
+    assert.match(q, /｜seq 1｜sid cur｜\[L1 /, `普通命中行应带 seq/sid：${q}`);
+  } finally {
+    if (before === undefined) delete process.env.DSH_HOME;
+    else process.env.DSH_HOME = before;
+  }
+}));
+
+test('⑲ 工具层 sid 路径穿越被拒：不定位/不投影/不写索引，合格 sid 回归正常', async () => withTmpAsync(async (main) => {
+  const home = path.join(main, 'home');
+  // 旧实现下 sid=../../../outside 会命中 main/outside/session.v4.jsonl（home/sessions/ws 上三级 = main）
+  mkdirSync(path.join(home, 'sessions', 'ws'), { recursive: true });
+  const outsideDir = path.join(main, 'outside');
+  mkdirSync(outsideDir, { recursive: true });
+  writeFileSync(path.join(outsideDir, 'session.v4.jsonl'), `${JSON.stringify({
+    seq: 1, ts: '2026-12-15T10:00:00.000Z', type: 'user/message', sid: 'evil',
+    data: { message: { content: [{ type: 'text', text: 'OUTSIDE_SECRET_318' }] } },
+  })}\n`, 'utf8');
+  const goodDir = path.join(home, 'sessions', 'ws', 'session-good');
+  mkdirSync(goodDir, { recursive: true });
+  writeFileSync(path.join(goodDir, 'session.v4.jsonl'), `${JSON.stringify({
+    seq: 1, ts: '2026-12-15T10:00:00.000Z', type: 'user/message', sid: 'good',
+    data: { message: { content: [{ type: 'text', text: 'GOOD_TEXT_318' }] } },
+  })}\n`, 'utf8');
+  const before = process.env.DSH_HOME;
+  process.env.DSH_HOME = home;
+  try {
+    const tools = createTools({ workDir: () => main, isAuthorizedWorkspace: () => true });
+    const mem = tools.tools.find((x) => x.name === 'code_memory');
+    const run = async (args) => String((await mem.execute({ action: 'query', ...args }, {})).report ?? '');
+    const idxPath = path.join(resolveArchiveRoot(main), 'index.jsonl');
+
+    for (const bad of ['../../../outside', '..\\..\\..\\outside', 'a/b', outsideDir, 'C:\\outside', '..']) {
+      const r = await run({ seq: 1, sid: bad });
+      assert.match(r, /SID_INVALID/, `非法 sid ${bad} 应被拒：${r}`);
+      assert.ok(!r.includes('OUTSIDE_SECRET_318'), '不得返回越界日志正文');
+      const rq = await run({ q: 'x', sid: bad });
+      assert.match(rq, /SID_INVALID/, `非 seq 查询同样拒绝非法 sid ${bad}`);
+    }
+    assert.equal(existsSync(idxPath), false, '非法 sid 调用不得投影或写索引');
+
+    const ok = await run({ seq: 1, sid: 'good' });
+    assert.ok(ok.includes('GOOD_TEXT_318'), '合格 sid 正常回取');
+    assert.match(ok, /sid: good/);
+    const indexText = readFileSync(idxPath, 'utf8');
+    assert.ok(!indexText.includes('outside'), '索引不得登记越界 logPath');
   } finally {
     if (before === undefined) delete process.env.DSH_HOME;
     else process.env.DSH_HOME = before;

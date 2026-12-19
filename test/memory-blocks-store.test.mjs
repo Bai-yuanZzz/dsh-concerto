@@ -602,3 +602,29 @@ test('⑰ #318 projectHostSessionLog：按 DSH_HOME 定位会话日志投影；N
     else process.env.DSH_HOME = before;
   }
 }));
+
+test('⑱ #318 投影入口拒绝路径穿越 sid：不定位/不投影/不写索引，正常 sid 回归', () => withTmp((main) => {
+  const home = path.join(main, 'home');
+  mkdirSync(path.join(home, 'sessions', 'ws'), { recursive: true });
+  // 旧实现下 ../../../outside 从 home/sessions/ws 上三级 = main/outside
+  const outsideDir = path.join(main, 'outside');
+  mkdirSync(outsideDir, { recursive: true });
+  writeFileSync(path.join(outsideDir, 'session.v4.jsonl'), `${fixture().map((e) => JSON.stringify(e)).join('\n')}\n`, 'utf8');
+  const goodDir = path.join(home, 'sessions', 'ws', 'session-good');
+  mkdirSync(goodDir, { recursive: true });
+  writeFileSync(path.join(goodDir, 'session.v4.jsonl'), `${fixture().map((e) => JSON.stringify(e)).join('\n')}\n`, 'utf8');
+  const before = process.env.DSH_HOME;
+  process.env.DSH_HOME = home;
+  try {
+    for (const bad of ['../../../outside', '..\\..\\..\\outside', 'a/b', outsideDir, '..']) {
+      assert.throws(() => projectHostSessionLog(main, bad), (err) => err?.code === 'INVALID_SID', `非法 sid 必须拒绝：${bad}`);
+    }
+    assert.equal(existsSync(path.join(resolveArchiveRoot(main), 'index.jsonl')), false, '非法 sid 不得写索引');
+    const ok = projectHostSessionLog(main, 'good');
+    assert.equal(ok.ok, true);
+    assert.equal(ok.logPath, path.resolve(goodDir, 'session.v4.jsonl').replace(/\\/g, '/'));
+  } finally {
+    if (before === undefined) delete process.env.DSH_HOME;
+    else process.env.DSH_HOME = before;
+  }
+}));

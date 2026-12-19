@@ -188,3 +188,21 @@ test('明文 session.v4.jsonl 兜底：findDshSessionLog 命中且 readSessionEn
   assert.equal(end.kind, 'settled', '明文日志可读出结算式结束');
   assert.equal(end.file, plainLog);
 });
+
+test('findDshSessionLog 拒绝路径穿越/非法 sid：分隔符、..、绝对路径、盘符都返回空串；正常 sid 回归', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'classify-traversal-'));
+  const home = join(root, 'home');
+  const sid = 'good-sid-318';
+  await mkdir(join(home, 'sessions', 'ws', `session-${sid}`), { recursive: true });
+  const goodLog = join(home, 'sessions', 'ws', `session-${sid}`, 'session.v4.jsonl');
+  await writeFile(goodLog, `${JSON.stringify({ seq: 1, type: 'turn/start' })}\n`);
+  // 旧实现下 ../../../outside 会从 home/sessions/ws 逃到 root/outside
+  await mkdir(join(root, 'outside'), { recursive: true });
+  await writeFile(join(root, 'outside', 'session.v4.jsonl'), `${JSON.stringify({ seq: 1, type: 'turn/start' })}\n`);
+  const opts = { sessionRoot: join(home, 'sessions') };
+  for (const bad of ['../../../outside', '..\\..\\..\\outside', '..', '.', 'a/b', 'a\\b', join(root, 'outside'), 'C:\\outside']) {
+    assert.equal(findDshSessionLog(bad, opts), '', `非法 sid 必须拒绝：${bad}`);
+  }
+  assert.equal(findDshSessionLog(sid, opts), goodLog, '正常 sid 仍能定位');
+  assert.equal(findDshSessionLog('', opts), '');
+});
