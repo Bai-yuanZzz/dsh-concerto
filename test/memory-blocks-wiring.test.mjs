@@ -34,12 +34,15 @@ async function withEnv(key, value, fn) {
 
 async function makeRepo() {
   const dir = mkdtempSync(path.join(tmpdir(), 'cs-mem-wiring-'));
+  // gate: safe dir 由上一行 mkdtempSync 现建，其余是写死字面量
   const init = await runCommand(`git init -q -b main "${dir}"`, { cwd: tmpdir(), timeoutMs: 60000 });
   assert.equal(init.code, 0, `git 不可用：${init.stderr}`);
   writeFileSync(path.join(dir, '.gitignore'), '.Concerto/\n');
   writeFileSync(path.join(dir, 'README.md'), 'BASE\n');
+  // gate: safe dir 由本函数 mkdtempSync 现建，命令字符串是写死字面量
   const add = await runCommand(`git -C "${dir}" add -A`, { cwd: dir, timeoutMs: 60000 });
   assert.equal(add.code, 0, add.stderr);
+  // gate: safe dir 由本函数 mkdtempSync 现建，命令字符串是写死字面量
   const commit = await runCommand(`git -C "${dir}" -c user.name=t -c user.email=t@t commit -q -m base`, { cwd: dir, timeoutMs: 60000 });
   assert.equal(commit.code, 0, commit.stderr);
   return dir;

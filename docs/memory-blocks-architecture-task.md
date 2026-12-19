@@ -1,6 +1,6 @@
 # 记忆块架构实现任务书（设计定稿，待开单）
 
-> 行号按本单提交 `676e6ea` 取
+> 行号按本单提交 `5a76191` 取
 > 注：#289 落地后 `lib/preset.js` 三段动态段已迁出 `prompt.section`（改为 `dynamicText` + `agent/pre-step` 注入）；正文 12:43–13:59 段落里的 `prompt.section` / order 叙述为当时口径，本单按当前树把行号重定位到对应符号，最新落地状态以文末 14:03 段为准。
 
 > 状态：架构设计态产物，2026-12-15 12:16 +08:00 落盘。用户要求（m33594）：「现在处于架构设计状态，直接从架构上去杜绝大部分可能的问题发生，避免后期落地时反复修」。本文件是可直接投递的施工单，未开单、未改代码。
@@ -213,9 +213,9 @@
 
 ### 记忆层接线落地状态（#292 / #293，2026-12-15）
 
-- **写侧投影（#292 已落地）**：`lib/memory-blocks-store.js` 的 `writeProjection` / `rebuild` / `readSessionLog` 与 CLI `--sync <logPath>` / `--rebuild [root]` 已落地；块落盘 `archive/blocks/**` + `archive/index.jsonl` + `archive/terms/index.json`，跨进程目录锁、原子写、坏索引 `INDEX_CORRUPT` 拒覆盖、块路径越界 `BLOCK_PATH_ESCAPE`；`test/memory-blocks-store.test.mjs` 覆盖。**未接线**：`rollEvents` 下沉时自动触发投影、旧事件懒迁移（当前靠 CLI 手动同步）。
+- **写侧投影（#292 已落地；#318 已接线）**：`lib/memory-blocks-store.js` 的 `writeProjection` / `rebuild` / `readSessionLog` 与 CLI `--sync <logPath>` / `--rebuild [root]` 已落地；块落盘 `archive/blocks/**` + `archive/index.jsonl` + `archive/terms/index.json`，跨进程目录锁、原子写、坏索引 `INDEX_CORRUPT` 拒覆盖、块路径越界 `BLOCK_PATH_ESCAPE`；`test/memory-blocks-store.test.mjs` 覆盖。**#318 接线**：结算调用点自动投影本会话宿主日志（`lib/index-child-end.js:468`），`code_memory query` 前按当前/显式 sid 懒迁移（索引缺该 logPath / 为空 / 过期时补投影一次，`lib/tools-memory.js:13`、`lib/tools-memory.js:90`）；缺日志跳过、IO/解压失败只告警不阻断结算并显式降级 L0（`lib/memory-blocks-store.js:248`、`lib/memory-blocks-store.js:261`）。仍保留 CLI 手动同步/重建入口。
 - **读侧召回（#293 已落地）**：`lib/memory-blocks-read.js`（`loadArchive` 读 `archive/index.jsonl` + `blocks/**`，并与 index 的 `count/bytes/sha256` 比对，对不上 `INDEX_CORRUPT`；`queryMemoryBlocks` 建 `Budget` 调 `recall`），`code_memory query` 在 `lib/tools-memory.js` 接线：有索引走块召回，报告显式打印 `layer`/`surface`（空命中=L0 + `degraded: "L0 only"`；默认 L1，仅 `layer=2`/`expand` 才出 L2；`hops` 上限 1；字节超限 `TRUNCATED` + `remainingSeq` + 截断提示；截断且无命中不再打印「没有命中」），并输出命中的 `refs.l2`（工具调用数 + 下钻入口）、`l2Pointers`、空命中 `catalog`；无 `archive/index.jsonl` 时显式回落旧 `queryEvents` 线性扫并标 `layer: L0` + `degraded: "L0 only"`。旧参数 `since/until/issue/text/limit` 映射进 `recall`；块行不含正文（I1），旧 `text` 子串额外扫 `events.jsonl` 摘要事件并单列 `L0 摘要事件命中`；块行也无 repo 列，`repos` 非空时工具层显式回落旧线性扫并按仓库收窄；`sid` 同时传入块召回、块路径的 L0 摘要扫描和无索引回落（`queryEvents` 新增 `sid` 过滤，热/冷会话文件按文件名归属，workspace 事件按自身 `sid`），跨会话结果不混入；非法 `since/until` 丢弃并警告。`queryEvents` 兜底语义未改，`recent`/`knowledge`/清单分支未动。`test/memory-blocks-read.test.mjs` 13 用例 + `node lib/concerto-memory-events.js` / `node lib/memory-blocks.js` 自检通过。
-- **与设计稿的偏离（如实）**：`lib/memory-blocks.js` 保持纯函数库，读盘 IO 拆到 `lib/memory-blocks-read.js`（写盘在 `lib/memory-blocks-store.js`）；`queryEvents` 未改成两段式（仍在无索引时兜底）；原文回取（`session_event_read`/zstd）未在本单接线，命中行给 `path` 块文件行指针与 `seq`。自动写侧触发/懒迁移留待后续单。
+- **与设计稿的偏离（如实）**：`lib/memory-blocks.js` 保持纯函数库，读盘 IO 拆到 `lib/memory-blocks-read.js`（写盘在 `lib/memory-blocks-store.js`）；`queryEvents` 未改成两段式（仍在无索引时兜底）。原文回取 #318 已接线：`lib/memory-blocks-read.js:178` 的 `readEventBySeq` 只走 archive 索引登记的绝对 `logPath`（复用 `readSessionLog` 解 zstd/明文），按索引中该 seq 的 surface 过滤，`request/header`、`system/message`、`plugin:*` 元数据默认只给指针、显式 `meta:true` 才回取；预算沿用 `Budget` + `MAX_INLINE_BYTES`/`MAX_RECALL_BYTES`，超限 `TRUNCATED` + `nextOffset` + `remainingSeq` 分段续取；`seq` 不存在 / 被替换 / 日志读不出各有错误码与提示，不伪造内容。`code_memory query` schema 增 `seq`/`meta`/`offset`（`lib/tools-memory.js:54`），回取入口在 `lib/tools-memory.js:94`；自检 `node lib/memory-blocks-read.js`（`lib/memory-blocks-read.js:316`）。
 - **注入侧提醒（#294 已落地）**：`lib/preset.js` 动态段末尾（letters 之后）调 `renderReminder('R0', { index })` 常驻 ≤3 行（仅 `index.length > 0` 时），本会话首次 `code_memory query` 置位进程内布尔后追加 `renderReminder('R1', { index })` ≤3 行（R0+R1 ≤6），R2 不进注入；触发表 `markSessionRecalled`/`sessionWasRecalled` 在 `lib/memory-blocks-read.js`（不落盘、不读自由文本），置位在 `lib/tools-memory.js` query 分支；缺/坏索引不注入、不抛；`test/preset-inject.test.mjs` 4 条 #294 用例。R1 触发为「首次召回」近似，未接 #279 标签命中。
 
 ## 六、约束与禁止
