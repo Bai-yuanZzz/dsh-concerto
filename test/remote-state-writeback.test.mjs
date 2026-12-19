@@ -281,3 +281,47 @@ test('#228-3b 首派失败的幻影行收回走生产调用点：裸行删掉，
     assert.match(String(out2.reason ?? ''), /没删（这行已被别人写进内容或领走）/, String(out2.reason));
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+
+test('#317 审校：带 expected 的 setStatus 落账不带控制字段（merged / closedByRemote / 标签路径）', async () => {
+  const dir = await gitRoot();
+  const control = ['expected', 'fromLabel', 'labelConflict', 'labelWarning', 'type'];
+  const noControl = (row, label) => { for (const key of control) assert.ok(!(key in row), `${label}：控制字段 ${key} 不得落账`); };
+  try {
+    // merged 路径：expected 进 upsert opts 做身份校验，但不得进 patch 落账
+    await upsertIssue(dir, {
+      id: '1', title: 'x', status: 'REVIEW', executionStatus: 'REVIEW', attempt: 1,
+      prNumber: '42', prUrl: 'https://github.com/acme/app/pull/42', prAttempt: 1, tags: ['keep'],
+    });
+    const expected = { attempt: 1, prAttempt: 1, prNumber: '42', prUrl: 'https://github.com/acme/app/pull/42' };
+    const merged = await applyRemoteActions(dir, [{
+      type: 'setStatus', id: '1', status: 'DONE', mergeCommit: 'abc123', mergedAt: 't', remoteMerged: true, expected,
+    }]);
+    assert.equal(merged.rejected.length, 0, JSON.stringify(merged.rejected));
+    const done = await getIssue(dir, '1');
+    assert.equal(done.status, 'DONE');
+    assert.equal(done.mergeCommit, 'abc123');
+    assert.equal(done.remoteMerged, true);
+    assert.deepEqual(done.tags, ['keep'], '既有字段不丢');
+    noControl(done, 'merged');
+    assert.deepEqual(remoteWriteback({ type: 'setStatus', id: '1', status: 'DONE', mergeCommit: 'abc123', remoteMerged: true, expected }).patch,
+      { status: 'DONE', executionStatus: 'DONE', mergeCommit: 'abc123', remoteMerged: true }, 'remoteWriteback 不把 expected 展开进 patch');
+
+    // closedByRemote 路径（DONE 未带 remoteMerged）：早返回 patch 也不带控制字段
+    const closed = await applyRemoteActions(dir, [{ type: 'setStatus', id: '1', status: 'DONE', expected }]);
+    assert.equal(closed.rejected.length, 0);
+    const closedRow = await getIssue(dir, '1');
+    assert.equal(closedRow.closedByRemote, true);
+    noControl(closedRow, 'closedByRemote');
+
+    // 标签状态路径（fromLabel）：控制字段从 action 上被消费，不进 patch
+    await upsertIssue(dir, { id: '2', title: 'y', status: 'REVIEW', executionStatus: 'REVIEW', attempt: 1 });
+    const labeled = await applyRemoteActions(dir, [{
+      type: 'setStatus', id: '2', status: 'READY', fromLabel: true, labelConflict: true, labelWarning: 'w',
+      expected: { attempt: 1 },
+    }]);
+    assert.equal(labeled.rejected.length, 0, JSON.stringify(labeled.rejected));
+    const labeledRow = await getIssue(dir, '2');
+    assert.equal(labeledRow.status, 'READY');
+    noControl(labeledRow, 'fromLabel');
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
