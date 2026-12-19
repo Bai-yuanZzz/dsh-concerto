@@ -202,7 +202,8 @@ test('⑩ 块路径报告保留 L2 指针/下钻入口与空命中带引号的 d
   assert.match(r, /layer: L1/);
   assert.match(r, /下钻入口/);
   assert.match(r, /L2 指针（一跳扩展）：/);
-  assert.match(r, /seq 3 tool-call/);
+  assert.match(r, /seq 4 tool-result/);
+  assert.doesNotMatch(r, /seq 3 tool-call/, 'tool/call 属 log-only，不混入 current 面指针');
   const empty = await run({ q: '绝不存在的关键词zzz' });
   assert.match(empty, /degraded: "L0 only"/);
 }));
@@ -299,15 +300,19 @@ test('⑭ 按 seq 回取：zstd 原文与源事件逐字一致、surface 过滤�
   assert.equal(r2.ok, true);
   assert.equal(r2.text, JSON.stringify(events[1]), 'assistant 多子项仍回整条源事件');
 
-  // 元数据：默认只给指针；显式 meta:true 才回取
-  const m1 = readEventBySeq(main, { seq: 3 });
+  // 元数据 request/header 属 log-only：默认 current 请求不得返回原文；显式 log-only + meta 规则才取
+  const m1Default = readEventBySeq(main, { seq: 3 });
+  assert.equal(m1Default.ok, false);
+  assert.equal(m1Default.code, 'SEQ_REPLACED');
+  assert.equal(m1Default.text, undefined);
+  const m1 = readEventBySeq(main, { seq: 3, surface: 'log-only' });
   assert.equal(m1.ok, true);
   assert.equal(m1.meta, true);
   assert.equal(m1.withheld, 'meta');
   assert.equal(m1.text, undefined);
   assert.equal(m1.pointer.len, Buffer.byteLength(JSON.stringify(events[2]), 'utf8'));
   assert.equal(m1.totalBytes, m1.pointer.len);
-  const m2 = readEventBySeq(main, { seq: 3, meta: true });
+  const m2 = readEventBySeq(main, { seq: 3, surface: 'log-only', meta: true });
   assert.equal(m2.ok, true);
   assert.equal(m2.text, JSON.stringify(events[2]));
   assert.ok(m2.text.includes(META_SECRET));
@@ -420,11 +425,15 @@ test('⑯ code_memory query seq：工具层输出 layer/surface/原文；meta �
   assert.match(r, /surface: current/);
   assert.ok(r.includes(SECRET), 'seq 回取返回真实原文');
 
-  const meta = await run({ seq: 3 });
+  const metaDefault = await run({ seq: 3 });
+  assert.match(metaDefault, /SEQ_REPLACED/);
+  assert.ok(!metaDefault.includes(META_SECRET), 'log-only 元数据在 default current 不吐正文');
+  const meta = await run({ seq: 3, surface: 'log-only' });
   assert.match(meta, /meta: withheld/);
+  assert.match(meta, /surface: log-only/);
   assert.ok(!meta.includes(META_SECRET), '元数据默认不吐正文');
-  const metaFull = await run({ seq: 3, meta: true });
-  assert.ok(metaFull.includes(META_SECRET), '显式 meta:true 才回取');
+  const metaFull = await run({ seq: 3, surface: 'log-only', meta: true });
+  assert.ok(metaFull.includes(META_SECRET), '显式 log-only + meta:true 才回取');
 
   const missing = await run({ seq: 99, sid: 's-none' });
   assert.match(missing, /SEQ_NOT_FOUND/);
@@ -647,13 +656,16 @@ test('㉑ raw event 校验：缺省 surface 归一化为 current、请求 sid �
   assert.equal(currentMeta.ok, true);
   assert.equal(currentMeta.text, JSON.stringify(events[1]));
 
-  // 正向准入：type:'session' 等骨架类型默认 withheld，显式 meta:true 才回原文
-  const skel = readEventBySeq(main, { seq: 3 });
+  // type:'session' 属非 surface 事件 → log-only：默认 current 请求不命中；显式 log-only 后再走正向准入
+  const skelDefault = readEventBySeq(main, { seq: 3 });
+  assert.equal(skelDefault.ok, false);
+  assert.equal(skelDefault.code, 'SEQ_REPLACED');
+  const skel = readEventBySeq(main, { seq: 3, surface: 'log-only' });
   assert.equal(skel.ok, true);
   assert.equal(skel.meta, true);
   assert.equal(skel.withheld, 'meta');
   assert.equal(skel.text, undefined);
-  const skelFull = readEventBySeq(main, { seq: 3, meta: true });
+  const skelFull = readEventBySeq(main, { seq: 3, surface: 'log-only', meta: true });
   assert.equal(skelFull.ok, true);
   assert.equal(skelFull.text, JSON.stringify(events[2]));
 
@@ -768,4 +780,58 @@ test('㉓ #318 readEventBySeq：opts.meta / opts.full 与 q 同样生效（q 优
   const fq = readEventBySeq(main, { seq: 1, full: false }, { full: true });
   assert.equal(fq.ok, true);
   assert.ok(Buffer.byteLength(fq.text, 'utf8') <= 4096, 'q.full:false 优先于 opts.full:true');
+}));
+
+test('㉔ #318 真实缺省形状面位（无假 surface 字段）：request/header、tool/call、compaction/summary → log-only，user/message → current；默认 current 回取 log-only 被拒，显式 log-only 才回原文', () => withTmp((main) => {
+  const log = path.join(main, '.dsh', 'sessions', 's-1', 'session.v4.jsonl');
+  mkdirSync(path.dirname(log), { recursive: true });
+  const events = [
+    { seq: 1, ts: '2026-12-15T10:00:01.000Z', type: 'request/header', issue: '318', sid: 's-1', data: { header: { prompt: META_SECRET } } },
+    { seq: 2, ts: '2026-12-15T10:00:02.000Z', type: 'tool/call', issue: '318', sid: 's-1', turn: 1, step: 1, callId: 'c1', tool: 'pwsh' },
+    { seq: 3, ts: '2026-12-15T10:00:03.000Z', type: 'compaction/summary', issue: '318', sid: 's-1', data: { summary: 'COMPACT_318' } },
+    { seq: 4, ts: '2026-12-15T10:00:04.000Z', type: 'user/message', issue: '318', sid: 's-1', terms: ['alpha'], data: { message: { content: [{ type: 'text', text: 'REAL_USER_318' }] } } },
+  ];
+  assert.equal(events.every((e) => e.surface === undefined), true, '夹具按真实缺省形状：不带 surface 字段');
+  writeFileSync(log, `${events.map((e) => JSON.stringify(e)).join('\n')}\n`, 'utf8');
+  writeProjection(main, events, { logPath: log });
+
+  const loaded = loadArchive(main);
+  const rows = loaded.blocks.flatMap((b) => b.rows);
+  const callRow = rows.find((r) => r.seq === 2);
+  assert.equal(callRow.columns.surface, 'log-only', '索引 surface 列：tool/call → log-only');
+  assert.equal(callRow.refs.surface, 'log-only', 'refs.surface 同步 log-only');
+  assert.equal(rows.find((r) => r.seq === 4).columns.surface, 'current', 'user/message → current');
+
+  // 投影里的块行（tool/call）在 current 下不可取，log-only 可回原文
+  const callCurrent = readEventBySeq(main, { seq: 2 });
+  assert.equal(callCurrent.ok, false);
+  assert.equal(callCurrent.code, 'SEQ_REPLACED');
+  assert.equal(callCurrent.text, undefined, '默认 current 不把 log-only tool/call 当 current 返回');
+  const callLogOnly = readEventBySeq(main, { seq: 2, surface: 'log-only' });
+  assert.equal(callLogOnly.ok, true, `显式 log-only 可回取：${JSON.stringify(callLogOnly)}`);
+  assert.equal(callLogOnly.surface, 'log-only');
+  assert.equal(callLogOnly.text, JSON.stringify(events[1]), 'log-only 返回源 JSONL 原文');
+
+  // 无块行的 log-only 元数据（request/header、compaction/summary）：默认 current 被拒；log-only 后走 meta 规则
+  for (const [seq, idx] of [[1, 0], [3, 2]]) {
+    const cur = readEventBySeq(main, { seq, meta: true });
+    assert.equal(cur.ok, false, `seq ${seq} 默认 current 不命中`);
+    assert.equal(cur.code, 'SEQ_REPLACED');
+    assert.equal(cur.text, undefined);
+    const lo = readEventBySeq(main, { seq, surface: 'log-only' });
+    assert.equal(lo.ok, true, `seq ${seq} log-only 可定位：${JSON.stringify(lo)}`);
+    assert.equal(lo.surface, 'log-only');
+    assert.equal(lo.meta, true);
+    assert.equal(lo.withheld, 'meta');
+    assert.equal(lo.text, undefined);
+    const loFull = readEventBySeq(main, { seq, surface: 'log-only', meta: true });
+    assert.equal(loFull.ok, true);
+    assert.equal(loFull.text, JSON.stringify(events[idx]));
+  }
+
+  // current 面事件照常回取
+  const user = readEventBySeq(main, { seq: 4 });
+  assert.equal(user.ok, true);
+  assert.equal(user.surface, 'current');
+  assert.equal(user.text, JSON.stringify(events[3]));
 }));

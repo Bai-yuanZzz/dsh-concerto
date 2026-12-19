@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  classify, project, recall, expand, resolveArchiveRoot, renderReminder, isWithin, Budget, selfCheck,
+  classify, project, recall, expand, resolveArchiveRoot, renderReminder, isWithin, Budget, selfCheck, eventSurfaces,
   MAX_INLINE_BYTES, MAX_RECALL_BYTES, MAX_EVENTS, MAX_BYTES, COMMANDS, HINT_PHASES, RELATIONS,
 } from '../lib/memory-blocks.js';
 
@@ -39,6 +39,22 @@ test('常量与导出：限额/命令表/纯函数导出，无 export default', 
   const literalCount = (libSource.match(/code_memory/g) ?? []).length;
   const inCommands = Object.values(COMMANDS).filter((v) => v.includes('code_memory')).length;
   assert.equal(literalCount, inCommands);
+});
+
+test('宿主面位：非 surface 事件缺省 log-only，surface 事件缺省 current；replace 探针保持 current/shadowed', () => {
+  const plain = [
+    ev(1, 'request/header'), ev(2, 'tool/call'), ev(3, 'compaction/summary'), ev(4, 'user/message'),
+  ];
+  assert.deepEqual(eventSurfaces(plain), ['log-only', 'log-only', 'log-only', 'current'],
+    '真实缺省形状（无 surface 字段）：request/header、tool/call、compaction/summary → log-only，user/message → current');
+  const replaced = [
+    ev(1, 'user/message'),
+    ev(2, 'user/message'),
+    ev(3, 'user/message', { surfaceOp: { op: 'replace', startSeq: 2, endSeq: 2 } }),
+    ev(4, 'tool/call'),
+  ];
+  assert.deepEqual(eventSurfaces(replaced), ['current', 'shadowed', 'current', 'log-only'],
+    'replace 链保持：被替换目标 shadowed，替换者 current，非 surface 事件 log-only');
 });
 
 test('I1 单一真相：块/索引无正文，只有 seq 引用+统计；preview 现算', () => {
@@ -276,16 +292,18 @@ test('I5 端到端：关键词命中 L1 → 一跳扩到同 turn.step 的 tool/c
   assert.equal(r1.layer, 'L1');
   assert.ok(r1.hits.length >= 1);
   assert.ok(r1.hits.every((h) => h.layer === 'L1'));
-  assert.ok(Array.isArray(r1.l2Pointers) && r1.l2Pointers.length >= 2, '一跳扩展到 tool/call 与 tool/result 指针');
+  assert.ok(Array.isArray(r1.l2Pointers) && r1.l2Pointers.some((x) => x.kind === 'tool-result'), 'current 面一跳扩展到 tool/result 指针（tool/call 属 log-only，不混入 current）');
   const asstHit = r1.hits.find((h) => h.kind === 'reasoning' || h.kind === 'text');
   assert.ok(asstHit && Array.isArray(asstHit.l2) && asstHit.l2.some((x) => x.callId === 'call_x'), 'L1 行挂 l2 指针');
   assert.equal(r1.l2Pointers.some((x) => x.kind === 'tool-result'), true);
 
   const r2 = recall({ q: '合并失败', layer: 'L2' }, { index: p.index, blocks: p.blocks });
   assert.equal(r2.layer, 'L2');
-  assert.ok(r2.hits.length >= 2);
+  assert.ok(r2.hits.length >= 1);
   assert.ok(r2.hits.every((h) => h.layer === 'L2'));
-  assert.ok(r2.hits.some((h) => h.kind === 'tool-call') && r2.hits.some((h) => h.kind === 'tool-result'));
+  assert.ok(r2.hits.some((h) => h.seq === 4 && h.kind === 'tool-result') && !r2.hits.some((h) => h.seq === 3 && h.kind === 'tool-call'), 'current 面只出 tool/result 事件（assistant 内嵌 tool-call 分片仍属 current）');
+  const rLogOnly = recall({ q: 'call_x', layer: 'L2', surface: 'log-only' }, { index: p.index, blocks: p.blocks });
+  assert.ok(rLogOnly.hits.some((h) => h.seq === 3 && h.kind === 'tool-call'), 'log-only 面显式取回 tool/call');
 });
 
 test('I6 根唯一：写侧副本 cwd 与读侧主仓 root 同根；a/../b、尾斜杠、大小写变体不越界', () => {
@@ -644,7 +662,7 @@ test('回归：text/path 命中与结构化过滤同一路径（issue/sid/since/
 test('回归：L2 指针计入 Budget 且超限标 TRUNCATED', () => {
   const events = [
     ev(1, 'user/message', { turn: 1, step: 1, terms: ['needle'] }),
-    ...Array.from({ length: 200 }, (_, i) => ev(1000 + i, 'tool/call', {
+    ...Array.from({ length: 200 }, (_, i) => ev(1000 + i, 'tool/result', {
       turn: i + 2, step: 1, callId: `c${i}`, tool: 'pwsh', terms: [], len: 5000,
     })),
   ];
@@ -669,20 +687,25 @@ test('回归：callId / turn.step 可检索，expand 支持 <seq|turn.step|callI
   const ctx = { index: p.index, blocks: p.blocks };
   // 自由词按 callId 命中 L2 tool/call 与 tool/result（旧 rowTokens 漏 callId 时返回 []）
   const byFree = recall({ q: 'call_x', layer: 'L2', hops: 0 }, ctx);
-  assert.deepEqual(byFree.hits.map((h) => h.seq), [2, 3], '自由词 callId 命中 tool/call 与 tool/result');
+  assert.deepEqual(byFree.hits.map((h) => h.seq), [3], 'current 面自由词 callId 命中 tool/result（tool/call 属 log-only）');
+  const byFreeLogOnly = recall({ q: 'call_x', layer: 'L2', hops: 0, surface: 'log-only' }, ctx);
+  assert.deepEqual(byFreeLogOnly.hits.map((h) => h.seq), [2], 'log-only 面自由词 callId 命中 tool/call');
   assert.ok(byFree.hits.every((h) => h.layer === 'L2'));
   const byLower = recall({ q: 'call_x', layer: 'l2', hops: 0 }, ctx);
   assert.equal(byLower.layer, 'L2', "layer:'l2' 小写与 'L2' 等价");
-  assert.deepEqual(byLower.hits.map((h) => h.seq), [2, 3]);
+  assert.deepEqual(byLower.hits.map((h) => h.seq), [3]);
   // turn.step 谓词（旧实现把它误判成 path，命中为空）
   const byTurnStep = recall({ q: '1.1', layer: 'L2', hops: 0 }, ctx);
-  assert.deepEqual(byTurnStep.hits.map((h) => h.seq), [2, 3], 'turn.step 谓词命中同轮工具行');
+  assert.deepEqual(byTurnStep.hits.map((h) => h.seq), [3], 'turn.step 谓词在当前面命中同轮 tool/result');
   // expand 目标入口：callId / turn.step / seq
-  for (const target of ['call_x', '1.1', '2']) {
+  for (const target of ['call_x', '1.1', '3']) {
     const out = recall({ expand: target }, ctx);
     assert.equal(out.layer, 'L2', `expand=${target} 展开 L2`);
-    assert.deepEqual(out.hits.map((h) => h.seq), target === '2' ? [2] : [2, 3], `expand=${target} 命中对应行`);
+    assert.deepEqual(out.hits.map((h) => h.seq), [3], `expand=${target} 命中对应行`);
   }
+  const outLogOnly = recall({ expand: '2', surface: 'log-only' }, ctx);
+  assert.equal(outLogOnly.layer, 'L2');
+  assert.deepEqual(outLogOnly.hits.map((h) => h.seq), [2], 'log-only 面 expand=seq 命中 tool/call');
   // 提醒文案宣称的可查列 callId 必须与检索入口一致（文案与实现的同源回归）
   const r1hint = renderReminder('R1', { index: p.index });
   assert.ok(r1hint.join('\n').includes('callId'));
@@ -693,7 +716,7 @@ test('回归：callId / turn.step 可检索，expand 支持 <seq|turn.step|callI
 test('回归：L2 邻行 rows 只扣一次（Budget{rows:2,hops:1} 不丢项、不误标 TRUNCATED）', () => {
   const p = project([
     ev(1, 'user/message', { turn: 1, step: 1, terms: ['seed'] }),
-    ev(2, 'tool/call', { turn: 1, step: 1, callId: 'call_n', tool: 'pwsh', len: 100 }),
+    ev(2, 'tool/result', { turn: 1, step: 1, callId: 'call_n', tool: 'pwsh', len: 100 }),
   ]);
   const b = new Budget({ rows: 2, hops: 1 });
   const r = recall({ q: 'seed' }, { index: p.index, blocks: p.blocks, budget: b });

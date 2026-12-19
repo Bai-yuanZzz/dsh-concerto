@@ -758,7 +758,10 @@ test('㉒ #318 仅含元数据的日志也登记水位：投影后 sessionProjec
     const m1 = readEventBySeq(main, { seq: 1, meta: true });
     assert.equal(m1.ok, true, `仅元数据日志可按水位找到：${JSON.stringify(m1)}`);
     assert.equal(m1.text, JSON.stringify(events[0]));
-    const m2 = readEventBySeq(main, { seq: 2 });
+    const m2Default = readEventBySeq(main, { seq: 2 });
+    assert.equal(m2Default.ok, false, 'request/header 属 log-only，默认 current 不命中');
+    assert.equal(m2Default.code, 'SEQ_REPLACED');
+    const m2 = readEventBySeq(main, { seq: 2, surface: 'log-only' });
     assert.equal(m2.ok, true);
     assert.equal(m2.withheld, 'meta');
 
