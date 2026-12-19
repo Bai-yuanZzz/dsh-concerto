@@ -325,8 +325,13 @@ test('⑭ 按 seq 回取：zstd 原文与源事件逐字一致、surface 过滤�
   assert.equal(lo.surface, 'log-only');
   assert.equal(lo.text, JSON.stringify(events[4]));
 
-  // 任意路径参数不被接受：回取仍只走索引登记的 logPath
-  assert.equal(readEventBySeq(main, { seq: 1, logPath: '/etc/passwd' }).text, JSON.stringify(events[0]));
+  // 任意路径参数不被接受：未登记路径直接拒绝；登记过的路径可精确限定
+  const badPath = readEventBySeq(main, { seq: 1, logPath: '/etc/passwd' });
+  assert.equal(badPath.ok, false);
+  assert.equal(badPath.code, 'LOG_PATH_UNREGISTERED');
+  const pinned = readEventBySeq(main, { seq: 1, logPath: log });
+  assert.equal(pinned.ok, true);
+  assert.equal(pinned.text, JSON.stringify(events[0]));
 
   // seq 不存在 / 日志读不出 / logPath 未登记 —— 各有清晰错误
   const nf = readEventBySeq(main, { seq: 99, sid: 's-none' });
@@ -425,4 +430,58 @@ test('⑯ code_memory query seq：工具层输出 layer/surface/原文；meta �
   assert.match(missing, /SEQ_NOT_FOUND/);
   assert.match(missing, /layer: L0/);
   assert.match(missing, /surface: current/);
+}));
+
+test('⑰ 跨会话同 seq 不静默取错：无 sid 报 SEQ_AMBIGUOUS，带 sid 精确回取；真实宿主形状回取源 JSONL 行逐字原文', async () => withTmpAsync(async (main) => {
+  const eventsOf = (tag) => [
+    { seq: 1, time: 1765447200000, type: 'user/message', data: { message: { content: [{ type: 'text', text: `正文-${tag}` }] } } },
+    { seq: 2, time: 1765447201000, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: `答-${tag}` }] } } },
+  ];
+  const logA = path.join(main, '.dsh', 'sessions', 'ws', 'session-s-a', 'session.v4.jsonl.zstd');
+  const logB = path.join(main, '.dsh', 'sessions', 'ws', 'session-s-b', 'session.v4.jsonl.zstd');
+  const evA = eventsOf('a');
+  const evB = eventsOf('b');
+  mkdirSync(path.dirname(logA), { recursive: true });
+  mkdirSync(path.dirname(logB), { recursive: true });
+  writeFileSync(logA, zlib.zstdCompressSync(Buffer.from(`${evA.map((e) => JSON.stringify(e)).join('\n')}\n`, 'utf8')));
+  writeFileSync(logB, zlib.zstdCompressSync(Buffer.from(`${evB.map((e) => JSON.stringify(e)).join('\n')}\n`, 'utf8')));
+  writeProjection(main, evA, { logPath: logA });
+  writeProjection(main, evB, { logPath: logB });
+
+  // 两个会话各写 seq=1：不带 sid 必须报歧义，不能静默返回第一份日志
+  const amb = readEventBySeq(main, { seq: 1 });
+  assert.equal(amb.ok, false);
+  assert.equal(amb.code, 'SEQ_AMBIGUOUS');
+  assert.ok(amb.candidateSids.includes('session-s-a') && amb.candidateSids.includes('session-s-b'));
+
+  // 带 sid 精确回取；真实宿主形状（time 毫秒、无 ts/sid）的原文不得被归一化改写
+  const hitB = readEventBySeq(main, { seq: 1, sid: 'session-s-b' });
+  assert.equal(hitB.ok, true);
+  assert.equal(hitB.text, JSON.stringify(evB[0]));
+  assert.equal(hitB.text.includes('"ts"'), false, '不把 time 改写成 ts');
+  assert.equal(hitB.text.includes('"sid"'), false, '不补写宿主没有的 sid');
+  assert.equal(Buffer.byteLength(hitB.text, 'utf8'), hitB.totalBytes);
+  // 显式 logPath 收窄（q.logPath / opts.logPath）：按登记日志精确筛选，不误取另一会话
+  const byLogA = readEventBySeq(main, { seq: 1, logPath: logA });
+  assert.equal(byLogA.ok, true);
+  assert.equal(byLogA.text, JSON.stringify(evA[0]));
+  const byOptLogB = readEventBySeq(main, { seq: 1 }, { logPath: logB });
+  assert.equal(byOptLogB.ok, true);
+  assert.equal(byOptLogB.text, JSON.stringify(evB[0]));
+
+  // 工具层同样不静默
+  const before = process.env.DSH_HOME;
+  process.env.DSH_HOME = path.join(main, 'empty-dsh-home');
+  try {
+    const tools = createTools({ workDir: () => main, isAuthorizedWorkspace: () => true });
+    const mem = tools.tools.find((x) => x.name === 'code_memory');
+    const report = String((await mem.execute({ action: 'query', seq: 1 }, {})).report ?? '');
+    assert.match(report, /SEQ_AMBIGUOUS/);
+    assert.ok(!report.includes('正文-a') && !report.includes('正文-b'), '歧义时不返回任何会话正文');
+    const narrowed = String((await mem.execute({ action: 'query', seq: 1, sid: 'session-s-b' }, {})).report ?? '');
+    assert.ok(narrowed.includes(JSON.stringify(evB[0])), '带 sid 后工具层返回该会话原文');
+  } finally {
+    if (before === undefined) delete process.env.DSH_HOME;
+    else process.env.DSH_HOME = before;
+  }
 }));
