@@ -769,3 +769,22 @@ test('㉒ #318 仅含元数据的日志也登记水位：投影后 sessionProjec
     else process.env.DSH_HOME = before;
   }
 }));
+
+test('㉓ #318 无水位老归档删 state 后仍可回取元数据：!hitRow 登记取 index∪水位', () => withTmp((main) => {
+  const log = path.join(main, '.dsh', 'sessions', 's-nowm', 'session.v4.jsonl');
+  mkdirSync(path.dirname(log), { recursive: true });
+  const events = [
+    ev(1, 'user/message', { data: { message: { content: [{ type: 'text', text: SECRET }] } } }),
+    ev(2, 'system/message', { data: { message: { content: [{ type: 'text', text: 'META_NO_WATERMARK_318' }] } } }),
+  ];
+  writeFileSync(log, `${events.map((e) => JSON.stringify(e)).join('\n')}\n`, 'utf8');
+  writeProjection(main, events, { logPath: log });
+  const root = resolveArchiveRoot(main);
+  rmSync(path.join(root, '.projection-state.json'), { force: true });
+  const block = readEventBySeq(main, { seq: 1 });
+  assert.equal(block.ok, true);
+  assert.equal(block.text, JSON.stringify(events[0]));
+  const meta = readEventBySeq(main, { seq: 2, meta: true });
+  assert.equal(meta.ok, true, `无水位老归档元数据仍按索引登记回取：${JSON.stringify(meta)}`);
+  assert.equal(meta.text, JSON.stringify(events[1]));
+}));

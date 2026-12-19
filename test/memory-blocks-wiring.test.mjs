@@ -16,8 +16,8 @@ import { getIssue, upsertIssue } from '../lib/concerto-store.js';
 import { clearMarks, markChild } from '../lib/session-roles.js';
 import { createChildEnd } from '../lib/index-child-end.js';
 import { resolveArchiveRoot } from '../lib/memory-blocks.js';
-import { loadArchive, queryMemoryBlocks } from '../lib/memory-blocks-read.js';
-import { projectHostSessionLog, readSessionLog, sessionProjectionNeeded } from '../lib/memory-blocks-store.js';
+import { loadArchive, queryMemoryBlocks, readEventBySeq } from '../lib/memory-blocks-read.js';
+import { projectHostSessionLog, readSessionLog, sessionProjectionNeeded, writeProjection } from '../lib/memory-blocks-store.js';
 import { createTools } from '../lib/tools.js';
 
 const SECRET = '机密正文_绝不落盘_318w';
@@ -331,5 +331,45 @@ test('⑥ 仅元数据日志的懒迁移不重投影：query 首次投影登记�
   } finally {
     rmSync(main, { recursive: true, force: true });
     rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('⑦ headerless 日志落 session-<sid> 目录：显式 sid 回取与定位 sid 对齐（旧归档别名 + 新投影显式 sid）', async () => {
+  const home = mkdtempSync(path.join(tmpdir(), 'cs-mem-wiring-home-'));
+  const oldMain = mkdtempSync(path.join(tmpdir(), 'cs-mem-wiring-alias-old-'));
+  const newMain = mkdtempSync(path.join(tmpdir(), 'cs-mem-wiring-alias-new-'));
+  try {
+    const events = [
+      { seq: 1, ts: '2026-12-15T10:00:00.000Z', type: 'user/message', terms: ['alias'], data: { message: { content: [{ type: 'text', text: 'HEADERLESS_318' }] } } },
+    ];
+    const log = writeSessionLog(home, 'foo', events); // 目录 session-foo，事件无 sid/session 头
+    await withEnv('DSH_HOME', home, async () => {
+      // 旧归档：投影时没有显式 sid，目录兜底把 sid 记成 session-foo
+      writeProjection(oldMain, events, { logPath: log });
+      const oldIdx = readFileSync(path.join(resolveArchiveRoot(oldMain), 'index.jsonl'), 'utf8');
+      assert.ok(oldIdx.includes('"session-foo"'), '旧归档按目录兜底登记 session-foo');
+      // 直接读层（不带 logPath）也要按目录别名对齐，而非只在 tools 带 logPath 时生效。
+      const direct = readEventBySeq(oldMain, { seq: 1, sid: 'foo' });
+      assert.equal(direct.ok, true, `旧归档直接回取应成功：${JSON.stringify(direct)}`);
+      assert.equal(direct.sid, 'foo');
+      assert.ok(String(direct.text).includes('HEADERLESS_318'));
+      const toolsOld = createTools({ workDir: () => oldMain, isAuthorizedWorkspace: () => true }).tools.find((x) => x.name === 'code_memory');
+      const oldRep = String((await toolsOld.execute({ action: 'query', seq: 1, sid: 'foo' }, {})).report ?? '');
+      assert.ok(oldRep.includes('HEADERLESS_318'), `旧归档显式 sid:foo 可回取：${oldRep}`);
+      assert.match(oldRep, /sid: foo/);
+      assert.ok(!/SEQ_NOT_FOUND/.test(oldRep));
+
+      // 新懒迁移：显式 sid 投影优先，索引 sid 标签为 foo
+      const toolsNew = createTools({ workDir: () => newMain, isAuthorizedWorkspace: () => true }).tools.find((x) => x.name === 'code_memory');
+      const newRep = String((await toolsNew.execute({ action: 'query', seq: 1, sid: 'foo' }, {})).report ?? '');
+      assert.ok(newRep.includes('HEADERLESS_318'), `新投影显式 sid:foo 可回取：${newRep}`);
+      assert.match(newRep, /sid: foo/);
+      const newIdx = readFileSync(path.join(resolveArchiveRoot(newMain), 'index.jsonl'), 'utf8');
+      assert.ok(newIdx.includes('"foo"') && !newIdx.includes('"session-foo"'), `新投影 sid 与定位 sid 对齐：${newIdx}`);
+    });
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+    rmSync(oldMain, { recursive: true, force: true });
+    rmSync(newMain, { recursive: true, force: true });
   }
 });
