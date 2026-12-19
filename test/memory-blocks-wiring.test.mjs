@@ -5,7 +5,7 @@
 import './helpers/coordinate-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -296,4 +296,40 @@ test('⑤ 反证：结算调用点接线自动投影、query 接线懒迁移与 
   assert.match(tools, /ensureSessionProjection\(/);
   assert.match(tools, /readEventBySeq\(/);
   assert.match(read, /export function readEventBySeq\(/);
+});
+
+
+test('⑥ 仅元数据日志的懒迁移不重投影：query 首次投影登记水位，再次 query 不重写索引，seq+meta:true 可回取', async () => {
+  const main = mkdtempSync(path.join(tmpdir(), 'cs-mem-wiring-metaonly-'));
+  const home = mkdtempSync(path.join(tmpdir(), 'cs-mem-wiring-home-'));
+  try {
+    const sid = 's-metaonly';
+    const events = [
+      { seq: 1, ts: '2026-12-15T10:00:00.000Z', type: 'system/message', issue: '318', sid, data: { message: { content: [{ type: 'text', text: 'SYSTEM_META_LAZY' }] } } },
+    ];
+    const log = writeSessionLog(home, sid, events);
+    await withEnv('DSH_HOME', home, async () => {
+      const tools = createTools({ workDir: () => main, isAuthorizedWorkspace: () => true });
+      const mem = tools.tools.find((x) => x.name === 'code_memory');
+      const run = async (args) => String((await mem.execute({ action: 'query', ...args }, {})).report ?? '');
+
+      await run({ q: 'nothing', sid });
+      const root = resolveArchiveRoot(main);
+      const idxPath = path.join(root, 'index.jsonl');
+      assert.equal(existsSync(idxPath), true, '首次 query 懒迁移建出 index.jsonl');
+      const stateBefore = readFileSync(path.join(root, '.projection-state.json'), 'utf8');
+      assert.equal(sessionProjectionNeeded(main, log), false, '仅元数据日志投影后判最新');
+      const mtimeBefore = statSync(idxPath).mtimeMs;
+      await new Promise((r) => setTimeout(r, 30));
+      await run({ q: 'nothing', sid });
+      assert.equal(statSync(idxPath).mtimeMs, mtimeBefore, '再次 query 不再重写 index（不重复投影）');
+      assert.equal(readFileSync(path.join(root, '.projection-state.json'), 'utf8'), stateBefore, '水位不变');
+
+      const meta = await run({ seq: 1, meta: true, sid });
+      assert.match(meta, /SYSTEM_META_LAZY/, '仅元数据日志 seq+meta:true 可回取原文');
+    });
+  } finally {
+    rmSync(main, { recursive: true, force: true });
+    rmSync(home, { recursive: true, force: true });
+  }
 });

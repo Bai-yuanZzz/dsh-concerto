@@ -624,3 +624,53 @@ test('⑳ 尾部元数据无 sid 可回取：seq 超出块行上界（末尾 sys
   const nfMeta = readEventBySeq(main, { seq: 99, meta: true });
   assert.equal(nfMeta.code, 'SEQ_NOT_FOUND', '范围外即使 meta:true 也不伪造');
 }));
+
+
+test('㉑ raw event 校验：缺省 surface 归一化为 current、请求 sid 与显式 ev.sid 不一致不返回原文、骨架/未知类型正向准入', () => withTmp((main) => {
+  const log = path.join(main, '.dsh', 'sessions', 's-1', 'session.v4.jsonl');
+  mkdirSync(path.dirname(log), { recursive: true });
+  const events = [
+    { seq: 1, ts: '2026-12-15T10:00:00.000Z', type: 'user/message', issue: '318', sid: 's-1', terms: ['alpha'] },
+    { seq: 2, ts: '2026-12-15T10:00:01.000Z', type: 'system/message', issue: '318', sid: 's-1', data: { message: { content: [{ type: 'text', text: META_SECRET }] } } },
+    { seq: 3, ts: '2026-12-15T10:00:02.000Z', type: 'session', issue: '318', version: 4, id: 's-1', cwd: '/secret/cwd', agentPreset: 'secret-preset' },
+  ];
+  const writeLog = (list) => writeFileSync(log, `${list.map((e) => JSON.stringify(e)).join('\n')}\n`, 'utf8');
+  writeLog(events);
+  writeProjection(main, events, { logPath: log });
+
+  // 缺省无 surface 的 raw event 属于 current；请求 shadowed 不得返回原文
+  const wrongSurface = readEventBySeq(main, { seq: 2, surface: 'shadowed', meta: true });
+  assert.equal(wrongSurface.ok, false);
+  assert.equal(wrongSurface.code, 'SEQ_REPLACED');
+  assert.equal(wrongSurface.text, undefined);
+  const currentMeta = readEventBySeq(main, { seq: 2, meta: true });
+  assert.equal(currentMeta.ok, true);
+  assert.equal(currentMeta.text, JSON.stringify(events[1]));
+
+  // 正向准入：type:'session' 等骨架类型默认 withheld，显式 meta:true 才回原文
+  const skel = readEventBySeq(main, { seq: 3 });
+  assert.equal(skel.ok, true);
+  assert.equal(skel.meta, true);
+  assert.equal(skel.withheld, 'meta');
+  assert.equal(skel.text, undefined);
+  const skelFull = readEventBySeq(main, { seq: 3, meta: true });
+  assert.equal(skelFull.ok, true);
+  assert.equal(skelFull.text, JSON.stringify(events[2]));
+
+  // 请求带 sid 时，原始行显式 sid 不一致 → 不返回原文
+  const tampered = events.map((e) => ({ ...e }));
+  tampered[1] = { ...tampered[1], sid: 's-other' };
+  writeLog(tampered);
+  const metaMismatch = readEventBySeq(main, { seq: 2, sid: 's-1', meta: true });
+  assert.equal(metaMismatch.ok, false, '元数据回退分支 sid 不一致不得吐原文');
+  assert.equal(metaMismatch.code, 'EVENT_NOT_IN_LOG');
+  assert.equal(metaMismatch.text, undefined);
+
+  const tampered2 = tampered.map((e) => ({ ...e }));
+  tampered2[0] = { ...tampered2[0], sid: 's-other' };
+  writeLog(tampered2);
+  const rowMismatch = readEventBySeq(main, { seq: 1, sid: 's-1' });
+  assert.equal(rowMismatch.ok, false, '块行命中分支 sid 不一致不得吐原文');
+  assert.equal(rowMismatch.code, 'EVENT_NOT_IN_LOG');
+  assert.equal(rowMismatch.text, undefined);
+}));
