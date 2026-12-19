@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 import { project, resolveArchiveRoot } from '../lib/memory-blocks.js';
 import { writeProjection, rebuild, readSessionLog, demo, projectHostSessionLog, sessionProjectionNeeded } from '../lib/memory-blocks-store.js';
+import { queryMemoryBlocks } from '../lib/memory-blocks-read.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const storeScript = path.resolve(here, '../lib/memory-blocks-store.js');
@@ -627,4 +628,74 @@ test('⑱ #318 投影入口拒绝路径穿越 sid：不定位/不投影/不写�
     if (before === undefined) delete process.env.DSH_HOME;
     else process.env.DSH_HOME = before;
   }
+}));
+
+test('⑲ #318 共享索引 mtime 不遮蔽单份日志：A 追加后 B 投影重写 index，A 仍判过期并补投影命中新事件', () => withTmp((main) => {
+  const home = path.join(main, 'home');
+  const writeHost = (sid, events) => {
+    const dir = path.join(home, 'sessions', 'ws', `session-${sid}`);
+    mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, 'session.v4.jsonl');
+    writeFileSync(file, `${events.map((e) => JSON.stringify(e)).join('\n')}\n`, 'utf8');
+    return file;
+  };
+  const mk = (sid, seq, text, term) => ({
+    seq, ts: `2026-12-15T10:00:0${seq}.000Z`, type: 'user/message', issue: '318', sid, terms: [term],
+    data: { message: { content: [{ type: 'text', text }] } },
+  });
+  const logA = writeHost('s-a', [mk('s-a', 1, 'first', 'firstterm')]);
+  writeHost('s-b', [mk('s-b', 1, 'b', 'bterm')]);
+  const before = process.env.DSH_HOME;
+  process.env.DSH_HOME = home;
+  try {
+    projectHostSessionLog(main, 's-a');
+    assert.equal(sessionProjectionNeeded(main, logA), false, 'A 刚投影 → 不需重投影');
+
+    // A 追加新事件；把 A 的 mtime 设到过去，再由 B 投影重写共享 index（index 比 A 新）
+    writeHost('s-a', [mk('s-a', 1, 'first', 'firstterm'), mk('s-a', 2, 'second', 'secondterm')]);
+    const past = new Date(Date.now() - 2000);
+    utimesSync(logA, past, past);
+    projectHostSessionLog(main, 's-b');
+    const root = resolveArchiveRoot(main);
+    assert.ok(statSync(logA).mtimeMs <= statSync(path.join(root, 'index.jsonl')).mtimeMs, '夹具：共享 index 比 A 新');
+
+    assert.equal(sessionProjectionNeeded(main, logA), true, '其他会话重写共享索引不得把 A 误判为最新');
+    projectHostSessionLog(main, 's-a');
+    assert.equal(sessionProjectionNeeded(main, logA), false, 'A 补投影后水位追上');
+    const snapAfter = snapshot(root);
+    projectHostSessionLog(main, 's-a');
+    assert.deepEqual(snapshot(root), snapAfter, '重复投影逐字节幂等（含水位数）');
+    const idxBefore = readFileSync(path.join(root, 'index.jsonl'), 'utf8');
+    rmSync(path.join(root, '.projection-state.json'), { force: true });
+    assert.equal(sessionProjectionNeeded(main, logA), true, '旧 archive 无水位 → 判 stale');
+    projectHostSessionLog(main, 's-a');
+    assert.equal(sessionProjectionNeeded(main, logA), false, '补投影后水位恢复');
+    assert.equal(readFileSync(path.join(root, 'index.jsonl'), 'utf8'), idxBefore, '补水位不改变 index');
+    const q = queryMemoryBlocks(main, { q: 'secondterm' });
+    assert.ok(q.hits.some((x) => x.seq === 2), '补投影后新事件可查');
+  } finally {
+    if (before === undefined) delete process.env.DSH_HOME;
+    else process.env.DSH_HOME = before;
+  }
+}));
+
+
+test('⑳ #318 水位随 rebuild 清理：已不在索引登记的 logPath 水位被清掉，在册日志水位保留', () => withTmp((main) => {
+  const log = path.join(main, '.dsh', 'sessions', 's-1', 'session.v4.jsonl');
+  mkdirSync(path.dirname(log), { recursive: true });
+  writeFileSync(log, `${fixture().map((e) => JSON.stringify(e)).join('\n')}\n`, 'utf8');
+  writeProjection(main, fixture(), { logPath: log });
+  const root = resolveArchiveRoot(main);
+  const stateFile = path.join(root, '.projection-state.json');
+  const before = JSON.parse(readFileSync(stateFile, 'utf8'));
+  const inIndex = Object.keys(before.logs);
+  assert.equal(inIndex.length, 1, '投影后有一条日志水位');
+  before.logs['ghost-log-key'] = { size: 1, mtimeMs: 1, seqMin: 1, seqMax: 1 };
+  writeFileSync(stateFile, `${JSON.stringify(before)}\n`, 'utf8');
+
+  rebuild(root);
+  const after = JSON.parse(readFileSync(stateFile, 'utf8'));
+  assert.equal(Object.hasOwn(after.logs, 'ghost-log-key'), false, '未登记 logPath 的水位被清理');
+  assert.deepEqual(Object.keys(after.logs), inIndex, '在册日志水位保留');
+  assert.deepEqual(after.logs[inIndex[0]], before.logs[inIndex[0]], '在册日志水位内容不变');
 }));

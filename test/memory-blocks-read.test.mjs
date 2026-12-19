@@ -592,3 +592,35 @@ test('⑲ 工具层 sid 路径穿越被拒：不定位/不投影/不写索引，
     else process.env.DSH_HOME = before;
   }
 }));
+
+test('⑳ 尾部元数据无 sid 可回取：seq 超出块行上界（末尾 system/message）默认 withheld、meta:true 原文；范围外仍 NOT_FOUND', () => withTmp((main) => {
+  const log = path.join(main, '.dsh', 'sessions', 's-1', 'session.v4.jsonl');
+  mkdirSync(path.dirname(log), { recursive: true });
+  const events = [
+    { seq: 1, ts: '2026-12-15T10:00:00.000Z', type: 'user/message', issue: '318', sid: 's-1', terms: ['alpha'] },
+    { seq: 2, ts: '2026-12-15T10:00:01.000Z', type: 'system/message', issue: '318', sid: 's-1', data: { message: { content: [{ type: 'text', text: META_SECRET }] } } },
+  ];
+  writeFileSync(log, `${events.map((e) => JSON.stringify(e)).join('\n')}\n`, 'utf8');
+  writeProjection(main, events, { logPath: log });
+  const loaded = loadArchive(main);
+  assert.equal(Math.max(...loaded.index.map((e) => Number(e.seqTo))), 1, '块行上界只到 1（seq 2 元数据被白名单排除）');
+
+  const withheld = readEventBySeq(main, { seq: 2 });
+  assert.equal(withheld.ok, true);
+  assert.equal(withheld.meta, true);
+  assert.equal(withheld.withheld, 'meta');
+  assert.equal(withheld.text, undefined, '默认只给指针');
+  const full = readEventBySeq(main, { seq: 2, meta: true });
+  assert.equal(full.ok, true);
+  assert.equal(full.text, JSON.stringify(events[1]), '无 sid 尾部元数据 meta:true 返回原文');
+  assert.ok(full.text.includes(META_SECRET));
+  const bySid = readEventBySeq(main, { seq: 2, sid: 's-1', meta: true });
+  assert.equal(bySid.ok, true);
+  assert.equal(bySid.text, JSON.stringify(events[1]), '带 sid 对照同样返回原文');
+
+  const nf = readEventBySeq(main, { seq: 99 });
+  assert.equal(nf.ok, false);
+  assert.equal(nf.code, 'SEQ_NOT_FOUND');
+  const nfMeta = readEventBySeq(main, { seq: 99, meta: true });
+  assert.equal(nfMeta.code, 'SEQ_NOT_FOUND', '范围外即使 meta:true 也不伪造');
+}));
