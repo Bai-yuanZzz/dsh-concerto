@@ -17,7 +17,7 @@ import { clearMarks, markChild } from '../lib/session-roles.js';
 import { createChildEnd } from '../lib/index-child-end.js';
 import { resolveArchiveRoot } from '../lib/memory-blocks.js';
 import { loadArchive, queryMemoryBlocks, readEventBySeq } from '../lib/memory-blocks-read.js';
-import { projectHostSessionLog, readSessionLog, sessionProjectionNeeded, writeProjection } from '../lib/memory-blocks-store.js';
+import { projectHostSessionLog, readSessionLog, rebuild, sessionProjectionNeeded, writeProjection } from '../lib/memory-blocks-store.js';
 import { createTools } from '../lib/tools.js';
 
 const SECRET = '机密正文_绝不落盘_318w';
@@ -371,5 +371,61 @@ test('⑦ headerless 日志落 session-<sid> 目录：显式 sid 回取与定位
     rmSync(home, { recursive: true, force: true });
     rmSync(oldMain, { recursive: true, force: true });
     rmSync(newMain, { recursive: true, force: true });
+  }
+});
+
+
+test('⑧ 索引自愈：index.jsonl 清空 / rm blocks+rebuild 后 sessionProjectionNeeded=true，query 自动重投影恢复 L1，重复投影幂等', async () => {
+  const main = mkdtempSync(path.join(tmpdir(), 'cs-mem-wiring-heal-'));
+  const home = mkdtempSync(path.join(tmpdir(), 'cs-mem-wiring-home-'));
+  try {
+    const sid = 's-heal';
+    const events = [
+      { seq: 1, ts: '2026-12-15T10:00:00.000Z', type: 'user/message', issue: '318', sid, terms: ['healterm'], data: { message: { content: [{ type: 'text', text: 'heal 正文' }] } } },
+      { seq: 2, ts: '2026-12-15T10:00:01.000Z', type: 'assistant/message', issue: '318', sid, terms: ['healterm'], data: { message: { content: [{ type: 'text', text: '答 heal' }] } } },
+    ];
+    const log = writeSessionLog(home, sid, events);
+    await withEnv('DSH_HOME', home, async () => {
+      const tools = createTools({ workDir: () => main, isAuthorizedWorkspace: () => true });
+      const mem = tools.tools.find((x) => x.name === 'code_memory');
+      const run = async (args) => String((await mem.execute({ action: 'query', ...args }, {})).report ?? '');
+
+      const first = await run({ q: 'healterm', sid });
+      assert.match(first, /layer: L1/, `首次 query 投影后应走 L1：${first}`);
+      const root = resolveArchiveRoot(main);
+      const idxPath = path.join(root, 'index.jsonl');
+      const good = readFileSync(idxPath, 'utf8');
+      assert.ok(good.length > 0, '首次投影产出非空 index.jsonl');
+      assert.equal(sessionProjectionNeeded(main, log), false, '投影后未过期');
+
+      // index.jsonl 存在但被清空（0 字节）：水位带 path 不够，entries>0 对不上 0 条索引 → 必须判需重投影
+      writeFileSync(idxPath, '', 'utf8');
+      assert.equal(sessionProjectionNeeded(main, log), true, '空索引判需重投影');
+      const healed = await run({ q: 'healterm', sid });
+      assert.match(healed, /layer: L1/, `清空索引后 query 应自动恢复 L1：${healed}`);
+      assert.ok(healed.includes('healterm'));
+      assert.equal(readFileSync(idxPath, 'utf8'), good, '重投影后索引恢复与首次一致');
+      assert.equal(sessionProjectionNeeded(main, log), false, '自愈后不再判过期');
+
+      // rm blocks + rebuild：有块内容的日志不得留下无索引水位
+      rmSync(path.join(root, 'blocks'), { recursive: true, force: true });
+      rebuild(root);
+      const stateAfter = JSON.parse(readFileSync(path.join(root, '.projection-state.json'), 'utf8'));
+      const logAbs = path.resolve(log).replace(/\\/g, '/');
+      assert.equal(Object.values(stateAfter.logs).some((w) => w?.path === logAbs), false, 'rm blocks+rebuild 后内容日志水位被清掉');
+      assert.equal(sessionProjectionNeeded(main, log), true, 'rm blocks+rebuild 后判需重投影');
+      const healed2 = await run({ q: 'healterm', sid });
+      assert.match(healed2, /layer: L1/, `rm blocks+rebuild 后 query 应自动重投影恢复 L1：${healed2}`);
+      assert.equal(readFileSync(idxPath, 'utf8'), good, 'rm blocks+rebuild 后索引恢复一致');
+      assert.equal(sessionProjectionNeeded(main, log), false);
+
+      const snap = readFileSync(idxPath, 'utf8');
+      const again = await run({ q: 'healterm', sid });
+      assert.equal(readFileSync(idxPath, 'utf8'), snap, '重复投影幂等（不再改写索引）');
+      assert.match(again, /layer: L1/);
+    });
+  } finally {
+    rmSync(main, { recursive: true, force: true });
+    rmSync(home, { recursive: true, force: true });
   }
 });

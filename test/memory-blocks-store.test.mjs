@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 import { project, resolveArchiveRoot } from '../lib/memory-blocks.js';
 import { writeProjection, rebuild, readSessionLog, demo, projectHostSessionLog, sessionProjectionNeeded } from '../lib/memory-blocks-store.js';
-import { queryMemoryBlocks, readEventBySeq } from '../lib/memory-blocks-read.js';
+import { loadArchive, queryMemoryBlocks, readEventBySeq } from '../lib/memory-blocks-read.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const storeScript = path.resolve(here, '../lib/memory-blocks-store.js');
@@ -754,6 +754,7 @@ test('㉒ #318 仅含元数据的日志也登记水位：投影后 sessionProjec
     assert.ok(wm, '水位登记了该日志的 path');
     assert.equal(wm.seqMin, 1);
     assert.equal(wm.seqMax, 2);
+    assert.equal(wm.entries, 0, '仅元数据日志水位 entries=0（不因索引为空反复重投影）');
     const m1 = readEventBySeq(main, { seq: 1, meta: true });
     assert.equal(m1.ok, true, `仅元数据日志可按水位找到：${JSON.stringify(m1)}`);
     assert.equal(m1.text, JSON.stringify(events[0]));
@@ -787,4 +788,46 @@ test('㉓ #318 无水位老归档删 state 后仍可回取元数据：!hitRow �
   const meta = readEventBySeq(main, { seq: 2, meta: true });
   assert.equal(meta.ok, true, `无水位老归档元数据仍按索引登记回取：${JSON.stringify(meta)}`);
   assert.equal(meta.text, JSON.stringify(events[1]));
+}));
+
+
+test('㉔ #318 surfaceOp replace（真实 DSH 形状，无假 surface 字段）：被替换目标标 shadowed、替换后新事件 current；current 查询不命中旧行、重复投影幂等、rebuild 后一致', () => withTmp((main) => {
+  const log = path.join(main, '.dsh', 'sessions', 's-1', 'session.v4.jsonl');
+  mkdirSync(path.dirname(log), { recursive: true });
+  const events = [
+    { seq: 1, ts: '2026-12-15T10:00:00.000Z', type: 'user/message', issue: '318', sid: 's-1', terms: ['oldterm'], surfaceOp: 'append', data: { message: { content: [{ type: 'text', text: 'OLD_ANSWER_318' }] } } },
+    { seq: 2, ts: '2026-12-15T10:00:01.000Z', type: 'assistant/message', issue: '318', sid: 's-1', terms: ['keepterm'], surfaceOp: 'append', data: { message: { content: [{ type: 'text', text: 'KEEP_318' }] } } },
+    { seq: 3, ts: '2026-12-15T10:00:02.000Z', type: 'user/message', issue: '318', sid: 's-1', terms: ['newterm'], surfaceOp: { op: 'replace', startSeq: 1, endSeq: 1 }, sourceEventSeqs: [1], data: { message: { content: [{ type: 'text', text: 'NEW_ANSWER_318' }] } } },
+  ];
+  writeFileSync(log, `${events.map((e) => JSON.stringify(e)).join('\n')}\n`, 'utf8');
+  const res = writeProjection(main, events, { logPath: log });
+  const rows = res.blocks.flatMap((b) => b.rows);
+  assert.equal(rows.find((r) => r.seq === 1).columns.surface, 'shadowed', '被替换的 seq 1 标 shadowed');
+  assert.equal(rows.find((r) => r.seq === 1).refs.surface, 'shadowed', 'refs.surface 同步 shadowed');
+  assert.equal(rows.find((r) => r.seq === 2).columns.surface, 'current', '未替换行保持 current');
+  assert.equal(rows.find((r) => r.seq === 3).columns.surface, 'current', '替换后的新事件是 current');
+
+  const qOld = queryMemoryBlocks(main, { q: 'oldterm', surface: 'current' });
+  assert.equal(qOld.hits.some((h) => h.seq === 1), false, 'current 查询不得命中被替换行');
+  const qNew = queryMemoryBlocks(main, { q: 'newterm', surface: 'current' });
+  assert.equal(qNew.hits.some((h) => h.seq === 3), true, '替换后的新事件可在 current 命中');
+  const qKeep = queryMemoryBlocks(main, { q: 'keepterm', surface: 'current' });
+  assert.equal(qKeep.hits.some((h) => h.seq === 2), true, '未替换行仍可命中');
+
+  const root = resolveArchiveRoot(main);
+  const state = JSON.parse(readFileSync(path.join(root, '.projection-state.json'), 'utf8'));
+  const wm = Object.values(state.logs)[0];
+  assert.equal(wm.entries, res.index.length, '水位 entries = 本日志产出的索引条目数（>0）');
+  assert.ok(res.index.length > 0);
+
+  const snap = snapshot(root);
+  writeProjection(main, events, { logPath: log });
+  assert.deepEqual(snapshot(root), snap, '重复投影逐字节幂等（含 shadowed 面位与水位 entries）');
+
+  rebuild(root);
+  const rowsAfter = loadArchive(main).blocks.flatMap((b) => b.rows);
+  assert.equal(rowsAfter.find((r) => r.seq === 1).columns.surface, 'shadowed', 'rebuild 后 shadowed 保持');
+  const stateAfter = JSON.parse(readFileSync(path.join(root, '.projection-state.json'), 'utf8'));
+  assert.equal(Object.values(stateAfter.logs)[0].entries, res.index.length, 'rebuild 后水位 entries 与索引一致');
+  assert.equal(sessionProjectionNeeded(main, log), false, 'rebuild 后在册内容日志仍判最新');
 }));

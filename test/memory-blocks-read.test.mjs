@@ -674,3 +674,98 @@ test('㉑ raw event 校验：缺省 surface 归一化为 current、请求 sid �
   assert.equal(rowMismatch.code, 'EVENT_NOT_IN_LOG');
   assert.equal(rowMismatch.text, undefined);
 }));
+
+
+test('㉒ #318 surfaceOp replace 真实形状（无 surface 字段）：current 命中被替换 seq → SEQ_REPLACED，shadowed 回原文；链式替换与元数据同样生效', () => withTmp((main) => {
+  const log = path.join(main, '.dsh', 'sessions', 's-1', 'session.v4.jsonl');
+  mkdirSync(path.dirname(log), { recursive: true });
+  const events = [
+    { seq: 1, ts: '2026-12-15T10:00:01.000Z', type: 'system/message', issue: '318', sid: 's-1', surfaceOp: 'append', data: { message: { content: [{ type: 'text', text: 'SYS_OLD_318' }] } } },
+    { seq: 2, ts: '2026-12-15T10:00:02.000Z', type: 'user/message', issue: '318', sid: 's-1', terms: ['alphax'], surfaceOp: 'append', data: { message: { content: [{ type: 'text', text: 'USER_OLD_318' }] } } },
+    { seq: 3, ts: '2026-12-15T10:00:03.000Z', type: 'assistant/message', issue: '318', sid: 's-1', terms: ['keepx'], surfaceOp: 'append', data: { message: { content: [{ type: 'text', text: 'KEEP_X' }] } } },
+    { seq: 4, ts: '2026-12-15T10:00:04.000Z', type: 'user/message', issue: '318', sid: 's-1', terms: ['newx'], surfaceOp: { op: 'replace', startSeq: 2, endSeq: 2 }, sourceEventSeqs: [2], data: { message: { content: [{ type: 'text', text: 'USER_NEW_318' }] } } },
+    { seq: 5, ts: '2026-12-15T10:00:05.000Z', type: 'system/message', issue: '318', sid: 's-1', surfaceOp: { op: 'replace', startSeq: 1, endSeq: 1 }, sourceEventSeqs: [1], data: { message: { content: [{ type: 'text', text: 'SYS_NEW_318' }] } } },
+    { seq: 6, ts: '2026-12-15T10:00:06.000Z', type: 'user/message', issue: '318', sid: 's-1', terms: ['newerx'], surfaceOp: { op: 'replace', startSeq: 4, endSeq: 4 }, sourceEventSeqs: [4], data: { message: { content: [{ type: 'text', text: 'USER_NEWER_318' }] } } },
+  ];
+  assert.equal(events.every((e) => e.surface === undefined), true, '夹具按真实日志形状：不带假 surface 字段');
+  writeFileSync(log, `${events.map((e) => JSON.stringify(e)).join('\n')}\n`, 'utf8');
+  writeProjection(main, events, { logPath: log });
+
+  const loaded = loadArchive(main);
+  const rows = loaded.blocks.flatMap((b) => b.rows);
+  assert.equal(rows.find((r) => r.seq === 2).columns.surface, 'shadowed', '被替换的 seq 2 → shadowed');
+  assert.equal(rows.find((r) => r.seq === 4).columns.surface, 'shadowed', '链式替换：seq 4 又被 6 替换 → shadowed');
+  assert.equal(rows.find((r) => r.seq === 6).columns.surface, 'current', '最新替换者 current');
+  assert.equal(rows.find((r) => r.seq === 3).columns.surface, 'current', '未替换行 current');
+
+  // current 查询不得命中被替换行
+  const qOld = queryMemoryBlocks(main, { q: 'alphax', surface: 'current' });
+  assert.equal(qOld.hits.some((h) => h.seq === 2), false, 'current 查询不命中被替换旧 user/message');
+  const qMid = queryMemoryBlocks(main, { q: 'newx', surface: 'current' });
+  assert.equal(qMid.hits.some((h) => h.seq === 4), false, 'current 查询不命中被二次替换的行');
+  const qNewer = queryMemoryBlocks(main, { q: 'newerx', surface: 'current' });
+  assert.equal(qNewer.hits.some((h) => h.seq === 6), true, '最新替换者可在 current 命中');
+
+  // seq 回取：current 命中被替换 seq → SEQ_REPLACED；shadowed → 返回原文
+  const r2 = readEventBySeq(main, { seq: 2 });
+  assert.equal(r2.ok, false);
+  assert.equal(r2.code, 'SEQ_REPLACED');
+  assert.equal(r2.text, undefined, '被替换事件在 current 面不吐原文');
+  const r2s = readEventBySeq(main, { seq: 2, surface: 'shadowed' });
+  assert.equal(r2s.ok, true, `shadowed 面可回取：${JSON.stringify(r2s)}`);
+  assert.equal(r2s.surface, 'shadowed');
+  assert.equal(r2s.text, JSON.stringify(events[1]), 'shadowed 面返回源 JSONL 原文');
+  const r6 = readEventBySeq(main, { seq: 6 });
+  assert.equal(r6.ok, true);
+  assert.equal(r6.surface, 'current');
+  assert.equal(r6.text, JSON.stringify(events[5]), '替换后的新事件按 current 回原文');
+
+  // 元数据 system/message（被替换）：current → SEQ_REPLACED；shadowed + meta:true → 原文；新的系统消息 current + meta:true → 原文
+  const m1 = readEventBySeq(main, { seq: 1 });
+  assert.equal(m1.ok, false);
+  assert.equal(m1.code, 'SEQ_REPLACED', `被替换的元数据 current 请求报 SEQ_REPLACED：${JSON.stringify(m1)}`);
+  const m1s = readEventBySeq(main, { seq: 1, surface: 'shadowed', meta: true });
+  assert.equal(m1s.ok, true, `被替换元数据 shadowed 回取：${JSON.stringify(m1s)}`);
+  assert.equal(m1s.text, JSON.stringify(events[0]));
+  const m5 = readEventBySeq(main, { seq: 5, meta: true });
+  assert.equal(m5.ok, true);
+  assert.equal(m5.text, JSON.stringify(events[4]));
+}));
+
+test('㉓ #318 readEventBySeq：opts.meta / opts.full 与 q 同样生效（q 优先、opts 兜底）', () => withTmp((main) => {
+  const big = '长'.repeat(20000);
+  const log = path.join(main, '.dsh', 'sessions', 's-1', 'session.v4.jsonl');
+  mkdirSync(path.dirname(log), { recursive: true });
+  const events = [
+    { seq: 1, ts: '2026-12-15T10:00:01.000Z', type: 'user/message', issue: '318', sid: 's-1', data: { message: { content: [{ type: 'text', text: big }] } } },
+    { seq: 2, ts: '2026-12-15T10:00:02.000Z', type: 'system/message', issue: '318', sid: 's-1', data: { message: { content: [{ type: 'text', text: META_SECRET }] } } },
+  ];
+  writeFileSync(log, `${events.map((e) => JSON.stringify(e)).join('\n')}\n`, 'utf8');
+  writeProjection(main, events, { logPath: log });
+
+  // 直接 API 传 opts.meta:true → 元数据回原文（不再 withheld）
+  const m = readEventBySeq(main, { seq: 2 }, { meta: true });
+  assert.equal(m.ok, true);
+  assert.equal(m.text, JSON.stringify(events[1]), 'opts.meta:true 回取元数据原文');
+  assert.equal(m.withheld, undefined);
+  // q 优先：q.meta=false 覆盖 opts.meta=true
+  const mq = readEventBySeq(main, { seq: 2, meta: false }, { meta: true });
+  assert.equal(mq.ok, true);
+  assert.equal(mq.withheld, 'meta', 'q.meta:false 优先于 opts.meta:true');
+  assert.equal(mq.text, undefined);
+  // seq 也走 opts
+  const mByOpts = readEventBySeq(main, {}, { seq: 2, meta: true });
+  assert.equal(mByOpts.ok, true);
+  assert.equal(mByOpts.text, JSON.stringify(events[1]));
+
+  // 直接 API 传 opts.full:true → 上限 32768B，超过默认 4096B 小段
+  const f = readEventBySeq(main, { seq: 1 }, { full: true });
+  assert.equal(f.ok, true);
+  assert.equal(f.truncated, 'TRUNCATED');
+  assert.ok(Buffer.byteLength(f.text, 'utf8') > 4096, 'opts.full:true 不被默认 4096B 截断');
+  assert.ok(Buffer.byteLength(JSON.stringify(f), 'utf8') <= 32768, '仍受 MAX_RECALL_BYTES 封顶');
+  // q 优先：q.full=false 覆盖 opts.full=true → 仍按默认小段
+  const fq = readEventBySeq(main, { seq: 1, full: false }, { full: true });
+  assert.equal(fq.ok, true);
+  assert.ok(Buffer.byteLength(fq.text, 'utf8') <= 4096, 'q.full:false 优先于 opts.full:true');
+}));
