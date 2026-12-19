@@ -968,3 +968,79 @@ test('20 getIssue 瞬时抛错保留 watcher 并置 failed，下一次快照重�
     } finally { handle.dispose(); }
   } finally { dropDir(dir); }
 });
+
+test('21 跨 await 重开竞态：详情读挂起期间 attempt 升为 2/READY，陈旧 merged 写被锁内拒绝、不落标签不清理', async () => {
+  const dir = tempDir();
+  try {
+    await seedIssue(dir);
+    const forge = makeForge();
+    let releaseFetch;
+    let fetchStarted;
+    const started = new Promise((resolve) => { fetchStarted = resolve; });
+    const gate = new Promise((resolve) => { releaseFetch = resolve; });
+    const { deps, calls } = makeDeps({
+      fetchPrByNumber: async (repo, number) => {
+        fetchStarted();
+        await gate;
+        return { ok: true, pr: { number: Number(number), state: 'MERGED', mergedAt: '2026-01-02T00:00:00Z', mergeCommit: { oid: 'abc123' } } };
+      },
+    });
+    const { handle } = startForge({ dirs: [dir], forge, deps });
+    try {
+      await settle();
+      const cleanupBefore = calls.cleanupAttempts.length;
+      forge.emit(PR_URL(42), mergedSnap());
+      await started;
+      // 详情读挂起期间：远端重开落新 attempt（attempt=2/READY/open，prAttempt 仍指旧 PR）
+      const reopened = await upsertIssue(dir, {
+        id: '1', status: 'READY', executionStatus: 'READY', attempt: 2, prAttempt: 1,
+        remoteState: { state: 'open', stateReason: null, updatedAt: 't2' }, remoteReopenAt: '2026-01-02T02:00:00Z',
+      }, { source: 'remote', reopen: true });
+      assert.notEqual(reopened?.ok, false, JSON.stringify(reopened));
+      releaseFetch();
+      await settle();
+
+      const after = await getIssue(dir, '1');
+      assert.equal(after.status, 'READY', '旧 attempt 的 merged 不得覆盖新 attempt');
+      assert.equal(after.attempt, 2);
+      assert.equal(after.prAttempt, 1);
+      assert.equal(after.mergeCommit, undefined);
+      assert.notEqual(after.remoteMerged, true);
+      assert.equal(after.remoteState?.state, 'open');
+      assert.equal(calls.cleanupAttempts.length, cleanupBefore, '陈旧 merged 不触发清理');
+      assert.equal(calls.labelSync.length, 0, '陈旧 merged 不回写标签');
+      assert.ok(calls.warnings.some((w) => w.type === 'forge-watch' && w.code === 'STALE_REMOTE_WRITE'), '拒绝码留痕');
+
+      // 直接拿陈旧 expected 再写一次：锁内条件校验仍拒、不落盘
+      const stale = await applyRemoteActions(dir, [{
+        type: 'setStatus', id: '1', status: 'DONE', mergeCommit: 'stale999', mergedAt: 't', remoteMerged: true,
+        expected: { attempt: 1, prAttempt: 1, prNumber: '42', prUrl: PR_URL(42) },
+      }]);
+      assert.equal(stale.rejected[0]?.code, 'STALE_REMOTE_WRITE');
+      const still = await getIssue(dir, '1');
+      assert.equal(still.status, 'READY');
+      assert.equal(still.mergeCommit, undefined);
+    } finally { handle.dispose(); }
+  } finally { dropDir(dir); }
+});
+
+test('22 身份匹配的 merged 正常收敛（expected 校验不误伤）', async () => {
+  const dir = tempDir();
+  try {
+    await seedIssue(dir);
+    const forge = makeForge();
+    const { deps, calls } = makeDeps();
+    const { handle } = startForge({ dirs: [dir], forge, deps });
+    try {
+      await settle();
+      forge.emit(PR_URL(42), mergedSnap());
+      await settle();
+      const after = await getIssue(dir, '1');
+      assert.equal(after.status, 'DONE');
+      assert.equal(after.mergeCommit, 'abc123');
+      assert.equal(after.remoteMerged, true);
+      assert.ok(calls.cleanupAttempts.length >= 1, '正常 merged 仍走清理');
+      assert.ok(calls.labelSync.length >= 1, '正常 merged 仍回写标签');
+    } finally { handle.dispose(); }
+  } finally { dropDir(dir); }
+});
