@@ -7,13 +7,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 import { project, resolveArchiveRoot } from '../lib/memory-blocks.js';
-import { writeProjection, rebuild, readSessionLog, demo } from '../lib/memory-blocks-store.js';
+import { writeProjection, rebuild, readSessionLog, demo, projectHostSessionLog, sessionProjectionNeeded } from '../lib/memory-blocks-store.js';
+import { loadArchive, queryMemoryBlocks, readEventBySeq } from '../lib/memory-blocks-read.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const storeScript = path.resolve(here, '../lib/memory-blocks-store.js');
@@ -565,4 +566,271 @@ test('⑰ 同批一块因路径冲突改名：未改名块的 carry 指针同步
   const snap = snapshot(root);
   rebuild(root);
   assert.deepEqual(snapshot(root), snap, '改名后 rebuild 逐字节一致');
+}));
+
+test('⑰ #318 projectHostSessionLog：按 DSH_HOME 定位会话日志投影；NO_LOG 跳过；sessionProjectionNeeded 识别缺索引/缺 logPath/过期', () => withTmp((main) => {
+  const home = path.join(main, '.dsh-home');
+  const sid = 's-318';
+  const dir = path.join(home, 'sessions', 'ws', `session-${sid}`);
+  mkdirSync(dir, { recursive: true });
+  const log = path.join(dir, 'session.v4.jsonl');
+  writeFileSync(log, `${fixture().map((e) => JSON.stringify(e)).join('\n')}\n`, 'utf8');
+  const before = process.env.DSH_HOME;
+  process.env.DSH_HOME = home;
+  try {
+    assert.equal(projectHostSessionLog(main, 'no-such-sid-318').skipped, 'NO_LOG', '缺日志不是错误');
+    assert.equal(sessionProjectionNeeded(main, log), true, '无索引 → 需投影');
+    const r = projectHostSessionLog(main, sid);
+    assert.equal(r.ok, true);
+    assert.equal(r.logPath, path.resolve(log).replace(/\\/g, '/'));
+    assert.ok(r.index > 0);
+    const root = resolveArchiveRoot(main);
+    const indexText = readFileSync(path.join(root, 'index.jsonl'), 'utf8');
+    assert.ok(indexText.includes(path.resolve(log).replace(/\\/g, '/')), '索引登记了绝对 logPath');
+    assert.equal(indexText.includes(SECRET), false, 'I1：索引不含正文');
+    assert.equal(sessionProjectionNeeded(main, log), false, '刚投影 → 不需再投影');
+
+    // 宿主日志比索引新 → 过期，需要补投影
+    const future = new Date(Date.now() + 5000);
+    utimesSync(log, future, future);
+    assert.equal(sessionProjectionNeeded(main, log), true, '日志更新后 → 过期需重投影');
+
+    // 索引缺该 logPath → 需要投影
+    const otherLog = path.join(dir, 'other.log');
+    assert.equal(sessionProjectionNeeded(main, otherLog), true, '索引缺该 logPath → 需投影');
+  } finally {
+    if (before === undefined) delete process.env.DSH_HOME;
+    else process.env.DSH_HOME = before;
+  }
+}));
+
+test('⑱ #318 投影入口拒绝路径穿越 sid：不定位/不投影/不写索引，正常 sid 回归', () => withTmp((main) => {
+  const home = path.join(main, 'home');
+  mkdirSync(path.join(home, 'sessions', 'ws'), { recursive: true });
+  // 旧实现下 ../../../outside 从 home/sessions/ws 上三级 = main/outside
+  const outsideDir = path.join(main, 'outside');
+  mkdirSync(outsideDir, { recursive: true });
+  writeFileSync(path.join(outsideDir, 'session.v4.jsonl'), `${fixture().map((e) => JSON.stringify(e)).join('\n')}\n`, 'utf8');
+  const goodDir = path.join(home, 'sessions', 'ws', 'session-good');
+  mkdirSync(goodDir, { recursive: true });
+  writeFileSync(path.join(goodDir, 'session.v4.jsonl'), `${fixture().map((e) => JSON.stringify(e)).join('\n')}\n`, 'utf8');
+  const before = process.env.DSH_HOME;
+  process.env.DSH_HOME = home;
+  try {
+    for (const bad of ['../../../outside', '..\\..\\..\\outside', 'a/b', outsideDir, '..']) {
+      assert.throws(() => projectHostSessionLog(main, bad), (err) => err?.code === 'INVALID_SID', `非法 sid 必须拒绝：${bad}`);
+    }
+    assert.equal(existsSync(path.join(resolveArchiveRoot(main), 'index.jsonl')), false, '非法 sid 不得写索引');
+    const ok = projectHostSessionLog(main, 'good');
+    assert.equal(ok.ok, true);
+    assert.equal(ok.logPath, path.resolve(goodDir, 'session.v4.jsonl').replace(/\\/g, '/'));
+  } finally {
+    if (before === undefined) delete process.env.DSH_HOME;
+    else process.env.DSH_HOME = before;
+  }
+}));
+
+test('⑲ #318 共享索引 mtime 不遮蔽单份日志：A 追加后 B 投影重写 index，A 仍判过期并补投影命中新事件', () => withTmp((main) => {
+  const home = path.join(main, 'home');
+  const writeHost = (sid, events) => {
+    const dir = path.join(home, 'sessions', 'ws', `session-${sid}`);
+    mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, 'session.v4.jsonl');
+    writeFileSync(file, `${events.map((e) => JSON.stringify(e)).join('\n')}\n`, 'utf8');
+    return file;
+  };
+  const mk = (sid, seq, text, term) => ({
+    seq, ts: `2026-12-15T10:00:0${seq}.000Z`, type: 'user/message', issue: '318', sid, terms: [term],
+    data: { message: { content: [{ type: 'text', text }] } },
+  });
+  const logA = writeHost('s-a', [mk('s-a', 1, 'first', 'firstterm')]);
+  writeHost('s-b', [mk('s-b', 1, 'b', 'bterm')]);
+  const before = process.env.DSH_HOME;
+  process.env.DSH_HOME = home;
+  try {
+    projectHostSessionLog(main, 's-a');
+    assert.equal(sessionProjectionNeeded(main, logA), false, 'A 刚投影 → 不需重投影');
+
+    // A 追加新事件；把 A 的 mtime 设到过去，再由 B 投影重写共享 index（index 比 A 新）
+    writeHost('s-a', [mk('s-a', 1, 'first', 'firstterm'), mk('s-a', 2, 'second', 'secondterm')]);
+    const past = new Date(Date.now() - 2000);
+    utimesSync(logA, past, past);
+    projectHostSessionLog(main, 's-b');
+    const root = resolveArchiveRoot(main);
+    assert.ok(statSync(logA).mtimeMs <= statSync(path.join(root, 'index.jsonl')).mtimeMs, '夹具：共享 index 比 A 新');
+
+    assert.equal(sessionProjectionNeeded(main, logA), true, '其他会话重写共享索引不得把 A 误判为最新');
+    projectHostSessionLog(main, 's-a');
+    assert.equal(sessionProjectionNeeded(main, logA), false, 'A 补投影后水位追上');
+    const snapAfter = snapshot(root);
+    projectHostSessionLog(main, 's-a');
+    assert.deepEqual(snapshot(root), snapAfter, '重复投影逐字节幂等（含水位数）');
+    const idxBefore = readFileSync(path.join(root, 'index.jsonl'), 'utf8');
+    rmSync(path.join(root, '.projection-state.json'), { force: true });
+    assert.equal(sessionProjectionNeeded(main, logA), true, '旧 archive 无水位 → 判 stale');
+    projectHostSessionLog(main, 's-a');
+    assert.equal(sessionProjectionNeeded(main, logA), false, '补投影后水位恢复');
+    assert.equal(readFileSync(path.join(root, 'index.jsonl'), 'utf8'), idxBefore, '补水位不改变 index');
+    const q = queryMemoryBlocks(main, { q: 'secondterm' });
+    assert.ok(q.hits.some((x) => x.seq === 2), '补投影后新事件可查');
+  } finally {
+    if (before === undefined) delete process.env.DSH_HOME;
+    else process.env.DSH_HOME = before;
+  }
+}));
+
+
+test('⑳ #318 水位随 rebuild 清理：已不在索引登记的 logPath 水位被清掉，在册日志水位保留', () => withTmp((main) => {
+  const log = path.join(main, '.dsh', 'sessions', 's-1', 'session.v4.jsonl');
+  mkdirSync(path.dirname(log), { recursive: true });
+  writeFileSync(log, `${fixture().map((e) => JSON.stringify(e)).join('\n')}\n`, 'utf8');
+  writeProjection(main, fixture(), { logPath: log });
+  const root = resolveArchiveRoot(main);
+  const stateFile = path.join(root, '.projection-state.json');
+  const before = JSON.parse(readFileSync(stateFile, 'utf8'));
+  const inIndex = Object.keys(before.logs);
+  assert.equal(inIndex.length, 1, '投影后有一条日志水位');
+  before.logs['ghost-log-key'] = { size: 1, mtimeMs: 1, seqMin: 1, seqMax: 1 };
+  writeFileSync(stateFile, `${JSON.stringify(before)}\n`, 'utf8');
+
+  rebuild(root);
+  const after = JSON.parse(readFileSync(stateFile, 'utf8'));
+  assert.equal(Object.hasOwn(after.logs, 'ghost-log-key'), false, '未登记 logPath 的水位被清理');
+  assert.deepEqual(Object.keys(after.logs), inIndex, '在册日志水位保留');
+  assert.deepEqual(after.logs[inIndex[0]], before.logs[inIndex[0]], '在册日志水位内容不变');
+}));
+
+
+test('㉑ #318 projectHostSessionLog 不接受 opts.logPath 覆盖定位结果（跨平台绝对路径探针）', () => withTmp((main) => {
+  const home = path.join(main, 'home');
+  const sid = 's-318-override';
+  const dir = path.join(home, 'sessions', 'ws', `session-${sid}`);
+  mkdirSync(dir, { recursive: true });
+  const realLog = path.join(dir, 'session.v4.jsonl');
+  writeFileSync(realLog, `${fixture().map((e) => JSON.stringify(e)).join('\n')}\n`, 'utf8');
+  const attacker = path.join(main, 'attacker', 'fake.jsonl');
+  const before = process.env.DSH_HOME;
+  process.env.DSH_HOME = home;
+  try {
+    const res = projectHostSessionLog(main, sid, { logPath: attacker });
+    const realAbs = path.resolve(realLog).replace(/\\/g, '/');
+    const fakeAbs = path.resolve(attacker).replace(/\\/g, '/');
+    assert.equal(res.logPath, realAbs, '定位结果不被 opts.logPath 覆盖');
+    const root = resolveArchiveRoot(main);
+    const idxText = readFileSync(path.join(root, 'index.jsonl'), 'utf8');
+    assert.ok(idxText.includes(realAbs), '索引登记的是定位到的真实日志');
+    assert.equal(idxText.includes(fakeAbs), false, '调用方给的 logPath 不得进索引');
+    const state = JSON.parse(readFileSync(path.join(root, '.projection-state.json'), 'utf8'));
+    assert.equal(Object.values(state.logs).some((w) => String(w?.path ?? '') === fakeAbs), false, '水位也不登记调用方路径');
+  } finally {
+    if (before === undefined) delete process.env.DSH_HOME;
+    else process.env.DSH_HOME = before;
+  }
+}));
+
+test('㉒ #318 仅含元数据的日志也登记水位：投影后 sessionProjectionNeeded=false（不重复投影），可按完整范围 meta:true 回取', () => withTmp((main) => {
+  const home = path.join(main, 'home');
+  const sid = 's-meta318';
+  const dir = path.join(home, 'sessions', 'ws', `session-${sid}`);
+  mkdirSync(dir, { recursive: true });
+  const log = path.join(dir, 'session.v4.jsonl');
+  const events = [
+    { seq: 1, ts: '2026-12-15T10:00:00.000Z', type: 'system/message', issue: '318', sid, data: { message: { content: [{ type: 'text', text: 'SYSTEM_META_318' }] } } },
+    { seq: 2, ts: '2026-12-15T10:00:01.000Z', type: 'request/header', issue: '318', sid, data: { header: { prompt: 'PROMPT_META_318' } } },
+  ];
+  writeFileSync(log, `${events.map((e) => JSON.stringify(e)).join('\n')}\n`, 'utf8');
+  const before = process.env.DSH_HOME;
+  process.env.DSH_HOME = home;
+  try {
+    const res = projectHostSessionLog(main, sid);
+    assert.equal(res.ok, true);
+    assert.equal(res.index, 0, '仅元数据 → 无 admitted 块行');
+    assert.equal(sessionProjectionNeeded(main, log), false, '投影后按水位登记判为最新（不再每次 query 重复投影）');
+    const root = resolveArchiveRoot(main);
+    assert.equal(readFileSync(path.join(root, 'index.jsonl'), 'utf8').trim(), '', 'index 无块条目（空文件）');
+    const state = JSON.parse(readFileSync(path.join(root, '.projection-state.json'), 'utf8'));
+    const logAbs = path.resolve(log).replace(/\\/g, '/');
+    const wm = Object.values(state.logs).find((w) => w?.path === logAbs);
+    assert.ok(wm, '水位登记了该日志的 path');
+    assert.equal(wm.seqMin, 1);
+    assert.equal(wm.seqMax, 2);
+    assert.equal(wm.entries, 0, '仅元数据日志水位 entries=0（不因索引为空反复重投影）');
+    const m1 = readEventBySeq(main, { seq: 1, meta: true });
+    assert.equal(m1.ok, true, `仅元数据日志可按水位找到：${JSON.stringify(m1)}`);
+    assert.equal(m1.text, JSON.stringify(events[0]));
+    const m2Default = readEventBySeq(main, { seq: 2 });
+    assert.equal(m2Default.ok, false, 'request/header 属 log-only，默认 current 不命中');
+    assert.equal(m2Default.code, 'SEQ_REPLACED');
+    const m2 = readEventBySeq(main, { seq: 2, surface: 'log-only' });
+    assert.equal(m2.ok, true);
+    assert.equal(m2.withheld, 'meta');
+
+    rebuild(root);
+    assert.equal(sessionProjectionNeeded(main, log), false, 'rebuild 后水位保留（仅元数据日志）');
+    assert.equal(readEventBySeq(main, { seq: 1, meta: true }).ok, true, 'rebuild 后仍可按水位回取');
+  } finally {
+    if (before === undefined) delete process.env.DSH_HOME;
+    else process.env.DSH_HOME = before;
+  }
+}));
+
+test('㉓ #318 无水位老归档删 state 后仍可回取元数据：!hitRow 登记取 index∪水位', () => withTmp((main) => {
+  const log = path.join(main, '.dsh', 'sessions', 's-nowm', 'session.v4.jsonl');
+  mkdirSync(path.dirname(log), { recursive: true });
+  const events = [
+    ev(1, 'user/message', { data: { message: { content: [{ type: 'text', text: SECRET }] } } }),
+    ev(2, 'system/message', { data: { message: { content: [{ type: 'text', text: 'META_NO_WATERMARK_318' }] } } }),
+  ];
+  writeFileSync(log, `${events.map((e) => JSON.stringify(e)).join('\n')}\n`, 'utf8');
+  writeProjection(main, events, { logPath: log });
+  const root = resolveArchiveRoot(main);
+  rmSync(path.join(root, '.projection-state.json'), { force: true });
+  const block = readEventBySeq(main, { seq: 1 });
+  assert.equal(block.ok, true);
+  assert.equal(block.text, JSON.stringify(events[0]));
+  const meta = readEventBySeq(main, { seq: 2, meta: true });
+  assert.equal(meta.ok, true, `无水位老归档元数据仍按索引登记回取：${JSON.stringify(meta)}`);
+  assert.equal(meta.text, JSON.stringify(events[1]));
+}));
+
+
+test('㉔ #318 surfaceOp replace（真实 DSH 形状，无假 surface 字段）：被替换目标标 shadowed、替换后新事件 current；current 查询不命中旧行、重复投影幂等、rebuild 后一致', () => withTmp((main) => {
+  const log = path.join(main, '.dsh', 'sessions', 's-1', 'session.v4.jsonl');
+  mkdirSync(path.dirname(log), { recursive: true });
+  const events = [
+    { seq: 1, ts: '2026-12-15T10:00:00.000Z', type: 'user/message', issue: '318', sid: 's-1', terms: ['oldterm'], surfaceOp: 'append', data: { message: { content: [{ type: 'text', text: 'OLD_ANSWER_318' }] } } },
+    { seq: 2, ts: '2026-12-15T10:00:01.000Z', type: 'assistant/message', issue: '318', sid: 's-1', terms: ['keepterm'], surfaceOp: 'append', data: { message: { content: [{ type: 'text', text: 'KEEP_318' }] } } },
+    { seq: 3, ts: '2026-12-15T10:00:02.000Z', type: 'user/message', issue: '318', sid: 's-1', terms: ['newterm'], surfaceOp: { op: 'replace', startSeq: 1, endSeq: 1 }, sourceEventSeqs: [1], data: { message: { content: [{ type: 'text', text: 'NEW_ANSWER_318' }] } } },
+  ];
+  writeFileSync(log, `${events.map((e) => JSON.stringify(e)).join('\n')}\n`, 'utf8');
+  const res = writeProjection(main, events, { logPath: log });
+  const rows = res.blocks.flatMap((b) => b.rows);
+  assert.equal(rows.find((r) => r.seq === 1).columns.surface, 'shadowed', '被替换的 seq 1 标 shadowed');
+  assert.equal(rows.find((r) => r.seq === 1).refs.surface, 'shadowed', 'refs.surface 同步 shadowed');
+  assert.equal(rows.find((r) => r.seq === 2).columns.surface, 'current', '未替换行保持 current');
+  assert.equal(rows.find((r) => r.seq === 3).columns.surface, 'current', '替换后的新事件是 current');
+
+  const qOld = queryMemoryBlocks(main, { q: 'oldterm', surface: 'current' });
+  assert.equal(qOld.hits.some((h) => h.seq === 1), false, 'current 查询不得命中被替换行');
+  const qNew = queryMemoryBlocks(main, { q: 'newterm', surface: 'current' });
+  assert.equal(qNew.hits.some((h) => h.seq === 3), true, '替换后的新事件可在 current 命中');
+  const qKeep = queryMemoryBlocks(main, { q: 'keepterm', surface: 'current' });
+  assert.equal(qKeep.hits.some((h) => h.seq === 2), true, '未替换行仍可命中');
+
+  const root = resolveArchiveRoot(main);
+  const state = JSON.parse(readFileSync(path.join(root, '.projection-state.json'), 'utf8'));
+  const wm = Object.values(state.logs)[0];
+  assert.equal(wm.entries, res.index.length, '水位 entries = 本日志产出的索引条目数（>0）');
+  assert.ok(res.index.length > 0);
+
+  const snap = snapshot(root);
+  writeProjection(main, events, { logPath: log });
+  assert.deepEqual(snapshot(root), snap, '重复投影逐字节幂等（含 shadowed 面位与水位 entries）');
+
+  rebuild(root);
+  const rowsAfter = loadArchive(main).blocks.flatMap((b) => b.rows);
+  assert.equal(rowsAfter.find((r) => r.seq === 1).columns.surface, 'shadowed', 'rebuild 后 shadowed 保持');
+  const stateAfter = JSON.parse(readFileSync(path.join(root, '.projection-state.json'), 'utf8'));
+  assert.equal(Object.values(stateAfter.logs)[0].entries, res.index.length, 'rebuild 后水位 entries 与索引一致');
+  assert.equal(sessionProjectionNeeded(main, log), false, 'rebuild 后在册内容日志仍判最新');
 }));

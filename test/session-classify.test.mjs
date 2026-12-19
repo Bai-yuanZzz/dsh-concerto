@@ -6,10 +6,11 @@ import { mkdtemp, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { zstdCompressSync } from 'node:zlib';
 
 import {
   BOOT_ID, DEFAULT_FRESH_MS, LIVE_DIR, MARK_READ_ALLOWED, classify, liveFile,
-  livenessRoot, logClassify, readLiveEvidence, scanClassifyBypass,
+  findDshSessionLog, livenessRoot, logClassify, readLiveEvidence, readSessionEnd, scanClassifyBypass,
 } from '../lib/session-classify.js';
 import { makeCliExecutor } from '../lib/executor.js';
 
@@ -159,4 +160,49 @@ test('入口收敛：lib/**（含 adapters 子目录）里判活只有一个读�
 
 test('MARK_READ_ALLOWED 白名单只含判活入口与记账写入/归属模块', () => {
   assert.deepEqual(Object.keys(MARK_READ_ALLOWED).sort(), ['session-classify.js', 'session-roles.js']);
+});
+
+test('明文 session.v4.jsonl 兜底：findDshSessionLog 命中且 readSessionEnd 可读；同 sid 的 zstd 跨 workspace 优先于明文', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'classify-plain-'));
+  const body = [
+    { seq: 1, type: 'turn/start' },
+    { seq: 2, type: 'turn/end', data: { reason: { kind: 'completed' } } },
+  ].map((e) => JSON.stringify(e)).join('\n') + '\n';
+
+  // ws-a 的明文日志先被扫到，但同 sid 在 ws-b 有可读 zstd 日志 → 必须选 zstd
+  const sid = 'dsh-plain';
+  await mkdir(join(root, 'ws-a', sid), { recursive: true });
+  await writeFile(join(root, 'ws-a', sid, 'session.v4.jsonl'), body);
+  await mkdir(join(root, 'ws-b', `session-${sid}`), { recursive: true });
+  const zstdLog = join(root, 'ws-b', `session-${sid}`, 'session.v4.jsonl.zstd');
+  await writeFile(zstdLog, zstdCompressSync(Buffer.from(body)));
+  assert.equal(findDshSessionLog(sid, { sessionRoot: root }), zstdLog, 'zstd 优先于明文（不被先扫到的明文遮蔽）');
+
+  // 只有明文日志：find 命中明文，readSessionEnd 按普通文本解析 → settled
+  const plainOnly = 'dsh-plain-only';
+  await mkdir(join(root, 'ws-a', `session-${plainOnly}`), { recursive: true });
+  const plainLog = join(root, 'ws-a', `session-${plainOnly}`, 'session.v4.jsonl');
+  await writeFile(plainLog, body);
+  assert.equal(findDshSessionLog(plainOnly, { sessionRoot: root }), plainLog);
+  const end = readSessionEnd(plainOnly, { sessionRoot: root });
+  assert.equal(end.kind, 'settled', '明文日志可读出结算式结束');
+  assert.equal(end.file, plainLog);
+});
+
+test('findDshSessionLog 拒绝路径穿越/非法 sid：分隔符、..、绝对路径、盘符都返回空串；正常 sid 回归', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'classify-traversal-'));
+  const home = join(root, 'home');
+  const sid = 'good-sid-318';
+  await mkdir(join(home, 'sessions', 'ws', `session-${sid}`), { recursive: true });
+  const goodLog = join(home, 'sessions', 'ws', `session-${sid}`, 'session.v4.jsonl');
+  await writeFile(goodLog, `${JSON.stringify({ seq: 1, type: 'turn/start' })}\n`);
+  // 旧实现下 ../../../outside 会从 home/sessions/ws 逃到 root/outside
+  await mkdir(join(root, 'outside'), { recursive: true });
+  await writeFile(join(root, 'outside', 'session.v4.jsonl'), `${JSON.stringify({ seq: 1, type: 'turn/start' })}\n`);
+  const opts = { sessionRoot: join(home, 'sessions') };
+  for (const bad of ['../../../outside', '..\\..\\..\\outside', '..', '.', 'a/b', 'a\\b', join(root, 'outside'), 'C:\\outside']) {
+    assert.equal(findDshSessionLog(bad, opts), '', `非法 sid 必须拒绝：${bad}`);
+  }
+  assert.equal(findDshSessionLog(sid, opts), goodLog, '正常 sid 仍能定位');
+  assert.equal(findDshSessionLog('', opts), '');
 });
