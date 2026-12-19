@@ -17,19 +17,30 @@ import {
 } from '../lib/concerto-forge-watch.js';
 
 const PR_URL = (n) => `https://github.com/acme/app/pull/${n}`;
-const mergedSnap = (n = 42, extra = {}) => ({ state: 'merged', number: n, headSha: 'head1', ...extra });
-const closedSnap = (n = 42, extra = {}) => ({ state: 'closed', number: n, headSha: 'head1', closedAt: '2026-01-02T00:00:00Z', ...extra });
-const openSnap = (n = 42, extra = {}) => ({ state: 'open', number: n, headSha: 'head1', updatedAt: 't2', ...extra });
+const FORGE_REPO = { forge: 'github', host: 'github.com', owner: 'acme', name: 'app' };
+const forgeRef = (n) => ({ repository: FORGE_REPO, number: n });
+const refKeyOf = (ref) => (ref?.key ?? `${ref.repository.owner}/${ref.repository.name}#${ref.number}`);
+// 真实 Forge ChangeRequestSnapshot 没有 number/prNumber（号码在 ref.number），时间字段是 updatedAt/closedAt。
+const forgeSnap = (n, state, extra = {}) => ({
+  ref: forgeRef(n), url: PR_URL(n), title: 't', state, draft: false, author: 'acme',
+  headBranch: 'issue/1', headSha: 'head1', baseBranch: 'main',
+  updatedAt: '2026-01-02T00:00:00Z', closedAt: state === 'open' ? null : '2026-01-02T00:00:00Z', ...extra,
+});
+const mergedSnap = (n = 42, extra = {}) => forgeSnap(n, 'merged', extra);
+const closedSnap = (n = 42, extra = {}) => forgeSnap(n, 'closed', extra);
+const openSnap = (n = 42, extra = {}) => forgeSnap(n, 'open', { updatedAt: 't2', ...extra });
 
 async function settle(ms = 80) {
   if (ms !== 80) return new Promise((resolve) => setTimeout(resolve, ms));
-  const end = Date.now() + 1500;
-  await new Promise((resolve) => setTimeout(resolve, 15));
+  const end = Date.now() + 3000;
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  let quiet = 0;
   while (Date.now() < end) {
-    if (!inspectForgeWatch().entries.some((entry) => entry.dirty || entry.running)) break;
+    const info = inspectForgeWatch();
+    const idle = info.busy === 0 && info.pending === 0 && !info.entries.some((entry) => entry.dirty || entry.running);
+    if (idle) { quiet += 1; if (quiet >= 2) break; } else quiet = 0;
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
-  await new Promise((resolve) => setTimeout(resolve, 20));
 }
 const tempDir = () => mkdtempSync(join(tmpdir(), 'cs-forge-'));
 const dropDir = (dir) => { try { rmSync(dir, { recursive: true, force: true }); } catch { /* 清理失败不影响断言 */ } };
@@ -39,27 +50,30 @@ function makeForge() {
   const latestByRef = new Map();
   const calls = { watch: 0, refresh: 0, latest: 0, disposed: 0, refreshArgs: [] };
   const api = {
-    calls, latestByRef, watches,
+    calls, latestByRef, watches, failWatchTimes: 0,
     changeRequestFromUrl(url) {
-      const m = /github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)/.exec(String(url ?? ''));
-      return m ? { key: `${m[1]}#${m[2]}`, url } : undefined;
+      const m = /github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)/.exec(String(url ?? ''));
+      return m ? { repository: { ...FORGE_REPO, owner: m[1], name: m[2] }, number: Number(m[3]) } : undefined;
     },
     watch(ref, listener) {
       calls.watch += 1;
-      const rec = { key: ref.key, ref, listener, disposed: false };
-      const recs = watches.get(ref.key) ?? [];
+      if (api.failWatchTimes > 0) { api.failWatchTimes -= 1; throw Object.assign(new Error('watch boom'), { code: 'WATCH_BOOM' }); }
+      const key = refKeyOf(ref);
+      const rec = { key, ref, listener, disposed: false };
+      const recs = watches.get(key) ?? [];
       recs.push(rec);
-      watches.set(ref.key, recs);
+      watches.set(key, recs);
       return () => { if (!rec.disposed) { rec.disposed = true; calls.disposed += 1; } };
     },
-    latest(ref) { calls.latest += 1; return latestByRef.get(ref.key); },
+    latest(ref) { calls.latest += 1; return latestByRef.get(refKeyOf(ref)); },
     refresh(ref, ...rest) {
       calls.refresh += 1;
       calls.refreshArgs.push([ref, ...rest]);
       if (api.onRefresh) api.onRefresh(ref);
     },
     lastRec(url) {
-      const key = api.changeRequestFromUrl(url)?.key;
+      const ref = api.changeRequestFromUrl(url);
+      const key = ref ? refKeyOf(ref) : '';
       const recs = watches.get(key) ?? [];
       return recs[recs.length - 1];
     },
@@ -699,7 +713,7 @@ test('14 两工作区同号单各自 watch 互不覆盖；dispose 后残留 watc
     const handle = initForgeWatch(host.ctx, { listDirs: () => [dirA, dirB], deps });
     try {
       host.spawn(forge);
-      await settle(120);
+      await settle();
       assert.equal(forge.calls.watch, 2);
       let info = inspectForgeWatch();
       assert.equal(info.entries.length, 2);
@@ -866,6 +880,91 @@ test('17 启动扫描只认 REVIEW+prUrl（不要求 prNumber），不扫 READY'
       assert.equal(info.entries.length, 1);
       assert.equal(info.entries[0].id, '1');
       assert.ok(info.entries[0].key.endsWith('::1'));
+    } finally { handle.dispose(); }
+  } finally { dropDir(dir); }
+});
+
+test('18 无 prNumber（prUrl 建单）merged 收敛：取号回退 parsed/entry/ref.number', async () => {
+  const dir = tempDir();
+  try {
+    await seedIssue(dir, { prNumber: undefined });
+    assert.equal((await getIssue(dir, '1')).prNumber, undefined);
+    const forge = makeForge();
+    const { deps, calls } = makeDeps();
+    const { handle } = startForge({ dirs: [dir], forge, deps });
+    try {
+      await settle();
+      assert.equal(forge.calls.watch, 1);
+      forge.emit(PR_URL(42), mergedSnap());
+      await settle();
+      const row = await getIssue(dir, '1');
+      assert.equal(row.status, 'DONE');
+      assert.equal(row.mergeCommit, 'abc123');
+      assert.equal(row.remoteMerged, true);
+      assert.deepEqual(calls.fetch, [{ repo: 'acme/app', number: '42' }]);
+      assert.equal(calls.cleanup.length, 1);
+    } finally { handle.dispose(); }
+  } finally { dropDir(dir); }
+});
+
+test('19 forge.watch 抛错后 ensure 重新注册 watch 并恢复收敛', async () => {
+  const dir = tempDir();
+  try {
+    await seedIssue(dir);
+    const forge = makeForge();
+    forge.failWatchTimes = 1;
+    const { deps } = makeDeps();
+    const { handle } = startForge({ dirs: [dir], forge, deps });
+    try {
+      await settle();
+      assert.equal(forge.calls.watch, 1);
+      let info = inspectForgeWatch();
+      assert.equal(info.entries.length, 1);
+      assert.equal(info.entries[0].failed, true);
+      assert.equal(info.entries[0].hasWatch, false);
+      await ensureForgeWatchForIssue(dir, '1');
+      await settle();
+      assert.equal(forge.calls.watch, 2);
+      info = inspectForgeWatch();
+      assert.equal(info.entries.length, 1);
+      assert.equal(info.entries[0].hasWatch, true);
+      assert.equal(forge.watches.get('acme/app#42')?.length, 1);
+      forge.emit(PR_URL(42), mergedSnap());
+      await settle();
+      const row = await getIssue(dir, '1');
+      assert.equal(row.status, 'DONE');
+      assert.equal(row.mergeCommit, 'abc123');
+    } finally { handle.dispose(); }
+  } finally { dropDir(dir); }
+});
+
+test('20 getIssue 瞬时抛错保留 watcher 并置 failed，下一次快照重放收敛', async () => {
+  const dir = tempDir();
+  try {
+    await seedIssue(dir);
+    const forge = makeForge();
+    const { deps } = makeDeps();
+    const realGet = deps.getIssue;
+    let failOnce = false;
+    deps.getIssue = async (d, id) => {
+      if (failOnce) { failOnce = false; throw Object.assign(new Error('transient'), { code: 'EBUSY' }); }
+      return realGet(d, id);
+    };
+    const { handle } = startForge({ dirs: [dir], forge, deps });
+    try {
+      await settle();
+      failOnce = true;
+      forge.emit(PR_URL(42), mergedSnap());
+      await settle();
+      let info = inspectForgeWatch();
+      assert.equal(info.entries.length, 1, '瞬时读失败不得 dispose watcher');
+      assert.equal(info.entries[0].failed, true);
+      assert.equal((await getIssue(dir, '1')).status, 'REVIEW');
+      forge.emit(PR_URL(42), mergedSnap());
+      await settle();
+      const row = await getIssue(dir, '1');
+      assert.equal(row.status, 'DONE');
+      assert.equal(row.mergeCommit, 'abc123');
     } finally { handle.dispose(); }
   } finally { dropDir(dir); }
 });
