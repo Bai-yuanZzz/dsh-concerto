@@ -1039,6 +1039,7 @@ test('22 身份匹配的 merged 正常收敛（expected 校验不误伤）', asy
       assert.equal(after.status, 'DONE');
       assert.equal(after.mergeCommit, 'abc123');
       assert.equal(after.remoteMerged, true);
+      assert.ok(!('expected' in after), '远端动作控制字段不得落账');
       assert.ok(calls.cleanupAttempts.length >= 1, '正常 merged 仍走清理');
       assert.ok(calls.labelSync.length >= 1, '正常 merged 仍回写标签');
     } finally { handle.dispose(); }
