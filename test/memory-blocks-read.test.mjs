@@ -9,7 +9,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, w
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { queryMemoryBlocks, loadArchive } from '../lib/memory-blocks-read.js';
+import zlib from 'node:zlib';
+import { queryMemoryBlocks, loadArchive, readEventBySeq } from '../lib/memory-blocks-read.js';
 import { writeProjection } from '../lib/memory-blocks-store.js';
 import { resolveArchiveRoot } from '../lib/memory-blocks.js';
 import { createTools } from '../lib/tools.js';
@@ -259,4 +260,169 @@ test('⑬ 截断且无命中时不打印「没有命中」自相矛盾提示', a
   const report = String((await mem.execute({ action: 'query', q: 'alpha', limit: 0 }, {})).report ?? '');
   assert.match(report, /TRUNCATED/);
   assert.ok(!report.includes('没有命中'), '截断时不再同时声称没有命中');
+}));
+
+const META_SECRET = '元数据正文_META_318';
+
+function readFixture() {
+  return [
+    ev(1, 'user/message', { terms: ['alpha'], data: { message: { content: [{ type: 'text', text: SECRET }] } } }),
+    ev(2, 'assistant/message', { data: { message: { content: [{ type: 'reasoning', text: '想' }, { type: 'text', text: '答' }] } } }),
+    { seq: 3, ts: '2026-12-15T10:00:03.000Z', type: 'request/header', issue: '293', sid: 's-1', data: { header: { prompt: META_SECRET } } },
+    ev(4, 'user/message', { surface: 'shadowed', terms: ['alpha'], data: { message: { content: [{ type: 'text', text: 'SHADOWED_318' }] } } }),
+    ev(5, 'user/message', { surface: 'log-only', terms: ['alpha'], data: { message: { content: [{ type: 'text', text: 'LOGONLY_318' }] } } }),
+  ];
+}
+
+test('⑭ 按 seq 回取：zstd 原文与源事件逐字一致、surface 过滤、meta 默认只给指针、错误分类清晰', () => withTmp((main) => {
+  assert.equal(typeof zlib.zstdCompressSync, 'function', 'Node 需支持 zstd');
+  const events = readFixture();
+  const dir = path.join(main, '.dsh', 'sessions', 'ws', 'session-s-293');
+  mkdirSync(dir, { recursive: true });
+  const log = path.join(dir, 'session.v4.jsonl.zstd');
+  writeFileSync(log, zlib.zstdCompressSync(Buffer.from(`${events.map((e) => JSON.stringify(e)).join('\n')}\n`, 'utf8')));
+  writeProjection(main, events, { logPath: log });
+  const root = resolveArchiveRoot(main);
+  for (const rel of ['index.jsonl', 'terms/index.json']) {
+    const text = readFileSync(path.join(root, rel), 'utf8');
+    assert.equal(text.includes(SECRET) || text.includes(META_SECRET) || text.includes('SHADOWED_318'), false, `I1：${rel} 不含正文`);
+  }
+
+  const r1 = readEventBySeq(main, { seq: 1 });
+  assert.equal(r1.ok, true);
+  assert.equal(r1.layer, 'L1');
+  assert.equal(r1.surface, 'current');
+  assert.equal(r1.text, JSON.stringify(events[0]), 'zstd 原文与源事件逐字一致');
+  assert.equal(Buffer.byteLength(r1.text, 'utf8'), r1.totalBytes);
+
+  const r2 = readEventBySeq(main, { seq: 2 });
+  assert.equal(r2.ok, true);
+  assert.equal(r2.text, JSON.stringify(events[1]), 'assistant 多子项仍回整条源事件');
+
+  // 元数据：默认只给指针；显式 meta:true 才回取
+  const m1 = readEventBySeq(main, { seq: 3 });
+  assert.equal(m1.ok, true);
+  assert.equal(m1.meta, true);
+  assert.equal(m1.withheld, 'meta');
+  assert.equal(m1.text, undefined);
+  assert.equal(m1.pointer.len, Buffer.byteLength(JSON.stringify(events[2]), 'utf8'));
+  assert.equal(m1.totalBytes, m1.pointer.len);
+  const m2 = readEventBySeq(main, { seq: 3, meta: true });
+  assert.equal(m2.ok, true);
+  assert.equal(m2.text, JSON.stringify(events[2]));
+  assert.ok(m2.text.includes(META_SECRET));
+
+  // surface 过滤：shadowed / log-only 默认不可见；换面回取
+  const rep = readEventBySeq(main, { seq: 4 });
+  assert.equal(rep.ok, false);
+  assert.equal(rep.code, 'SEQ_REPLACED');
+  const sh = readEventBySeq(main, { seq: 4, surface: 'shadowed' });
+  assert.equal(sh.ok, true);
+  assert.equal(sh.surface, 'shadowed');
+  assert.equal(sh.text, JSON.stringify(events[3]));
+  const lo = readEventBySeq(main, { seq: 5, surface: 'log-only' });
+  assert.equal(lo.ok, true);
+  assert.equal(lo.surface, 'log-only');
+  assert.equal(lo.text, JSON.stringify(events[4]));
+
+  // 任意路径参数不被接受：回取仍只走索引登记的 logPath
+  assert.equal(readEventBySeq(main, { seq: 1, logPath: '/etc/passwd' }).text, JSON.stringify(events[0]));
+
+  // seq 不存在 / 日志读不出 / logPath 未登记 —— 各有清晰错误
+  const nf = readEventBySeq(main, { seq: 99, sid: 's-none' });
+  assert.equal(nf.ok, false);
+  assert.equal(nf.code, 'SEQ_NOT_FOUND');
+
+  const idxPath = path.join(root, 'index.jsonl');
+  const goodIndex = readFileSync(idxPath, 'utf8');
+  const entry = JSON.parse(goodIndex.trim().split('\n')[0]);
+  writeFileSync(idxPath, `${JSON.stringify({ ...entry, logPath: '../evil.log' })}\n`, 'utf8');
+  const unreg = readEventBySeq(main, { seq: 1 });
+  assert.equal(unreg.ok, false);
+  assert.equal(unreg.code, 'LOG_PATH_UNREGISTERED');
+  writeFileSync(idxPath, goodIndex, 'utf8');
+
+  unlinkSync(log);
+  const unreadable = readEventBySeq(main, { seq: 1 });
+  assert.equal(unreadable.ok, false);
+  assert.equal(unreadable.code, 'LOG_UNREADABLE');
+  assert.equal(unreadable.degraded, 'L0 only');
+  assert.equal(unreadable.text, undefined, '读不出时不伪造内容');
+}));
+
+test('⑮ 原文回取预算：默认 MAX_INLINE_BYTES 小段 + TRUNCATED/nextOffset/remainingSeq；full 受 MAX_RECALL_BYTES 封顶，offset 续取拼回原文', () => withTmp((main) => {
+  const big = '长'.repeat(20000);
+  const events = [
+    ev(1, 'user/message', { data: { message: { content: [{ type: 'text', text: big }] } } }),
+    ev(2, 'user/message', { data: { message: { content: [{ type: 'text', text: 'tail' }] } } }),
+  ];
+  const log = path.join(main, '.dsh', 'sessions', 's-1', 'session.v4.jsonl');
+  mkdirSync(path.dirname(log), { recursive: true });
+  writeFileSync(log, `${events.map((e) => JSON.stringify(e)).join('\n')}\n`, 'utf8');
+  writeProjection(main, events, { logPath: log });
+  const fullText = JSON.stringify(events[0]);
+  const r = readEventBySeq(main, { seq: 1 });
+  assert.equal(r.ok, true);
+  assert.equal(r.truncated, 'TRUNCATED');
+  assert.ok(Buffer.byteLength(r.text, 'utf8') <= 4096, '默认小段 ≤ 4096B');
+  assert.ok(r.nextOffset > 0);
+  assert.deepEqual(r.remainingSeq, [1]);
+  let acc = r.text;
+  let next = r.nextOffset;
+  for (let i = 0; next < r.totalBytes && i < 50; i += 1) {
+    const part = readEventBySeq(main, { seq: 1, offset: next });
+    assert.equal(part.ok, true);
+    assert.ok(Buffer.byteLength(part.text, 'utf8') <= 4096);
+    acc += part.text;
+    next = part.nextOffset ?? part.totalBytes;
+  }
+  assert.equal(acc, fullText, '分段续取拼回逐字原文');
+
+  const f = readEventBySeq(main, { seq: 1, full: true });
+  assert.equal(f.truncated, 'TRUNCATED');
+  assert.ok(Buffer.byteLength(JSON.stringify(f), 'utf8') <= 32768, 'full 响应 ≤ MAX_RECALL_BYTES');
+  assert.ok(Buffer.byteLength(f.text, 'utf8') > 4096, 'full 超过默认小段上限');
+  let acc2 = f.text;
+  let n2 = f.nextOffset;
+  for (let i = 0; n2 < f.totalBytes && i < 10; i += 1) {
+    const p = readEventBySeq(main, { seq: 1, full: true, offset: n2 });
+    assert.ok(Buffer.byteLength(JSON.stringify(p), 'utf8') <= 32768);
+    acc2 += p.text;
+    n2 = p.nextOffset ?? p.totalBytes;
+  }
+  assert.equal(acc2, fullText, 'full 分段续取拼回逐字原文');
+
+  const small = readEventBySeq(main, { seq: 2 });
+  assert.equal(small.truncated, undefined);
+  assert.equal(small.text, JSON.stringify(events[1]));
+}));
+
+test('⑯ code_memory query seq：工具层输出 layer/surface/原文；meta 默认 withheld，meta:true 才取；失败提示不伪造', async () => withTmpAsync(async (main) => {
+  assert.equal(typeof zlib.zstdCompressSync, 'function');
+  const events = readFixture();
+  const logDir = path.join(main, '.dsh', 'sessions', 'ws', 'session-s-1');
+  mkdirSync(logDir, { recursive: true });
+  const log = path.join(logDir, 'session.v4.jsonl.zstd');
+  writeFileSync(log, zlib.zstdCompressSync(Buffer.from(`${events.map((e) => JSON.stringify(e)).join('\n')}\n`, 'utf8')));
+  writeProjection(main, events, { logPath: log });
+  const tools = createTools({ workDir: () => main, isAuthorizedWorkspace: () => true });
+  const mem = tools.tools.find((x) => x.name === 'code_memory');
+  const run = async (args) => String((await mem.execute({ action: 'query', ...args }, {})).report ?? '');
+
+  const r = await run({ seq: 1 });
+  assert.match(r, /## 记忆原文回取（seq 1）/);
+  assert.match(r, /layer: L1/);
+  assert.match(r, /surface: current/);
+  assert.ok(r.includes(SECRET), 'seq 回取返回真实原文');
+
+  const meta = await run({ seq: 3 });
+  assert.match(meta, /meta: withheld/);
+  assert.ok(!meta.includes(META_SECRET), '元数据默认不吐正文');
+  const metaFull = await run({ seq: 3, meta: true });
+  assert.ok(metaFull.includes(META_SECRET), '显式 meta:true 才回取');
+
+  const missing = await run({ seq: 99, sid: 's-none' });
+  assert.match(missing, /SEQ_NOT_FOUND/);
+  assert.match(missing, /layer: L0/);
+  assert.match(missing, /surface: current/);
 }));

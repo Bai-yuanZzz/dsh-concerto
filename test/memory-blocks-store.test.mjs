@@ -7,13 +7,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 import { project, resolveArchiveRoot } from '../lib/memory-blocks.js';
-import { writeProjection, rebuild, readSessionLog, demo } from '../lib/memory-blocks-store.js';
+import { writeProjection, rebuild, readSessionLog, demo, projectHostSessionLog, sessionProjectionNeeded } from '../lib/memory-blocks-store.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const storeScript = path.resolve(here, '../lib/memory-blocks-store.js');
@@ -565,4 +565,40 @@ test('⑰ 同批一块因路径冲突改名：未改名块的 carry 指针同步
   const snap = snapshot(root);
   rebuild(root);
   assert.deepEqual(snapshot(root), snap, '改名后 rebuild 逐字节一致');
+}));
+
+test('⑰ #318 projectHostSessionLog：按 DSH_HOME 定位会话日志投影；NO_LOG 跳过；sessionProjectionNeeded 识别缺索引/缺 logPath/过期', () => withTmp((main) => {
+  const home = path.join(main, '.dsh-home');
+  const sid = 's-318';
+  const dir = path.join(home, 'sessions', 'ws', `session-${sid}`);
+  mkdirSync(dir, { recursive: true });
+  const log = path.join(dir, 'session.v4.jsonl');
+  writeFileSync(log, `${fixture().map((e) => JSON.stringify(e)).join('\n')}\n`, 'utf8');
+  const before = process.env.DSH_HOME;
+  process.env.DSH_HOME = home;
+  try {
+    assert.equal(projectHostSessionLog(main, 'no-such-sid-318').skipped, 'NO_LOG', '缺日志不是错误');
+    assert.equal(sessionProjectionNeeded(main, log), true, '无索引 → 需投影');
+    const r = projectHostSessionLog(main, sid);
+    assert.equal(r.ok, true);
+    assert.equal(r.logPath, path.resolve(log).replace(/\\/g, '/'));
+    assert.ok(r.index > 0);
+    const root = resolveArchiveRoot(main);
+    const indexText = readFileSync(path.join(root, 'index.jsonl'), 'utf8');
+    assert.ok(indexText.includes(path.resolve(log).replace(/\\/g, '/')), '索引登记了绝对 logPath');
+    assert.equal(indexText.includes(SECRET), false, 'I1：索引不含正文');
+    assert.equal(sessionProjectionNeeded(main, log), false, '刚投影 → 不需再投影');
+
+    // 宿主日志比索引新 → 过期，需要补投影
+    const future = new Date(Date.now() + 5000);
+    utimesSync(log, future, future);
+    assert.equal(sessionProjectionNeeded(main, log), true, '日志更新后 → 过期需重投影');
+
+    // 索引缺该 logPath → 需要投影
+    const otherLog = path.join(dir, 'other.log');
+    assert.equal(sessionProjectionNeeded(main, otherLog), true, '索引缺该 logPath → 需投影');
+  } finally {
+    if (before === undefined) delete process.env.DSH_HOME;
+    else process.env.DSH_HOME = before;
+  }
 }));
