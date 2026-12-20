@@ -834,3 +834,28 @@ test('㉔ #318 surfaceOp replace（真实 DSH 形状，无假 surface 字段）�
   assert.equal(Object.values(stateAfter.logs)[0].entries, res.index.length, 'rebuild 后水位 entries 与索引一致');
   assert.equal(sessionProjectionNeeded(main, log), false, 'rebuild 后在册内容日志仍判最新');
 }));
+
+test('㉕ #319 真实宿主 payload 形状（time/无 len，user/message 正文在 data.content）：投影块行 len 非 0', () => withTmp((main) => {
+  const log = path.join(main, '.dsh', 'sessions', 's-1', 'session.v4.jsonl');
+  mkdirSync(path.dirname(log), { recursive: true });
+  const userParts = [{ type: 'text', text: '真实 user 正文_319' }];
+  const resultParts = [{ type: 'text', text: 'out_319' }];
+  const events = [
+    { type: 'session', version: 4, id: 's-1', cwd: main },
+    { seq: 1, time: 1796611468742, type: 'user/message', surfaceOp: 'append', data: { role: 'user', content: userParts, source: { kind: 'user' }, id: 'u1' } },
+    { seq: 2, time: 1796611492359, type: 'assistant/message', data: { turn: 1, step: 1, message: { role: 'assistant', content: [{ type: 'text', text: '答_319' }] } } },
+    { seq: 3, time: 1796611492360, type: 'tool/call', data: { turn: 1, step: 1, callId: 'call_319', name: 'pwsh', arguments: '{"command":"ls"}' } },
+    { seq: 4, time: 1796611493088, type: 'tool/result', data: { turn: 1, step: 1, message: { role: 'tool', toolCallId: 'call_319', content: resultParts } } },
+  ];
+  writeFileSync(log, `${events.map((e) => JSON.stringify(e)).join('\n')}\n`, 'utf8');
+  const res = writeProjection(main, readSessionLog(log), { logPath: log });
+  const rows = res.blocks.flatMap((b) => b.rows);
+  const user = rows.find((r) => r.seq === 1);
+  assert.equal(user.len, Buffer.byteLength(JSON.stringify(userParts), 'utf8'), 'user/message 行 len 来自 data.content');
+  assert.ok(user.len > 0, '真实 user/message 不再 len=0');
+  assert.equal(rows.find((r) => r.seq === 2).len, Buffer.byteLength('答_319', 'utf8'));
+  assert.equal(rows.find((r) => r.seq === 3).len, Buffer.byteLength('{"command":"ls"}', 'utf8'));
+  assert.equal(rows.find((r) => r.seq === 4).len, Buffer.byteLength(JSON.stringify(resultParts), 'utf8'));
+  const disk = loadArchive(main).blocks.flatMap((b) => b.rows).find((r) => r.seq === 1);
+  assert.equal(disk.len, user.len, '落盘后读回 len 一致');
+}));
