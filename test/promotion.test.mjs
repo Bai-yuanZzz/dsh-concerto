@@ -10,13 +10,14 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createTools } from '../lib/tools.js';
 import {
   addKnowledge, auditKnowledge, promotionCandidates, recurrenceOf, archiveStale, listKnowledge,
-  readKnowledge, PROMOTE_MIN, PROMOTION_LIMIT, knowledgeFilePath, promotionExclusion,
+  readKnowledge, PROMOTE_MIN, PROMOTION_LIMIT, knowledgeFilePath, promotionExclusion, hardeningCandidates,
 } from '../lib/concerto-knowledge.js';
 import { writeStore } from '../lib/concerto-knowledge-store.js';
 import { getIssue, loadIssues, upsertIssue } from '../lib/concerto-store.js';
 import { planSectionOf, planPathsOf } from '../lib/concerto-intake.js';
 import { loadConstraints } from '../lib/concerto-constraints.js';
 import { createRuntime } from '../lib/runtime.js';
+import { settleIssue } from '../lib/concerto-dispatch-land.js';
 import { runReplay } from '../lib/constraint-replay.js';
 import { mainWorktreeOf, probeMainWorktree } from '../lib/concerto-ledger-root.js';
 
@@ -78,6 +79,21 @@ test('recurrenceOf：source 键去重；旧数据标下界；裁剪后仍按持�
   } finally { rmSync(trimmedWs, { recursive: true, force: true }); }
 });
 
+test('addKnowledge 重复写同一 sourceKey：distinct 不变、复发不重复加（集成）', async () => {
+  const ws = tmpWs();
+  try {
+    const repo = basename(ws).toLowerCase();
+    const item = { rule: '同源重复记账', repos: [repo], blame: ASSERTED, source: { issue: '90', role: 'worker' } };
+    await addKnowledge(ws, item);
+    await addKnowledge(ws, item);
+    const stored = (await readKnowledge(ws)).items;
+    assert.equal(stored.length, 1, '同一个 sourceKey 不能造出第二条经验');
+    assert.equal(stored[0].hits, 1, '同源重复写只合并 hits，不重复加复发');
+    assert.deepEqual(stored[0].sourceKeys, [`${repo}#90`]);
+    assert.equal(recurrenceOf(stored[0]), 1);
+  } finally { rmSync(ws, { recursive: true, force: true }); }
+});
+
 test('source[] 有界（保留最近 20 条），sourceKeys 不丢；跨仓库同因要 sameCause 才合并', async () => {
   const ws = tmpWs();
   try {
@@ -137,6 +153,10 @@ test('auditKnowledge：负例重放判弱闸（dependency-added 弱、auth-weake
     if (replayUsable) {
       assert.equal(byRule('弱闸经验').gate, undefined, '弱闸自动退回 nongate');
       assert.match(byRule('弱闸经验').nongate, /dependency-added/);
+      assert.equal(byRule('弱闸经验').hardening?.gate, 'dependency-added', '弱闸退回记下 hardening 候选');
+      assert.equal(byRule('弱闸经验').hardening?.state, 'candidate');
+      assert.equal(byRule('弱闸经验').hardening?.evidenceId, byRule('弱闸经验').id);
+      assert.ok(audit.hardeningCandidates.some((h) => h.id === byRule('弱闸经验').id), 'audit 返回 hardeningCandidates');
     } else {
       assert.equal(byRule('弱闸经验').gate, 'dependency-added', '判不了不得改写持久状态');
     }
@@ -631,5 +651,102 @@ test('跨进程锁：多进程并发 addKnowledge 不丢更新（sourceKeys 计�
     assert.equal(items.length, 1, '并发 add 合并成一条');
     assert.equal(items[0].hits, 3);
     assert.equal(recurrenceOf(items[0]), 4, '4 个进程的 source 都要在（跨进程锁没丢更新）');
+  } finally { rmSync(ws, { recursive: true, force: true }); }
+});
+
+test('promote：repos 按真实 remote slug 定位，同名目录不误配、名称歧义拒绝', async () => {
+  const ws = mkdtempSync(join(tmpdir(), 'promote-remote-'));
+  const ws2 = mkdtempSync(join(tmpdir(), 'promote-ambig-'));
+  const git = (args, cwd) => execFileSync('git', args, { cwd, stdio: 'ignore' });
+  try {
+    mkdirSync(join(ws, '.Concerto', 'memory'), { recursive: true });
+    for (const [rel, url] of [
+      ['my-repo', 'https://github.com/owner3/my-repo.git'],
+      ['my-repo-app', 'https://github.com/other/my-repo-app.git'],
+    ]) {
+      mkdirSync(join(ws, rel), { recursive: true });
+      git(['init', '-q'], join(ws, rel));
+      git(['remote', 'add', 'origin', url], join(ws, rel));
+    }
+    const { item: real } = await addKnowledge(ws, {
+      rule: '真实 slug 仓库经验', repos: ['owner3/my-repo'], nongate: '机器判不了', blame: ASSERTED,
+      source: [{ issue: '70' }, { issue: '72' }],
+    });
+    const { item: wrong } = await addKnowledge(ws, {
+      rule: '伪造 owner 的 slug', repos: ['owner/my-repo'], nongate: '机器判不了', blame: ASSERTED,
+      source: [{ issue: '70' }, { issue: '72' }],
+    });
+    const tools = createTools({ workDir: () => ws, isAuthorizedWorkspace: () => true, config: {} });
+    const run = (kid) => tools.opRegistry.run('promote', { work: ws, knowledge: kid }, { dir: ws, exec });
+    const good = await run(real.id);
+    assert.equal(good.ok, true, good.text);
+    assert.equal((await getIssue(ws, good.data.id)).repo, 'my-repo');
+    const bad = await run(wrong.id);
+    assert.equal(bad.data?.code, 'UNSUPPORTED_SCOPE', 'remote 不匹配的 owner/repo 不得靠同名目录兜底');
+    assert.match(bad.text, /定位不到/);
+
+    mkdirSync(join(ws2, '.Concerto', 'memory'), { recursive: true });
+    for (const rel of ['a/my-repo', 'b/my-repo']) mkdirSync(join(ws2, rel, '.git'), { recursive: true });
+    const { item: ambiguous } = await addKnowledge(ws2, {
+      rule: '同名目录歧义', repos: ['my-repo'], nongate: '机器判不了', blame: ASSERTED,
+      source: [{ issue: '70' }, { issue: '72' }],
+    });
+    const tools2 = createTools({ workDir: () => ws2, isAuthorizedWorkspace: () => true, config: {} });
+    const r = await tools2.opRegistry.run('promote', { work: ws2, knowledge: ambiguous.id }, { dir: ws2, exec });
+    assert.equal(r.data?.code, 'UNSUPPORTED_SCOPE');
+    assert.match(r.text, /多个仓库/);
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+    rmSync(ws2, { recursive: true, force: true });
+  }
+});
+
+test('settleIssue：FAILED/中止退回 retired 可再升格，合并落地转 promoted 不再进候选', async () => {
+  const ws = tmpWs();
+  try {
+    const repo = basename(ws).toLowerCase();
+    const { item } = await addKnowledge(ws, {
+      rule: '结算后重开升格', repos: [repo], nongate: '机器判不了', blame: ASSERTED,
+      source: [{ issue: '70', role: 'worker' }, { issue: '72', role: 'worker' }],
+    });
+    for (const [id, outcome, expectStatus, expectPromo, expectCandidate] of [
+      ['11', { ok: false, error: 'boom' }, 'FAILED', 'retired', true],
+      ['13', { ok: true, closedReason: 'abandoned', closedBy: 'tester', reason: 'aborted' }, 'DONE', 'retired', true],
+      ['12', { ok: true, merged: true }, 'DONE', 'promoted', false],
+    ]) {
+      await upsertIssue(ws, { id, title: '升格单', status: 'RUNNING' });
+      const store = await readKnowledge(ws);
+      const cur = store.items.find((i) => i.id === item.id);
+      cur.status = 'active';
+      cur.promotion = { state: 'opened', issueId: id, at: new Date().toISOString(), gateIds: [], contentHash: '' };
+      await writeStore(ws, store);
+      assert.equal((await promotionCandidates(ws)).some((c) => c.id === item.id), false);
+      const res = await settleIssue(ws, id, outcome);
+      assert.equal(res.ok, true, JSON.stringify(res));
+      assert.equal(res.status, expectStatus);
+      const after = (await readKnowledge(ws)).items.find((i) => i.id === item.id);
+      assert.equal(after.promotion.state, expectPromo);
+      if (expectPromo === 'promoted') assert.equal(after.status, 'promoted');
+      assert.equal((await promotionCandidates(ws)).some((c) => c.id === item.id), expectCandidate);
+    }
+  } finally { rmSync(ws, { recursive: true, force: true }); }
+});
+
+test('code_memory：「把闸变硬候选」段展示弱闸退回的 hardening 记录', async () => {
+  const ws = tmpWs();
+  try {
+    const { item } = await addKnowledge(ws, {
+      rule: '待加固经验', repos: ['lib'], nongate: '机器判不了',
+      hardening: { gate: 'dependency-added', state: 'candidate', reason: '负例重放不红', evidenceId: 'k-evidence', at: '2026-01-01T00:00:00Z' },
+    });
+    assert.equal(item.hardening?.gate, 'dependency-added');
+    const cands = await hardeningCandidates(ws);
+    assert.equal(cands.length, 1);
+    assert.equal(cands[0].evidenceId, 'k-evidence');
+    const tools = createTools({ workDir: () => ws, isAuthorizedWorkspace: () => true });
+    const mem = tools.tools.find((x) => x.name === 'code_memory');
+    const out = await mem.execute({ action: 'knowledge' }, {});
+    assert.match(out.report, /## 把闸变硬候选（1）/);
+    assert.match(out.report, /k-evidence｜@gate:dependency-added｜负例重放不红｜待加固经验/);
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
