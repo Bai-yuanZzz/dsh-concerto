@@ -138,6 +138,7 @@ test('auditKnowledge：负例重放判弱闸（dependency-added 弱、auth-weake
     await addKnowledge(ws, { rule: '好闸经验', repos: ['lib'], source: { issue: '72' }, gate: 'secret-in-code' });
     const audit = await auditKnowledge(ws);
     const replayUsable = audit.weakGate.some((b) => b.gate === 'dependency-added');
+    const rootOk = !audit.rootError;
     if (replayUsable) {
       assert.deepEqual(audit.weakGate.map((b) => b.gate), ['dependency-added']);
       assert.equal(audit.weakGate[0].level, 'WARN');
@@ -145,8 +146,15 @@ test('auditKnowledge：负例重放判弱闸（dependency-added 弱、auth-weake
       // 沙箱可能拦 node→git spawn：判不了 → unverified，保留原 gate（不冒充弱闸）。
       assert.ok(audit.unverifiedGate.some((b) => b.gate === 'dependency-added'), JSON.stringify(audit));
     }
-    assert.deepEqual(audit.invalidGate.map((b) => b.gate), ['no-such-gate'], '不存在的仍进 invalidGate');
-    assert.equal(audit.weakGate.some((b) => b.id === audit.invalidGate[0]?.id), false, '两条互斥');
+    if (rootOk) {
+      assert.deepEqual(audit.invalidGate.map((b) => b.gate), ['no-such-gate'], '不存在的仍进 invalidGate');
+      assert.equal(audit.weakGate.some((b) => b.id === audit.invalidGate[0]?.id), false, '两条互斥');
+    } else {
+      // 可信根解析失败（环境受限/夹具根不是真 git 仓）：全部条目只进 unverifiedGate，不得冒充 invalid/weak。
+      assert.equal(audit.invalidGate.length, 0, JSON.stringify(audit));
+      assert.equal(audit.weakGate.length, 0, JSON.stringify(audit));
+      assert.ok(audit.unverifiedGate.some((b) => b.gate === 'no-such-gate'), JSON.stringify(audit));
+    }
 
     const items = (await readKnowledge(ws)).items;
     const byRule = (r) => items.find((i) => i.rule === r);
@@ -160,8 +168,12 @@ test('auditKnowledge：负例重放判弱闸（dependency-added 弱、auth-weake
     } else {
       assert.equal(byRule('弱闸经验').gate, 'dependency-added', '判不了不得改写持久状态');
     }
-    assert.equal(byRule('假闸经验').gate, undefined, '无效闸自动退回 nongate');
-    assert.match(byRule('假闸经验').nongate, /no-such-gate/);
+    if (rootOk) {
+      assert.equal(byRule('假闸经验').gate, undefined, '无效闸自动退回 nongate');
+      assert.match(byRule('假闸经验').nongate, /no-such-gate/);
+    } else {
+      assert.equal(byRule('假闸经验').gate, 'no-such-gate', '判不了不得改写 gate');
+    }
     assert.equal(byRule('敏感闸经验').gate, 'auth-weakened', '负例重放真红 → 保留 @gate');
     assert.equal(byRule('好闸经验').gate, 'secret-in-code');
 
@@ -171,7 +183,7 @@ test('auditKnowledge：负例重放判弱闸（dependency-added 弱、auth-weake
       assert.ok(again.unverifiedGate.some((b) => b.gate === 'dependency-added'), '判不了时第二次仍是 unverified');
       assert.equal((await readKnowledge(ws)).items.find((i) => i.rule === '弱闸经验').gate, 'dependency-added', 'unverified 不改写 gate');
     }
-    assert.equal(again.invalidGate.length, 0);
+    if (rootOk) assert.equal(again.invalidGate.length, 0);
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
 
@@ -197,7 +209,12 @@ test('weakGate 审计从可信主工作树加载判据，不受副本内 docs/co
     assert.equal(loadConstraints(main).items.find((d) => d.id === 'dependency-added')?.level, 'WARN');
     await addKnowledge(wt, { rule: '弱闸经验', repos: ['lib'], source: { issue: '72' }, gate: 'dependency-added' });
     const audit = await auditKnowledge(wt);
-    assert.equal(resolve(audit.rulesRoot), resolve(main), '判据必须从主工作树加载');
+    if (audit.rootError) {
+      assert.equal(audit.rulesRoot, '', '可信根解析失败时不得退回副本自己的 rulesRoot');
+      assert.ok(audit.unverifiedGate.some((b) => b.gate === 'dependency-added'), JSON.stringify(audit));
+    } else {
+      assert.equal(resolve(audit.rulesRoot), resolve(main), '判据必须从主工作树加载');
+    }
     const red = audit.weakGate.some((b) => b.gate === 'dependency-added');
     const unverified = audit.unverifiedGate.some((b) => b.gate === 'dependency-added');
     assert.ok(red !== unverified, '重放可跑→弱闸；跑不了→unverified，两者互斥');
@@ -545,7 +562,11 @@ test('promote：repos 支持 owner/repo slug 与相对路径，定位到子仓�
   const ws = mkdtempSync(join(tmpdir(), 'promote-slug-'));
   try {
     mkdirSync(join(ws, '.Concerto', 'memory'), { recursive: true });
-    for (const rel of ['my-repo', 'nested/other-repo']) mkdirSync(join(ws, rel, '.git'), { recursive: true });
+    // 真 git 仓（无 remote）：remote 读取成功但为空，slug 才允许按目录名兜底。
+    for (const rel of ['my-repo', 'nested/other-repo']) {
+      mkdirSync(join(ws, rel), { recursive: true });
+      execFileSync('git', ['init', '-q'], { cwd: join(ws, rel), stdio: 'ignore' });
+    }
     const { item: a } = await addKnowledge(ws, {
       rule: 'slug 仓库经验', repos: ['owner/my-repo'], nongate: '机器判不了', blame: ASSERTED,
       source: [{ issue: '70' }, { issue: '72' }],
@@ -748,5 +769,87 @@ test('code_memory：「把闸变硬候选」段展示弱闸退回的 hardening �
     const out = await mem.execute({ action: 'knowledge' }, {});
     assert.match(out.report, /## 把闸变硬候选（1）/);
     assert.match(out.report, /k-evidence｜@gate:dependency-added｜负例重放不红｜待加固经验/);
+  } finally { rmSync(ws, { recursive: true, force: true }); }
+});
+
+test('promote：remote 读取失败时 slug 定位 fail-closed，绝不走目录名兜底', async () => {
+  const ws = mkdtempSync(join(tmpdir(), 'promote-badgit-'));
+  try {
+    mkdirSync(join(ws, '.Concerto', 'memory'), { recursive: true });
+    // 只有 .git 目录、不是真仓库：git remote -v 失败 → remotesError，必须拒而不是按目录名猜。
+    mkdirSync(join(ws, 'my-repo', '.git'), { recursive: true });
+    const { item } = await addKnowledge(ws, {
+      rule: 'remote 读不到的仓库', repos: ['owner/my-repo'], nongate: '机器判不了', blame: ASSERTED,
+      source: [{ issue: '70' }, { issue: '72' }],
+    });
+    const tools = createTools({ workDir: () => ws, isAuthorizedWorkspace: () => true, config: {} });
+    const r = await tools.opRegistry.run('promote', { work: ws, knowledge: item.id }, { dir: ws, exec });
+    assert.equal(r.data?.code, 'UNSUPPORTED_SCOPE', r.text);
+    assert.match(r.text, /remote 无法核对/);
+    assert.equal((await loadIssues(ws)).issues.length, 0, '被拒的 promote 不得写台账');
+  } finally { rmSync(ws, { recursive: true, force: true }); }
+});
+
+test('settleIssue：迟到结算按落账后的实际理由走生命周期（已是 merged 不因迟到 failed 打回 retired）', async () => {
+  const ws = tmpWs();
+  try {
+    const repo = basename(ws).toLowerCase();
+    const { item } = await addKnowledge(ws, {
+      rule: '迟到结算不改升格态', repos: [repo], nongate: '机器判不了', blame: ASSERTED,
+      source: [{ issue: '70', role: 'worker' }, { issue: '72', role: 'worker' }],
+    });
+    const seed = async (id) => {
+      await upsertIssue(ws, { id, title: '升格单', status: 'RUNNING' });
+      const store = await readKnowledge(ws);
+      const cur = store.items.find((i) => i.id === item.id);
+      cur.status = 'active';
+      cur.promotion = { state: 'opened', issueId: id, at: new Date().toISOString(), gateIds: [], contentHash: '' };
+      await writeStore(ws, store);
+    };
+    const promoOf = async () => (await readKnowledge(ws)).items.find((i) => i.id === item.id).promotion;
+
+    // ① 已合并落地的单收到迟到的 FAILED 结算：status 保持 DONE，promotion 保持 promoted。
+    await seed('12');
+    await settleIssue(ws, '12', { ok: true, merged: true });
+    assert.equal((await promoOf()).state, 'promoted');
+    const lateFail = await settleIssue(ws, '12', { ok: false, error: 'late crash' });
+    assert.equal(lateFail.ok, true, JSON.stringify(lateFail));
+    assert.equal(lateFail.status, 'DONE');
+    assert.equal(lateFail.kept, true);
+    assert.equal((await promoOf()).state, 'promoted', '迟到 failed 不得把已 promoted 打回 retired');
+
+    // ② 已中止（DONE+abandoned）的单收到迟到 merged 结算：理由保持 abandoned，promotion 保持 retired。
+    await seed('13');
+    await settleIssue(ws, '13', { ok: true, closedReason: 'abandoned', closedBy: 'tester', reason: 'aborted' });
+    assert.equal((await promoOf()).state, 'retired');
+    const lateMerged = await settleIssue(ws, '13', { ok: true, merged: true });
+    assert.equal(lateMerged.status, 'DONE');
+    assert.equal(lateMerged.kept, true);
+    assert.equal((await promoOf()).state, 'retired', '迟到 merged 不得把中止单的 retired 写成 promoted');
+    assert.equal(String((await getIssue(ws, '13')).closedReason), 'abandoned');
+  } finally { rmSync(ws, { recursive: true, force: true }); }
+});
+
+test('settleIssue：升格单合并落地时把完成报告里的 @gate:<id> 回填 promotion.gateIds', async () => {
+  const ws = tmpWs();
+  try {
+    const repo = basename(ws).toLowerCase();
+    const { item } = await addKnowledge(ws, {
+      rule: '回填判据 id', repos: [repo], nongate: '机器判不了', blame: ASSERTED,
+      source: [{ issue: '70', role: 'worker' }, { issue: '72', role: 'worker' }],
+    });
+    await upsertIssue(ws, { id: '21', title: '升格单', status: 'RUNNING' });
+    const store = await readKnowledge(ws);
+    store.items.find((i) => i.id === item.id).promotion = { state: 'opened', issueId: '21', at: new Date().toISOString(), gateIds: [], contentHash: '' };
+    await writeStore(ws, store);
+    const res = await settleIssue(ws, '21', {
+      ok: true, merged: true,
+      report: '已完成：新增判据 @gate:late-settle-guard 与 @gate:dup-guard，@gate:late-settle-guard 复查通过。',
+    });
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.equal(res.status, 'DONE');
+    const after = (await readKnowledge(ws)).items.find((i) => i.id === item.id);
+    assert.equal(after.promotion.state, 'promoted');
+    assert.deepEqual(after.promotion.gateIds, ['late-settle-guard', 'dup-guard'], '去重回填 gateIds');
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
