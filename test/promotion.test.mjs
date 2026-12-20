@@ -18,6 +18,7 @@ import { planSectionOf, planPathsOf } from '../lib/concerto-intake.js';
 import { BUILTIN, loadConstraints } from '../lib/concerto-constraints.js';
 import { createRuntime } from '../lib/runtime.js';
 import { settleIssue } from '../lib/concerto-dispatch-land.js';
+import { setAction } from '../lib/tools-concerto-set.js';
 import { applyRemoteActions } from '../lib/watcher-remote.js';
 import { reconcile } from '../lib/remote-sync.js';
 import { defBlocksOf, gatesProducedByMerge } from '../lib/concerto-gate-provenance.js';
@@ -518,6 +519,57 @@ test('promote：写 promotion、body 带可执行 ## 怎么做、写域按 repos
     assert.equal(forced.ok, true, 'force 允许重开');
     assert.notEqual(String(forced.data.id), String(created.id));
     assert.equal((await loadIssues(ws)).issues.length, 2);
+  } finally { rmSync(ws, { recursive: true, force: true }); }
+});
+
+test('promote --force 对已晋升（promoted、无 nongate）条目：整条绕开候选闸重开新单；旧单迟到结算不覆盖新 promotion', async () => {
+  const ws = tmpWs();
+  try {
+    const repo = basename(ws).toLowerCase();
+    const { item } = await addKnowledge(ws, {
+      rule: '已晋升的教训要能重开升格', repos: [repo], nongate: '机器判不了', blame: ASSERTED,
+      source: [{ issue: '70', role: 'worker' }, { issue: '72', role: 'worker' }],
+    });
+    const tools = createTools({ workDir: () => ws, isAuthorizedWorkspace: () => true, config: {} });
+    const run = (args) => tools.opRegistry.run('promote', { work: ws, ...args }, { dir: ws, exec });
+    const first = await run({ knowledge: item.id });
+    assert.equal(first.ok, true, `首次 promote 应成功：${first.text ?? ''}`);
+    const oldIssueId = String(first.data.id);
+
+    // 模拟旧升格单已验证落地：条目晋升（gate 写回、nongate 删除、status=promoted）。
+    const store = await readKnowledge(ws);
+    const cur = store.items.find((i) => i.id === item.id);
+    cur.status = 'promoted';
+    cur.gate = 'secret-in-code';
+    delete cur.nongate;
+    cur.promotion = { ...cur.promotion, state: 'promoted', gateIds: ['secret-in-code'] };
+    await writeStore(ws, store);
+
+    const normal = await run({ knowledge: item.id });
+    assert.equal(normal.ok, false, '已晋升条目不 force 仍须 ALREADY_PROMOTED');
+    assert.equal(normal.data?.code, 'ALREADY_PROMOTED', normal.text ?? '');
+    assert.equal((await loadIssues(ws)).issues.length, 1, '被拒不得新开单');
+
+    const forced = await run({ knowledge: item.id, force: true });
+    assert.equal(forced.ok, true, `已晋升条目 force 应成功：${forced.text ?? ''}`);
+    const newIssueId = String(forced.data.id);
+    assert.notEqual(newIssueId, oldIssueId);
+    assert.equal((await loadIssues(ws)).issues.length, 2, 'force 必须真正新开一张升格单');
+    const reopened = (await readKnowledge(ws)).items.find((i) => i.id === item.id);
+    assert.equal(reopened.promotion?.state, 'opened');
+    assert.equal(reopened.promotion?.issueId, newIssueId);
+    assert.deepEqual(reopened.promotion?.gateIds, []);
+    const forcedIssue = await getIssue(ws, newIssueId);
+    assert.ok(forcedIssue.body.includes('@nongate:（为什么机器判不了）'), forcedIssue.body);
+    assert.equal(/undefined/.test(forcedIssue.body), false, '已晋升条目重开时 body 不得出现 undefined');
+
+    // 旧升格单迟到结算：生命周期按当前 promotion.issueId 匹配，不得把新关系退回/覆盖。
+    await upsertIssue(ws, { id: oldIssueId, status: 'RUNNING' });
+    const late = await settleIssue(ws, oldIssueId, { ok: true, merged: true });
+    assert.equal(late.ok, true, JSON.stringify(late));
+    const after = (await readKnowledge(ws)).items.find((i) => i.id === item.id);
+    assert.equal(after.promotion?.state, 'opened', '旧单结算不得把新 promotion 退回 retired');
+    assert.equal(after.promotion?.issueId, newIssueId, '旧单结算不得覆盖新 promotion.issueId');
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
 
@@ -1122,6 +1174,80 @@ test('settleIssue：只认本单合并提交新增/修改的判据；未产出�
     const mcRules2 = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: ws, encoding: 'utf8' }).trim();
     const rulesProv2 = gatesProducedByMerge(ws, mcRules2, ['rules-gate']);
     assert.deepEqual(rulesProv2.produced, ['rules-gate']);
+  } finally { rmSync(ws, { recursive: true, force: true }); }
+});
+
+test('upsertIssue 统一写入边界：终态落账推进/退回升格（set 路径与结算路径幂等不重复）', async () => {
+  const ws = mkdtempSync(join(tmpdir(), 'promote-upsert-'));
+  try {
+    mkdirSync(join(ws, '.Concerto', 'memory'), { recursive: true });
+    mkdirSync(join(ws, 'lib'), { recursive: true });
+    const git = (args) => execFileSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@example.com', ...args], { cwd: ws, stdio: 'ignore' });
+    git(['init', '-q']);
+    const corePath = join(ws, 'lib', 'constraint-defs-core.js');
+    const baseDefs = readFileSync(new URL('../lib/constraint-defs-core.js', import.meta.url), 'utf8');
+    writeFileSync(corePath, baseDefs, 'utf8');
+    git(['add', '-A']);
+    git(['commit', '-q', '-m', 'base']);
+    const modSecret = baseDefs.replace("  {\n    id: 'secret-in-code',\n", "  {\n    // 升格单产出标记\n    id: 'secret-in-code',\n");
+    assert.notEqual(modSecret, baseDefs, '夹具必须真的改到 secret-in-code 定义块');
+    writeFileSync(corePath, modSecret, 'utf8');
+    git(['add', '-A']);
+    git(['commit', '-q', '-m', 'merge issue-41']);
+    const mc1 = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: ws, encoding: 'utf8' }).trim();
+
+    const repo = basename(ws).toLowerCase();
+    const { item } = await addKnowledge(ws, {
+      rule: '统一写入边界推进升格', repos: [repo], nongate: '机器判不了', blame: ASSERTED,
+      source: [{ issue: '70', role: 'worker' }, { issue: '72', role: 'worker' }],
+    });
+    const afterOf = async () => (await readKnowledge(ws)).items.find((i) => i.id === item.id);
+    const openPromo = async (id, mergeCommit = null) => {
+      await upsertIssue(ws, { id, title: '升格单', status: 'RUNNING', ...(mergeCommit ? { mergeCommit } : {}) });
+      const store = await readKnowledge(ws);
+      const cur = store.items.find((i) => i.id === item.id);
+      cur.status = 'active';
+      delete cur.lastVerifiedAt;
+      delete cur.gate;
+      cur.nongate = '机器判不了';
+      cur.promotion = { state: 'opened', issueId: id, at: new Date().toISOString(), gateIds: [], contentHash: '' };
+      await writeStore(ws, store);
+    };
+
+    // 经台账统一写口 upsertIssue（set 的 status DONE/FAILED、远端落账都走它）→ 正例 promoted。
+    await openPromo('41', mc1);
+    const done = await upsertIssue(ws, { id: '41', status: 'DONE', closedReason: 'merged', report: '新增判据 @gate:secret-in-code。' });
+    assert.equal(done?.status, 'DONE');
+    const after = await afterOf();
+    assert.equal(after.promotion.state, 'promoted', `写入终态 DONE 应推进升格：${JSON.stringify(after.promotion)}`);
+    assert.deepEqual(after.promotion.gateIds, ['secret-in-code']);
+    assert.equal(after.status, 'promoted');
+    assert.equal(after.gate, 'secret-in-code');
+    assert.equal(after.nongate, undefined);
+
+    // 幂等：同一终态再写一次 / 再走 settleIssue 路径，gateIds 不重复累积、状态不变。
+    const again = await upsertIssue(ws, { id: '41', closedReason: 'merged' });
+    assert.equal(again?.ok === false, false, '同态重写应放行');
+    const settled = await settleIssue(ws, '41', { ok: true, merged: true, report: '新增判据 @gate:secret-in-code。' });
+    assert.equal(settled.ok, true, JSON.stringify(settled));
+    const idem = await afterOf();
+    assert.equal(idem.promotion.state, 'promoted');
+    assert.deepEqual(idem.promotion.gateIds, ['secret-in-code'], '两条终态路径不得重复累积 gateIds');
+
+    // set 路径（失败）：promotion 必须退回 retired，条目保持 active。
+    await openPromo('42');
+    const deps = {
+      runCommand: () => { throw new Error('unused'); }, resolveIssueDir: (d) => d, trackConcertoChild: () => {},
+      executorFor: () => null, loadSessionGithub: async () => null, loadSessionToken: async () => '',
+    };
+    const out = await setAction({ deps, args: { id: '42', status: 'FAILED' }, exec, dir: ws });
+    assert.equal((await getIssue(ws, '42')).status, 'FAILED');
+    assert.match(out.report, /已更新 issue #42/);
+    const failed = await afterOf();
+    assert.equal(failed.promotion.state, 'retired', '终态 FAILED 应退回升格');
+    assert.equal(failed.promotion.issueId, '42');
+    assert.equal(failed.status, 'active');
+    assert.equal(failed.gate, undefined);
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
 
