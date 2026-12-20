@@ -393,9 +393,13 @@ test('auditKnowledge：重放结果按 (gate, 判据文件指纹) 缓存，文�
     await auditKnowledge(ws, { replay });
     assert.equal(calls, 1, '同一 gate 同一判据文件指纹只重放一次');
     mkdirSync(join(ws, 'lib'), { recursive: true });
-    writeFileSync(join(ws, 'lib', 'constraint-defs-x.js'), 'export const X = [];\n', 'utf8');
+    writeFileSync(join(ws, 'lib', 'constraint-engine.js'), 'export const engine = 1;\n', 'utf8');
     await auditKnowledge(ws, { replay });
-    assert.equal(calls, 2, '判据文件变化后缓存失效重新重放');
+    assert.equal(calls, 2, '判据引擎实现文件变化后缓存失效重新重放');
+    mkdirSync(join(ws, '.Concerto', 'memory'), { recursive: true });
+    writeFileSync(join(ws, '.Concerto', 'memory', 'rules.json'), '{"version":1,"rules":[]}\n', 'utf8');
+    await auditKnowledge(ws, { replay });
+    assert.equal(calls, 3, 'rules.json 变化后缓存失效重新重放');
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
 
@@ -824,6 +828,33 @@ test('升格晋升清掉 hardening 候选；已 promoted 重复同步不刷新 l
     await promotePromotionForIssue(ws, '77', ['secret-in-code']);
     const again = (await readKnowledge(ws)).items.find((i) => i.id === item.id);
     assert.equal(again.lastVerifiedAt, stamp, '已 promoted 重复同步不得刷新 lastVerifiedAt');
+  } finally { rmSync(ws, { recursive: true, force: true }); }
+});
+
+test('promotePromotionForIssue：多 @gate 线索按稳定顺序选 gate，不随报告顺序漂移', async () => {
+  const ws = tmpWs();
+  try {
+    const { item } = await addKnowledge(ws, {
+      rule: '多闸顺序', repos: ['lib'], nongate: '机器判不了', blame: ASSERTED,
+      source: [{ issue: '70' }, { issue: '72' }],
+    });
+    const seed = await readKnowledge(ws);
+    const cur = seed.items.find((i) => i.id === item.id);
+    cur.promotion = { state: 'opened', issueId: '78', at: '2026-01-01T00:00:00.000Z', gateIds: [], contentHash: '' };
+    await writeStore(ws, seed);
+    await promotePromotionForIssue(ws, '78', ['zeta-gate', 'alpha-gate']);
+    const first = (await readKnowledge(ws)).items.find((i) => i.id === item.id);
+    assert.equal(first.gate, 'alpha-gate');
+    await promotePromotionForIssue(ws, '78', ['zeta-gate', 'alpha-gate']);
+    const same = (await readKnowledge(ws)).items.find((i) => i.id === item.id);
+    assert.equal(same.gate, 'alpha-gate');
+    const reversedSeed = await readKnowledge(ws);
+    const rev = reversedSeed.items.find((i) => i.id === item.id);
+    rev.promotion = { ...rev.promotion, state: 'opened' };
+    await writeStore(ws, reversedSeed);
+    await promotePromotionForIssue(ws, '78', ['alpha-gate', 'zeta-gate']);
+    const second = (await readKnowledge(ws)).items.find((i) => i.id === item.id);
+    assert.equal(second.gate, 'alpha-gate');
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
 
