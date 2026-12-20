@@ -797,3 +797,65 @@ test('回归：单 query 整体 JSON 字节（含信封、hits 数组逗号与 r
   assert.ok(Buffer.byteLength(JSON.stringify(rTiny), 'utf8') <= 100, '极小预算下整包也不超上限');
   assert.equal(rTiny.truncated, 'TRUNCATED');
 });
+
+test('#319 真实宿主事件形状：正文提取走 data.content / data.message.content / data.arguments / inserted，len 不再为 0', () => {
+  const userParts = [{ type: 'text', text: '真实宿主 user 消息正文' }];
+  const asstParts = [
+    { type: 'reasoning', text: '想' },
+    { type: 'text', text: '答' },
+    { type: 'tool-call', id: 'call_1', name: 'pwsh', arguments: '{"command":"ls"}' },
+  ];
+  const resultParts = [{ type: 'text', text: 'out' }];
+  const inboxParts = [{ type: 'text', text: 'inbox' }];
+  // 宿主真实形状（无 ev.len、无 ev.ts，只有 time）：取自真实 DSH 会话日志的字段路径。
+  const real = [
+    { seq: 1, time: 1796611468742, type: 'user/message', surfaceOp: 'append', data: { role: 'user', content: userParts, source: { kind: 'user' }, id: 'u1' } },
+    { seq: 2, time: 1796611492359, type: 'assistant/message', data: { turn: 1, step: 1, message: { role: 'assistant', content: asstParts } } },
+    { seq: 3, time: 1796611492360, type: 'tool/call', data: { turn: 1, step: 1, callId: 'call_1', name: 'pwsh', arguments: '{"command":"ls"}' } },
+    { seq: 4, time: 1796611493088, type: 'tool/result', data: { turn: 1, step: 1, message: { role: 'tool', toolCallId: 'call_1', content: resultParts } } },
+    { seq: 5, time: 1796611466177, type: 'agent/inbox/spliced', data: { target: 'next-step', start: 0, inserted: [{ role: 'user', content: inboxParts, id: 'i1' }] } },
+  ];
+  const b64 = (v) => Buffer.byteLength(typeof v === 'string' ? v : JSON.stringify(v), 'utf8');
+
+  // classify：显式 ev.len 缺省时按真实字段计算。
+  assert.equal(classify(real[0]).len, b64(userParts), 'user/message → data.content');
+  assert.ok(classify(real[0]).len > 0, 'user/message len 必须非 0（#318 实测缺口）');
+  assert.equal(classify(real[1]).len, b64(asstParts), 'assistant/message → data.message.content');
+  assert.equal(classify(real[2]).len, b64('{"command":"ls"}'), 'tool/call → data.arguments');
+  assert.equal(classify(real[3]).len, b64(resultParts), 'tool/result → data.message.content');
+  assert.equal(classify(real[4]).len, b64([inboxParts]), 'agent/inbox/spliced → data.inserted[].content');
+
+  // project：块行 len 与 classify 一致，assistant 子项拆分同样共用内容路径。
+  const p = project(real);
+  const rows = p.blocks.flatMap((b) => b.rows);
+  const row = (seq, kind) => rows.find((r) => r.seq === seq && (!kind || r.kind === kind));
+  assert.equal(row(1).len, b64(userParts), '块行 user/message len 正确');
+  assert.ok(row(1).len > 0);
+  assert.equal(row(2, 'reasoning').len, b64('想'));
+  assert.equal(row(2, 'text').len, b64('答'));
+  assert.equal(row(2, 'tool-call').len, b64('{"command":"ls"}'));
+  assert.equal(row(3).len, b64('{"command":"ls"}'));
+  assert.equal(row(4).len, b64(resultParts));
+  assert.equal(row(5).len, b64([inboxParts]));
+});
+
+test('#319 内容边界：字符串 / 数组 / 空内容 / 缺失内容 / 显式 len 覆盖', () => {
+  const b64 = (v) => Buffer.byteLength(typeof v === 'string' ? v : JSON.stringify(v), 'utf8');
+  const cls = (extra) => classify({ seq: 1, type: 'user/message', ...extra });
+  assert.equal(cls({ data: { role: 'user', content: 'hello' } }).len, 5, '字符串内容按 UTF-8 字节');
+  assert.equal(cls({ data: { role: 'user', content: [{ type: 'text', text: '你好' }] } }).len,
+    b64([{ type: 'text', text: '你好' }]), '数组内容按 byteLen 现有语义（JSON 字节）');
+  assert.equal(cls({ data: { role: 'user', content: '' } }).len, 0, '空字符串内容 = 0');
+  assert.equal(cls({ data: { role: 'user' } }).len, 0, '缺失内容 = 0（不是 NaN）');
+  assert.equal(cls({ data: { role: 'user', content: 'hello' }, len: 5000 }).len, 5000, '显式合法 len 优先（流式/预计算）');
+  assert.equal(cls({ data: { role: 'user', content: 'hello' }, len: 0 }).len, 0, '显式 0 也是合法值');
+  assert.equal(cls({ data: { role: 'user', content: 'hello' }, len: null }).len, 5, 'null 不算显式 len（不走 Number(null)=0）');
+  assert.equal(cls({ data: { role: 'user', content: 'hello' }, len: '' }).len, 5, '空串不算显式 len');
+  assert.equal(cls({ data: { role: 'user', content: 'hello' }, len: -1 }).len, 5, '负数不算合法 len');
+  assert.equal(cls({ data: { role: 'user', content: 'hello' }, len: 'abc' }).len, 5, '非数值不算合法 len');
+
+  // 旧夹具形状保留回退：data.message.content / message.content / content / columns.content。
+  assert.equal(cls({ data: { message: { content: 'legacy' } } }).len, 6, '旧夹具 data.message.content 仍可读');
+  assert.equal(classify({ seq: 2, type: 'assistant/message', message: { content: [{ type: 'text', text: '答' }] } }).parts[0].len, 3,
+    'assistantParts 与 lenOf 共用内容提取 helper');
+});
