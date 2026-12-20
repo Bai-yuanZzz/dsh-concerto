@@ -29,7 +29,7 @@
 - 不把规则层当知识库用；不自动向系统提示词追加教训（自动规则满额即拒写，见 §2.1）。
 - 不提前抽独立包：核心先以数据契约 + 纯函数生命周期 + 适配层在 Concerto 内实现，等第二个宿主真正用到再抽。
 - 不因预算满就删事实词表、不加否定断言来「省字」；不静默滚动归档自动规则。
-- 不让审校无限重派：轮次上限交人；`skip` 留痕有期限。
+- 不让审校无限重派：默认 2 轮返工后仍 FAIL 转 `TRIAGING`，自动唤醒主管分流（不等待人工、不阻塞其他单、不新增管理角色或审批层，见 §5.1）；`skip` 留痕有期限。
 - 不把语义判断伪装成机器闸：机器只检确定性事实（三问是否填写、事故样本是否存在、判据在夹具上是否真红、环境字段是否齐全、轮次/数量/字符计数）。
 - 不把合并闸、审校、台账的既有职责搬走；本核心只提供契约、状态和读模型。
 
@@ -68,7 +68,7 @@
 | 4 | `nongate` 不会升级为 `gate` | 没有写回路径把经验升格成判据；`@gate:` 只由写者手填 | 完结的教训永远停在提示词侧 |
 | 5 | `weakGate` / `invalidGate` 只报告不回流 | `auditKnowledge` 只看 level（`FAIL` 或 `INPUT_SENSITIVE`），不真跑负例；且 `auditKnowledge` 用 `resolveMemoryRootDir(root)` 载入判据，合并闸则由 `runConstraintGate` 向子进程传 `dir: issue.worktree`（被测 diff 根）与 `rulesRoot: dir`（合并目标/主仓，可信规则根），由 `constraint-cli` 按 `rulesRoot` 加载判据；两边可信规则源未对齐，审计也不校验 `rulesRoot` 隔离 | 报告与真闸不同源，弱闸无法自动降级；若误把规则根统一到副本会引入自降级 |
 | 6 | hook 判据写域不足 | 判据声明的写域不覆盖 hook/CI/脚本等真实失败点（如 `.github/`、`scripts/hooks/`、`package.json` scripts） | 改到写域外时闸根本不触发 |
-| 7 | 候选无固定可见面 | 候选只在 `promotionCandidates` 与 `code_memory` 的片段里出现，没有稳定查询面 | 没人能稳定发现该升格的条目 |
+| 7 | 候选无固定可见面 | 候选只在 `promotionCandidates` 与 `code_memory` 的片段里出现，没有统一读模型、条数上限与确定性排序 | 没人能稳定发现该升格的条目，候选列表无界 |
 | 8 | `invalidBlame` 绕过排除 | 归因非法的条目读回无 `blame`，`!['lead','gate','unknown'].includes(i.blame?.role)` 让 `undefined` 通过 | 归因畸形反能升格 |
 | 9 | `archiveStale` 免疫范围过大 | 只看 `recurrenceOf >= 2`，不区分是否已验证/是否候选，免死范围覆盖所有复发性条目 | 未验证的旧结论永不过期，污染仍被反复召回 |
 | 10 | 手工 `rule add @gate:<id>` 仍生成 WARN 弱闸 | `addRuleCore` 给规则派生 `constraint = {id, level: 'WARN'}`；非 `INPUT_SENSITIVE` 的 WARN 在合并闸放行 | 在提示词里写「已落判据」但实际挡不住合并 |
@@ -88,10 +88,10 @@
 | `id` | 稳定 id（现有 `k-xxxxxx`） |
 | `level` | `repo`（仓库级公开知识库，`docs/knowledge/` 建议目录、进 git 经 PR 审查；repo scope 的 canonical）/ `workspace` / `session`（私有 `.Concerto/`，gitignored；仅限本环境/会话 scope 的条目，含本地 verified，**不得充当仓库公开层 canonical**）/ `factory`（安装级出厂偏好）；一类事实只有一个 canonical 归属：repo scope 归 `docs/knowledge/`（问题卡）或 `docs/ADR`（事实/决策），本地私有层对 repo 条目只存可再生的 `id + hash` 投影，同 id 冲突以 repo 层为准（见 §8.1/§8.3） |
 | `kind` | `fact` / `preference` / `invariant` / `problem` / `decision`；公开知识库的 `type` 取 `problem`/`fact`/`preference`/`decision`，不变量落判据/测试，不写进公开条目 |
-| `status` | `draft` / `verified` / `stale` / `retired` / `promoted`；**draft 不参与召回与候选**；`verified` 只在其 `level/scope` 内成立，本地 scope 的 verified 不自动成为公开层等价物；且仅由验证执行器记录派生（见 `verify`） |
+| `status` | `draft` / `verified` / `stale` / `retired` / `promoted`；**draft 不参与召回与候选**；`verified` 只在其 `level/scope` 内成立，本地 scope 的 verified 不自动成为公开层等价物；且仅由验证执行器记录派生（见 `verifyRefs`） |
 | `rule` / `detail` | 兼容现有字段：一句话结论与展开说明 |
-| `problem` | 问题卡：`symptom`（症状）、`errorSignature`（错误特征，规范化后的指纹）、`rootCause`、`solution`、`env`、`verifyRefs[]`（只读执行器记录引用） |
-| `verify` | **只读投影**，来自唯一验证执行器写入的 `VerifyRecord`：`{id, command|testId, exitCode, outputHash, at, env, commit, runner}`；调用方自带的 `verify` 字段在入库/PR 校验时被拒绝或剥离（`UNTRUSTED_VERIFY`），状态只从审计记录派生；只有执行器实际跑过并记录成功退出码（exitCode=0）才算 `verified`，失败/未跑记录不得转 verified |
+| `problem` | 问题卡：`symptom`（症状）、`errorSignature`（错误特征，规范化后的指纹）、`rootCause`、`solution`、`env`；验证记录引用统一走 `verifyRefs`（见下行） |
+| `verifyRefs` | **验证记录引用列表**（`VerifyRecord` id 列表），条目本身不存 `verify` 结果字段；记录由唯一验证执行器写入审计：`{id, command|testId, exitCode, outputHash, at, env, commit, runner}`；调用方自带的 `verify` 字段在入库/PR 校验时被拒绝或剥离（`UNTRUSTED_VERIFY`），状态只从审计记录派生；只有执行器实际跑过并记录成功退出码（exitCode=0）才算 `verified`，失败/未跑记录不得转 verified |
 | `fingerprint` | 复发键（一等字段）：`{gateId?, errorCode?, pathClass?, commandClass?}` 或规范化 `errorSignature`；文本相似只能作提示，不能当同因 |
 | `env` | 结构化环境：`{os, runtime, sandbox, network, versions}`；跨环境使用要提示或降级 |
 | `scope` | `{repos[], folders[], roles[], env}`；检索按作用域过滤 |
@@ -109,6 +109,8 @@
 保存语义：文本合并（Jaccard 等）只给建议，需显式确认；合并保留双方 `source[]`；指纹相同才自动计复发。同一 errorSignature 且同 scope 的条目可合并；解法冲突时新建条目并用 `supersedes` 关联，不覆盖已验证的旧条目。
 
 验证边界：`verify` 记录只由唯一验证执行器（verify-runner，受保护适配器）在真实沙箱执行后写入审计存储；worker 只能提交「请求运行某命令/测试」的意图，不能直接写记录，也不能在报告/条目中自带 `verify`。读取方只信审计里的 `VerifyRecord`，条目只保存 `verifyRefs`（记录 id 列表）；`exitCode`/`outputHash`/`at`/`env`/`commit`/`runner` 等字段由执行器生成、调用方不可覆盖。
+
+公开层（§8.2）schema 与本节同口径：只存 `verifyRefs`（不设 `verify` 结果字段）、`scope` 取同一形态的 repo 级子集、`status` 只允许 `draft`/`verified`/`stale`；`promoted`/`retired` 仅私有层，`invariant` 不入公开层。
 
 ### 3.2 提示词规则（`rules.json`）
 
@@ -129,7 +131,7 @@
 入口纪律：
 
 - **满额拒写，不静默滚动**：自动规则超过 `AUTO_BUDGET_CHARS` 或整块超过 `SECTION_MAX_CHARS` 时拒写，回执列出现有规则与候选删除项；被拒的教训写入知识条目并置 `blockedReason = 'auto-budget'`，进有界候选队列（带过期），不再逐条开 open item。
-- **factory 与人工边界**：factory 规则用 `factoryId` 标识；显式删除记入 `disabledFactoryRules`（按身份不按 source），永不因补种复活；`ensureFactoryRules` 到顶返回 `skipped: 'budget'`，不静默 break（factory 是否计入 `MAX_RULES` 见 §10 未决决策）。
+- **factory 与人工边界**：factory 规则用 `factoryId` 标识；显式删除记入 `disabledFactoryRules`（按身份不按 source），永不因补种复活；`ensureFactoryRules` 到顶返回 `skipped: 'budget'`，不静默 break；factory 规则计入 `MAX_RULES` 总量但不参与自动轮转/归档（只可显式删除），不占 `AUTO_BUDGET_CHARS` 自动字符配额（见 §10 裁定 3）。
 - **退役**：手工/自动规则只能经显式 `rule remove`/退役进入归档并留理由；跑批不自动删自动规则。
 - **注入**：只注入当前 rules 快照，会话开始冻结快照（`rules` 与知识版本 hash）；会话中新增走尾部提醒，新会话才换快照。动态文本不放进 `prompt.section.text`，避免打穿前缀缓存。知识/规则文本渲染为 `sourceKind + authority: data-only`，只当数据，不当指令。
 
@@ -171,7 +173,7 @@
 - 幂等：幂等键 = `knowledgeId + contentHash`；`promote` 遇到已有未关闭/已验证的升格关系时返回 `ALREADY_PROMOTED` 并带 issue id（`--force` 例外）；重复调用不新建单。
 - 写回：合并/验证钩子把 `gateIds`、`status = promoted`、`lastVerifiedAt` 写回条目，并从候选默认排除（E1）；条目因 `promote` 建单时在条目上写 `promotion` 记录，写失败或单被取消时回退状态。
 - 升格单 body 必须由条目生成 `## 怎么做`（判据类型、负例/正例夹具、回归测试位置、写域、验收命令）；按 `repos` 定位仓库写域，定位失败返回 `UNSUPPORTED_SCOPE`，不写死 `lib/test/docs`。
-- 条目为 `draft`、`invalidBlame`、归因为 `lead/gate/unknown`、已 `promoted`/`retired` 的都不进候选（正向白名单，不靠排除法）。
+- 条目为 `draft`、`invalidBlame`、`implied`（待归因）、归因为 `lead/gate/unknown`、已 `promoted`/`retired` 的都不进候选（正向白名单，不靠排除法）。
 
 ## 4. 两个闭环
 
@@ -179,12 +181,12 @@
 
 1. **采集**：worker 结算报告的 `- [经验]` 行或问题卡经 `harvestAndStore` 入库；生成 `fingerprint`、`source`、`blame`；`draft` 先不入候选。
 2. **验证**：只能由唯一验证执行器（verify-runner）实际跑命令/测试并写入不可由调用方覆盖的 `VerifyRecord`（命令、退出码、输出哈希、时间、环境、commit、执行器标记）；条目只引用其记录 id。调用方在报告/条目里自带的 `verify` 一律拒绝或剥离（`UNTRUSTED_VERIFY`）；失败也记录（标 `stale` 或保留失败原因）；无执行器记录不进召回、不能标 `verified`。
-3. **复发计数与候选**：按 `fingerprint` 统计来源去重键集合（`sourceKey = (repoKey, issueId)`，空 issue 不计、手记可显式标记键）中的不同键数量，不是裸 issue 号，也不看展示用 `source[]` 是否被裁剪；重复写入/事件重放按 `sourceKey` 幂等，不重复计数。达到 `PROMOTE_MIN = 2` 且归因有效（非 `lead/gate/unknown`、非 `invalidBlame`）、`nongate`、未升格/未退役的条目进固定候选读模型（确定性排序：复发次数降序、时间降序；`code_memory action=knowledge` 的升格候选段 + 主管锚点摘要，不另建文件）。跨仓库同因要显式标记 `sameCause` 才合并计数。
+3. **复发计数与候选**：按 `fingerprint` 统计来源去重键集合（`sourceKey = (repoKey, issueId)`，空 issue 不计、手记可显式标记键）中的不同键数量，不是裸 issue 号，也不看展示用 `source[]` 是否被裁剪；重复写入/事件重放按 `sourceKey` 幂等，不重复计数。达到 `PROMOTE_MIN = 2` 且归因有效（`blame.role ∈ {implementer, reviewer, ...}`、非 `lead/gate/unknown`、无 `invalidBlame`/`implied`）、`nongate`、未升格/未退役的条目进统一候选读模型（数量上限 + 过期；确定性排序：复发次数降序、时间降序；`code_memory action=knowledge` 的升格候选段 + 主管锚点摘要，不另建文件）。跨仓库同因要显式标记 `sameCause` 才合并计数。
 4. **分类**：
    - **事实**：写进 docs/注释/知识条目（带出处），不写进规则；
    - **偏好**：作为 lesson 进 `rules.json`（三问齐全，受自动预算约束，满额拒写并列候选）；
    - **不变量**：准备升格为机器判据，必须能给出负例与回归测试。
-5. **升格**：`promote` 取候选条目，生成带 `## 怎么做` 的升格单（幂等）；节奏见 §10 未决决策。
+5. **升格**：`promote` 取候选条目，生成带 `## 怎么做` 的升格单（幂等）；只暴露有界候选，由 lead/人按节奏 promote，不自动建升格单（§10 裁定 2）。
 6. **建闸验闸**：worker 写判据（diff / hook / pure-test）、负例夹具与回归测试；reviewer 在独立边界重放负例（必须红）+ 正例（必须绿）；合并闸与审计按同源可信 `rulesRoot` 加载并隔离 `diffRoot`（§3.3）。
 7. **写回**：验证通过后条目写 `gate`、`promotion.state = verified`、`lastVerifiedAt`；未通过的条目保持候选并记录失败反馈；升格单关闭。
 8. **退役复核**：`reviewAfter` 到期或判据长期无命中/已被替代时，由人复核退役（留 `retiredReason`）；退役不进自动归档，不静默删除。
@@ -213,7 +215,7 @@
 | 规则元数据最小集 | 只有 `source/origin`、`owner`、`reviewAfter`、`answers` 四项，其余默认自动带出 | 旧规则读回自动补默认或进入复核清单，不阻断读取 |
 | 满额拒写 | `autoBudgetRefusal` 拒写并列出现有规则/建议删除项/候选；不滚动归档自动规则；教训落 `blockedReason: auto-budget` 进有界候选队列 | 预算加满后再加一条 → 规则数不变、回执含候选、知识条目存在、无新逐条待办 |
 | 不新增管理 Agent/审批 | 沿用 lead/reviewer/合并闸；不新增角色、不发新消息链路 | diff 中不出现新角色/新服务/新常驻脚本 |
-| 审校轮次上限交人 | 台账记录 review 轮次字段；超过阈值（默认建议 2 轮返工）后 `dispatch` 拒绝重派、转 APPROVING/交人确认 | 第 3 次重派被拒并给出交人入口；台账 `reviewRounds` 可查 |
+| 超轮次自动 triage | 台账记录 `reviewRounds`；第 2 轮返工后仍 FAIL 转 `TRIAGING` 并自动唤醒主管分流，主管四选一（继续/拆单/改范围/搁置），每单最多 2 次 triage，详见 §5.1 | 第 2 轮后 FAIL → `TRIAGING` 且主管被唤醒；四动作与 2 次上限有测试；台账 `reviewRounds`/`triage` 可查 |
 | skip 留痕有期限 | `skipReview`/`skipTest` 留痕带 `expiresAt`（建议 7 天或下一单），过期未确认不继承 | 过期 skip 不再放行；事件日志有 `skip_grant`/`skip_expire` |
 | 闸必须带会红测试 | 判据定义必填负例夹具；审查与审计真跑负例，必须红 | 无负例的判据不接合并闸；负例不红 → 判据判错/拒 |
 | 少量结果指标 | 只取：规则净增、注入字符、闸命中/误杀、缺陷逃逸、返工轮次；指标从台账字段/判据命中计算，不从报告文本自报 | 指标可由事件/台账重算；缺字段显式标 unknown |
@@ -223,6 +225,19 @@
 | 元数据变官僚防线 | 字段有默认值，只有人工新增规则/升格需要填；到期只提醒不自动删 | 空默认规则仍可读可用；复核清单条数有上限 |
 | 联网权限/离线降级 | 外部搜索先报次数与目标等许可；未获许可/离线只走本地并标注 | 未审批联网调用被拒；离线路径返回 `degraded` 标记 |
 | 暂不机器化 | 语义判断（是否同因、是否值得升格）留人审；机器只做确定性检查（填写、夹具存在、负例真红、环境字段、计数） | 设计评审清单包含 E5 项，实现单不新增「语义判据」 |
+
+### 5.1 超轮次自动 triage（状态与流程）
+
+- **状态**：`TRIAGING`（审校 FAIL 超轮待主管分流）、`PARKED`（搁置，写明原因与恢复条件）；二者都只落在 issue 台账字段，不新增管理角色或审批层。
+- **触发条件**：默认 2 轮因审校 FAIL 触发的返工；第 2 轮返工后仍 FAIL 时，issue 转 `TRIAGING` 并自动唤醒主管分流，不等待人工、不阻塞其他单。
+- **四种动作（主管只能选）**：
+  1. **继续**：把 FAIL 发现逐条改写成具体修订计划并重置轮次；
+  2. **拆单**：拆成最多 3 个更窄子单，父单关闭或挂起留链接；
+  3. **改范围**：改写任务书或写域后重派并清零轮次；
+  4. **搁置**：转 `PARKED`，写清原因与恢复条件。
+- **上限**：每单最多 2 次 triage；仍失败自动 `PARKED`。
+- **审计与通知**：每次决定写入 `progress`/`audit`；仅 `PARKED` 或需改政策/范围时非阻塞通知用户；主管不能把 FAIL 改成 PASS；`skip` 仍需用户批准。
+- **验收断言**：第 2 轮返工后仍 FAIL → issue 为 `TRIAGING` 且主管被自动唤醒（不等待人工）；四种动作各自落 `progress`/`audit` 且状态正确迁移；第 2 次 triage 后仍失败 → 自动 `PARKED` 且带原因/恢复条件；`reviewRounds`/`triage` 字段可查；主管无法把 FAIL 写回 PASS；`skip` 未经用户批准不放行。
 
 ## 6. 通用化边界与适配器
 
@@ -263,7 +278,7 @@
 | X3 | 判据自指闸：worker 同单改弱判据引擎/删挡住自己的判据/用副本判据自降级 | 受保护核心清单（判据引擎/gate-policy/合并闸/锁）；改它们强制人类审校或双人审；删/弱化已有判据单独阻断并有负例测试；合并闸保留隔离：`rulesRoot=合并目标/主仓` 加载判据与规则（`runConstraintGate` 传 `rulesRoot: dir`、`constraint-cli` 按 `rulesRoot` 加载），被测 `diffRoot=issue.worktree`，副本内改判据/规则不生效；审计与合并用同一可信 `rulesRoot` | 改核心或删判据的 diff 被阻断并给出交人路径；副本里放宽/删除判据的 diff 仍按主仓 `rulesRoot` 判红；测试覆盖该阻断与规则根隔离 |
 | X4 | factory 规则只增不减挤干预算，`ensureFactoryRules` 到顶静默 break | factory 规则纳入预算测试并带 `reviewAfter`；到顶返回 `skipped: 'budget'`，不静默；`disabledFactoryRules` 记删除 | 预算满时 ensure 返回 skipped 且回执可见；删除的 factory 不复活 |
 | X5 | 预算满拒写造成教训黑洞 | 拒写时落知识条目/问题卡 `blockedReason: 'auto-budget'` 进候选；候选数量上限 + 过期 | 满额写入后知识条目存在且进候选；候选超过上限时旧候选过期 |
-| X6 | 审校轮次上限与指标只是提示词口号，报告文本可被少写博弈 | 台账记 `reviewRounds` 字段；超限 `dispatch` 拒转 APPROVING/交人；指标只从台账字段/判据命中计算 | 第 N+1 轮重派被拒；指标重算与台账一致 |
+| X6 | 审校轮次上限与指标只是提示词口号，报告文本可被少写博弈 | 台账记 `reviewRounds` 字段；第 2 轮返工后仍 FAIL 转 `TRIAGING` 自动唤醒主管分流（每单最多 2 次，再失败自动 `PARKED`，§5.1）；指标只从台账字段/判据命中计算 | 第 2 轮后 FAIL 转 `TRIAGING` 并唤醒主管；第 2 次 triage 后仍失败自动 `PARKED`；指标重算与台账一致 |
 | E1 | 升格后原条目状态无迁移，候选长期噪声 | promote 写回状态；合并钩子迁 `@gate`/`promoted`；候选默认排除已处理 | 升格完成后条目不再出现在候选；状态可查 |
 | E2 | 多宿主/多仓前未定 canonical 层级 | 仓库级 = 版本化公开知识/判据/规则（repo canonical）；工作区/会话级 = 本机私有（草稿/缓存/仅本地 scope 结论，非公开 canonical）；安装级 = 出厂偏好；写入声明 `level`，检索按 level 过滤 | 检索只返回当前 level 及允许继承项；写入缺 level 被拒或取默认；本地 scope 条目不得伪装 repo 级 |
 | E3 | 环境范围无 schema 跨环境误用 | `env` 结构化（os/版本/权限/网络可达性）；召回按当前 env 匹配过滤/降级并 warning | 不匹配 env 的条目被降级并显示 warning；env 字段缺失不冒充匹配 |
@@ -282,8 +297,8 @@
 - **幂等与状态**：promote、写回、事件重放、缓存重建、来源裁剪要可重复执行不产生重复单/重复计数。收口：幂等键 + 状态机 + 事件唯一 id（`source_seen` 按 `sourceKey` 幂等）+ 持久去重键集 + 写前版本校验（§3.1、§3.4、§3.5、E1）。
 - **迁移 lastCheck / live / 并发 / 锁**：`open.json` 的 `lastCheck`、`live.json` 缓存与知识/规则多进程写入会互相覆盖或把缓存当真相。收口：`live.json` 标记派生缓存可重建；跨进程锁（`fs-lock`）+ 原子写 + 写前版本校验；迁移先 dry-run 并备份；批量归档入口单独设计并留痕（不再依赖人工面板 token 的单条清理）。
 - **元数据变官僚**：`owner`/`reviewAfter`/三问变强制填空。收口：字段默认值、只对人工新增/升格强制填写、过期只提醒不自动删、复核清单有上限（§5）。
-- **factory 轮转**：出厂规则到顶后静默停止补种或删除后复活。收口：`ensureFactoryRules` 返回 `skipped: 'budget'`、`disabledFactoryRules` 按身份记录、factory 配额与 `MAX_RULES` 口径保持单一（§10 未决、X4）。
-- **审校疲劳 / 无限重派**：同一问题反复打回，审校与实现互相耗轮次。收口：台账 `reviewRounds` 计数、超限交人、随轮次带「未解决发现」清单（X6、§5）。
+- **factory 轮转**：出厂规则到顶后静默停止补种或删除后复活。收口：`ensureFactoryRules` 返回 `skipped: 'budget'`、`disabledFactoryRules` 按身份记录、factory 计入 `MAX_RULES` 总量但不参与自动轮转/归档且不占 `AUTO_BUDGET_CHARS`（§10 裁定 3、X4）。
+- **审校疲劳 / 无限重派**：同一问题反复打回，审校与实现互相耗轮次。收口：台账 `reviewRounds` 计数、第 2 轮返工后仍 FAIL 转 `TRIAGING` 自动唤醒主管分流（最多 2 次，再失败自动 `PARKED`）、随轮次带「未解决发现」清单（X6、§5.1）。
 - **通知重复**：同一教训/待办/提醒被多个入口重复生成（open item、live 缓存、会话提醒）。收口：统一读模型 + 幂等 key（指纹/事件 id），同一会话只提醒一次，派生缓存不进真相。
 - **跨仓库 / 跨项目范围**：知识、复发计数、共享与 canonical 位置跨仓库时口径不一。收口：`level` + `scope` 过滤、`(repoKey, issueId)` 或指纹计数、显式 `sameCause`、`shareable` 与角色过滤（H2/E2/M3）。
 - **提示词前缀缓存**：动态规则/知识注入打穿 system 前缀缓存。收口：会话开始冻结快照、会话中走尾部提醒、渲染 hash 测试（X1）。
@@ -324,13 +339,13 @@
 |---|---|
 | `id` | 稳定 id；repo 层是此 id 的 canonical，本地私有层对同 id 只保留 `id+hash` 只读投影（同 id 冲突以 repo 为准） |
 | `type` | `problem` / `fact` / `preference` / `decision`（不变量不在此列，落判据/测试） |
-| `status` | `draft` / `verified` / `stale`；只有 verified 进入默认召回 |
+| `status` | 公开层仅允许 `draft` / `verified` / `stale`（只有 verified 进入默认召回）；§3.1 的 `promoted`/`retired` 仅私有层，`invariant` 不发布到公开层；公开条目退役经 PR 删除或改为 `stale` 并写明理由 |
 | `title` | 标题/一句话结论 |
 | `symptoms` | 错误码、关键词、症状描述（供检索与指纹匹配） |
-| `scope` | `{repo, pkg, path, env}`：作用域与环境 |
+| `scope` | 与 §3.1 同一形态 `{repos[], folders[], roles[], env}`；公开层只允许 repo 级：`repos` 非空且含本仓库，`roles` 留空，检索按仓库/路径/env 过滤 |
 | `cause` | 根因 |
 | `solution` | 解法（含适用条件/不适用条件） |
-| `verify` | 命令或测试 id、结果、commit 与验证记录引用（`VerifyRecord` id / CI run）；只是声明/引用，`status=verified` 须由执行器/CI 生成的记录支持，调用方自带的结果不直接采信（见 §3.1） |
+| `verifyRefs` | 验证记录引用列表（`VerifyRecord` id / CI run）；条目只存引用不存 `verify` 结果字段，`status=verified` 须由执行器/CI 生成的记录支持，调用方自带 `verify` 被拒/剥离（见 §3.1） |
 | `sourceIssues` / `PR` / `commits` | 来源 issue、PR、提交 |
 | `tags` / `owner` | 标签与负责人 |
 | `createdAt` / `updatedAt` / `lastVerifiedAt` / `reviewAfter` | 生命周期时间 |
@@ -390,7 +405,7 @@
 
 ### 步骤 3：规则入口与元数据（三问、预算、factory、注入快照）
 
-- 改动面：`addRule` 增加 `answers/owner/reviewAfter` 最小元数据与三问必填；满额拒写不静默滚动，拒写回执列候选；自动规则不再因满额触发归档；被拒教训进 `blockedReason: 'auto-budget'`；`ensureFactoryRules` 到顶返回 `skipped: 'budget'`；`disabledFactoryRules` 身份语义保持；规则渲染冻结会话快照（X1）、data-only（M5）；是否允许手工 `@gate` 按 §10 定论后接线。
+- 改动面：`addRule` 增加 `answers/owner/reviewAfter` 最小元数据与三问必填；满额拒写不静默滚动，拒写回执列候选；自动规则不再因满额触发归档；被拒教训进 `blockedReason: 'auto-budget'`；`ensureFactoryRules` 到顶返回 `skipped: 'budget'`；`disabledFactoryRules` 身份语义保持；规则渲染冻结会话快照（X1）、data-only（M5）；手工 `@gate` 只作待升格线索，不派生 `constraint`、不阻塞合并（§10 裁定 1）。
 - 验收要点：三问缺项拒写；预算满时规则数不变且回执含建议删项与候选；factory 到顶不静默；删 factory 不复活；同会话系统段 hash 不变、新会话更新；手工 `@gate` 不再产生无法阻挡的「假已落闸」状态。
 - 已知风险：给既有 18 条规则补元数据若强制回填会变成一次官僚工程——允许默认值/复核清单而不是硬补全；冻结快照会增加「同会话看不到新规则」的预期偏差，需在提醒里写清楚；手工 `@gate` 收紧影响旧习惯。
 
@@ -403,17 +418,19 @@
 ### 步骤 5：测试与文档收尾（含 X3/X6/E5 与文档闸）
 
 - 改动面：单元测试覆盖纯函数（schema、指纹/复发、候选过滤、幂等键、预算计算、负面 TTL、升格状态机）；真实进程边界测试（判据负例重放、hook、并发写、跨进程锁）；文档/行号判据测试（`doc-line-ref-basis`、`doc-line-ref-targets`、changelog 碎片）；受保护核心清单与审校轮次/指标台账字段（X3/X6）；更新 `docs/memory-architecture.md`、`docs/collaboration.md`、`docs/self-maintaining-core-design.md` 的引用关系（不复制正文）。
-- 验收要点：`npm test` 绿；`node scripts/self-check-constraints.mjs` 绿；相关文档的基准 banner 与引用通过判据测试；每个闸都有负例重放测试（负例不红则测试红）；审校轮次超限与 skip 过期行为有测试；无「语义判据」实现。
+- 验收要点：`npm test` 绿；`node scripts/self-check-constraints.mjs` 绿；相关文档的基准 banner 与引用通过判据测试；每个闸都有负例重放测试（负例不红则测试红）；审校轮次超限转 `TRIAGING`、四种 triage 动作与 2 次上限、skip 过期行为有测试；无「语义判据」实现。
 - 已知风险：全量测试在受限沙箱可能遇到 spawn 隔离限制，需按仓内既有 `--test-isolation=none` 或直跑测试文件的方式验证（真实新进程边界）；文档更新可能触发行号基准重取；测试面扩大拖慢合并，需要把新测试保持在必要最小集。
 
-## 10. 未决决策（需用户拍板后接线）
+## 10. 已裁定决策（2026-12-20）
 
-1. **人工 `rule add @gate:<id>` 去留**：选项 A 拒绝用手工规则冒充闸（只允许作为待升格线索，不派生 `constraint`，不阻塞合并）；选项 B 保留但仅当判据经负例验证且为 `FAIL`/敏感项时才派生，否则拒写并提示改走 `promote`。倾向 A，规则层不再承载「已落闸」的声明。取舍在于存量手工规则与习惯迁移成本。
-2. **复发只暴露候选还是自动 promote**：选项 A 只暴露有界候选列表，由 lead/人按节奏 promote（默认）；选项 B 达到阈值自动建升格单（需幂等 + 上限 + 冷却）。倾向先 A，等候选面稳定后再评估自动化的阈值。
-3. **factory 规则是否计入 `MAX_RULES`**：计入总量但不被自动轮转（只可显式删），或完全排除在 `MAX_RULES` 之外单独配额。前者防总量失控，后者保出厂稳定；需与 `AUTO_BUDGET_CHARS` 的占比口径一起定。
-4. **闸类型与是否强制「负例 + 回归测试」**：建议三种类型（diff / hook / pure-test）都必须有负例夹具 + 至少一个回归测试才允许接合并闸；不满足的只能作为观察项（WARN 记录）或直接拒接。待定是否允许对纯测试类放宽正例。
-5. **审校轮次上限**：建议默认 2 轮返工后交人（`APPROVING` 或转用户），超限 `dispatch` 拒绝重派；是否按单类型（文档单/代码单）区分上限待定。
-6. **跨项目知识共享范围**：默认 repo 级；跨项目共享需条目 `shareable: true` + 用户确认 + 显式发布（本地私有 verified 不自动可见）；工作区级共享索引是否允许、以及安装级出厂知识是否自动注入所有项目待定（与 E2 层级一起定）。
+用户已于 2026-12-20 拍板以下六项，作为实现单的定稿依据：
+
+1. **人工 `rule add @gate:<id>`（选 A）**：拒绝用人工规则冒充机器闸；`@gate` 只作为待升格线索，不派生 `constraint`、不阻塞合并。规则层不再承载「已落闸」的声明。
+2. **复发候选（选 A）**：达到阈值只暴露有界候选列表（数量上限 + 确定性排序 + 统一读模型，见 §4.1 第 3 步），由 lead/人按节奏 `promote`；不自动建升格单。
+3. **factory 规则与预算**：factory 规则计入 `MAX_RULES` 总量，但不参与自动轮转/自动归档，只能显式删除；`AUTO_BUDGET_CHARS` 只计自动规则字符（factory 不占自动字符配额）；整体注入仍受 `SECTION_MAX_CHARS` 约束；到顶时 `ensureFactoryRules` 返回 `skipped: 'budget'` 而非静默 break。
+4. **闸类型与验收**：`diff` / `hook` / `pure-test` 三类闸都必须有负例夹具 + 至少一个回归测试（修复样本通过）才允许接合并闸，纯测试类不放宽；不满足者只能作为 WARN 观察项、不得参与阻断。
+5. **审校轮次上限**：默认 2 轮因审校 FAIL 触发的返工；第 2 轮返工后仍 FAIL 时，issue 转 `TRIAGING` 并自动唤醒主管分流，不等待人工、不阻塞其他单。主管只能选：继续（把 FAIL 发现逐条改写成具体修订计划并重置轮次）/ 拆单（最多 3 个更窄子单，父单关闭或挂起留链接）/ 改范围（改写任务书或写域后重派并清零）/ 搁置（`PARKED`，写清原因与恢复条件）。每单最多 2 次 triage，仍失败自动 `PARKED`；不新增管理角色或审批层；主管不能把 FAIL 改成 PASS；`skip` 仍需用户批准；每次决定写 `progress`/`audit`，仅 `PARKED` 或需改政策/范围时非阻塞通知用户。详见 §5.1。
+6. **跨项目知识共享范围**：默认 repo 级共享；跨项目需 `shareable:true` + 用户确认 + 显式发布；本地私有 verified 不自动可见；工作区级共享索引暂不做；安装级出厂知识不自动注入项目知识库（仅按安装级规则注入）。
 
 ## 11. 附：与现有文档的关系
 
