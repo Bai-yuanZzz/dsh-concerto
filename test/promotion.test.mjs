@@ -23,7 +23,7 @@ import { setAction } from '../lib/tools-concerto-set.js';
 import { applyRemoteActions } from '../lib/watcher-remote.js';
 import { reconcile } from '../lib/remote-sync.js';
 import { defBlocksOf, gatesProducedByMerge } from '../lib/concerto-gate-provenance.js';
-import { runReplay } from '../lib/constraint-replay.js';
+import { runFixture, runReplay } from '../lib/constraint-replay.js';
 import { mainWorktreeOf, probeMainWorktree } from '../lib/concerto-ledger-root.js';
 
 function tmpWs() {
@@ -303,6 +303,132 @@ test('runReplay：负例 UNKNOWN/抛错不判 not_red；正例 UNKNOWN/WARN 不�
   });
   assert.equal(ok.positive?.pass, true, '正例 PASS 才算通过');
   assert.equal(ok.status, 'red');
+});
+
+test('runFixture：夹具路径越界（../、..\\、绝对路径）拒绝，不写/不删临时仓外文件', () => {
+  const name = `replay-victim-${process.pid}-${Date.now()}.txt`;
+  const victim = join(tmpdir(), name);
+  writeFileSync(victim, 'keep', 'utf8');
+  const mod = { checkDiff: () => { throw new Error('越界夹具不得跑到 checkDiff'); } };
+  const cases = [
+    { base: { [`../${name}`]: 'pwn' } },
+    { files: { [`..\\${name}`]: 'pwn' } },
+    { files: { [victim]: 'pwn' } },
+    { deletes: [`../${name}`] },
+  ];
+  try {
+    for (const fx of cases) assert.throws(() => runFixture(mod, {}, fx), /FIXTURE_PATH/);
+    assert.equal(readFileSync(victim, 'utf8'), 'keep', '临时仓外文件不得被写入或删除');
+  } finally { rmSync(victim, { force: true }); }
+});
+
+test('gatesProducedByMerge：搬家/复制既有判据块与改 docs 行都不算产出', () => {
+  const ws = mkdtempSync(join(tmpdir(), 'promote-move-'));
+  try {
+    mkdirSync(join(ws, 'lib'), { recursive: true });
+    mkdirSync(join(ws, 'docs'), { recursive: true });
+    const git = (args) => execFileSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@example.com', ...args], { cwd: ws, stdio: 'ignore' });
+    git(['init', '-q']);
+    const baseDefs = readFileSync(new URL('../lib/constraint-defs-core.js', import.meta.url), 'utf8');
+    writeFileSync(join(ws, 'lib', 'constraint-defs-core.js'), baseDefs, 'utf8');
+    writeFileSync(join(ws, 'docs', 'constraints.md'),
+      '# 判据\n\n| id | level | 判据 | 检查 | 处置 |\n| --- | --- | --- | --- | --- |\n| dependency-added | WARN | 旧描述 | 检查 | 处置 |\n', 'utf8');
+    git(['add', '-A']);
+    git(['commit', '-q', '-m', 'base']);
+    // 把既有 secret-in-code 定义块原样复制到另一个 defs 文件：不算产出。
+    const block = defBlocksOf(baseDefs).get('secret-in-code');
+    assert.ok(block, '夹具必须取到既有判据块');
+    writeFileSync(join(ws, 'lib', 'constraint-defs-copy.js'), `export const COPY = [\n${block}\n];\n`, 'utf8');
+    git(['add', '-A']);
+    git(['commit', '-q', '-m', 'move copy']);
+    const mcCopy = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: ws, encoding: 'utf8' }).trim();
+    assert.deepEqual(gatesProducedByMerge(ws, mcCopy, ['secret-in-code']).produced, [], '搬家/复制既有定义不得算产出');
+    // 只改 docs/constraints.md 既有判据行：不算产出。
+    writeFileSync(join(ws, 'docs', 'constraints.md'),
+      '# 判据\n\n| id | level | 判据 | 检查 | 处置 |\n| --- | --- | --- | --- | --- |\n| dependency-added | WARN | 新描述 | 检查 | 处置 |\n', 'utf8');
+    git(['add', '-A']);
+    git(['commit', '-q', '-m', 'docs row']);
+    const mcDocs = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: ws, encoding: 'utf8' }).trim();
+    assert.deepEqual(gatesProducedByMerge(ws, mcDocs, ['dependency-added']).produced, [], '改 docs 行不得算产出');
+  } finally { rmSync(ws, { recursive: true, force: true }); }
+});
+
+test('auditKnowledge：重放期间条目被并发换上新闸，降级写回不得删除新闸', async () => {
+  const ws = tmpWs();
+  try {
+    const { item } = await addKnowledge(ws, { rule: '并发换闸', repos: ['lib'], source: { issue: '72' }, gate: 'dependency-added' });
+    const catalog = [{ id: 'dependency-added', level: 'WARN' }, { id: 'secret-in-code', level: 'FAIL' }];
+    let swapped = false;
+    const replay = (_root, gateId) => {
+      if (gateId === 'dependency-added' && !swapped) {
+        swapped = true;
+        const file = knowledgeFilePath(ws);
+        const raw = JSON.parse(readFileSync(file, 'utf8'));
+        raw.items.find((i) => i.id === item.id).gate = 'secret-in-code';
+        writeFileSync(file, JSON.stringify(raw, null, 2), 'utf8');
+      }
+      return { status: 'not_red', red: false, reason: 'NEGATIVE_NOT_HIT', catalog };
+    };
+    const audit = await auditKnowledge(ws, { replay });
+    const cur = (await readKnowledge(ws)).items.find((i) => i.id === item.id);
+    assert.equal(cur.gate, 'secret-in-code', '并发换上的新闸不得被旧弱闸降级删掉');
+    assert.equal(cur.nongate, undefined);
+    assert.equal(cur.hardening, undefined);
+    assert.equal(audit.weakGate.length, 0);
+    assert.ok(audit.unverifiedGate.some((b) => b.id === item.id && b.reason === 'GATE_CHANGED_DURING_AUDIT'), JSON.stringify(audit));
+  } finally { rmSync(ws, { recursive: true, force: true }); }
+});
+
+test('auditKnowledge：重放结果按 (gate, 判据文件指纹) 缓存，文件未变不重复重放', async () => {
+  const ws = tmpWs();
+  try {
+    await addKnowledge(ws, { rule: '缓存重放', repos: ['lib'], source: { issue: '72' }, gate: 'dependency-added' });
+    const catalog = [{ id: 'dependency-added', level: 'WARN' }];
+    let calls = 0;
+    const replay = () => {
+      calls += 1;
+      return { status: 'red', red: true, catalog, positive: { checked: true, pass: true } };
+    };
+    await auditKnowledge(ws, { replay });
+    await auditKnowledge(ws, { replay });
+    assert.equal(calls, 1, '同一 gate 同一判据文件指纹只重放一次');
+    mkdirSync(join(ws, 'lib'), { recursive: true });
+    writeFileSync(join(ws, 'lib', 'constraint-defs-x.js'), 'export const X = [];\n', 'utf8');
+    await auditKnowledge(ws, { replay });
+    assert.equal(calls, 2, '判据文件变化后缓存失效重新重放');
+  } finally { rmSync(ws, { recursive: true, force: true }); }
+});
+
+test('auditKnowledge：已 promoted 条目被降级后退回 retired/active，非 force promote 可重入', async () => {
+  const ws = tmpWs();
+  try {
+    const repo = basename(ws).toLowerCase();
+    const { item } = await addKnowledge(ws, {
+      rule: '降级后可重入', repos: [repo], nongate: '机器判不了', blame: ASSERTED,
+      source: [{ issue: '70' }, { issue: '72' }],
+    });
+    const store = await readKnowledge(ws);
+    const cur = store.items.find((i) => i.id === item.id);
+    cur.status = 'promoted';
+    cur.gate = 'dependency-added';
+    delete cur.nongate;
+    cur.promotion = { state: 'promoted', issueId: '90', at: '2026-01-01T00:00:00.000Z', gateIds: ['dependency-added'], contentHash: '' };
+    await writeStore(ws, store);
+    const catalog = [{ id: 'dependency-added', level: 'WARN' }, { id: 'secret-in-code', level: 'FAIL' }];
+    const replay = (_r, gateId) => (gateId === 'dependency-added'
+      ? { status: 'not_red', red: false, reason: 'NEGATIVE_NOT_HIT', catalog }
+      : { status: 'red', red: true, catalog, positive: { checked: true, pass: true } });
+    const audit = await auditKnowledge(ws, { replay });
+    assert.equal(audit.weakGate.some((b) => b.id === item.id), true, JSON.stringify(audit));
+    const demoted = (await readKnowledge(ws)).items.find((i) => i.id === item.id);
+    assert.equal(demoted.gate, undefined);
+    assert.ok(demoted.nongate);
+    assert.equal(demoted.status, 'active', '降级后状态不得仍是 promoted');
+    assert.equal(demoted.promotion?.state, 'retired', '降级后升格态退回 retired');
+    const tools = createTools({ workDir: () => ws, isAuthorizedWorkspace: () => true, config: {} });
+    const r = await tools.opRegistry.run('promote', { work: ws, knowledge: item.id }, { dir: ws, exec });
+    assert.equal(r.ok, true, `非 force promote 应可重入：${r.text ?? ''}`);
+  } finally { rmSync(ws, { recursive: true, force: true }); }
 });
 
 test('promotionExclusion / promotionCandidates：invalidBlame（非法 role / asserted 缺证据 / 残留）都不进候选', async () => {
