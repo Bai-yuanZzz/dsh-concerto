@@ -1,7 +1,7 @@
 // #323 升格地基：来源键复发计数、负例重放弱闸、正向白名单候选、验证时间过期、promote 幂等与写域定位。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,12 +15,12 @@ import {
 import { writeStore } from '../lib/concerto-knowledge-store.js';
 import { getIssue, loadIssues, upsertIssue } from '../lib/concerto-store.js';
 import { planSectionOf, planPathsOf } from '../lib/concerto-intake.js';
-import { loadConstraints } from '../lib/concerto-constraints.js';
+import { BUILTIN, loadConstraints } from '../lib/concerto-constraints.js';
 import { createRuntime } from '../lib/runtime.js';
 import { settleIssue } from '../lib/concerto-dispatch-land.js';
 import { applyRemoteActions } from '../lib/watcher-remote.js';
 import { reconcile } from '../lib/remote-sync.js';
-import { gatesProducedByMerge } from '../lib/concerto-gate-provenance.js';
+import { defBlocksOf, gatesProducedByMerge } from '../lib/concerto-gate-provenance.js';
 import { runReplay } from '../lib/constraint-replay.js';
 import { mainWorktreeOf, probeMainWorktree } from '../lib/concerto-ledger-root.js';
 
@@ -1092,5 +1092,102 @@ test('settleIssue：只认本单合并提交新增/修改的判据；未产出�
     const shellProv = gatesProducedByMerge(ws, mcShell, ['shell-gate', 'script-gate']);
     assert.equal(shellProv.ok, true, JSON.stringify(shellProv));
     assert.deepEqual(shellProv.produced, ['shell-gate', 'script-gate']);
+
+    // 数据驱动 def('id', …) 调用块（constraint-defs-rules.js 的字形）同样要能被归属核对认出。
+    const rulesSrc = [
+      "const def = (id, when, check, action, opts) => ({ id, when, check, action, opts });",
+      'export const RULES_DEFS = [',
+      '  def(',
+      "    'rules-gate',",
+      "    'when',",
+      "    'check',",
+      "    'action',",
+      '    { line: /x/ },',
+      '  ),',
+      '];',
+      '',
+    ].join('\n');
+    writeFileSync(join(ws, 'lib', 'constraint-defs-rules.js'), rulesSrc, 'utf8');
+    git(['add', '-A']);
+    git(['commit', '-q', '-m', 'merge issue-37']);
+    const mcRules = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: ws, encoding: 'utf8' }).trim();
+    const rulesProv = gatesProducedByMerge(ws, mcRules, ['rules-gate']);
+    assert.equal(rulesProv.ok, true, JSON.stringify(rulesProv));
+    assert.deepEqual(rulesProv.produced, ['rules-gate']);
+    // 修改既有 def 判据定义也要认出来（不是只认新增）。
+    writeFileSync(join(ws, 'lib', 'constraint-defs-rules.js'),
+      rulesSrc.replace("    'action',", "    'action 已修改',"), 'utf8');
+    git(['add', '-A']);
+    git(['commit', '-q', '-m', 'merge issue-38']);
+    const mcRules2 = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: ws, encoding: 'utf8' }).trim();
+    const rulesProv2 = gatesProducedByMerge(ws, mcRules2, ['rules-gate']);
+    assert.deepEqual(rulesProv2.produced, ['rules-gate']);
+  } finally { rmSync(ws, { recursive: true, force: true }); }
+});
+
+test('defBlocksOf：仓内全部判据定义块（含 constraint-defs-rules 的 def() 调用）都能解析出 id', async () => {
+  const rulesText = readFileSync(new URL('../lib/constraint-defs-rules.js', import.meta.url), 'utf8');
+  const parsed = defBlocksOf(rulesText);
+  const { RULES_DEFS } = await import('../lib/constraint-defs-rules.js');
+  assert.equal(parsed.size, RULES_DEFS.length, `rules def() 块应解析出 ${RULES_DEFS.length} 条，实为 ${parsed.size}`);
+  for (const d of RULES_DEFS) assert.ok(parsed.has(d.id), `缺 ${d.id}`);
+  // 与加载的 40 条对账：任何内置判据的 id 都必须能从 lib/constraint-defs*.js 的文本解析出来。
+  const dir = fileURLToPath(new URL('../lib/', import.meta.url));
+  const all = new Set();
+  for (const name of readdirSync(dir).filter((f) => /^constraint-defs.*\.js$/.test(f)).sort()) {
+    for (const id of defBlocksOf(readFileSync(join(dir, name), 'utf8')).keys()) all.add(id);
+  }
+  assert.equal(BUILTIN.length, 40);
+  assert.deepEqual([...all].sort(), BUILTIN.map((d) => d.id).sort(), '解析出的 id 必须与 loadConstraints 的 40 条一致');
+});
+
+test('auditKnowledge / code_memory：降级写盘失败（锁被占）不抛错、不改持久状态，报告照出', async () => {
+  const ws = tmpWs();
+  const prevBudget = process.env.DSH_KNOWLEDGE_LOCK_BUDGET_MS;
+  const lockDir = `${knowledgeFilePath(ws)}.lock`;
+  try {
+    await addKnowledge(ws, { rule: '锁被占时的弱闸经验', tags: ['real-tag'], repos: ['lib'], source: { issue: '72' }, gate: 'dependency-added' });
+    mkdirSync(lockDir);
+    process.env.DSH_KNOWLEDGE_LOCK_BUDGET_MS = '50';
+    const tools = createTools({ workDir: () => ws, isAuthorizedWorkspace: () => true });
+    const mem = tools.tools.find((x) => x.name === 'code_memory');
+    const out = await mem.execute({ action: 'knowledge', tags: ['real-tag'] }, {});
+    assert.equal(typeof out.report, 'string', '读查询必须返回报告而不是抛错');
+    assert.match(out.report, /归宿校验/);
+    assert.match(out.report, /锁被占时的弱闸经验/);
+    const item = (await readKnowledge(ws)).items.find((i) => i.rule === '锁被占时的弱闸经验');
+    assert.equal(item.gate, 'dependency-added', '降级写盘失败不得改写持久状态');
+    if (out.report.includes('DEMOTE_WRITE_FAILED')) {
+      assert.match(out.report, /无法验证/);
+      assert.doesNotMatch(out.report, /已自动退回/);
+    }
+  } finally {
+    if (prevBudget === undefined) delete process.env.DSH_KNOWLEDGE_LOCK_BUDGET_MS;
+    else process.env.DSH_KNOWLEDGE_LOCK_BUDGET_MS = prevBudget;
+    rmSync(lockDir, { recursive: true, force: true });
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test('applyRemoteActions：终态落账把 upsert 返回的 issue 行直接交给升格生命周期（不多读一次）', async () => {
+  const ws = tmpWs();
+  try {
+    const current = { id: '9', status: 'REVIEW', title: '升格单' };
+    const row = { id: '9', status: 'DONE', title: '升格单', closedReason: 'merged' };
+    let reads = 0;
+    const seen = [];
+    const out = await applyRemoteActions(ws, [
+      { type: 'setStatus', id: '9', status: 'DONE', remoteMerged: true, mergeCommit: 'abc1234' },
+    ], {
+      getIssue: async () => { reads += 1; return current; },
+      upsertIssue: async () => row,
+      syncPromotion: async (dir, id, r) => { seen.push({ dir, id, row: r }); return 0; },
+    });
+    assert.equal(reads, 1, '只读一次当前行（初读）；终态行由 upsert 返回值带出');
+    assert.equal(out.rejected.length, 0, JSON.stringify(out));
+    assert.equal(seen.length, 1, '终态必须触发一次升格生命周期');
+    assert.equal(seen[0].id, '9');
+    assert.equal(seen[0].row, row, '传给生命周期的就是 upsert 返回的 issue 行，不是 null');
+    assert.equal(out.issues[0], row);
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
