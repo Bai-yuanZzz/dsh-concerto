@@ -212,13 +212,14 @@ test('blameFromSignal：表内查表、表外 unknown、无码不归', () => {
   assert.equal(blameFromSignal(undefined), undefined);
 });
 
-test('升格门槛：lead/gate/unknown 都不入选；implementer 的照常入选', async () => {
+test('升格门槛：lead/gate/unknown 都不入选；confirmed implementer 入选；implied/无效归因不入选', async () => {
   const ws = tmpWs();
   try {
     await addKnowledge(ws, { rule: '流程教训', repos: ['lib'], nongate: '机器判不了', source: [{ issue: '70', role: 'worker' }, { issue: '72', role: 'worker' }], blame: { role: 'lead', stage: 'dispatch', evidence: '', source: 'signal' } });
     await addKnowledge(ws, { rule: '环境教训', repos: ['lib'], nongate: '机器判不了', source: [{ issue: '71', role: 'worker' }, { issue: '73', role: 'worker' }], blame: { role: 'gate', stage: 'test', evidence: '', source: 'signal' } });
     await addKnowledge(ws, { rule: '没归出来的教训', repos: ['lib'], nongate: '机器判不了', source: [{ issue: '74', role: 'x' }, { issue: '75', role: 'y' }] });
-    await addKnowledge(ws, { rule: '实现者教训', repos: ['lib'], nongate: '机器判不了', source: [{ issue: '76', role: 'worker' }, { issue: '77', role: 'worker' }] });
+    await addKnowledge(ws, { rule: 'implied 待确认', repos: ['lib'], nongate: '机器判不了', source: [{ issue: '76', role: 'worker' }, { issue: '77', role: 'worker' }] });
+    await addKnowledge(ws, { rule: '实现者教训', repos: ['lib'], nongate: '机器判不了', source: [{ issue: '76', role: 'worker' }, { issue: '77', role: 'worker' }], blame: { role: 'implementer', stage: 'implement', evidence: '复盘确认', source: 'asserted' } });
     const cands = await promotionCandidates(ws);
     assert.deepEqual(cands.map((c) => c.rule), ['实现者教训']);
   } finally { rmSync(ws, { recursive: true, force: true }); }

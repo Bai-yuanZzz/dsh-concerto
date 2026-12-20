@@ -1,48 +1,115 @@
-// #73 教训升格流水线：复发计数（派生）、假闸重放验证（weakGate）、升格候选与 promote op。
-// 钉住：recurrence 是派生值不落字段；weakGate 与 invalidGate 互斥；过滤撞空也要出 weakGate；
-// archiveStale 不埋候选；promote 只成单不改 DEFS，非候选 → NOT_CANDIDATE。
+// #323 升格地基：来源键复发计数、负例重放弱闸、正向白名单候选、验证时间过期、promote 幂等与写域定位。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
+import { spawn } from 'node:child_process';
 
 import { createTools } from '../lib/tools.js';
-import { addKnowledge, auditKnowledge, promotionCandidates, recurrenceOf, archiveStale, listKnowledge, PROMOTE_MIN } from '../lib/concerto-knowledge.js';
+import {
+  addKnowledge, auditKnowledge, promotionCandidates, recurrenceOf, archiveStale, listKnowledge,
+  readKnowledge, PROMOTE_MIN, PROMOTION_LIMIT, knowledgeFilePath,
+} from '../lib/concerto-knowledge.js';
+import { writeStore } from '../lib/concerto-knowledge-store.js';
 import { getIssue, loadIssues } from '../lib/concerto-store.js';
+import { planSectionOf, planPathsOf } from '../lib/concerto-intake.js';
 
 function tmpWs() {
   const root = mkdtempSync(join(tmpdir(), 'promote-op-'));
   mkdirSync(join(root, '.Concerto', 'memory'), { recursive: true });
+  mkdirSync(join(root, '.git'), { recursive: true });
   return root;
 }
 
 const exec = { agent: { agentName: 'test-agent' } };
+const ASSERTED = { role: 'implementer', stage: 'implement', evidence: '复盘确认', source: 'asserted' };
 
-test('recurrenceOf：source 里不同非空 issue 才计数；同单多 source 只算 1；空 issue 不计', async () => {
+function inScope(p, scope) {
+  return scope.some((s) => (s.endsWith('/**') ? p.startsWith(s.slice(0, -2)) : p === s));
+}
+
+test('recurrenceOf：source 键去重；旧数据标下界；裁剪后仍按持久化 sourceKeys 计数', async () => {
   assert.equal(recurrenceOf({ source: [{ issue: '70' }, { issue: '70' }, { issue: '72', role: 'worker' }] }), 2);
   assert.equal(recurrenceOf({ source: [{ issue: '' }, { role: 'worker' }, {}] }), 0);
   assert.equal(recurrenceOf({}), 0);
   assert.equal(recurrenceOf({ source: '不是数组' }), 0);
-  // 派生值，不落字段：addKnowledge 归一化后不出现 recurrence
+
   const ws = tmpWs();
   try {
-    const { item } = await addKnowledge(ws, { rule: '复发条目', repos: ['lib'], source: [{ issue: '70', role: 'worker' }, { issue: '72', role: 'worker' }] });
+    const repo = basename(ws).toLowerCase();
+    const { item } = await addKnowledge(ws, { rule: '复发条目', repos: [repo], source: [{ issue: '70', role: 'worker' }, { issue: '72', role: 'worker' }] });
     assert.equal('recurrence' in item, false, '不得新增 recurrence 字段');
     assert.equal(recurrenceOf(item), 2);
-    // 排序：hits 打平时复发多的排前面
-    await addKnowledge(ws, { rule: '低复发条目', repos: ['lib'], source: [{ issue: '1' }] });
-    const ranked = (await listKnowledge(ws)).items;
-    assert.equal(ranked[0].rule, '复发条目');
+    assert.deepEqual([...item.sourceKeys].sort(), [`${repo}#70`, `${repo}#72`]);
+    await addKnowledge(ws, { rule: '低复发条目', repos: [repo], source: [{ issue: '1' }] });
+    assert.equal((await listKnowledge(ws)).items[0].rule, '复发条目', 'hits 打平时复发多的排前面');
   } finally { rmSync(ws, { recursive: true, force: true }); }
+
+  // 旧数据：没有 sourceKeys → source[] 可能被裁剪过，标 recurrenceLowerBound。
+  const legacyWs = tmpWs();
+  try {
+    writeFileSync(knowledgeFilePath(legacyWs), JSON.stringify({
+      version: 1,
+      items: [{ id: 'k-aaaaaa', rule: '旧条目', repos: ['r'], source: [{ issue: '70', role: 'worker' }, { issue: '72', role: 'worker' }] }],
+    }), 'utf8');
+    const legacy = (await readKnowledge(legacyWs)).items[0];
+    assert.equal(recurrenceOf(legacy), 2);
+    assert.equal(legacy.recurrenceLowerBound, true);
+  } finally { rmSync(legacyWs, { recursive: true, force: true }); }
+
+  // 展示 source[] 被裁剪，但 sourceKeys 完整 → 计数仍是 3。
+  const trimmedWs = tmpWs();
+  try {
+    writeFileSync(knowledgeFilePath(trimmedWs), JSON.stringify({
+      version: 1,
+      items: [{ id: 'k-bbbbbb', rule: '裁剪条目', repos: ['r'], source: [{ issue: '9', role: 'worker' }], sourceKeys: ['r#9', 'r#8', 'r#7'] }],
+    }), 'utf8');
+    const trimmed = (await readKnowledge(trimmedWs)).items[0];
+    assert.equal(trimmed.source.length, 1);
+    assert.equal(recurrenceOf(trimmed), 3);
+    assert.equal(trimmed.recurrenceLowerBound, undefined);
+  } finally { rmSync(trimmedWs, { recursive: true, force: true }); }
 });
 
-test('auditKnowledge weakGate：挡不住合并的判据才算假闸（WARN + INPUT_SENSITIVE 不算）', async () => {
+test('source[] 有界（保留最近 20 条），sourceKeys 不丢；跨仓库同因要 sameCause 才合并', async () => {
   const ws = tmpWs();
   try {
-    // dependency-added 是 WARN 且不在 INPUT_SENSITIVE → 真放行 → 弱闸。
-    // auth-weakened 虽是 WARN，但命中 INPUT_SENSITIVE → 转 APPROVING 拒合并 → 不是弱闸。
-    // secret-in-code 是 FAIL 级。
+    const repo = basename(ws).toLowerCase();
+    for (let i = 1; i <= 25; i += 1) {
+      await addKnowledge(ws, { rule: '同一条经验', repos: [repo], source: { issue: String(i), role: 'worker' } });
+    }
+    const items = (await listKnowledge(ws)).items;
+    assert.equal(items.length, 1);
+    assert.equal(items[0].hits, 24);
+    assert.equal(items[0].source.length, 20, 'source[] 展示有界');
+    assert.equal(items[0].sourceKeys.length, 25, 'sourceKeys 不丢');
+    assert.equal(recurrenceOf(items[0]), 25);
+  } finally { rmSync(ws, { recursive: true, force: true }); }
+
+  // 跨仓库同 issue 号：不同 repo 各自计 1，不算 2；显式 sameCause 才合并计数。
+  const cross = tmpWs();
+  try {
+    await addKnowledge(cross, { rule: '甲仓经验', repos: ['repo-a'], source: { issue: '5', role: 'worker' } });
+    await addKnowledge(cross, { rule: '乙仓经验', repos: ['repo-b'], source: { issue: '5', role: 'worker' } });
+    let items = (await listKnowledge(cross)).items;
+    assert.equal(items.length, 2, '跨仓同 issue 不自动合并');
+    assert.equal(items.every((i) => recurrenceOf(i) === 1), true);
+    await addKnowledge(cross, { rule: '甲仓经验', repos: ['repo-a'], sameCause: 'merge-race', source: { issue: '7', role: 'worker' } });
+    await addKnowledge(cross, { rule: '乙仓经验', repos: ['repo-b'], sameCause: 'merge-race', source: { issue: '8', role: 'worker' } });
+    // 上面两次各命中同仓旧条目（repoCompat），所以另起一组全新仓库验证跨仓 sameCause 合并。
+    await addKnowledge(cross, { rule: '丙仓经验', repos: ['repo-c'], sameCause: 'cause-2', source: { issue: '9', role: 'worker' } });
+    await addKnowledge(cross, { rule: '丁仓经验', repos: ['repo-d'], sameCause: 'cause-2', source: { issue: '10', role: 'worker' } });
+    items = (await listKnowledge(cross)).items;
+    const merged = items.find((i) => i.repos.includes('repo-c') && i.repos.includes('repo-d'));
+    assert.ok(merged, 'sameCause 显式标记后跨仓合并计数');
+    assert.equal(recurrenceOf(merged), 2);
+  } finally { rmSync(cross, { recursive: true, force: true }); }
+});
+
+test('auditKnowledge：负例重放判弱闸（dependency-added 弱、auth-weakened/secret-in-code 真闸）；弱闸自动退回 nongate', async () => {
+  const ws = tmpWs();
+  try {
     await addKnowledge(ws, { rule: '弱闸经验', repos: ['lib'], source: { issue: '72' }, gate: 'dependency-added' });
     await addKnowledge(ws, { rule: '敏感闸经验', repos: ['lib'], source: { issue: '72' }, gate: 'auth-weakened' });
     await addKnowledge(ws, { rule: '假闸经验', repos: ['lib'], source: { issue: '72' }, gate: 'no-such-gate' });
@@ -52,6 +119,30 @@ test('auditKnowledge weakGate：挡不住合并的判据才算假闸（WARN + IN
     assert.equal(audit.weakGate[0].level, 'WARN');
     assert.deepEqual(audit.invalidGate.map((b) => b.gate), ['no-such-gate'], '不存在的仍进 invalidGate');
     assert.equal(audit.weakGate.some((b) => b.id === audit.invalidGate[0]?.id), false, '两条互斥');
+
+    const items = (await readKnowledge(ws)).items;
+    const byRule = (r) => items.find((i) => i.rule === r);
+    assert.equal(byRule('弱闸经验').gate, undefined, '弱闸自动退回 nongate');
+    assert.match(byRule('弱闸经验').nongate, /dependency-added/);
+    assert.equal(byRule('假闸经验').gate, undefined, '无效闸自动退回 nongate');
+    assert.match(byRule('假闸经验').nongate, /no-such-gate/);
+    assert.equal(byRule('敏感闸经验').gate, 'auth-weakened', '负例重放真红 → 保留 @gate');
+    assert.equal(byRule('好闸经验').gate, 'secret-in-code');
+
+    const again = await auditKnowledge(ws);
+    assert.equal(again.weakGate.length, 0, '已降级的条目第二次不再算弱闸');
+    assert.equal(again.invalidGate.length, 0);
+  } finally { rmSync(ws, { recursive: true, force: true }); }
+});
+
+test('weakGate 审计不受被测仓库内同名 lib/concerto-constraints.js 影响（判据从可信根加载）', async () => {
+  const ws = tmpWs();
+  try {
+    mkdirSync(join(ws, 'lib'), { recursive: true });
+    writeFileSync(join(ws, 'lib', 'concerto-constraints.js'), 'export function loadConstraints(){return {items:[]}};\nexport function checkDiff(){return {verdict:"PASS",hits:[],warnings:[]}};\n', 'utf8');
+    await addKnowledge(ws, { rule: '弱闸经验', repos: ['lib'], source: { issue: '72' }, gate: 'dependency-added' });
+    const audit = await auditKnowledge(ws);
+    assert.deepEqual(audit.weakGate.map((b) => b.gate), ['dependency-added']);
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
 
@@ -65,52 +156,76 @@ test('weakGate 在过滤撞空时也要出（不得被「没有匹配条目」�
     assert.match(out.report, /没有匹配的知识条目/);
     assert.match(out.report, /归宿校验/);
     assert.match(out.report, /dependency-added/, '过滤撞空时弱闸被静默吞掉');
-    // 有命中时同样要出
+    // 有命中时原 gate id 仍能在条目 @nongate 文案里看到
     const out2 = await mem.execute({ action: 'knowledge', tags: ['real-tag'] }, {});
     assert.match(out2.report, /dependency-added/);
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
 
-test('promotionCandidates：nongate 且复发 ≥2 入选；复发 1 不入选；@gate 条目即使复发也不入选', async () => {
+test('promotionCandidates：正向白名单（确认归因 + nongate + 复发 ≥2 + 可升格状态）；有界；implied/lead/draft/已升格排除', async () => {
   const ws = tmpWs();
   try {
-    // 词集互不相交，避免被去重判据并成一条。
-    await addKnowledge(ws, { rule: '主观经验甲 @x', repos: ['lib'], nongate: '机器判不了甲', source: [{ issue: '70', role: 'worker' }, { issue: '72', role: 'worker' }] });
-    await addKnowledge(ws, { rule: '主观经验乙 @y', repos: ['lib'], nongate: '机器判不了乙', source: [{ issue: '71', role: 'worker' }] });
-    await addKnowledge(ws, { rule: '带闸经验', repos: ['lib'], gate: 'secret-in-code', source: [{ issue: '70', role: 'worker' }, { issue: '72', role: 'worker' }] });
+    const repo = basename(ws).toLowerCase();
+    await addKnowledge(ws, { rule: '主观经验甲 @x', repos: [repo], nongate: '机器判不了甲', blame: ASSERTED, source: [{ issue: '70', role: 'worker' }, { issue: '72', role: 'worker' }] });
+    await addKnowledge(ws, { rule: '主观经验乙 @y', repos: [repo], nongate: '机器判不了乙', blame: { role: 'reviewer', stage: 'review', evidence: '', source: 'signal' }, source: [{ issue: '71', role: 'worker' }] });
+    await addKnowledge(ws, { rule: '带闸经验', repos: [repo], gate: 'secret-in-code', blame: ASSERTED, source: [{ issue: '70', role: 'worker' }, { issue: '72', role: 'worker' }] });
+    await addKnowledge(ws, { rule: 'implied 未确认', repos: [repo], nongate: '机器判不了', source: [{ issue: '70', role: 'worker' }, { issue: '72', role: 'worker' }] });
+    await addKnowledge(ws, { rule: '流程归因', repos: [repo], nongate: '机器判不了', blame: { role: 'lead', stage: 'dispatch', evidence: '', source: 'signal' }, source: [{ issue: '70' }, { issue: '72' }] });
+    await addKnowledge(ws, { rule: '草稿条目', repos: [repo], nongate: '机器判不了', status: 'draft', blame: ASSERTED, source: [{ issue: '70' }, { issue: '72' }] });
+    await addKnowledge(ws, { rule: '已在升格', repos: [repo], nongate: '机器判不了', blame: ASSERTED, promotion: { state: 'opened', issueId: '9' }, source: [{ issue: '70' }, { issue: '72' }] });
     const cands = await promotionCandidates(ws);
     assert.deepEqual(cands.map((c) => c.rule), ['主观经验甲 @x']);
-    // min 显式放宽：min=1 时乙也入选
-    assert.equal((await promotionCandidates(ws, { min: 1 })).length, 2);
     assert.equal(PROMOTE_MIN, 2);
+    assert.equal(PROMOTION_LIMIT, 20);
+    assert.equal((await promotionCandidates(ws, { min: 1 })).length, 2);
+    assert.equal((await promotionCandidates(ws, { limit: 1 })).length, 1);
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
 
-test('archiveStale：复发 ≥ PROMOTE_MIN 的候选不被 90 天降级', async () => {
+test('archiveStale：看 lastVerifiedAt，清除「复发免死」；未验证的复发候选照样过期', async () => {
   const ws = tmpWs();
   try {
-    const { item: cand } = await addKnowledge(ws, { rule: '候选不降级', repos: ['lib'], nongate: '机器判不了', source: [{ issue: '70', role: 'worker' }, { issue: '72', role: 'worker' }] });
-    await addKnowledge(ws, { rule: '普通条目照样降级', repos: ['lib'], source: [{ issue: '1' }] });
-    assert.equal(await archiveStale(ws, 0), 1, '只有普通条目被降级');
-    const store = await listKnowledge(ws);
-    const kept = store.items.find((i) => i.id === cand.id);
-    assert.equal(kept.status, 'active', '升格候选不得被 archiveStale 埋掉');
+    const repo = basename(ws).toLowerCase();
+    const { item: verified } = await addKnowledge(ws, {
+      rule: '刚验证的复发条目', repos: [repo], nongate: '机器判不了', blame: ASSERTED,
+      lastVerifiedAt: new Date().toISOString(), source: [{ issue: '70' }, { issue: '72' }],
+    });
+    const { item: unverified } = await addKnowledge(ws, {
+      rule: '高复发但没验证', repos: [repo], nongate: '机器判不了', blame: ASSERTED,
+      source: [{ issue: '70' }, { issue: '72' }],
+    });
+    const { item: plain } = await addKnowledge(ws, { rule: '普通条目', repos: [repo], source: { issue: '1' } });
+    const store = await readKnowledge(ws);
+    for (const it of store.items) {
+      if (it.id === verified.id) continue;
+      it.createdAt = '2000-01-01T00:00:00.000Z';
+      it.lastUsedAt = '2000-01-01T00:00:00.000Z';
+    }
+    await writeStore(ws, store);
+    assert.equal(await archiveStale(ws, 90), 2, '未验证的复发候选 + 普通条目都过期');
+    const after = (await readKnowledge(ws)).items;
+    assert.equal(after.find((i) => i.id === verified.id).status, 'active', '刚验证的条目保留');
+    assert.equal(after.find((i) => i.id === unverified.id).status, 'stale');
+    assert.equal(after.find((i) => i.id === plain.id).status, 'stale');
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
 
-test('promote：候选铸 READY 单（title/body/写域/标签），不改知识条目', async () => {
+test('promote：写 promotion、body 带可执行 ## 怎么做、写域按 repos 定位；二次 ALREADY_PROMOTED；force 重开', async () => {
   const ws = tmpWs();
   try {
+    const repo = basename(ws).toLowerCase();
     const { item } = await addKnowledge(ws, {
       rule: '冲突别手撕，先 abort 再重放',
       detail: '合并撞车时手改会把上游改动抹掉',
-      repos: ['lib'],
+      repos: [repo],
       tags: ['merge', 'git'],
       nongate: '「该保留哪边」要人看语义',
+      blame: ASSERTED,
       source: [{ issue: '70', role: 'worker' }, { issue: '72', role: 'worker' }],
     });
     const tools = createTools({ workDir: () => ws, isAuthorizedWorkspace: () => true, config: {} });
-    const res = await tools.opRegistry.run('promote', { work: ws, knowledge: item.id }, { dir: ws, exec });
+    const run = (args) => tools.opRegistry.run('promote', { work: ws, ...args }, { dir: ws, exec });
+    const res = await run({ knowledge: item.id });
     assert.equal(res.ok, true, `promote 应成功：${res.text ?? ''}`);
     const created = await getIssue(ws, res.data.id);
     assert.ok(created, '升格单应存在');
@@ -121,37 +236,58 @@ test('promote：候选铸 READY 单（title/body/写域/标签），不改知识
     assert.ok(created.body.includes('@nongate:（为什么机器判不了）：「该保留哪边」'), created.body);
     assert.ok(created.body.includes('复发来源 issue：#70、#72'), created.body);
     assert.ok(created.body.includes('lib/constraint-defs.js'), 'body 必须指向 DEFS（拆分后的判据本体）');
+    const plan = planSectionOf(created.body);
+    assert.equal(plan.ok, true, `body 必须带可执行 ## 怎么做：${plan.reason}`);
+    const named = planPathsOf(plan.text);
+    assert.ok(named.length > 0, '怎么做段要点名仓库路径');
+    for (const p of named) assert.equal(inScope(p, created.write_scope), true, `怎么做段点名路径 ${p} 应落在 write_scope`);
     assert.deepEqual(created.write_scope, [
       'lib/constraint-defs.js',
-      // #142：判据本体按职责分文件，新 topic（changelog/blame…）要能落地，用通配而不是逐个列
       'lib/constraint-defs-*.js',
       'lib/concerto-constraints.js',
+      'scripts/self-check-constraints.mjs',
       'test/**',
       'docs/**',
       'changelog.d/**',
     ]);
-    // #142：升格单要记 changelog 时只能写碎片 —— 授权 CHANGELOG.md 等于印一条必被
-    // changelog-fragment-only 判 FAIL 的路标（单点追加必冲突）。
     assert.equal(created.write_scope.includes('CHANGELOG.md'), false, '不得授权直改 CHANGELOG.md');
     assert.deepEqual(new Set(created.tags), new Set(['升格', 'merge', 'git']));
     assert.ok(res.text.includes('op:"submit"'), res.text);
-    // 只成单：知识条目原样（status 仍 active，没被删/改）
+
     const { items } = await listKnowledge(ws);
     assert.equal(items.length, 1);
     assert.equal(items[0].status, 'active');
+    assert.equal(items[0].promotion?.state, 'opened');
+    assert.equal(items[0].promotion?.issueId, String(created.id));
+    assert.match(items[0].promotion?.contentHash ?? '', /^[0-9a-f]{16}$/);
+
+    const again = await run({ knowledge: item.id });
+    assert.equal(again.ok, false);
+    assert.equal(again.data?.code, 'ALREADY_PROMOTED');
+    assert.equal(String(again.data?.id), String(created.id));
+    assert.match(again.text, /ALREADY_PROMOTED/);
+    assert.equal((await loadIssues(ws)).issues.length, 1, '幂等拒绝不得再开单');
+
+    const forced = await run({ knowledge: item.id, force: true });
+    assert.equal(forced.ok, true, 'force 允许重开');
+    assert.notEqual(String(forced.data.id), String(created.id));
+    assert.equal((await loadIssues(ws)).issues.length, 2);
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
 
-test('promote：非候选 → NOT_CANDIDATE（带原因），不写台账', async () => {
+test('promote：非候选 → NOT_CANDIDATE（带原因）；repos 定位失败 → UNSUPPORTED_SCOPE；都不写台账', async () => {
   const ws = tmpWs();
   try {
-    const { item: gateItem } = await addKnowledge(ws, { rule: '带闸不升格', repos: ['lib'], gate: 'secret-in-code', source: [{ issue: '70', role: 'worker' }, { issue: '72', role: 'worker' }] });
-    const { item: freshItem } = await addKnowledge(ws, { rule: '复发不够', repos: ['lib'], nongate: '机器判不了', source: [{ issue: '71', role: 'worker' }] });
+    const repo = basename(ws).toLowerCase();
+    const { item: gateItem } = await addKnowledge(ws, { rule: '带闸不升格', repos: [repo], gate: 'secret-in-code', blame: ASSERTED, source: [{ issue: '70', role: 'worker' }, { issue: '72', role: 'worker' }] });
+    const { item: freshItem } = await addKnowledge(ws, { rule: '复发不够', repos: [repo], nongate: '机器判不了', blame: ASSERTED, source: [{ issue: '71', role: 'worker' }] });
+    const { item: impliedItem } = await addKnowledge(ws, { rule: 'implied 不升格', repos: [repo], nongate: '机器判不了', source: [{ issue: '70', role: 'worker' }, { issue: '72', role: 'worker' }] });
+    const { item: leadItem } = await addKnowledge(ws, { rule: 'lead 归因不升格', repos: [repo], nongate: '机器判不了', blame: { role: 'lead', stage: 'dispatch', evidence: '', source: 'signal' }, source: [{ issue: '70' }, { issue: '72' }] });
+    const { item: orphanRepoItem } = await addKnowledge(ws, { rule: '仓库定位不到', repos: ['no-such-repo'], nongate: '机器判不了', blame: ASSERTED, source: [{ issue: '70' }, { issue: '72' }] });
     const tools = createTools({ workDir: () => ws, isAuthorizedWorkspace: () => true, config: {} });
     const run = (kid) => tools.opRegistry.run('promote', { work: ws, knowledge: kid }, { dir: ws, exec });
 
     const r1 = await run('no-such-id');
-    assert.equal(r1.ok, false);
     assert.equal(r1.data?.code, 'NOT_CANDIDATE');
     assert.match(r1.text, /没有这条知识/);
 
@@ -163,18 +299,77 @@ test('promote：非候选 → NOT_CANDIDATE（带原因），不写台账', asyn
     assert.equal(r3.data?.code, 'NOT_CANDIDATE');
     assert.match(r3.text, /复发 1 < 2/);
 
-    assert.equal((await loadIssues(ws)).issues.length, 0, 'NOT_CANDIDATE 不得写台账');
+    const r4 = await run(impliedItem.id);
+    assert.equal(r4.data?.code, 'NOT_CANDIDATE');
+    assert.match(r4.text, /implied/);
+
+    const r5 = await run(leadItem.id);
+    assert.equal(r5.data?.code, 'NOT_CANDIDATE');
+    assert.match(r5.text, /lead\/dispatch/);
+
+    const r6 = await run(orphanRepoItem.id);
+    assert.equal(r6.data?.code, 'UNSUPPORTED_SCOPE');
+    assert.match(r6.text, /UNSUPPORTED_SCOPE/);
+
+    assert.equal((await loadIssues(ws)).issues.length, 0, '被拒的 promote 不得写台账');
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
 
-test('code_memory action=knowledge 末尾出「升格候选」段（撞空路径也要有）', async () => {
+test('code_memory action=knowledge 固定展示「升格候选」段（撞空也有；已确认归因才列）', async () => {
   const ws = tmpWs();
   try {
-    await addKnowledge(ws, { rule: '候选条目', tags: ['real-tag'], repos: ['lib'], nongate: '机器判不了', source: [{ issue: '70', role: 'worker' }, { issue: '72', role: 'worker' }] });
+    const repo = basename(ws).toLowerCase();
+    await addKnowledge(ws, { rule: '候选条目', tags: ['real-tag'], repos: [repo], nongate: '机器判不了', blame: ASSERTED, source: [{ issue: '70', role: 'worker' }, { issue: '72', role: 'worker' }] });
     const tools = createTools({ workDir: () => ws, isAuthorizedWorkspace: () => true });
     const mem = tools.tools.find((x) => x.name === 'code_memory');
     const out = await mem.execute({ action: 'knowledge', tags: ['no-match'] }, {});
     assert.match(out.report, /## 升格候选/);
     assert.match(out.report, /候选条目/);
+    assert.match(out.report, /最多列 20 条/);
+
+    const emptyWs = tmpWs();
+    try {
+      const tools2 = createTools({ workDir: () => emptyWs, isAuthorizedWorkspace: () => true });
+      const mem2 = tools2.tools.find((x) => x.name === 'code_memory');
+      const empty = await mem2.execute({ action: 'knowledge' }, {});
+      assert.match(empty.report, /## 升格候选/);
+      assert.match(empty.report, /无候选/);
+    } finally { rmSync(emptyWs, { recursive: true, force: true }); }
+  } finally { rmSync(ws, { recursive: true, force: true }); }
+});
+
+test('指纹：同指纹自动合并计复发；同义不同指纹不自动合并', async () => {
+  const ws = tmpWs();
+  try {
+    const repo = basename(ws).toLowerCase();
+    const fp = { gateId: 'merge-conflict', pathClass: 'lib', errorCode: 'MERGE_CONFLICT' };
+    await addKnowledge(ws, { rule: '合并冲突先回滚再重放', repos: [repo], fingerprint: fp, source: { issue: '1', role: 'worker' } });
+    const same = await addKnowledge(ws, { rule: '措辞完全不同的同一坑', repos: [repo], fingerprint: fp, source: { issue: '2', role: 'worker' } });
+    assert.equal(same.merged, true, '同指纹自动合并（不看措辞）');
+    assert.equal(recurrenceOf((await readKnowledge(ws)).items[0]), 2);
+    const before = (await listKnowledge(ws)).items.length;
+    await addKnowledge(ws, { rule: '合并冲突先回滚再重放', repos: [repo], fingerprint: { ...fp, errorCode: 'OTHER' }, source: { issue: '3', role: 'worker' } });
+    assert.equal((await listKnowledge(ws)).items.length, before + 1, '不同指纹不自动合并');
+    const back = (await readKnowledge(ws)).items.find((i) => i.fingerprint?.errorCode === 'OTHER');
+    assert.deepEqual(back.fingerprint, { ...fp, errorCode: 'OTHER' });
+  } finally { rmSync(ws, { recursive: true, force: true }); }
+});
+
+test('跨进程锁：多进程并发 addKnowledge 不丢更新（sourceKeys 计数完整）', async () => {
+  const ws = tmpWs();
+  try {
+    const repo = basename(ws).toLowerCase();
+    const modUrl = new URL('../lib/concerto-knowledge.js', import.meta.url).href;
+    const code = `import { addKnowledge } from ${JSON.stringify(modUrl)};\nawait addKnowledge(${JSON.stringify(ws)}, { rule: '并发同一条经验', repos: [${JSON.stringify(repo)}], source: { issue: process.argv[1], role: 'worker' } });`;
+    const children = Array.from({ length: 4 }, (_, i) => new Promise((resolve, reject) => {
+      const p = spawn(process.execPath, ['--input-type=module', '-e', code, String(i + 1)], { stdio: 'ignore' });
+      p.on('exit', (c) => (c === 0 ? resolve() : reject(new Error(`child exit ${c}`))));
+      p.on('error', reject);
+    }));
+    await Promise.all(children);
+    const items = (await listKnowledge(ws)).items;
+    assert.equal(items.length, 1, '并发 add 合并成一条');
+    assert.equal(items[0].hits, 3);
+    assert.equal(recurrenceOf(items[0]), 4, '4 个进程的 source 都要在（跨进程锁没丢更新）');
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
