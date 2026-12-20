@@ -1,7 +1,7 @@
 // #323 升格地基：来源键复发计数、负例重放弱闸、正向白名单候选、验证时间过期、promote 幂等与写域定位。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -723,7 +723,7 @@ test('promote：repos 按真实 remote slug 定位，同名目录不误配、名
   }
 });
 
-test('settleIssue：FAILED/中止退回 retired 可再升格，合并落地转 promoted 不再进候选', async () => {
+test('settleIssue：FAILED/中止退回 retired 可再升格，合并但无判据产出不 promoted 只退回候选并记原因', async () => {
   const ws = tmpWs();
   try {
     const repo = basename(ws).toLowerCase();
@@ -734,12 +734,13 @@ test('settleIssue：FAILED/中止退回 retired 可再升格，合并落地转 p
     for (const [id, outcome, expectStatus, expectPromo, expectCandidate] of [
       ['11', { ok: false, error: 'boom' }, 'FAILED', 'retired', true],
       ['13', { ok: true, closedReason: 'abandoned', closedBy: 'tester', reason: 'aborted' }, 'DONE', 'retired', true],
-      ['12', { ok: true, merged: true }, 'DONE', 'promoted', false],
+      ['12', { ok: true, merged: true }, 'DONE', 'retired', true],
     ]) {
       await upsertIssue(ws, { id, title: '升格单', status: 'RUNNING' });
       const store = await readKnowledge(ws);
       const cur = store.items.find((i) => i.id === item.id);
       cur.status = 'active';
+      delete cur.lastVerifiedAt;
       cur.promotion = { state: 'opened', issueId: id, at: new Date().toISOString(), gateIds: [], contentHash: '' };
       await writeStore(ws, store);
       assert.equal((await promotionCandidates(ws)).some((c) => c.id === item.id), false);
@@ -749,6 +750,11 @@ test('settleIssue：FAILED/中止退回 retired 可再升格，合并落地转 p
       const after = (await readKnowledge(ws)).items.find((i) => i.id === item.id);
       assert.equal(after.promotion.state, expectPromo);
       if (expectPromo === 'promoted') assert.equal(after.status, 'promoted');
+      else {
+        assert.equal(after.status, 'active', '未验证产出的条目不得置 promoted，保留原状态');
+        assert.equal(after.lastVerifiedAt, undefined, '未验证产出不得写 lastVerifiedAt');
+      }
+      if (outcome.merged) assert.match(after.promotion.reason ?? '', /没有 @gate 线索/, '合并但无判据产出要记录失败原因');
       assert.equal((await promotionCandidates(ws)).some((c) => c.id === item.id), expectCandidate);
     }
   } finally { rmSync(ws, { recursive: true, force: true }); }
@@ -841,6 +847,50 @@ test('promote：git spawn 失败时 slug 定位 fail-closed（不把失败当无
   }
 });
 
+test('promote：repos 命中多个仓库时 UNSUPPORTED_SCOPE，不落主工作区根台账', async () => {
+  const ws = mkdtempSync(join(tmpdir(), 'promote-multi-'));
+  try {
+    mkdirSync(join(ws, '.Concerto', 'memory'), { recursive: true });
+    for (const rel of ['repo-a', 'repo-b']) {
+      mkdirSync(join(ws, rel), { recursive: true });
+      execFileSync('git', ['init', '-q'], { cwd: join(ws, rel), stdio: 'ignore' });
+    }
+    const { item } = await addKnowledge(ws, {
+      rule: '多仓库升格', repos: ['repo-a', 'repo-b'], nongate: '机器判不了', blame: ASSERTED,
+      source: [{ issue: '70' }, { issue: '72' }],
+    });
+    const tools = createTools({ workDir: () => ws, isAuthorizedWorkspace: () => true, config: {} });
+    const r = await tools.opRegistry.run('promote', { work: ws, knowledge: item.id }, { dir: ws, exec });
+    assert.equal(r.data?.code, 'UNSUPPORTED_SCOPE', r.text);
+    assert.match(r.text, /命中 2 个仓库/);
+    assert.equal((await loadIssues(ws)).issues.length, 0, '多仓库歧义不得落主工作区根台账');
+  } finally { rmSync(ws, { recursive: true, force: true }); }
+});
+
+test('promotionCandidates/promote：blockedReason=auto-budget 的条目排除出升格候选', async () => {
+  const ws = tmpWs();
+  try {
+    const repo = basename(ws).toLowerCase();
+    const { item } = await addKnowledge(ws, {
+      rule: '阻断态不升格', repos: [repo], nongate: '机器判不了', blame: ASSERTED,
+      source: [{ issue: '70' }, { issue: '72' }],
+    });
+    assert.equal((await promotionCandidates(ws)).some((c) => c.id === item.id), true);
+    const store = await readKnowledge(ws);
+    const cur = store.items.find((i) => i.id === item.id);
+    cur.blockedReason = 'auto-budget';
+    cur.blockedAt = '2026-01-01T00:00:00.000Z';
+    cur.expiresAt = '2099-01-01T00:00:00.000Z';
+    await writeStore(ws, store);
+    assert.equal((await promotionCandidates(ws)).some((c) => c.id === item.id), false, '候选过滤要读 blockedReason');
+    const tools = createTools({ workDir: () => ws, isAuthorizedWorkspace: () => true, config: {} });
+    const r = await tools.opRegistry.run('promote', { work: ws, knowledge: item.id }, { dir: ws, exec });
+    assert.equal(r.data?.code, 'NOT_CANDIDATE', r.text);
+    assert.match(r.text, /阻断态|auto-budget/);
+    assert.equal((await loadIssues(ws)).issues.length, 0);
+  } finally { rmSync(ws, { recursive: true, force: true }); }
+});
+
 test('settleIssue：迟到结算按落账后的实际理由走生命周期（已是 merged 不因迟到 failed 打回 retired）', async () => {
   const ws = tmpWs();
   try {
@@ -849,20 +899,22 @@ test('settleIssue：迟到结算按落账后的实际理由走生命周期（已
       rule: '迟到结算不改升格态', repos: [repo], nongate: '机器判不了', blame: ASSERTED,
       source: [{ issue: '70', role: 'worker' }, { issue: '72', role: 'worker' }],
     });
-    const seed = async (id) => {
-      await upsertIssue(ws, { id, title: '升格单', status: 'RUNNING' });
+    const seed = async (id, { issuePatch = {}, promotion = {}, itemStatus = 'active' } = {}) => {
+      await upsertIssue(ws, { id, title: '升格单', status: 'RUNNING', ...issuePatch });
       const store = await readKnowledge(ws);
       const cur = store.items.find((i) => i.id === item.id);
-      cur.status = 'active';
-      cur.promotion = { state: 'opened', issueId: id, at: new Date().toISOString(), gateIds: [], contentHash: '' };
+      cur.status = itemStatus;
+      cur.promotion = { state: 'opened', issueId: id, at: new Date().toISOString(), gateIds: [], contentHash: '', ...promotion };
       await writeStore(ws, store);
     };
     const promoOf = async () => (await readKnowledge(ws)).items.find((i) => i.id === item.id).promotion;
 
-    // ① 已合并落地的单收到迟到的 FAILED 结算：status 保持 DONE，promotion 保持 promoted。
-    await seed('12');
-    await settleIssue(ws, '12', { ok: true, merged: true });
-    assert.equal((await promoOf()).state, 'promoted');
+    // ① 已合并落地且已验证 promoted 的单收到迟到的 FAILED 结算：status 保持 DONE，promotion 保持 promoted。
+    await seed('12', {
+      issuePatch: { status: 'DONE', closedReason: 'merged' },
+      promotion: { state: 'promoted', gateIds: ['secret-in-code'] },
+      itemStatus: 'promoted',
+    });
     const lateFail = await settleIssue(ws, '12', { ok: false, error: 'late crash' });
     assert.equal(lateFail.ok, true, JSON.stringify(lateFail));
     assert.equal(lateFail.status, 'DONE');
@@ -881,26 +933,82 @@ test('settleIssue：迟到结算按落账后的实际理由走生命周期（已
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
 
-test('settleIssue：升格单合并落地后 gateIds 只回填真实验证通过的判据（报告文本只是线索）', async () => {
-  const ws = tmpWs();
+test('settleIssue：只认本单合并提交新增/修改的判据；未产出的不 promoted，真产出且重放通过才 promoted', async () => {
+  const ws = mkdtempSync(join(tmpdir(), 'promote-provenance-'));
   try {
+    mkdirSync(join(ws, '.Concerto', 'memory'), { recursive: true });
+    mkdirSync(join(ws, 'lib'), { recursive: true });
+    const git = (args) => execFileSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@example.com', ...args], { cwd: ws, stdio: 'ignore' });
+    git(['init', '-q']);
+    const corePath = join(ws, 'lib', 'constraint-defs-core.js');
+    const baseDefs = readFileSync(new URL('../lib/constraint-defs-core.js', import.meta.url), 'utf8');
+    writeFileSync(corePath, baseDefs, 'utf8');
+    git(['add', '-A']);
+    git(['commit', '-q', '-m', 'base']);
+    // 合并提交 1：只改 secret-in-code 的定义块（模拟本升格单产出该判据）
+    const modSecret = baseDefs.replace("  {\n    id: 'secret-in-code',\n", "  {\n    // 升格单产出标记\n    id: 'secret-in-code',\n");
+    assert.notEqual(modSecret, baseDefs, '夹具必须真的改到 secret-in-code 定义块');
+    writeFileSync(corePath, modSecret, 'utf8');
+    git(['add', '-A']);
+    git(['commit', '-q', '-m', 'merge issue-31']);
+    const mc1 = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: ws, encoding: 'utf8' }).trim();
+    // 合并提交 2：只改 dependency-added 的定义块（WARN 弱闸，负例不红）
+    const modDep = modSecret.replace("  {\n    id: 'dependency-added',\n", "  {\n    // 升格单产出标记\n    id: 'dependency-added',\n");
+    assert.notEqual(modDep, modSecret, '夹具必须真的改到 dependency-added 定义块');
+    writeFileSync(corePath, modDep, 'utf8');
+    git(['add', '-A']);
+    git(['commit', '-q', '-m', 'merge issue-32']);
+    const mc2 = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: ws, encoding: 'utf8' }).trim();
+
     const repo = basename(ws).toLowerCase();
     const { item } = await addKnowledge(ws, {
-      rule: '回填判据 id', repos: [repo], nongate: '机器判不了', blame: ASSERTED,
+      rule: '判据产出归属', repos: [repo], nongate: '机器判不了', blame: ASSERTED,
       source: [{ issue: '70', role: 'worker' }, { issue: '72', role: 'worker' }],
     });
-    await upsertIssue(ws, { id: '21', title: '升格单', status: 'RUNNING' });
-    const store = await readKnowledge(ws);
-    store.items.find((i) => i.id === item.id).promotion = { state: 'opened', issueId: '21', at: new Date().toISOString(), gateIds: [], contentHash: '' };
-    await writeStore(ws, store);
-    const res = await settleIssue(ws, '21', {
+    const openPromo = async (id, mergeCommit) => {
+      await upsertIssue(ws, { id, title: '升格单', status: 'RUNNING', mergeCommit });
+      const store = await readKnowledge(ws);
+      const cur = store.items.find((i) => i.id === item.id);
+      cur.status = 'active';
+      delete cur.lastVerifiedAt;
+      cur.promotion = { state: 'opened', issueId: id, at: new Date().toISOString(), gateIds: [], contentHash: '' };
+      await writeStore(ws, store);
+    };
+    const afterOf = async () => (await readKnowledge(ws)).items.find((i) => i.id === item.id);
+
+    // 正例：本单合并提交新增/修改了 secret-in-code；报告里的既有闸 dependency-added 与不存在的 no-such-gate 都不认。
+    await openPromo('31', mc1);
+    const res = await settleIssue(ws, '31', {
       ok: true, merged: true,
       report: '已完成：新增判据 @gate:secret-in-code，另提到 @gate:no-such-gate 与 @gate:dependency-added，复查 @gate:secret-in-code。',
     });
     assert.equal(res.ok, true, JSON.stringify(res));
     assert.equal(res.status, 'DONE');
-    const after = (await readKnowledge(ws)).items.find((i) => i.id === item.id);
+    const after = await afterOf();
     assert.equal(after.promotion.state, 'promoted');
-    assert.deepEqual(after.promotion.gateIds, ['secret-in-code'], '只回填重放真红+正例通过且去重的判据');
+    assert.deepEqual(after.promotion.gateIds, ['secret-in-code'], '只回填本单产出+重放通过且去重的判据');
+    assert.equal(after.status, 'promoted');
+    assert.ok(after.lastVerifiedAt, '验证通过才写 lastVerifiedAt');
+    assert.equal(after.promotion.reason, undefined);
+
+    // 仅引用既有内置闸（本单合并提交未触碰其定义）：不得 promoted，保留原状态并记录原因。
+    await openPromo('33', mc1);
+    const existing = await settleIssue(ws, '33', { ok: true, merged: true, report: '引用既有闸 @gate:dependency-added。' });
+    assert.equal(existing.ok, true, JSON.stringify(existing));
+    const after33 = await afterOf();
+    assert.equal(after33.promotion.state, 'retired');
+    assert.equal(after33.status, 'active');
+    assert.equal(after33.lastVerifiedAt, undefined);
+    assert.match(after33.promotion.reason ?? '', /非本单新增或修改/);
+
+    // 本单改了 dependency-added 定义（provenance 通过）但它是弱闸（负例不红）：重放不通过，不得 promoted。
+    await openPromo('32', mc2);
+    const weak = await settleIssue(ws, '32', { ok: true, merged: true, report: '新增判据 @gate:dependency-added。' });
+    assert.equal(weak.ok, true, JSON.stringify(weak));
+    const after32 = await afterOf();
+    assert.equal(after32.promotion.state, 'retired');
+    assert.equal(after32.status, 'active');
+    assert.equal(after32.lastVerifiedAt, undefined);
+    assert.match(after32.promotion.reason ?? '', /未通过可信根重放/);
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
