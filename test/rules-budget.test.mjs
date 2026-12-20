@@ -21,7 +21,14 @@ function tmpWs() {
   return root;
 }
 
-const LESSON = (i, fill = 110) => `教训${i}${'填'.repeat(fill)}`;
+// 唯一词集：近重复阈值为 0.4，填充语必须每条都不同，否则写入路径会按设计收敛成一条。
+const uniqueFill = (n, fill = 110, stride = 17) => {
+  const seed = Number.isFinite(Number(n)) ? Number(n) : [...String(n)].reduce((h, c) => h + c.codePointAt(0), 0);
+  return Array.from({ length: fill }, (_, k) => (
+    String.fromCodePoint(0x4e00 + (((seed + 1) * 997 + k * stride) % 20000))
+  )).join('');
+};
+const LESSON = (i, fill = 110) => `教训${i} ${uniqueFill(i, fill)}`;
 
 // 逐条加自动规则直到被拒（不预设条数/字数：常数改了这条路径也不假绿）
 async function fillAutoUntilRefused(ws) {
@@ -131,8 +138,9 @@ test('⑤ 回填：超额老数据降级到 1/3 以内，教训进有界候选�
   try {
     // 造「历史数据」：库里已有的自动规则合计远超 1/3（写入期闸管不到存量）
     const doc = loadRules(ws);
+    const fillers = ['甲', '乙', '丙', '丁', '戊'];
     doc.rules = Array.from({ length: 5 }, (_, i) => ({
-      id: `r-old${i}`, text: `老自动${i}${'旧'.repeat(150)}`, source: `lesson:${i}`, tags: [], roles: [],
+      id: `r-old${i}`, text: `老自动${i}${fillers[i].repeat(150)}`, source: `lesson:${i}`, tags: [], roles: [],
       createdAt: '2026-01-01T00:00:00.000Z',
     }));
     writeJsonAtomic(rulesPath(ws), doc);
@@ -183,7 +191,7 @@ test('⑥ 采集路径：规则没落成时不许静默——回执点名并入�
     let out = null;
     for (; i < AUTO_RULES_MAX + 20; i += 1) {
       out = await harvestAndStore(ws, {
-        text: `- [经验] 采集教训${i}${'填'.repeat(110)} @nongate:依赖主观判断 #x`,
+        text: `- [经验] 采集教训${i} ${uniqueFill(i, 110, 19)} @nongate:依赖主观判断 #x`,
         issue: `${900 + i}`,
         role: 'worker',
       });

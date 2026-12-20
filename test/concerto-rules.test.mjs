@@ -152,19 +152,25 @@ test('⑧ #284 legacy 通道（去重命中的老条目）同样拒未知 id，�
 test('⑨ #284 滚档口径排除 gate：gate 永不被挤掉，auto 仍按原上限滚', async () => {
   const ws = tmpWs();
   try {
+    // 近重复阈值 0.4：每条自动规则给不同词集，避免被写入路径按设计收敛成一条。
+    const autoText = (n) => {
+      const seed = Number.isFinite(Number(n)) ? Number(n) : [...String(n)].reduce((h, c) => h + c.codePointAt(0), 0);
+      const chars = Array.from({ length: 6 }, (_, k) => String.fromCodePoint(0x4e00 + (((seed + 1) * 997 + k * 17) % 20000))).join('');
+      return `教训 ${n} ${chars}`;
+    };
     for (let i = 0; i < AUTO_RULES_MAX; i++) {
-      assert.equal((await addRule(ws, { text: `教训 ${i}`, source: `lesson:${i}` })).ok, true);
+      assert.equal((await addRule(ws, { text: autoText(i), source: `lesson:${i}` })).ok, true);
     }
     for (let i = 0; i < 6; i++) {
       assert.equal((await addRule(ws, { text: `判据规则 ${i} @gate:doc-line-ref-basis` })).ok, true);
     }
     // 反证：改回「autos/rest 都数 doc.rules 全量」的旧实现，这里会挤掉 gate 或让 auto 少滚。
-    const added = await addRule(ws, { text: '教训 溢出', source: 'lesson:999' });
+    const added = await addRule(ws, { text: autoText('溢出'), source: 'lesson:999' });
     assert.equal(added.rotated, 1, 'AUTO_RULES_MAX 仍触发滚档');
     const doc = loadRules(ws);
     assert.equal(doc.rules.filter((r) => r.scope.kind === 'gate').length, 6, '6 条 gate 一条不少');
     assert.equal(doc.rules.filter(isAutoRule).length, AUTO_RULES_MAX, 'auto 子集仍按原上限');
-    assert.ok(!doc.rules.some((r) => r.text === '教训 0'), '滚掉的是最老的 auto');
+    assert.ok(!doc.rules.some((r) => r.text === autoText(0)), '滚掉的是最老的 auto');
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
 

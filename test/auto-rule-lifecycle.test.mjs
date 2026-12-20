@@ -16,6 +16,7 @@ import {
 import { addKnowledge, listKnowledge } from '../lib/concerto-knowledge.js';
 import { readOpen, writeOpen } from '../lib/open-items-store.js';
 import { deriveLive, readLiveSync, LIVE_CACHE_KIND } from '../lib/concerto-live.js';
+import { buildMemoryTool } from '../lib/tools-memory.js';
 
 function tmpWs() {
   const root = mkdtempSync(join(tmpdir(), 'rule-life-'));
@@ -23,7 +24,14 @@ function tmpWs() {
   return root;
 }
 const memOf = (ws) => join(ws, '.Concerto', 'memory');
-const LESSON = (i, fill = 110) => `教训${i}${'填'.repeat(fill)}`;
+// 唯一词集：近重复阈值为 0.4，填充语必须每条都不同，否则写入路径会按设计收敛成一条。
+const uniqueFill = (n, fill = 110, stride = 17) => {
+  const seed = Number.isFinite(Number(n)) ? Number(n) : [...String(n)].reduce((h, c) => h + c.codePointAt(0), 0);
+  return Array.from({ length: fill }, (_, k) => (
+    String.fromCodePoint(0x4e00 + (((seed + 1) * 997 + k * stride) % 20000))
+  )).join('');
+};
+const LESSON = (i, fill = 110) => `教训${i} ${uniqueFill(i, fill)}`;
 
 test('① produceAutoRule 是自动规则唯一入口：固定 scope=all/source=lesson:<issue>，预算被拒落候选，腾出预算再生成自动出队', async () => {
   const ws = tmpWs();
@@ -61,20 +69,32 @@ test('① produceAutoRule 是自动规则唯一入口：固定 scope=all/source=
   }
 });
 
-test('② 重复自动规则收敛：只留最早一条、合 tags、幂等、被退役文本再写不复活；旧 overflow 归档也带 retiredReason', async () => {
+test('② 近重复写入即收敛；存量重复对收敛/防复活/退役带理由；overflow 同理由', async () => {
   const ws = tmpWs();
   try {
     const base = '大改前先读调用方，避免改到一半才发现共享契约被破坏，返工成本比多读十分钟高得多';
     const a = await addRule(ws, { text: base, source: 'lesson:1', tags: ['甲'] });
     const b = await addRule(ws, { text: `${base}，所以要读全。`, source: 'lesson:2', tags: ['乙'] });
     assert.equal(a.ok && b.ok, true);
-    assert.equal(loadRules(ws).rules.length, 2);
+    assert.equal(b.nearDuplicate, true, '写入路径就近重复收敛，不等 CLI 清');
+    assert.equal(b.rule.id, a.rule.id);
+    assert.equal(loadRules(ws).rules.length, 1, '近重复不落第二条');
+    assert.ok(b.rule.tags.includes('甲') && b.rule.tags.includes('乙'), '新写入的 tags 并入保留条');
+
+    // 存量两份近重复（旧版本写下的）→ CLI 收敛：保留最早一条，退役条进归档并写理由
+    const legacyDoc = loadRules(ws);
+    legacyDoc.rules[0].createdAt = '2026-01-01T00:00:00.000Z';
+    legacyDoc.rules.push({
+      id: 'r-legacy-dup', text: `${base}，所以要读全。`, scope: { kind: 'all' }, tags: ['乙'],
+      createdBy: 'lesson', createdAt: '2026-02-01T00:00:00.000Z', source: 'lesson:2',
+    });
+    await writeJsonAtomic(rulesPath(ws), legacyDoc);
     assert.equal((await dedupeAutoRules(ws, { dryRun: true })).retired.length, 1);
     assert.equal(loadRules(ws).rules.length, 2, 'dry-run 不动 rules.json');
     const run = await dedupeAutoRules(ws);
     assert.equal(run.retired.length, 1);
     assert.equal(run.retired[0].keep, a.rule.id);
-    assert.equal(run.retired[0].retire, b.rule.id);
+    assert.equal(run.retired[0].retire, 'r-legacy-dup');
     const kept = loadRules(ws).rules;
     assert.equal(kept.length, 1);
     assert.ok(kept[0].tags.includes('甲') && kept[0].tags.includes('乙'), '保留条合并退役条 tags');
@@ -88,7 +108,7 @@ test('② 重复自动规则收敛：只留最早一条、合 tags、幂等、�
     // 被退役文本再写 → 返回保留条，不重新建规则也不重复归档
     const back = await addRule(ws, { text: `${base}，所以要读全。`, source: 'lesson:3' });
     assert.equal(back.ok, true);
-    assert.equal(back.retiredDuplicate, b.rule.id);
+    assert.equal(back.retiredDuplicate, 'r-legacy-dup');
     assert.equal(back.rule.id, a.rule.id);
     assert.equal(loadRules(ws).rules.length, 1);
     assert.equal(JSON.parse(readFileSync(archivePath(ws), 'utf8')).rules.length, 1);
@@ -136,6 +156,19 @@ test('③ gate 规则不占自动预算；候选队列有界且过期自愈（�
     const all = (await listKnowledge(mem, { limit: 100 })).items;
     assert.ok(all.length >= AUTO_BUDGET_MAX + 5, '被挤出队列的知识条目只清标记，不删除');
     assert.ok(all.some((k) => k.rule.includes(LESSON(0)) && !k.blockedReason), '最老的候选被清标记');
+
+    // 同毫秒批量写入（backfill 循环常见）：淘汰不能因跳过保留位而停在 cap+1（#322 审校）
+    const batchNow = Date.parse('2026-06-15T00:00:00.000Z');
+    for (let trial = 0; trial < 60; trial += 1) {
+      for (let j = 0; j < 3; j += 1) {
+        const r = await markAutoBudgetCandidate(mem, {
+          rule: `同刻候选-${trial}-${j}`, issue: `${trial}${j}`, now: batchNow, max: 2,
+        });
+        assert.equal(r.ok, true);
+        const cur = await blockedCandidates(mem, { now: batchNow + 1000 });
+        assert.ok(cur.length <= 2, `同 now 批量写入后候选队列必须 ≤ cap（trial=${trial}, j=${j}，实得 ${cur.length}）`);
+      }
+    }
 
     // 过期自愈：到期后读不到，下一次写入顺手把旧标记清掉
     const t1 = Date.parse('2026-07-01T00:00:00.000Z');
@@ -200,8 +233,9 @@ test('⑥ backfill 与 produceAutoRule 同判据：同一批教训走两条路�
   const ws = tmpWs();
   try {
     const doc = loadRules(ws);
+    const fillers = ['甲', '乙', '丙', '丁', '戊'];
     doc.rules = Array.from({ length: 5 }, (_, i) => ({
-      id: `r-old${i}`, text: `老自动${i}${'旧'.repeat(150)}`, scope: { kind: 'all' }, tags: [], roles: [],
+      id: `r-old${i}`, text: `老自动${i}${fillers[i].repeat(150)}`, scope: { kind: 'all' }, tags: [], roles: [],
       createdAt: '2026-01-01T00:00:00.000Z', source: `lesson:${i}`,
     }));
     await writeJsonAtomic(rulesPath(ws), doc);
@@ -220,6 +254,26 @@ test('⑥ backfill 与 produceAutoRule 同判据：同一批教训走两条路�
     }
     assert.equal(loadRules(ws).rules.length, before, '被拒规则一条不进 rules.json');
     assert.ok((await blockedCandidates(mem)).length <= AUTO_BUDGET_MAX, '两路径共用同一个有界候选队列');
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test('⑦ 记忆工具 knowledge 渲染路径：await 候选队列、输出候选段、无 nongate 不显示 undefined', async () => {
+  const ws = tmpWs();
+  const mem = memOf(ws);
+  try {
+    const marker = '预算拒写教训渲染检查';
+    const hit = await markAutoBudgetCandidate(mem, { rule: marker, issue: '321', now: Date.now() });
+    assert.equal(hit.ok, true);
+    const tool = buildMemoryTool({ workDir: () => ws, isWsAuthorized: () => true });
+    const out = await tool.execute({ action: 'knowledge', work: ws }, {});
+    const report = String(out?.report ?? '');
+    assert.ok(report.includes('预算拒写候选（1）'), '候选段必须真渲染（async 要 await）');
+    assert.ok(report.includes(hit.id), '候选 id 出现在报告');
+    assert.ok(report.includes(marker));
+    assert.ok(!report.includes('@nongate:undefined'), '无 nongate 的候选不能输出 undefined');
+    assert.ok(report.includes('未声明归宿'), '无归宿字段时给兜底文本');
   } finally {
     rmSync(ws, { recursive: true, force: true });
   }

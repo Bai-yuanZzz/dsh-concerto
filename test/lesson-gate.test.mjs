@@ -17,6 +17,16 @@ function tmpWs() {
 
 const EXPERIENCE_LINE = (body) => `- [经验] ${body}`;
 
+// 近重复阈值 0.4：多条自动规则的 fixture 必须词集互异，否则写入路径会按设计收敛成一条。
+const AUTO_RULE_TEXT = (n, len = null) => {
+  const seed = Number.isFinite(Number(n)) ? Number(n) : [...String(n)].reduce((h, c) => h + c.codePointAt(0), 0);
+  const head = `自动 ${n} `;
+  const chars = Array.from({ length: (len ?? 12) + 8 }, (_, k) => (
+    String.fromCodePoint(0x4e00 + (((seed + 1) * 997 + k * 17) % 20000))
+  )).join('');
+  return len ? `${head}${chars}`.slice(0, len) : head + chars.slice(0, 12);
+};
+
 test('harvest 解析 @gate / @nongate（与 #tag 先后不定），gate/nongate 互斥 gate 优先', () => {
   const a = harvest(EXPERIENCE_LINE('解冲突先 --abort 再重试 #git @gate:merge-conflict'));
   assert.equal(a.items.length, 1);
@@ -93,22 +103,22 @@ test('自动准入子集 AUTO_RULES_MAX 封顶：超出先轮转最老的自动�
   const ws = tmpWs();
   try {
     for (let i = 0; i < AUTO_RULES_MAX; i++) {
-      const r = (await addRule(ws, { text: `自动 ${i}`, source: `lesson:9${i}` }));
+      const r = (await addRule(ws, { text: AUTO_RULE_TEXT(i), source: `lesson:9${i}` }));
       assert.ok(r.ok, `auto ${i} added`);
     }
     let doc = loadRules(ws);
     assert.equal(doc.rules.filter(isAutoRule).length, AUTO_RULES_MAX);
     // 再来一条自动的：最老的「自动 0」被轮转，手工规则一条不少
     (await addRule(ws, { text: '手工锚点', source: 'chat' }));
-    const r = (await addRule(ws, { text: '自动 最新', source: 'lesson:99' }));
+    const r = (await addRule(ws, { text: AUTO_RULE_TEXT('最新'), source: 'lesson:99' }));
     assert.equal(r.rotated, 1);
     doc = loadRules(ws);
     assert.equal(doc.rules.filter(isAutoRule).length, AUTO_RULES_MAX);
-    assert.ok(!doc.rules.some((x) => x.text === '自动 0'), 'oldest auto rotated');
+    assert.ok(!doc.rules.some((x) => x.text === AUTO_RULE_TEXT(0)), 'oldest auto rotated');
     assert.ok(doc.rules.some((x) => x.text === '手工锚点'), 'manual untouched');
     const arc = JSON.parse(readFileSync(archivePath(ws), 'utf8'));
     assert.equal(arc.rules.length, 1);
-    assert.equal(arc.rules[0].text, '自动 0');
+    assert.equal(arc.rules[0].text, AUTO_RULE_TEXT(0));
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
 
@@ -127,7 +137,7 @@ test('注入预算：自动规则超了在**写入期**就拒（#180），读取
     let refusal = null;
     for (let i = 0; i < AUTO_RULES_MAX; i++) {
       const tags = Array.from({ length: 6 }, (_, k) => `t${i}${k}${'g'.repeat(MAX_TAG)}`.slice(0, MAX_TAG));
-      const r = (await addRule(ws, { text: `自动${i}${'填'.repeat(MAX_TEXT)}`.slice(0, MAX_TEXT), source: `lesson:${i}`, tags }));
+      const r = (await addRule(ws, { text: AUTO_RULE_TEXT(i, MAX_TEXT), source: `lesson:${i}`, tags }));
       if (!r.ok) { refusal = r; break; }
       assert.equal(r.rule.text.length, MAX_TEXT);
       assert.ok(r.rule.tags.every((t) => t.length <= MAX_TAG), 'tag 长度被 MAX_TAG 截断');
@@ -280,7 +290,7 @@ test('过滤撞空也要出「归宿校验」：假 @gate 不能被「没有匹�
 test('maxRules 先挤掉的老规则也算进「另有 N 条」，不只在预算裁剪时才报', async () => {
   const ws = tmpWs();
   try {
-    for (let i = 0; i < 6; i++) (await addRule(ws, { text: `自动 ${i}`, source: `lesson:${i}` }));
+    for (let i = 0; i < 6; i++) (await addRule(ws, { text: AUTO_RULE_TEXT(i), source: `lesson:${i}` }));
     // addRule 自己会把超 AUTO_RULES_MAX 的最老自动规则滚档，所以按盘上真实条数算。
     const total = loadRules(ws).rules.length;
     assert.ok(total > 3, `用例前提：盘上规则多于 3 条（实际 ${total}）`);
@@ -295,7 +305,7 @@ test('总量 MAX_RULES 超限时自动规则先于手工规则滚档（同类按
   const ws = tmpWs();
   try {
     // 填满：AUTO_RULES_MAX 条自动 + (MAX_RULES - AUTO_RULES_MAX) 条手工
-    for (let i = 0; i < AUTO_RULES_MAX; i++) (await addRule(ws, { text: `自动 ${i}`, source: `lesson:${i}` }));
+    for (let i = 0; i < AUTO_RULES_MAX; i++) (await addRule(ws, { text: AUTO_RULE_TEXT(i), source: `lesson:${i}` }));
     const manualCount = MAX_RULES - AUTO_RULES_MAX;
     for (let i = 0; i < manualCount; i++) (await addRule(ws, { text: `手工 ${i}`, source: 'chat' }));
     assert.equal(loadRules(ws).rules.length, MAX_RULES);
@@ -304,7 +314,7 @@ test('总量 MAX_RULES 超限时自动规则先于手工规则滚档（同类按
     assert.equal(r.rotated, 1);
     const doc = loadRules(ws);
     assert.equal(doc.rules.length, MAX_RULES);
-    assert.ok(!doc.rules.some((x) => x.text === '自动 0'), 'auto evicted first');
+    assert.ok(!doc.rules.some((x) => x.text === AUTO_RULE_TEXT(0)), 'auto evicted first');
     assert.ok(doc.rules.some((x) => x.text === '手工 0'), 'oldest manual kept');
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
