@@ -18,6 +18,9 @@ import { planSectionOf, planPathsOf } from '../lib/concerto-intake.js';
 import { loadConstraints } from '../lib/concerto-constraints.js';
 import { createRuntime } from '../lib/runtime.js';
 import { settleIssue } from '../lib/concerto-dispatch-land.js';
+import { applyRemoteActions } from '../lib/watcher-remote.js';
+import { reconcile } from '../lib/remote-sync.js';
+import { gatesProducedByMerge } from '../lib/concerto-gate-provenance.js';
 import { runReplay } from '../lib/constraint-replay.js';
 import { mainWorktreeOf, probeMainWorktree } from '../lib/concerto-ledger-root.js';
 
@@ -635,6 +638,24 @@ test('指纹：同指纹自动合并计复发；同义不同指纹不自动合�
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
 
+test('sameCause 显式同因优先于指纹差异：同因跨仓不同指纹仍合并计数（H2）', async () => {
+  const ws = tmpWs();
+  try {
+    await addKnowledge(ws, {
+      rule: '甲仓同因经验', repos: ['repo-a'], sameCause: 'cause-fp', fingerprint: { gateId: 'a' }, source: { issue: '1', role: 'worker' },
+    });
+    const second = await addKnowledge(ws, {
+      rule: '乙仓同因经验', repos: ['repo-b'], sameCause: 'cause-fp', fingerprint: { gateId: 'b' }, source: { issue: '2', role: 'worker' },
+    });
+    assert.equal(second.merged, true, '显式同因不得被不同指纹短路');
+    const items = (await readKnowledge(ws)).items;
+    assert.equal(items.length, 1);
+    assert.equal(recurrenceOf(items[0]), 2);
+    assert.deepEqual(items[0].repos.sort(), ['repo-a', 'repo-b']);
+    assert.deepEqual(items[0].fingerprint, { gateId: 'a' }, '合并时保留已有指纹');
+  } finally { rmSync(ws, { recursive: true, force: true }); }
+});
+
 test('升格单 cancel 后 promotion 退回 retired，条目重新成为候选（不永久排除）', async () => {
   const ws = tmpWs();
   try {
@@ -965,12 +986,14 @@ test('settleIssue：只认本单合并提交新增/修改的判据；未产出�
       rule: '判据产出归属', repos: [repo], nongate: '机器判不了', blame: ASSERTED,
       source: [{ issue: '70', role: 'worker' }, { issue: '72', role: 'worker' }],
     });
-    const openPromo = async (id, mergeCommit) => {
-      await upsertIssue(ws, { id, title: '升格单', status: 'RUNNING', mergeCommit });
+    const openPromo = async (id, mergeCommit = null) => {
+      await upsertIssue(ws, { id, title: '升格单', status: 'RUNNING', ...(mergeCommit ? { mergeCommit } : {}) });
       const store = await readKnowledge(ws);
       const cur = store.items.find((i) => i.id === item.id);
       cur.status = 'active';
       delete cur.lastVerifiedAt;
+      delete cur.gate;
+      cur.nongate = '机器判不了';
       cur.promotion = { state: 'opened', issueId: id, at: new Date().toISOString(), gateIds: [], contentHash: '' };
       await writeStore(ws, store);
     };
@@ -988,6 +1011,8 @@ test('settleIssue：只认本单合并提交新增/修改的判据；未产出�
     assert.equal(after.promotion.state, 'promoted');
     assert.deepEqual(after.promotion.gateIds, ['secret-in-code'], '只回填本单产出+重放通过且去重的判据');
     assert.equal(after.status, 'promoted');
+    assert.equal(after.gate, 'secret-in-code', '晋升后归宿写回 @gate');
+    assert.equal(after.nongate, undefined, '晋升后不得保留 @nongate');
     assert.ok(after.lastVerifiedAt, '验证通过才写 lastVerifiedAt');
     assert.equal(after.promotion.reason, undefined);
 
@@ -1010,5 +1035,62 @@ test('settleIssue：只认本单合并提交新增/修改的判据；未产出�
     assert.equal(after32.status, 'active');
     assert.equal(after32.lastVerifiedAt, undefined);
     assert.match(after32.promotion.reason ?? '', /未通过可信根重放/);
+
+    // PR 模式：远端 PR 合并落账不经过 settleIssue，也要补上升格生命周期（#323 审校）。
+    await openPromo('34');
+    await upsertIssue(ws, {
+      id: '34', title: '升格单', status: 'REVIEW', prNumber: '7', prAttempt: 1,
+      repoId: 101, githubNumber: '12', remoteIssueId: 'I_34',
+      report: '新增判据 @gate:secret-in-code。',
+      remoteState: { state: 'open', stateReason: null, updatedAt: '2026-01-01T00:00:00Z' },
+      remoteSnapshot: { title: '升格单', body: '', labels: [] },
+    });
+    const remote = {
+      number: 12, node_id: 'I_34', state: 'open', state_reason: null,
+      title: '升格单', body: '', labels: [], updated_at: '2026-01-01T00:00:00Z',
+    };
+    const pr = { number: 7, state: 'MERGED', mergedAt: '2026-01-02T00:00:00Z', mergeCommit: { oid: mc1 } };
+    const remoteActions = reconcile(await getIssue(ws, '34'), remote, pr);
+    assert.ok(remoteActions.some((a) => a.type === 'setStatus' && a.status === 'DONE' && a.remoteMerged === true), JSON.stringify(remoteActions));
+    const remoteOut = await applyRemoteActions(ws, remoteActions);
+    assert.equal(remoteOut.rejected.length, 0, JSON.stringify(remoteOut));
+    const row34 = await getIssue(ws, '34');
+    assert.equal(row34.status, 'DONE');
+    assert.equal(row34.mergeCommit, mc1);
+    const after34 = await afterOf();
+    assert.equal(after34.promotion.state, 'promoted');
+    assert.deepEqual(after34.promotion.gateIds, ['secret-in-code']);
+    assert.equal(after34.gate, 'secret-in-code');
+    assert.equal(after34.nongate, undefined);
+
+    // 远端合并负例：产出弱闸仍不得 promoted，必须退回候选而不是卡在 opened。
+    await openPromo('35');
+    await upsertIssue(ws, {
+      id: '35', title: '升格单', status: 'REVIEW', prNumber: '8', prAttempt: 1,
+      repoId: 101, githubNumber: '12', remoteIssueId: 'I_35',
+      report: '新增判据 @gate:dependency-added。',
+      remoteState: { state: 'open', stateReason: null, updatedAt: '2026-01-01T00:00:00Z' },
+      remoteSnapshot: { title: '升格单', body: '', labels: [] },
+    });
+    const prWeak = { number: 8, state: 'MERGED', mergedAt: '2026-01-03T00:00:00Z', mergeCommit: { oid: mc2 } };
+    const weakActions = reconcile(await getIssue(ws, '35'), remote, prWeak);
+    const weakOut = await applyRemoteActions(ws, weakActions);
+    assert.equal(weakOut.rejected.length, 0, JSON.stringify(weakOut));
+    assert.equal((await getIssue(ws, '35')).status, 'DONE');
+    const after35 = await afterOf();
+    assert.equal(after35.promotion.state, 'retired');
+    assert.equal(after35.status, 'active');
+    assert.match(after35.promotion.reason ?? '', /未通过可信根重放/);
+
+    // 判据定义文件口径：升格写域允许的壳文件里定义的判据也要能被归属核对识别。
+    mkdirSync(join(ws, 'scripts'), { recursive: true });
+    writeFileSync(join(ws, 'lib', 'concerto-constraints.js'), "export const SHELL_GATES = [\n  {\n    id: 'shell-gate',\n    level: 'FAIL',\n  },\n];\n", 'utf8');
+    writeFileSync(join(ws, 'scripts', 'self-check-constraints.mjs'), "const gates = [\n  {\n    id: 'script-gate',\n    level: 'FAIL',\n  },\n];\n", 'utf8');
+    git(['add', '-A']);
+    git(['commit', '-q', '-m', 'merge issue-36']);
+    const mcShell = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: ws, encoding: 'utf8' }).trim();
+    const shellProv = gatesProducedByMerge(ws, mcShell, ['shell-gate', 'script-gate']);
+    assert.equal(shellProv.ok, true, JSON.stringify(shellProv));
+    assert.deepEqual(shellProv.produced, ['shell-gate', 'script-gate']);
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
