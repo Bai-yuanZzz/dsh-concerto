@@ -10,13 +10,15 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createTools } from '../lib/tools.js';
 import {
   addKnowledge, auditKnowledge, promotionCandidates, recurrenceOf, archiveStale, listKnowledge,
-  readKnowledge, PROMOTE_MIN, PROMOTION_LIMIT, knowledgeFilePath,
+  readKnowledge, PROMOTE_MIN, PROMOTION_LIMIT, knowledgeFilePath, promotionExclusion,
 } from '../lib/concerto-knowledge.js';
 import { writeStore } from '../lib/concerto-knowledge-store.js';
 import { getIssue, loadIssues, upsertIssue } from '../lib/concerto-store.js';
 import { planSectionOf, planPathsOf } from '../lib/concerto-intake.js';
 import { loadConstraints } from '../lib/concerto-constraints.js';
 import { createRuntime } from '../lib/runtime.js';
+import { runReplay } from '../lib/constraint-replay.js';
+import { mainWorktreeOf, probeMainWorktree } from '../lib/concerto-ledger-root.js';
 
 function tmpWs() {
   const root = mkdtempSync(join(tmpdir(), 'promote-op-'));
@@ -144,7 +146,11 @@ test('auditKnowledge：负例重放判弱闸（dependency-added 弱、auth-weake
     assert.equal(byRule('好闸经验').gate, 'secret-in-code');
 
     const again = await auditKnowledge(ws);
-    assert.equal(again.weakGate.length, replayUsable ? 0 : 1, '已降级的条目第二次不再算弱闸');
+    assert.equal(again.weakGate.length, 0, '弱闸要么已降级、要么仍是 unverified，不该在第二次再算弱闸');
+    if (!replayUsable) {
+      assert.ok(again.unverifiedGate.some((b) => b.gate === 'dependency-added'), '判不了时第二次仍是 unverified');
+      assert.equal((await readKnowledge(ws)).items.find((i) => i.rule === '弱闸经验').gate, 'dependency-added', 'unverified 不改写 gate');
+    }
     assert.equal(again.invalidGate.length, 0);
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
@@ -209,6 +215,139 @@ test('constraint-cli replay：负例红 + 正例通过（真闸四条里的正�
     assert.equal(out.red, true);
     assert.equal(out.positive?.checked, true);
     assert.equal(out.positive?.pass, true, JSON.stringify(out.positive));
+  } finally { rmSync(ws, { recursive: true, force: true }); }
+});
+
+test('runReplay：负例 UNKNOWN/抛错不判 not_red；正例 UNKNOWN/WARN 不算 pass', () => {
+  const policy = { INPUT_SENSITIVE: [] };
+  const def = {
+    id: 'g-unk', level: 'FAIL',
+    negativeFixture: { base: {}, files: {} },
+    positiveFixture: { base: {}, files: {} },
+  };
+  const mod = { loadConstraints: () => ({ items: [def] }), checkDiff: () => { throw new Error('unused'); } };
+  const payload = { rulesRoot: 'x', gateId: 'g-unk' };
+
+  const unknown = runReplay(mod, payload, policy, {
+    fixtureRunner: () => ({ verdict: 'UNKNOWN', hits: [], reason: 'GIT_FAILED' }),
+  });
+  assert.equal(unknown.status, 'unverified');
+  assert.equal(unknown.red, false);
+  assert.match(unknown.reason, /NEGATIVE_VERDICT_UNKNOWN/);
+
+  const throwing = runReplay(mod, payload, policy, {
+    fixtureRunner: () => { throw new Error('spawn ENOENT'); },
+  });
+  assert.equal(throwing.status, 'unverified');
+  assert.equal(throwing.red, false);
+
+  for (const verdict of ['UNKNOWN', 'WARN']) {
+    let calls = 0;
+    const out = runReplay(mod, payload, policy, {
+      fixtureRunner: () => (++calls === 1
+        ? { verdict: 'FAIL', hits: [{ id: 'g-unk', level: 'FAIL' }] }
+        : { verdict, hits: [], warnings: verdict === 'WARN' ? ['w'] : [] }),
+    });
+    assert.equal(out.status, 'red');
+    assert.equal(out.positive?.checked, true);
+    assert.equal(out.positive?.pass, false, `正例 ${verdict} 不得算通过`);
+    assert.equal(out.positive?.verdict, verdict);
+  }
+
+  let okCalls = 0;
+  const ok = runReplay(mod, payload, policy, {
+    fixtureRunner: () => (++okCalls === 1
+      ? { verdict: 'FAIL', hits: [{ id: 'g-unk', level: 'FAIL' }] }
+      : { verdict: 'PASS', hits: [] }),
+  });
+  assert.equal(ok.positive?.pass, true, '正例 PASS 才算通过');
+  assert.equal(ok.status, 'red');
+});
+
+test('promotionExclusion / promotionCandidates：invalidBlame（非法 role / asserted 缺证据 / 残留）都不进候选', async () => {
+  const ws = tmpWs();
+  try {
+    const repo = basename(ws).toLowerCase();
+    const src = [{ issue: '70' }, { issue: '72' }];
+    await addKnowledge(ws, {
+      rule: '非法角色归因', tags: ['bad-role'], repos: [repo], nongate: '机器判不了',
+      blame: { role: 'root', stage: 'merge', evidence: 'x', source: 'asserted' }, source: src,
+    });
+    await addKnowledge(ws, {
+      rule: '缺证据归因', tags: ['no-evidence'], repos: [repo], nongate: '机器判不了',
+      blame: { role: 'implementer', stage: 'implement', evidence: '', source: 'asserted' }, source: src,
+    });
+    await addKnowledge(ws, {
+      rule: '合法归因带无效残留', tags: ['leftover'], repos: [repo], nongate: '机器判不了',
+      blame: ASSERTED, invalidBlame: '@blame:root/merge（旧残留）', source: src,
+    });
+    const items = (await readKnowledge(ws)).items;
+    const badRole = items.find((i) => i.rule === '非法角色归因');
+    const noEvidence = items.find((i) => i.rule === '缺证据归因');
+    const withInvalid = items.find((i) => i.rule === '合法归因带无效残留');
+    assert.ok(badRole?.invalidBlame);
+    assert.ok(noEvidence?.invalidBlame);
+    assert.ok(withInvalid?.invalidBlame, '合法 blame + invalidBlame 残留仍应保留 invalidBlame');
+    for (const item of [badRole, noEvidence, withInvalid]) {
+      const reason = promotionExclusion(item);
+      assert.ok(reason, `应被排除：${item.rule}`);
+      assert.match(reason, /归因/);
+    }
+    assert.match(promotionExclusion(withInvalid), /归因无效/);
+    assert.deepEqual((await promotionCandidates(ws)).map((c) => c.rule), []);
+  } finally { rmSync(ws, { recursive: true, force: true }); }
+});
+
+test('auditKnowledge：可信规则根解析失败 → 全部 gate 进 unverifiedGate，不降级、不改写', async () => {
+  const ws = tmpWs();
+  try {
+    await addKnowledge(ws, { rule: '弱闸经验', repos: ['lib'], source: { issue: '72' }, gate: 'dependency-added' });
+    for (const resolveMainWorktree of [
+      () => { const e = new Error('spawn git ENOENT'); e.code = 'ENOENT'; throw e; },
+      () => null,
+    ]) {
+      const audit = await auditKnowledge(ws, { resolveMainWorktree });
+      assert.match(audit.rootError, /TRUSTED_ROOT_UNRESOLVED/);
+      assert.deepEqual(audit.weakGate, []);
+      assert.deepEqual(audit.invalidGate, []);
+      assert.equal(audit.unverifiedGate.length, 1);
+      assert.equal(audit.unverifiedGate[0].gate, 'dependency-added');
+      assert.equal(audit.rulesRoot, '');
+    }
+    const item = (await readKnowledge(ws)).items.find((i) => i.rule === '弱闸经验');
+    assert.equal(item.gate, 'dependency-added', '解析失败不得降级改写 gate');
+    assert.equal(item.nongate, undefined);
+  } finally { rmSync(ws, { recursive: true, force: true }); }
+});
+
+test('probeMainWorktree：明确非 git 与 git/spawn 解析失败分开', () => {
+  const ws = tmpWs();
+  try {
+    const nonGit = probeMainWorktree(ws, {
+      exec: () => {
+        const e = new Error('git failed');
+        e.status = 128;
+        e.stderr = 'fatal: not a git repository (or any of the parent directories): .git';
+        throw e;
+      },
+    });
+    assert.deepEqual(nonGit, { ok: true, paths: [] });
+    const failed = probeMainWorktree(ws, {
+      exec: () => { const e = new Error('spawnSync git ENOENT'); e.code = 'ENOENT'; throw e; },
+    });
+    assert.equal(failed.ok, false);
+    assert.equal(failed.code, 'ENOENT');
+    assert.throws(() => mainWorktreeOf(ws, {
+      exec: () => { const e = new Error('spawnSync git ENOENT'); e.code = 'ENOENT'; throw e; },
+    }), /无法解析主工作树（ENOENT）/);
+    assert.equal(mainWorktreeOf(ws, {
+      exec: () => {
+        const e = new Error('git failed');
+        e.status = 128;
+        e.stderr = 'fatal: not a git repository (or any of the parent directories): .git';
+        throw e;
+      },
+    }), '');
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
 
