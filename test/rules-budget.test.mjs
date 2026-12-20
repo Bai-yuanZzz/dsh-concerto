@@ -12,6 +12,8 @@ import {
 } from '../lib/concerto-rules.js';
 import { readOpen } from '../lib/open-items-store.js';
 import { harvestAndStore } from '../lib/concerto-experience.js';
+import { blockedCandidates } from '../lib/concerto-knowledge-store.js';
+import { listKnowledge } from '../lib/concerto-knowledge.js';
 
 function tmpWs() {
   const root = mkdtempSync(join(tmpdir(), 'rules-budget-'));
@@ -124,7 +126,7 @@ test('④ 手工占掉九成半预算时：自动规则要么写入期被拒，�
   }
 });
 
-test('⑤ 回填：超额老数据降级到 1/3 以内，并且每条都单独开一条待办', async () => {
+test('⑤ 回填：超额老数据降级到 1/3 以内，教训进有界候选队列，不新增待办', async () => {
   const ws = tmpWs();
   try {
     // 造「历史数据」：库里已有的自动规则合计远超 1/3（写入期闸管不到存量）
@@ -140,31 +142,41 @@ test('⑤ 回填：超额老数据降级到 1/3 以内，并且每条都单独�
 
     const res = await backfillAutoBudget(ws, { dryRun: true });
     assert.equal(res.dryRun, true);
+    assert.equal(res.candidates.length, plan.dropped.length, 'dry-run 也列出计划入队的候选');
     assert.equal(readOpen(ws).items.length, before, 'dry-run 不许写待办');
+    assert.equal(loadRules(ws).rules.length, plan.dropped.length + plan.kept.length, 'dry-run 不动 rules.json');
 
     const done = await backfillAutoBudget(ws, { dryRun: false });
     const after = readOpen(ws).items;
     assert.equal(done.dropped, plan.dropped.length, '回填掉的条数必须与计划一致');
-    assert.equal(after.length - before, plan.dropped.length, '溢出几条就开几条待办，不许汇总成一句');
-    const keys = new Set();
+    assert.equal(after.length - before, 0, '回填不再逐条开 openItems 待办');
+    assert.equal(done.candidates.length, plan.dropped.length, '溢出几条就入队几条候选');
+    const mem = join(ws, '.Concerto', 'memory');
+    const cands = await blockedCandidates(mem);
+    const ids = new Set();
     for (const d of plan.dropped) {
-      const item = after.find((it) => it.key === `rule-budget:${d.id}`);
-      assert.ok(item, `缺待办：rule-budget:${d.id}`);
-      assert.ok(String(item.title).includes(String(d.text).slice(0, 20)), '待办标题要能认出是哪条规则');
-      assert.ok(String(item.detail).includes('rules.archive.json'), '待办要写降级去了哪');
-      keys.add(item.key);
+      const c = cands.find((k) => k.rule === d.text);
+      assert.ok(c, `缺候选：${d.id}`);
+      assert.equal(c.blockedReason, 'auto-budget');
+      assert.ok(Date.parse(c.expiresAt) > Date.now(), '候选要带未来的过期时间');
+      ids.add(c.id);
     }
-    assert.equal(keys.size, plan.dropped.length, 'key 必须逐条唯一，否则会互相覆盖');
+    assert.equal(ids.size, plan.dropped.length, '候选逐条唯一');
     // 销账后账本自己的不变量：自动规则字符回到上限内，保留的规则还在
     assert.ok(planAutoBudget(ws).autoChars <= AUTO_BUDGET_CHARS);
     assert.equal(loadRules(ws).rules.length, done.kept);
-    assert.ok(JSON.parse(readFileSync(archivePath(ws), 'utf8')).rules.some((e) => String(e.text).includes('老自动')), '降级掉的规则要留档，不是删掉');
+    const archived = JSON.parse(readFileSync(archivePath(ws), 'utf8')).rules;
+    assert.ok(archived.some((e) => String(e.text).includes('老自动')), '降级掉的规则要留档，不是删掉');
+    for (const d of plan.dropped) {
+      const a = archived.find((e) => e.id === d.id);
+      assert.equal(a?.retiredReason, 'auto-budget', '留档带退役原因');
+    }
   } finally {
     rmSync(ws, { recursive: true, force: true });
   }
 });
 
-test('⑥ 采集路径：规则没落成时不许静默——回执里点名并开待办', async () => {
+test('⑥ 采集路径：规则没落成时不许静默——回执点名并入候选队列，知识条目保留', async () => {
   const ws = tmpWs();
   try {
     let i = 0;
@@ -180,9 +192,14 @@ test('⑥ 采集路径：规则没落成时不许静默——回执里点名并�
     assert.ok(out && out.rulesRejected.length > 0, '自动规则写不进去时采集必须报出来');
     const rej = out.rulesRejected[0];
     assert.equal(rej.reason, 'auto-share');
-    const item = readOpen(ws).items.find((it) => it.key === rej.key);
-    assert.ok(item, '被拒的教训要进 open.json，否则知识库进了、提示词没有、没人知道');
-    assert.ok(String(item.detail).includes('knowledge.json'), '待办要说清教训本体还在哪');
+    assert.ok(rej.candidateId, '被拒的教训要有候选 id，否则知识库进了、提示词没有、没人知道');
+    assert.ok(Date.parse(rej.expiresAt) > Date.now(), '候选要带过期时间');
+    const mem = join(ws, '.Concerto', 'memory');
+    const c = (await blockedCandidates(mem)).find((k) => k.id === rej.candidateId);
+    assert.ok(c && c.blockedReason === 'auto-budget', '被拒的教训进知识条目候选队列');
+    assert.ok(c.expiresAt, '候选有界且带过期时间');
+    assert.equal(readOpen(ws).items.length, 0, '不再开逐条 openItems 待办');
+    assert.ok((await listKnowledge(mem, { limit: 5 })).items.some((k) => k.rule.includes(String(rej.head))), '知识条目本体保留');
   } finally {
     rmSync(ws, { recursive: true, force: true });
   }
