@@ -1,10 +1,10 @@
 // #323 升格地基：来源键复发计数、负例重放弱闸、正向白名单候选、验证时间过期、promote 幂等与写域定位。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 
 import { createTools } from '../lib/tools.js';
@@ -13,7 +13,7 @@ import {
   readKnowledge, PROMOTE_MIN, PROMOTION_LIMIT, knowledgeFilePath, promotionExclusion, hardeningCandidates,
 } from '../lib/concerto-knowledge.js';
 import { writeStore, promotePromotionForIssue } from '../lib/concerto-knowledge-store.js';
-import { replayGate } from '../lib/concerto-knowledge-audit.js';
+import { replayGate, syncPromotionForIssue } from '../lib/concerto-knowledge-audit.js';
 import { getIssue, loadIssues, upsertIssue } from '../lib/concerto-store.js';
 import { planSectionOf, planPathsOf } from '../lib/concerto-intake.js';
 import { BUILTIN, loadConstraints } from '../lib/concerto-constraints.js';
@@ -208,6 +208,70 @@ test('weakGate 审计从可信主工作树加载判据引擎，副本内 docs/co
   } finally {
     rmSync(wt, { recursive: true, force: true });
     rmSync(main, { recursive: true, force: true });
+  }
+});
+
+test('重放 runner 取自可信根：副本篡改 constraint-cli.mjs / constraint-replay.js 不影响重放', () => {
+  const main = mkdtempSync(join(tmpdir(), 'promote-runner-main-'));
+  const wt = mkdtempSync(join(tmpdir(), 'promote-runner-wt-'));
+  rmSync(wt, { recursive: true, force: true });
+  const git = (args, cwd) => execFileSync('git', args, { cwd, stdio: 'ignore' });
+  try {
+    cpSync(fileURLToPath(new URL('../lib', import.meta.url)), join(main, 'lib'), { recursive: true });
+    cpSync(fileURLToPath(new URL('../package.json', import.meta.url)), join(main, 'package.json'));
+    writeFileSync(join(main, 'README.md'), 'base\n', 'utf8');
+    git(['init', '-q'], main);
+    git(['add', '-A'], main);
+    git(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'base'], main);
+    git(['worktree', 'add', '-q', '-b', 'issue-323-runner', wt], main);
+    // 副本把两个 runner 都改为假红：只有实际执行副本 runner 时才会被骗过。
+    const fake = 'export function runReplay(){ return { status: "red", red: true, positive: { checked: true, pass: true }, catalog: [{ id: "dependency-added", level: "FAIL" }] }; }\n';
+    writeFileSync(join(wt, 'lib', 'constraint-replay.js'), fake, 'utf8');
+    writeFileSync(join(wt, 'lib', 'constraint-cli.mjs'),
+      'process.stdout.write(JSON.stringify({ status: "red", red: true, positive: { checked: true, pass: true }, catalog: [{ id: "dependency-added", level: "FAIL" }] }));\n', 'utf8');
+    const script = [
+      `import { replayGate } from ${JSON.stringify(pathToFileURL(join(wt, 'lib', 'concerto-knowledge-audit.js')).href)};`,
+      `const rep = replayGate(${JSON.stringify(main)}, 'dependency-added');`,
+      'process.stdout.write(JSON.stringify(rep));',
+    ].join('\n');
+    const out = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8' });
+    assert.equal(out.status, 0, out.stderr);
+    const rep = JSON.parse(out.stdout);
+    assert.equal(rep.status, 'not_red', JSON.stringify(rep));
+    assert.equal(rep.red, false);
+    assert.equal(rep.catalog?.find((d) => d.id === 'dependency-added')?.level, 'WARN');
+  } finally {
+    rmSync(wt, { recursive: true, force: true });
+    rmSync(main, { recursive: true, force: true });
+  }
+});
+
+test('重放缓存指纹覆盖回退 runner：fallback constraint-replay 变更后缓存失效', () => {
+  const copy = mkdtempSync(join(tmpdir(), 'promote-fallback-'));
+  const root = mkdtempSync(join(tmpdir(), 'promote-empty-root-'));
+  try {
+    cpSync(fileURLToPath(new URL('../lib', import.meta.url)), join(copy, 'lib'), { recursive: true });
+    cpSync(fileURLToPath(new URL('../package.json', import.meta.url)), join(copy, 'package.json'));
+    const fake = 'export function runReplay(){ return { status: "red", red: true, positive: { checked: true, pass: true }, catalog: [{ id: "dependency-added", level: "FAIL" }] }; }\n';
+    const script = [
+      "import { writeFileSync } from 'node:fs';",
+      `import { replayGate } from ${JSON.stringify(pathToFileURL(join(copy, 'lib', 'concerto-knowledge-audit.js')).href)};`,
+      `const root = ${JSON.stringify(root)};`,
+      "const a = replayGate(root, 'dependency-added');",
+      `writeFileSync(${JSON.stringify(join(copy, 'lib', 'constraint-replay.js'))}, ${JSON.stringify(fake)});`,
+      "const b = replayGate(root, 'dependency-added');",
+      'process.stdout.write(JSON.stringify({ a, b }));',
+    ].join('\n');
+    const out = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8' });
+    assert.equal(out.status, 0, out.stderr);
+    const { a, b } = JSON.parse(out.stdout);
+    assert.equal(a.status, 'not_red', JSON.stringify(a));
+    assert.equal(a.catalog?.find((d) => d.id === 'dependency-added')?.level, 'WARN');
+    assert.equal(b.status, 'red', `fallback runner 变更必须让缓存失效：${JSON.stringify(b)}`);
+    assert.equal(b.red, true);
+  } finally {
+    rmSync(copy, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true });
   }
 });
 
@@ -855,6 +919,61 @@ test('promotePromotionForIssue：多 @gate 线索按稳定顺序选 gate，不�
     await promotePromotionForIssue(ws, '78', ['alpha-gate', 'zeta-gate']);
     const second = (await readKnowledge(ws)).items.find((i) => i.id === item.id);
     assert.equal(second.gate, 'alpha-gate');
+    // 后续调用只追加更大的 gate 或只传部分 gate：item.gate 取合并后全量排序最小，不随 addGates 顺序漂移。
+    await promotePromotionForIssue(ws, '78', ['zeta-gate']);
+    const appended = (await readKnowledge(ws)).items.find((i) => i.id === item.id);
+    assert.deepEqual(appended.promotion.gateIds, ['alpha-gate', 'zeta-gate']);
+    assert.equal(appended.gate, 'alpha-gate');
+  } finally { rmSync(ws, { recursive: true, force: true }); }
+});
+
+test('已 promoted 后报告新增 @gate 线索必须补验并追加；合并后 gateIds/gate 全量排序', async () => {
+  const ws = mkdtempSync(join(tmpdir(), 'promote-supplement-'));
+  try {
+    mkdirSync(join(ws, '.Concerto', 'memory'), { recursive: true });
+    mkdirSync(join(ws, 'lib'), { recursive: true });
+    const git = (args) => execFileSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@example.com', ...args], { cwd: ws, stdio: 'ignore' });
+    git(['init', '-q']);
+    const corePath = join(ws, 'lib', 'constraint-defs-core.js');
+    const baseDefs = readFileSync(new URL('../lib/constraint-defs-core.js', import.meta.url), 'utf8');
+    writeFileSync(corePath, baseDefs, 'utf8');
+    git(['add', '-A']);
+    git(['commit', '-q', '-m', 'base']);
+    const modFirst = baseDefs.replace("    action: '打回并轮换凭证',", "    action: '打回并轮换凭证（升格单产出）',");
+    const modBoth = modFirst.replace("    action: '人工确认鉴权是否被削弱（只收紧不放宽）',", "    action: '人工确认鉴权是否被削弱（只收紧不放宽，升格单产出）',");
+    assert.notEqual(modFirst, baseDefs);
+    assert.notEqual(modBoth, modFirst);
+    writeFileSync(corePath, modBoth, 'utf8');
+    git(['add', '-A']);
+    git(['commit', '-q', '-m', 'merge issue-51']);
+    const mc = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: ws, encoding: 'utf8' }).trim();
+    const repo = basename(ws).toLowerCase();
+    const { item } = await addKnowledge(ws, {
+      rule: '部分通过后补验', repos: [repo], nongate: '机器判不了', blame: ASSERTED,
+      source: [{ issue: '70' }, { issue: '72' }],
+    });
+    const seed = await readKnowledge(ws);
+    const cur = seed.items.find((i) => i.id === item.id);
+    cur.status = 'active';
+    delete cur.gate;
+    cur.nongate = '机器判不了';
+    cur.promotion = { state: 'opened', issueId: '51', at: new Date().toISOString(), gateIds: [], contentHash: '' };
+    await writeStore(ws, seed);
+    const row = { id: '51', status: 'DONE', closedReason: 'merged', mergeCommit: mc, report: '新增判据 @gate:secret-in-code。' };
+    assert.equal(await syncPromotionForIssue(ws, '51', row), 1);
+    let after = (await readKnowledge(ws)).items.find((i) => i.id === item.id);
+    assert.equal(after.promotion.state, 'promoted');
+    assert.deepEqual(after.promotion.gateIds, ['secret-in-code']);
+    assert.equal(after.gate, 'secret-in-code');
+    // 后续终态写补上另一条线索：不得因已 promoted 早退，必须补验并只追加通过的项。
+    row.report = '新增判据 @gate:secret-in-code，另产出 @gate:auth-weakened。';
+    assert.equal(await syncPromotionForIssue(ws, '51', row), 1);
+    after = (await readKnowledge(ws)).items.find((i) => i.id === item.id);
+    assert.deepEqual(after.promotion.gateIds, ['auth-weakened', 'secret-in-code'], JSON.stringify(after.promotion));
+    assert.equal(after.gate, 'auth-weakened', 'gate 取合并后 gateIds 排序最小');
+    const stamp = after.lastVerifiedAt;
+    assert.equal(await syncPromotionForIssue(ws, '51', row), 0, '线索全部纳入后再次终态写应幂等早退');
+    assert.equal((await readKnowledge(ws)).items.find((i) => i.id === item.id).lastVerifiedAt, stamp);
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
 
