@@ -562,11 +562,12 @@ test('promote：repos 支持 owner/repo slug 与相对路径，定位到子仓�
   const ws = mkdtempSync(join(tmpdir(), 'promote-slug-'));
   try {
     mkdirSync(join(ws, '.Concerto', 'memory'), { recursive: true });
-    // 真 git 仓（无 remote）：remote 读取成功但为空，slug 才允许按目录名兜底。
+    // 真 git 仓：slug 必须靠真实 remote 精确匹配；相对路径走路径精确匹配。
     for (const rel of ['my-repo', 'nested/other-repo']) {
       mkdirSync(join(ws, rel), { recursive: true });
       execFileSync('git', ['init', '-q'], { cwd: join(ws, rel), stdio: 'ignore' });
     }
+    execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/owner/my-repo.git'], { cwd: join(ws, 'my-repo'), stdio: 'ignore' });
     const { item: a } = await addKnowledge(ws, {
       rule: 'slug 仓库经验', repos: ['owner/my-repo'], nongate: '机器判不了', blame: ASSERTED,
       source: [{ issue: '70' }, { issue: '72' }],
@@ -704,7 +705,7 @@ test('promote：repos 按真实 remote slug 定位，同名目录不误配、名
     assert.equal((await getIssue(ws, good.data.id)).repo, 'my-repo');
     const bad = await run(wrong.id);
     assert.equal(bad.data?.code, 'UNSUPPORTED_SCOPE', 'remote 不匹配的 owner/repo 不得靠同名目录兜底');
-    assert.match(bad.text, /定位不到/);
+    assert.match(bad.text, /remote slug 在仓库里找不到/);
 
     mkdirSync(join(ws2, '.Concerto', 'memory'), { recursive: true });
     for (const rel of ['a/my-repo', 'b/my-repo']) mkdirSync(join(ws2, rel, '.git'), { recursive: true });
@@ -790,6 +791,56 @@ test('promote：remote 读取失败时 slug 定位 fail-closed，绝不走目录
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
 
+test('promote：无 remote 的仓库不做 slug 目录名兜底（fail-closed UNSUPPORTED_SCOPE）', async () => {
+  const ws = mkdtempSync(join(tmpdir(), 'promote-noremote-'));
+  try {
+    mkdirSync(join(ws, '.Concerto', 'memory'), { recursive: true });
+    mkdirSync(join(ws, 'my-repo'), { recursive: true });
+    execFileSync('git', ['init', '-q'], { cwd: join(ws, 'my-repo'), stdio: 'ignore' });
+    const { item } = await addKnowledge(ws, {
+      rule: '没有 remote 的仓库', repos: ['owner/my-repo'], nongate: '机器判不了', blame: ASSERTED,
+      source: [{ issue: '70' }, { issue: '72' }],
+    });
+    const tools = createTools({ workDir: () => ws, isAuthorizedWorkspace: () => true, config: {} });
+    const r = await tools.opRegistry.run('promote', { work: ws, knowledge: item.id }, { dir: ws, exec });
+    assert.equal(r.data?.code, 'UNSUPPORTED_SCOPE', r.text);
+    assert.match(r.text, /remote slug 在仓库里找不到/);
+    assert.equal((await loadIssues(ws)).issues.length, 0, '被拒的 promote 不得写台账');
+  } finally { rmSync(ws, { recursive: true, force: true }); }
+});
+
+test('promote：git spawn 失败时 slug 定位 fail-closed（不把失败当无 remote 兜底）', async () => {
+  const ws = mkdtempSync(join(tmpdir(), 'promote-spawnfail-'));
+  const oldPath = process.env.PATH;
+  const oldPathWin = process.env.Path;
+  try {
+    mkdirSync(join(ws, '.Concerto', 'memory'), { recursive: true });
+    mkdirSync(join(ws, 'my-repo'), { recursive: true });
+    execFileSync('git', ['init', '-q'], { cwd: join(ws, 'my-repo'), stdio: 'ignore' });
+    const { item } = await addKnowledge(ws, {
+      rule: 'git 跑不起来的仓库', repos: ['owner/my-repo'], nongate: '机器判不了', blame: ASSERTED,
+      source: [{ issue: '70' }, { issue: '72' }],
+    });
+    const tools = createTools({ workDir: () => ws, isAuthorizedWorkspace: () => true, config: {} });
+    process.env.PATH = '';
+    if (oldPathWin !== undefined) process.env.Path = '';
+    let r;
+    try {
+      r = await tools.opRegistry.run('promote', { work: ws, knowledge: item.id }, { dir: ws, exec });
+    } finally {
+      process.env.PATH = oldPath;
+      if (oldPathWin !== undefined) process.env.Path = oldPathWin;
+    }
+    assert.equal(r.data?.code, 'UNSUPPORTED_SCOPE', r.text);
+    assert.match(r.text, /remote 无法核对/);
+    assert.equal((await loadIssues(ws)).issues.length, 0, '被拒的 promote 不得写台账');
+  } finally {
+    process.env.PATH = oldPath;
+    if (oldPathWin !== undefined) process.env.Path = oldPathWin;
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
 test('settleIssue：迟到结算按落账后的实际理由走生命周期（已是 merged 不因迟到 failed 打回 retired）', async () => {
   const ws = tmpWs();
   try {
@@ -830,7 +881,7 @@ test('settleIssue：迟到结算按落账后的实际理由走生命周期（已
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
 
-test('settleIssue：升格单合并落地时把完成报告里的 @gate:<id> 回填 promotion.gateIds', async () => {
+test('settleIssue：升格单合并落地后 gateIds 只回填真实验证通过的判据（报告文本只是线索）', async () => {
   const ws = tmpWs();
   try {
     const repo = basename(ws).toLowerCase();
@@ -844,12 +895,12 @@ test('settleIssue：升格单合并落地时把完成报告里的 @gate:<id> 回
     await writeStore(ws, store);
     const res = await settleIssue(ws, '21', {
       ok: true, merged: true,
-      report: '已完成：新增判据 @gate:late-settle-guard 与 @gate:dup-guard，@gate:late-settle-guard 复查通过。',
+      report: '已完成：新增判据 @gate:secret-in-code，另提到 @gate:no-such-gate 与 @gate:dependency-added，复查 @gate:secret-in-code。',
     });
     assert.equal(res.ok, true, JSON.stringify(res));
     assert.equal(res.status, 'DONE');
     const after = (await readKnowledge(ws)).items.find((i) => i.id === item.id);
     assert.equal(after.promotion.state, 'promoted');
-    assert.deepEqual(after.promotion.gateIds, ['late-settle-guard', 'dup-guard'], '去重回填 gateIds');
+    assert.deepEqual(after.promotion.gateIds, ['secret-in-code'], '只回填重放真红+正例通过且去重的判据');
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
