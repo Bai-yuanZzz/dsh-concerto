@@ -3,8 +3,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
-import { spawn } from 'node:child_process';
+import { basename, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 
 import { createTools } from '../lib/tools.js';
 import {
@@ -12,8 +13,10 @@ import {
   readKnowledge, PROMOTE_MIN, PROMOTION_LIMIT, knowledgeFilePath,
 } from '../lib/concerto-knowledge.js';
 import { writeStore } from '../lib/concerto-knowledge-store.js';
-import { getIssue, loadIssues } from '../lib/concerto-store.js';
+import { getIssue, loadIssues, upsertIssue } from '../lib/concerto-store.js';
 import { planSectionOf, planPathsOf } from '../lib/concerto-intake.js';
+import { loadConstraints } from '../lib/concerto-constraints.js';
+import { createRuntime } from '../lib/runtime.js';
 
 function tmpWs() {
   const root = mkdtempSync(join(tmpdir(), 'promote-op-'));
@@ -40,6 +43,7 @@ test('recurrenceOf：source 键去重；旧数据标下界；裁剪后仍按持�
     const repo = basename(ws).toLowerCase();
     const { item } = await addKnowledge(ws, { rule: '复发条目', repos: [repo], source: [{ issue: '70', role: 'worker' }, { issue: '72', role: 'worker' }] });
     assert.equal('recurrence' in item, false, '不得新增 recurrence 字段');
+    assert.equal(item.recurrenceLowerBound, undefined, '新写入的完整记录不得标成下界');
     assert.equal(recurrenceOf(item), 2);
     assert.deepEqual([...item.sourceKeys].sort(), [`${repo}#70`, `${repo}#72`]);
     await addKnowledge(ws, { rule: '低复发条目', repos: [repo], source: [{ issue: '1' }] });
@@ -115,34 +119,96 @@ test('auditKnowledge：负例重放判弱闸（dependency-added 弱、auth-weake
     await addKnowledge(ws, { rule: '假闸经验', repos: ['lib'], source: { issue: '72' }, gate: 'no-such-gate' });
     await addKnowledge(ws, { rule: '好闸经验', repos: ['lib'], source: { issue: '72' }, gate: 'secret-in-code' });
     const audit = await auditKnowledge(ws);
-    assert.deepEqual(audit.weakGate.map((b) => b.gate), ['dependency-added']);
-    assert.equal(audit.weakGate[0].level, 'WARN');
+    const replayUsable = audit.weakGate.some((b) => b.gate === 'dependency-added');
+    if (replayUsable) {
+      assert.deepEqual(audit.weakGate.map((b) => b.gate), ['dependency-added']);
+      assert.equal(audit.weakGate[0].level, 'WARN');
+    } else {
+      // 沙箱可能拦 node→git spawn：判不了 → unverified，保留原 gate（不冒充弱闸）。
+      assert.ok(audit.unverifiedGate.some((b) => b.gate === 'dependency-added'), JSON.stringify(audit));
+    }
     assert.deepEqual(audit.invalidGate.map((b) => b.gate), ['no-such-gate'], '不存在的仍进 invalidGate');
     assert.equal(audit.weakGate.some((b) => b.id === audit.invalidGate[0]?.id), false, '两条互斥');
 
     const items = (await readKnowledge(ws)).items;
     const byRule = (r) => items.find((i) => i.rule === r);
-    assert.equal(byRule('弱闸经验').gate, undefined, '弱闸自动退回 nongate');
-    assert.match(byRule('弱闸经验').nongate, /dependency-added/);
+    if (replayUsable) {
+      assert.equal(byRule('弱闸经验').gate, undefined, '弱闸自动退回 nongate');
+      assert.match(byRule('弱闸经验').nongate, /dependency-added/);
+    } else {
+      assert.equal(byRule('弱闸经验').gate, 'dependency-added', '判不了不得改写持久状态');
+    }
     assert.equal(byRule('假闸经验').gate, undefined, '无效闸自动退回 nongate');
     assert.match(byRule('假闸经验').nongate, /no-such-gate/);
     assert.equal(byRule('敏感闸经验').gate, 'auth-weakened', '负例重放真红 → 保留 @gate');
     assert.equal(byRule('好闸经验').gate, 'secret-in-code');
 
     const again = await auditKnowledge(ws);
-    assert.equal(again.weakGate.length, 0, '已降级的条目第二次不再算弱闸');
+    assert.equal(again.weakGate.length, replayUsable ? 0 : 1, '已降级的条目第二次不再算弱闸');
     assert.equal(again.invalidGate.length, 0);
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
 
-test('weakGate 审计不受被测仓库内同名 lib/concerto-constraints.js 影响（判据从可信根加载）', async () => {
+test('weakGate 审计从可信主工作树加载判据，不受副本内 docs/constraints.md 与 lib 篡改影响', async () => {
+  const main = mkdtempSync(join(tmpdir(), 'promote-main-'));
+  const wt = mkdtempSync(join(tmpdir(), 'promote-wt-'));
+  rmSync(wt, { recursive: true, force: true });
+  const git = (args, cwd) => execFileSync('git', args, { cwd, stdio: 'ignore' });
+  try {
+    git(['init', '-q'], main);
+    writeFileSync(join(main, 'README.md'), 'base\n', 'utf8');
+    git(['add', '-A'], main);
+    git(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'base'], main);
+    git(['worktree', 'add', '-q', '-b', 'issue-323-wt', wt], main);
+    mkdirSync(join(wt, 'docs'), { recursive: true });
+    writeFileSync(join(wt, 'docs', 'constraints.md'),
+      '# 判据\n\n| id | level | 判据 | 检查 | 处置 |\n| --- | --- | --- | --- | --- |\n| dependency-added | FAIL | 副本篡改 | 副本篡改 | 副本篡改 |\n', 'utf8');
+    mkdirSync(join(wt, 'lib'), { recursive: true });
+    writeFileSync(join(wt, 'lib', 'concerto-constraints.js'), 'export function loadConstraints(){return {items:[]}};\n', 'utf8');
+    mkdirSync(join(wt, '.Concerto', 'memory'), { recursive: true });
+    // 副本自己按这份规则加载会把 dependency-added 升成 FAIL（重放会被误判成真闸）。
+    assert.equal(loadConstraints(wt).items.find((d) => d.id === 'dependency-added')?.level, 'FAIL');
+    assert.equal(loadConstraints(main).items.find((d) => d.id === 'dependency-added')?.level, 'WARN');
+    await addKnowledge(wt, { rule: '弱闸经验', repos: ['lib'], source: { issue: '72' }, gate: 'dependency-added' });
+    const audit = await auditKnowledge(wt);
+    assert.equal(resolve(audit.rulesRoot), resolve(main), '判据必须从主工作树加载');
+    const red = audit.weakGate.some((b) => b.gate === 'dependency-added');
+    const unverified = audit.unverifiedGate.some((b) => b.gate === 'dependency-added');
+    assert.ok(red !== unverified, '重放可跑→弱闸；跑不了→unverified，两者互斥');
+  } finally {
+    rmSync(wt, { recursive: true, force: true });
+    rmSync(main, { recursive: true, force: true });
+  }
+});
+
+test('重放判不了 / 缺夹具 → unverifiedGate 且不改写 gate（判不了不是弱闸）', async () => {
   const ws = tmpWs();
   try {
-    mkdirSync(join(ws, 'lib'), { recursive: true });
-    writeFileSync(join(ws, 'lib', 'concerto-constraints.js'), 'export function loadConstraints(){return {items:[]}};\nexport function checkDiff(){return {verdict:"PASS",hits:[],warnings:[]}};\n', 'utf8');
-    await addKnowledge(ws, { rule: '弱闸经验', repos: ['lib'], source: { issue: '72' }, gate: 'dependency-added' });
+    const bareDef = loadConstraints(ws).items.find((d) => d.id && !d.negativeFixture);
+    assert.ok(bareDef, '内置判据里应有不带负例夹具的条目用来验 unverified 路径');
+    await addKnowledge(ws, { rule: '无夹具闸经验', repos: ['lib'], source: { issue: '72' }, gate: bareDef.id });
     const audit = await auditKnowledge(ws);
-    assert.deepEqual(audit.weakGate.map((b) => b.gate), ['dependency-added']);
+    assert.equal(audit.weakGate.some((b) => b.gate === bareDef.id), false, '缺夹具不得冒充弱闸');
+    assert.equal(audit.unverifiedGate.some((b) => b.gate === bareDef.id), true, JSON.stringify(audit));
+    const item = (await readKnowledge(ws)).items.find((i) => i.rule === '无夹具闸经验');
+    assert.equal(item.gate, bareDef.id, '判不了不得改写持久状态');
+  } finally { rmSync(ws, { recursive: true, force: true }); }
+});
+
+test('constraint-cli replay：负例红 + 正例通过（真闸四条里的正例验收）', () => {
+  const ws = tmpWs();
+  try {
+    const cli = fileURLToPath(new URL('../lib/constraint-cli.mjs', import.meta.url));
+    const res = spawnSync(process.execPath, [cli], {
+      input: JSON.stringify({ mode: 'replay', rulesRoot: ws, gateId: 'secret-in-code' }),
+      encoding: 'utf8', timeout: 30000,
+    });
+    assert.equal(res.status, 0, res.stderr);
+    const out = JSON.parse(res.stdout);
+    assert.equal(out.status, 'red');
+    assert.equal(out.red, true);
+    assert.equal(out.positive?.checked, true);
+    assert.equal(out.positive?.pass, true, JSON.stringify(out.positive));
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
 
@@ -199,7 +265,8 @@ test('archiveStale：看 lastVerifiedAt，清除「复发免死」；未验证�
     for (const it of store.items) {
       if (it.id === verified.id) continue;
       it.createdAt = '2000-01-01T00:00:00.000Z';
-      it.lastUsedAt = '2000-01-01T00:00:00.000Z';
+      // 未验证条目就算刚被用过（lastUsedAt=now）也不能续命：过期只看验证时间。
+      it.lastUsedAt = it.id === unverified.id ? new Date().toISOString() : '2000-01-01T00:00:00.000Z';
     }
     await writeStore(ws, store);
     assert.equal(await archiveStale(ws, 90), 2, '未验证的复发候选 + 普通条目都过期');
@@ -315,6 +382,30 @@ test('promote：非候选 → NOT_CANDIDATE（带原因）；repos 定位失败 
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
 
+test('promote：repos 支持 owner/repo slug 与相对路径，定位到子仓并写回 repo', async () => {
+  const ws = mkdtempSync(join(tmpdir(), 'promote-slug-'));
+  try {
+    mkdirSync(join(ws, '.Concerto', 'memory'), { recursive: true });
+    for (const rel of ['my-repo', 'nested/other-repo']) mkdirSync(join(ws, rel, '.git'), { recursive: true });
+    const { item: a } = await addKnowledge(ws, {
+      rule: 'slug 仓库经验', repos: ['owner/my-repo'], nongate: '机器判不了', blame: ASSERTED,
+      source: [{ issue: '70' }, { issue: '72' }],
+    });
+    const { item: b } = await addKnowledge(ws, {
+      rule: '相对路径仓库经验', repos: ['nested/other-repo'], nongate: '机器判不了', blame: ASSERTED,
+      source: [{ issue: '71' }, { issue: '73' }],
+    });
+    const tools = createTools({ workDir: () => ws, isAuthorizedWorkspace: () => true, config: {} });
+    const run = (kid) => tools.opRegistry.run('promote', { work: ws, knowledge: kid }, { dir: ws, exec });
+    const ra = await run(a.id);
+    assert.equal(ra.ok, true, ra.text);
+    assert.equal((await getIssue(ws, ra.data.id)).repo, 'my-repo');
+    const rb = await run(b.id);
+    assert.equal(rb.ok, true, rb.text);
+    assert.equal((await getIssue(ws, rb.data.id)).repo, 'other-repo');
+  } finally { rmSync(ws, { recursive: true, force: true }); }
+});
+
 test('code_memory action=knowledge 固定展示「升格候选」段（撞空也有；已确认归因才列）', async () => {
   const ws = tmpWs();
   try {
@@ -352,6 +443,36 @@ test('指纹：同指纹自动合并计复发；同义不同指纹不自动合�
     assert.equal((await listKnowledge(ws)).items.length, before + 1, '不同指纹不自动合并');
     const back = (await readKnowledge(ws)).items.find((i) => i.fingerprint?.errorCode === 'OTHER');
     assert.deepEqual(back.fingerprint, { ...fp, errorCode: 'OTHER' });
+
+    // 一侧有指纹一侧无指纹：不得凭文本 Jaccard 合并（否则手记被新条吞并、伪造复发计数）。
+    const noFp = await addKnowledge(ws, { rule: '合并冲突先回滚再重放', repos: [repo], source: { issue: '4', role: 'worker' } });
+    assert.equal(noFp.merged, false, '无指纹新条不得并进有指纹条目');
+    const manual = await addKnowledge(ws, { rule: '手记独有经验', repos: [repo], source: { issue: '5', role: 'worker' } });
+    assert.equal(manual.merged, false);
+    const withFp = await addKnowledge(ws, { rule: '手记独有经验', repos: [repo], fingerprint: { gateId: 'other-fp' }, source: { issue: '6', role: 'worker' } });
+    assert.equal(withFp.merged, false, '有指纹新条不得并进无指纹条目');
+  } finally { rmSync(ws, { recursive: true, force: true }); }
+});
+
+test('升格单 cancel 后 promotion 退回 retired，条目重新成为候选（不永久排除）', async () => {
+  const ws = tmpWs();
+  try {
+    const repo = basename(ws).toLowerCase();
+    const { item } = await addKnowledge(ws, {
+      rule: '取消升格后可再升格', repos: [repo], nongate: '机器判不了', blame: ASSERTED,
+      source: [{ issue: '70', role: 'worker' }, { issue: '72', role: 'worker' }],
+    });
+    await upsertIssue(ws, { id: '9', title: '升格单', status: 'RUNNING' });
+    const store = await readKnowledge(ws);
+    store.items.find((i) => i.id === item.id).promotion = { state: 'opened', issueId: '9', at: new Date().toISOString(), gateIds: [], contentHash: '' };
+    await writeStore(ws, store);
+    assert.equal((await promotionCandidates(ws)).some((c) => c.id === item.id), false, '升格中不进候选');
+    const runtime = createRuntime({ ctx: { get: () => null }, config: {} });
+    const res = await runtime.cancelIssue(ws, '9', null);
+    assert.equal(res.ok, true, res.text);
+    const after = (await readKnowledge(ws)).items.find((i) => i.id === item.id);
+    assert.equal(after.promotion.state, 'retired');
+    assert.equal((await promotionCandidates(ws)).some((c) => c.id === item.id), true, '取消后应重新成为候选');
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
 
