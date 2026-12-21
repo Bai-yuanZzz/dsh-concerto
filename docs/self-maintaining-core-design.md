@@ -437,3 +437,9 @@
 - 知识/记忆层的现状与落地：`docs/memory-architecture.md`、`docs/memory-blocks-design.md`、`docs/rules-injection-design.md`（规则分类与按需注入）、`docs/collaboration.md`（审校/合并闸/覆盖率口径）。
 - 本设计不复制这些文档的正文，只定义「经验—知识—闸」与「先查后做」两个闭环的数据契约、状态机与验收；实现单按 §9 拆分后，各自在对应文档更新现状并引用本稿章节。
 - 本文不声称任何「已实现」；实现完成后以代码与测试为准更新状态行。
+
+
+## 12. 落地现状（#326，步骤 5）
+
+- 步骤 5 的实现：审校轮次自动 triage（`lib/concerto-review-triage.js`、`lib/index-child-end.js`、`lib/tools-concerto-set.js`、`lib/ops.js`；状态 `TRIAGING`/`PARKED`）、受保护核心清单与弱化阻断（`lib/concerto-core-guard.js` + 合并闸）、skip 过期（`lib/concerto-skip-policy.js`）、结果指标（`lib/concerto-metrics.js` + `code_state`）。
+- 对应测试：`test/review-triage.test.mjs`、`test/protected-core-gate.test.mjs`、`test/metrics.test.mjs`；现状口径同步在 `docs/collaboration.md` §6.5 / §14 与 `docs/memory-architecture.md` §12。

@@ -1,0 +1,134 @@
+// #326 步骤5：审校 FAIL 三态机（返工 2 轮 → TRIAGING → PARKED）、分诊四动作与自动搁置。
+// 覆盖：纯判定；真实结算边界（handleChildEnd → 台账）；set 入口（triageAction）；状态不进派单池。
+import './helpers/coordinate-home.mjs';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { runCommand } from '../lib/runner.js';
+import { prepareIssue } from '../lib/concerto-dispatch.js';
+import { getIssue, upsertIssue } from '../lib/concerto-store.js';
+import { clearMarks, markChild, markOf, unmarkChild } from '../lib/session-roles.js';
+import { createChildEnd } from '../lib/index-child-end.js';
+import { evaluateReviewFail, applyTriageAction, TRIAGE_MAX } from '../lib/concerto-review-triage.js';
+import { setAction } from '../lib/tools-concerto-set.js';
+
+const git = async (cwd, args) => {
+  // gate: safe cwd 是 mkdtempSync 现建的临时目录，args 全是本文件硬编码串，不接用户输入
+  const r = await runCommand(`git -C "${cwd}" ${args}`, { cwd, timeoutMs: 60000 });
+  assert.equal(r.code, 0, `git ${args} 失败：${r.stderr || r.stdout}`);
+  return r;
+};
+
+async function makeRepo() {
+  const dir = mkdtempSync(join(tmpdir(), 'cs-review-triage-'));
+  // gate: safe dir 由上一行 mkdtempSync 现建，其余是写死字面量
+  await git(dir, 'init -q -b main');
+  await git(dir, '-c user.name=t -c user.email=t@t commit -q --allow-empty -m base');
+  return dir;
+}
+
+test('纯状态机：返工 2 轮 → TRIAGING；2 次 triage 后仍 FAIL → 自动 PARKED', () => {
+  assert.deepEqual(evaluateReviewFail({ reviewRounds: 0 }), { action: 'rework', reviewRounds: 1 });
+  assert.deepEqual(evaluateReviewFail({ reviewRounds: 1 }), { action: 'rework', reviewRounds: 2 });
+  assert.equal(evaluateReviewFail({ reviewRounds: 2, triage: { attempts: 0 } }).action, 'triage');
+  assert.equal(evaluateReviewFail({ reviewRounds: 2, triage: { attempts: TRIAGE_MAX } }).action, 'park');
+});
+
+test('triage 四动作：continue 需 note 并重置轮次；split 1–3 子单；park 需恢复条件；达上限只许 park', () => {
+  assert.equal(applyTriageAction({ action: 'continue', triage: {} }).code, 'TRIAGE_NOTE_REQUIRED');
+  const c = applyTriageAction({ action: 'continue', note: '逐条修订', triage: {} });
+  assert.equal(c.ok, true);
+  assert.equal(c.patch.status, 'READY');
+  assert.equal(c.patch.reviewRounds, 0);
+  assert.equal(applyTriageAction({ action: 'split', children: ['a', 'b', 'c', 'd'], triage: {} }).code, 'TRIAGE_SPLIT_LIMIT');
+  assert.equal(applyTriageAction({ action: 'split', children: ['a'], issueId: 'a', triage: {} }).code, 'TRIAGE_SPLIT_SELF');
+  const sp = applyTriageAction({ action: 'split', children: ['31', '32'], issueId: '30', triage: {} });
+  assert.equal(sp.patch.status, 'PARKED');
+  assert.deepEqual(sp.patch.triage.children, ['31', '32']);
+  assert.equal(applyTriageAction({ action: 'park', note: 'x', triage: {} }).code, 'TRIAGE_NOTE_REQUIRED');
+  assert.equal(applyTriageAction({ action: 'continue', note: 'x', triage: { attempts: TRIAGE_MAX } }).code, 'TRIAGE_LIMIT');
+  assert.equal(applyTriageAction({ action: 'park', note: 'x', resumeWhen: '条件满足', triage: { attempts: TRIAGE_MAX } }).ok, true);
+});
+
+async function finishReviewerFail(issueId, seed) {
+  const dir = await makeRepo();
+  const prepared = await prepareIssue({ dir, issue: { id: issueId, title: 't', folders: ['src'] }, runCommand });
+  assert.equal(prepared.ok, true, JSON.stringify(prepared));
+  const sha = String((await git(prepared.worktree, 'rev-parse HEAD')).stdout).trim();
+  await upsertIssue(dir, {
+    id: issueId, status: 'REVIEW', worktree: prepared.worktree,
+    review: { startedAtSha: sha, startedAt: new Date().toISOString() },
+    ...seed,
+  });
+  clearMarks();
+  const REVIEWER = `rev-${issueId}`;
+  const parentId = `lead-${issueId}`;
+  markChild(REVIEWER, { role: 'reviewer', parentId, label: `issue:${issueId}` });
+  const { handleChildEnd } = createChildEnd({
+    ctx: {
+      get: (svc) => (svc === 'agents' ? { get: () => null } : undefined),
+      logger: { info() {}, debug() {}, warn() {} },
+    },
+    config: { autoMerge: false },
+    CONCERTO_CHILDREN: new Map([[REVIEWER, { dir, issueIds: [issueId] }]]),
+    trackConcertoChild: () => {},
+    executorFor: () => ({ adapter: 'fake', caps: {}, start: async () => ({ childId: `w-${issueId}` }), send: async () => {}, list: async () => [], isLive: () => false }),
+    makeMemoryFor: () => (async () => ''),
+    autoMergeAfterPass: async () => {},
+  });
+  await handleChildEnd({ childId: REVIEWER, lastAssistantMessage: 'VERDICT: FAIL', stopReason: 'end_turn' });
+  const row = await getIssue(dir, issueId);
+  return { dir, row, worktree: prepared.worktree };
+}
+
+function cleanup(dir) {
+  clearMarks();
+  try { rmSync(dir, { recursive: true, force: true }); } catch { /* Windows 占用清不掉不影响断言 */ }
+}
+
+test('结算边界：第 3 次审校 FAIL → 不再打回，转 TRIAGING 并留分诊唤醒进度', async () => {
+  const { dir, row } = await finishReviewerFail('326t1', { reviewRounds: 2 });
+  try {
+    assert.equal(row.status, 'TRIAGING', JSON.stringify(row));
+    assert.match(String(row.reviewNote ?? ''), /TRIAGING/);
+    assert.ok(row.progress?.some((p) => /转 TRIAGING/.test(p.text)), JSON.stringify(row.progress));
+    // 不进自动打回：不建实现者会话（没有 worker 登记）
+    assert.equal(markOf('w-326t1'), undefined);
+  } finally { cleanup(dir); }
+});
+
+test('结算边界：2 次 triage 后仍 FAIL → 自动 PARKED', async () => {
+  const { dir, row } = await finishReviewerFail('326t2', { reviewRounds: 2, triage: { attempts: TRIAGE_MAX, history: [] } });
+  try {
+    assert.equal(row.status, 'PARKED', JSON.stringify(row));
+    assert.equal(row.triage.attempts, TRIAGE_MAX + 1);
+    assert.match(String(row.triage.parkedReason ?? ''), /自动搁置/);
+  } finally { cleanup(dir); }
+});
+
+test('set triageAction：continue 放回 READY 并重置轮次；progress 留痕；达上限拒 continue', async () => {
+  const dir = await makeRepo();
+  try {
+    await upsertIssue(dir, { id: '326s1', title: 't', status: 'TRIAGING', reviewRounds: 2, triage: { attempts: 0, history: [] } });
+    const deps = { runCommand, resolveIssueDir: (d) => d, trackConcertoChild: () => {}, executorFor: () => null };
+    const out = await setAction({
+      deps, args: { id: '326s1', triageAction: 'continue', triageNote: '修 A、补 B' }, exec: { agent: { id: 'lead' } }, dir,
+    });
+    assert.equal(out.ok, undefined, JSON.stringify(out));
+    const row = await getIssue(dir, '326s1');
+    assert.equal(row.status, 'READY');
+    assert.equal(row.reviewRounds, 0);
+    assert.equal(row.triage.attempts, 1);
+    assert.ok(row.progress?.some((p) => /分诊决定：continue/.test(p.text)));
+
+    await upsertIssue(dir, { id: '326s2', title: 't', status: 'TRIAGING', triage: { attempts: TRIAGE_MAX, history: [] } });
+    const refused = await setAction({
+      deps, args: { id: '326s2', triageAction: 'continue', triageNote: 'x' }, exec: { agent: { id: 'lead' } }, dir,
+    });
+    assert.equal(refused.ok, false);
+    assert.equal(refused.code, 'TRIAGE_LIMIT');
+    assert.equal((await getIssue(dir, '326s2')).status, 'TRIAGING');
+  } finally { cleanup(dir); }
+});

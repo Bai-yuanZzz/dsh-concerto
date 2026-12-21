@@ -183,7 +183,7 @@
 
 `status` 只答「到哪一步」，`closedReason` 只答「为什么结束」——两件事两个字段，谁也不能顶替谁（#256 / #257 / #260）。
 
-- **`status`**：8 值，来自 `lib/concerto-store.js` 的 `STATUSES` —— `READY / RUNNING / PLANNING / AUDITING / APPROVING / REVIEW / DONE / FAILED`。
+- **`status`**：10 值，来自 `lib/concerto-store.js` 的 `STATUSES` —— `READY / RUNNING / PLANNING / AUDITING / APPROVING / TRIAGING / PARKED / REVIEW / DONE / FAILED`（`TRIAGING`/`PARKED` 为 #326 新增：审校 FAIL 超轮待主管分流 / 已搁置）。
   它只说「还没结束 / 已结束」（`DONE`、`FAILED`），说不出「怎么结束的」；`PLANNING` / `AUDITING` 保留但零写点（#261）。
 - **`closedReason`**：5 值，来自 `lib/concerto-outcome.js` 的 `CLOSED_REASONS` —— `merged / abandoned / superseded / blocked / failed`。
   三种典型组合：`DONE + merged` 正常合入、`DONE + abandoned` 人工中止（判了不做）、`FAILED + failed` 异常结局（跑挂）。
@@ -421,3 +421,13 @@ node scripts/migrate-issues-to-github.mjs --work <仓库根> --json             
 
 - 将创建 6 条：`#295`（review）、`#296`（review）、`#297`（review）、`#298`（ready）、`#299`（ready）、`#300`（running）。
 - 跳过 7 条：`#288`–`#294` 全部为 `DONE`。
+
+
+## 14. 自维护核心步骤 5（#326）现状
+
+- **审校轮次自动 triage**：台账字段 `reviewRounds`（返工轮次）与 `triage`（`{attempts, history, children, lastAction, resumeWhen}`）。
+  - 纯状态机在 `lib/concerto-review-triage.js`：默认 2 轮返工后仍 FAIL → `TRIAGING`，由 `lib/index-child-end.js` 自动唤醒主管（`promptSession`）；每单最多 2 次 triage，仍失败自动 `PARKED`（写原因与恢复条件）。
+  - 主管四动作走 `code_op set`：`triageAction=continue|split|scope|park`（配套 `triageNote` / `triageResumeWhen` / `triageChildren`）；`continue`/`scope` 回 `READY` 并清零轮次，`split`（≤3 子单）/`park` 落 `PARKED`；每次决定进 `triage.history` 与 `progress`。主管不能把 FAIL 改成 PASS；`skip` 仍需用户批准。
+- **受保护核心清单**：`lib/concerto-core-guard.js` 列出判据引擎/判据定义/gate-policy/合并闸/锁（及守卫自身）；判定随判据子进程跑 —— guard 从合并目标（可信 rulesRoot）加载、diff 读副本，副本改 guard 不能给自己降级；合并闸（`lib/concerto-gates-merge.js`）命中即转 `APPROVING` 交人确认；删/弱化判据定义（`id:` / `level: 'FAIL'` 行）硬拒 `PROTECTED_CORE_WEAKENED`，`skipAudit` 也绕不过（单跑 core 模式）；diff 不可判拒绝 `PROTECTED_CORE_UNVERIFIED`。
+- **skip 过期**：`lib/concerto-skip-policy.js`；`reviewSkip/auditSkip/testSkip` 留痕带 `expiresAt`（默认 7 天），未过期沿用、过期不再放行并写回 `expiredAt` + 事件 `skip_expire`；新跳过写 `skip_grant` 事件。
+- **结果指标**：`lib/concerto-metrics.js` 只从台账字段/事件算六项（规则净增、注入字符、闸命中/误杀、缺陷逃逸、返工轮次），缺字段显式 `unknown`；`code_state` 末尾渲染「结果指标」一行（`readAllEvents` 读 workspace 事件流）。测试见 `test/review-triage.test.mjs`、`test/protected-core-gate.test.mjs`、`test/metrics.test.mjs`。

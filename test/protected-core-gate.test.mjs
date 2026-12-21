@@ -1,0 +1,113 @@
+import './helpers/coordinate-home.mjs';
+/**
+ * #326：闸的几条硬规则走真执行边界（真 git 仓库 + gitDouble 只答外层 git 命令）：
+ * - 改受保护核心 → APPROVING（人工确认）且台账落状态；
+ * - 删判据定义（id:/level:'FAIL' 行）→ PROTECTED_CORE_WEAKENED 硬拒，skipAudit 也绕不过；
+ * - 跳过过期：账本里的旧 skip 到期后不再继承，落 expiredAt + skip_expire 事件。
+ * 核心判定走判据子进程（guard 从 rulesRoot 读）：gitDouble 只答外层 git 命令，判据子进程委托真 runner。
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { runCommand } from '../lib/runner.js';
+import { upsertIssue, getIssue } from '../lib/concerto-store.js';
+import { mergeWorkspace } from '../lib/concerto-gates-merge.js';
+import { eventsDir } from '../lib/concerto-memory-events.js';
+import { gitDouble } from './git-double.mjs';
+
+const PASS_REVIEW = { verdict: 'PASS', by: 'r1', at: new Date().toISOString() };
+
+const isCli = (command) => Array.isArray(command) && String(command[1] ?? '').includes('constraint-cli');
+function gateFor(issueId, dir) {
+  const dbl = gitDouble({ issueId, dir });
+  return async (command, opts) => (isCli(command) ? runCommand(command, opts) : dbl(command, opts));
+}
+
+async function git(cwd, args) {
+  // gate: safe cwd 是 mkdtempSync 现建的临时目录，args 全是本文件硬编码串，不接用户输入
+  const r = await runCommand(`git -C "${cwd}" ${args}`, { cwd, timeoutMs: 60000 });
+  assert.equal(r.code, 0, `git ${args} 失败：${r.stderr || r.stdout}`);
+  return r;
+}
+
+async function makeRepo(files, edit) {
+  const dir = mkdtempSync(join(tmpdir(), 'cs-core-'));
+  // gate: safe dir 由上一行 mkdtempSync 现建，其余是写死字面量
+  const init = await runCommand(`git init -q -b main "${dir}"`, { cwd: tmpdir(), timeoutMs: 60000 });
+  assert.equal(init.code, 0, `git 不可用：${init.stderr}`);
+  await git(dir, 'config user.email t@t');
+  await git(dir, 'config user.name t');
+  for (const [p, body] of Object.entries(files)) {
+    mkdirSync(join(dir, p, '..'), { recursive: true });
+    writeFileSync(join(dir, p), body);
+  }
+  await git(dir, 'add -A');
+  await git(dir, 'commit -q -m base');
+  await git(dir, 'checkout -q -b issue-900');
+  await edit(dir);
+  await git(dir, 'add -A');
+  await git(dir, 'commit -q -m change');
+  return dir;
+}
+
+test('改受保护核心 → APPROVING，台账落状态', async () => {
+  const dir = await makeRepo(
+    { 'lib/concerto-gates-merge.js': '// core\n', 'lib/other.js': 'x\n' },
+    (d) => writeFileSync(join(d, 'lib/concerto-gates-merge.js'), '// core\n// touched\n'),
+  );
+  const issue = await upsertIssue(dir, {
+    id: '900', title: 't', status: 'REVIEW', worktree: dir, write_scope: ['**'], review: PASS_REVIEW,
+  });
+  const res = await mergeWorkspace({
+    issue, dir, runCommand: gateFor('900', dir), skipAudit: true, skipTest: true,
+  });
+  assert.equal(res.ok, false, JSON.stringify(res));
+  assert.equal(res.code, 'APPROVAL_REQUIRED', JSON.stringify(res));
+  const row = await getIssue(dir, '900');
+  assert.equal(row.status, 'APPROVING');
+  assert.ok(row.approving?.risks?.some((r) => r.id === 'protected-core'), JSON.stringify(row.approving));
+});
+
+test('删判据定义 → PROTECTED_CORE_WEAKENED 硬拒，skipAudit 也绕不过', async () => {
+  const dir = await makeRepo(
+    { 'lib/constraint-defs-core.js': "export const defs = [\n  {\n    id: 'x',\n    level: 'FAIL',\n  },\n];\n" },
+    (d) => writeFileSync(join(d, 'lib/constraint-defs-core.js'), 'export const defs = [\n  {\n  },\n];\n'),
+  );
+  const issue = await upsertIssue(dir, {
+    id: '901', title: 't', status: 'REVIEW', worktree: dir, write_scope: ['**'], review: PASS_REVIEW,
+  });
+  const res = await mergeWorkspace({
+    issue, dir, runCommand: gateFor('901', dir), skipAudit: true, skipTest: true,
+  });
+  assert.equal(res.ok, false, JSON.stringify(res));
+  assert.equal(res.code, 'PROTECTED_CORE_WEAKENED', JSON.stringify(res));
+  assert.match(res.reason ?? '', /弱化|判据定义|删/);
+  const row = await getIssue(dir, '901');
+  assert.equal(row.status, 'REVIEW');
+  assert.equal(row.gate?.code, 'PROTECTED_CORE_WEAKENED');
+});
+
+test('过期的 skip 不再继承：REVIEW_REQUIRED + expiredAt + skip_expire 事件', async () => {
+  const dir = await makeRepo(
+    { 'lib/other.js': 'x\n' },
+    (d) => writeFileSync(join(d, 'lib/other.js'), 'x\ny\n'),
+  );
+  const wt = dir;
+  const past = new Date(Date.now() - 3600_000).toISOString();
+  const issue = await upsertIssue(dir, {
+    id: '902', title: 't', status: 'REVIEW', worktree: wt, write_scope: ['**'],
+    reviewSkip: { at: new Date(Date.now() - 7200_000).toISOString(), by: 'a', reason: 'old', expiresAt: past },
+  });
+  const res = await mergeWorkspace({ issue, dir, runCommand: gateFor('902', dir) });
+  assert.equal(res.ok, false, JSON.stringify(res));
+  assert.equal(res.code, 'REVIEW_REQUIRED', JSON.stringify(res));
+  assert.match(res.reason ?? '', /过期/);
+  const row = await getIssue(dir, '902');
+  assert.ok(Date.parse(row.reviewSkip?.expiredAt) >= Date.parse(past), 'expiredAt 应写回为过期检定时刻');
+  const eventsFile = join(eventsDir(dir), 'workspace.jsonl');
+  assert.ok(existsSync(eventsFile), 'skip 事件文件应存在');
+  const lines = readFileSync(eventsFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.ok(lines.some((e) => e.kind === 'skip_expire' && e.issue === '902' && e.gate === 'review'), JSON.stringify(lines));
+});

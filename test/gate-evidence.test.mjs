@@ -61,7 +61,7 @@ const cliJson = (obj) => ({ code: 0, stdout: JSON.stringify(obj), stderr: '' });
 test('#217：合并成功 → 回执与 issue.gate（含 trace）都带 tableSource', async (t) => {
   const { dir, wt } = setupRepo(t);
   const issue = { id: '217a', worktree: wt, write_scope: ['**'], review: PASS_REVIEW, status: 'REVIEW' };
-  const audit = cliJson({ verdict: 'PASS', hits: [], warnings: [], tableSource: 'tree:deadbeef' });
+  const audit = cliJson({ verdict: 'PASS', hits: [], warnings: [], tableSource: 'tree:deadbeef', protectedCore: { error: '', hits: [], weakened: [] } });
   const res = await mergeWorkspace({ issue, dir, runCommand: gitDouble({ dir, issueId: '217a', audit }) });
   assert.equal(res.ok, true, res.reason);
   assert.equal(res.tableSource, 'tree:deadbeef', '回执要原样带出表源');
@@ -80,6 +80,7 @@ test('#217：判据 FAIL 拒绝 → 回执 constraints 与 issue.gate 都带 tab
     warnings: [],
     report: 'VERDICT: FAIL',
     tableSource: 'host:2026-01-01T00:00:00.000Z',
+    protectedCore: { error: '', hits: [], weakened: [] },
   });
   const res = await mergeWorkspace({ issue, dir, runCommand: gitDouble({ dir, issueId: '217b', audit }) });
   assert.equal(res.ok, false);

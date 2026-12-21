@@ -28,7 +28,7 @@ export function gitDouble({
   issueId,
   dir,
   npmTest = done('ok\n'),
-  audit = done(JSON.stringify({ verdict: 'PASS', hits: [], warnings: [] })),
+  audit = done(JSON.stringify({ verdict: 'PASS', hits: [], warnings: [], protectedCore: { error: '', hits: [], weakened: [] } })),
 } = {}) {
   assert.ok(issueId, 'gitDouble 需要 issueId：替身要断言命令里的分支名');
   assert.ok(dir, 'gitDouble 需要 dir：替身要断言 -C 指向夹具仓库');
