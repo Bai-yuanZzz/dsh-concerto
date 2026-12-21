@@ -87,7 +87,7 @@
 实现：复用现有轮询器（ETag/304，分钟级），扩 `syncGithub` 为一轮对账；幂等，只在真变化时写盘/回写。
 
 **终态与关单理由（#256）**：状态只答「到哪一步」，`closedReason` 答「为什么结束」。
-- 状态集合：`READY / RUNNING / PLANNING / AUDITING / APPROVING / REVIEW / DONE / FAILED`（`lib/concerto-store.js` 的 `STATUSES`）。
+- 状态集合：`READY / RUNNING / PLANNING / AUDITING / APPROVING / REVIEW / TRIAGING / PARKED / DONE / FAILED`（`lib/concerto-store.js` 的 `STATUSES`）。
   `PLANNING`/`AUDITING` 保留但零写点（#261）—— 现状没有任何写入方，词表是给外部写入立据的；零写点 ≠ 该删词表，要收敛就删写点。
 - 关单理由五值：`merged`（合进主干）`/ abandoned`（判了不做、人工叫停）`/ superseded`（被别的单取代）`/
   blocked`（外部阻塞）`/ failed`（跑挂）。写入方只有结算（`lib/concerto-dispatch-land.js` 的 `settleIssue`）；

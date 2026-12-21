@@ -58,7 +58,7 @@ const RECORD_VARIANTS = [
   { label: "closedReason:'abandoned'", extra: { closedReason: 'abandoned' } },
 ];
 
-const STATUSES = ['READY', 'RUNNING', 'REVIEW', 'APPROVING', 'DONE', 'FAILED'];
+const STATUSES = ['READY', 'RUNNING', 'REVIEW', 'APPROVING', 'DONE', 'FAILED', 'TRIAGING', 'PARKED'];
 
 /**
  * 全枚举写守卫两侧：同一组参数分别喂 `transitionTo` 与 `applyIssuePatch`。

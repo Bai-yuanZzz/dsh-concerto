@@ -15,6 +15,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { applyIssuePatch } from '../lib/concerto-store.js';
+import { clearMarks, markChild } from '../lib/session-roles.js';
 import { STATE_ROWS, STATES, WRITE_REFUSALS, demo, deriveState, transitionTo } from '../lib/concerto-state.js';
 
 test('#264 demo 自检通过（历史场景 + 表完整性 + 写守卫）', () => {
@@ -208,7 +209,7 @@ test('读不出副本 HEAD 只在审校结论绑了 sha 时才拒（gates-merge:
   assert.equal(legacy.state, 'DONE', '没有 sha 的老 PASS 走 legacy 放行（:478-:479），不误报 REVIEW_UNVERIFIED');
 });
 
-test('状态表只出六个值：任何事实组合都不许发明第七个', () => {
+test('状态表只出八个值：任何事实组合都不许发明第九个', () => {
   const factsList = [
     {},
     { child: 'LIVE' },
@@ -221,7 +222,7 @@ test('状态表只出六个值：任何事实组合都不许发明第七个', ()
     { testsFailed: true },
     { mergeInProgress: true },
   ];
-  for (const row of ['READY', 'RUNNING', 'REVIEW', 'APPROVING', 'DONE', 'FAILED']) {
+  for (const row of ['READY', 'RUNNING', 'REVIEW', 'APPROVING', 'DONE', 'FAILED', 'TRIAGING', 'PARKED']) {
     for (const facts of factsList) {
       const out = deriveState({ id: '1', status: row }, facts);
       assert.ok(out.state === null || STATES.includes(out.state), `${row} + ${JSON.stringify(facts)} 出了非法状态 ${out.state}`);
@@ -257,13 +258,15 @@ test('写守卫逐格对照真函数：applyIssuePatch 怎么答，transitionTo 
     { id: '1', status: 'APPROVING' },
     { id: '1', status: 'DONE' },
     { id: '1', status: 'FAILED' },
+    { id: '1', status: 'TRIAGING' },
+    { id: '1', status: 'PARKED' },
     { id: '1', status: 'DONE', closedReason: 'abandoned' },
     { id: '1', status: 'DONE', closedReason: 'merged' },
     { id: '1', status: 'REVIEW', mergeCommit: 'abc1234' },
     { id: '1', status: 'DONE', mergeCommit: 'abc1234' },
     { id: '1' },
   ];
-  const nexts = [undefined, 'READY', 'RUNNING', 'REVIEW', 'APPROVING', 'DONE', 'FAILED'];
+  const nexts = [undefined, 'READY', 'RUNNING', 'REVIEW', 'APPROVING', 'DONE', 'FAILED', 'TRIAGING', 'PARKED'];
   const optsList = [
     {},
     { reopen: true },
@@ -290,4 +293,17 @@ test('写守卫逐格对照真函数：applyIssuePatch 怎么答，transitionTo 
 
 test('迁移/行表自洽：行 state 合法', () => {
   for (const row of STATE_ROWS) assert.ok(row.state === null || STATES.includes(row.state), `行 ${row.code} state 非法`);
+});
+
+test('冻结态出边镜像与真闸同口径：worker 带根会话头也过不去，根会话与 system:true 可放行', () => {
+  clearMarks();
+  try {
+    markChild('w-326-state', { role: 'worker', parentId: 'root-326-state', label: 'issue:326state' });
+    const forged = { session: { header: { id: 'w-326-state', parentSession: null, origin: 'user' } } };
+    assert.equal(transitionTo({ status: 'PARKED' }, 'READY', { agent: forged }).code, WRITE_REFUSALS.FROZEN);
+    assert.equal(transitionTo({ status: 'TRIAGING' }, 'PARKED', { agent: forged }).code, WRITE_REFUSALS.FROZEN);
+    assert.equal(transitionTo({ status: 'TRIAGING' }, 'PARKED', { system: true }).ok, true);
+    const root = { session: { header: { id: 'root-326-state', parentSession: null, origin: 'user' } } };
+    assert.equal(transitionTo({ status: 'PARKED' }, 'READY', { agent: root }).ok, true);
+  } finally { clearMarks(); }
 });

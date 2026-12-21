@@ -16,6 +16,11 @@ import { setAction } from '../lib/tools-concerto-set.js';
 import { eventsDir } from '../lib/concerto-memory-events.js';
 import { checkTriage } from '../lib/concerto-dispatch-prepare.js';
 import { ROOT_AGENT } from './helpers/root-agent.mjs';
+import { settleIssue } from '../lib/concerto-dispatch-land.js';
+import { createRuntime } from '../lib/runtime.js';
+import { registerWatchCommand } from '../lib/watcher-command.js';
+import { deriveLive } from '../lib/concerto-live.js';
+import { buildHeartbeatText } from '../lib/concerto-heartbeat.js';
 
 const git = async (cwd, args) => {
   // gate: safe cwd 是 mkdtempSync 现建的临时目录，args 全是本文件硬编码串，不接用户输入
@@ -405,4 +410,100 @@ test('PARKED/TRIAGING 的所有状态出边只认根会话：worker/子会话/�
     assert.equal(tg.status, 'READY');
     assert.equal(tg.reviewTriage.attempts, 1, '直接 status 写入不替 triageAction 清次数（根会话也保留）');
   } finally { clearMarks(); cleanup(dir); }
+});
+
+// #326 审校：冻结态守卫不能只测 set。settle/cancel 这些既有路径也写状态，
+// 守卫拒了却把返回值丢掉 = 假成功（回执说已落账、台账没动）。这里钉真结算路径与 cancel 两条入口。
+test('结算守卫：PARKED/TRIAGING 的 settle 无主 Agent 身份被拒，不假成功不改台账；根会话可正常关单', async () => {
+  const dir = await makeRepo();
+  clearMarks();
+  try {
+    for (const [id, prev] of [['326sg1', 'PARKED'], ['326sg2', 'TRIAGING']]) {
+      await upsertIssue(dir, { id, title: 't', status: prev, reviewRounds: 2, reviewTriage: { attempts: 1, history: [] } });
+      for (const outcome of [
+        { ok: true, closedReason: 'abandoned', closedBy: 'w', reason: '人工中止' },
+        { ok: false, error: '子会话挂了' },
+        { ok: true, report: '迟到的实现者报告' },
+      ]) {
+        const out = await settleIssue(dir, id, outcome);
+        assert.equal(out.ok, false, JSON.stringify({ prev, outcome, out }));
+        assert.equal(out.code, 'REOPEN_APPROVAL_REQUIRED', JSON.stringify({ prev, outcome, out }));
+        assert.equal(out.status, prev);
+        const row = await getIssue(dir, id);
+        assert.equal(row.status, prev, '台账状态不许动');
+        assert.equal(row.closedReason, undefined, '关单理由不许写');
+        assert.equal(row.report, undefined, '报告不许落');
+        assert.equal(row.reviewRounds, 2);
+      }
+    }
+    await upsertIssue(dir, { id: '326sg3', title: 't', status: 'PARKED', reviewRounds: 2, reviewTriage: { attempts: 2, history: [] } });
+    const ok = await settleIssue(dir, '326sg3', {
+      ok: true, closedReason: 'abandoned', closedBy: 'root', reason: '人工中止', agent: ROOT_AGENT,
+    });
+    assert.equal(ok.ok, true, JSON.stringify(ok));
+    const row = await getIssue(dir, '326sg3');
+    assert.equal(row.status, 'DONE');
+    assert.equal(row.closedReason, 'abandoned');
+  } finally { clearMarks(); cleanup(dir); }
+});
+
+test('cancel 入口：PARKED/TRIAGING 只认主 Agent；非主身份拒 REOPEN_APPROVAL_REQUIRED 且不结算、不谎报已中止', async () => {
+  const dir = await makeRepo();
+  clearMarks();
+  try {
+    await upsertIssue(dir, { id: '326cx1', title: 't', status: 'PARKED', reviewRounds: 2, reviewTriage: { attempts: 2, history: [] } });
+    const runtime = createRuntime({ ctx: { get: () => null }, config: {} });
+    const refused = await runtime.cancelIssue(dir, '326cx1', { id: 'w-326-cancel' });
+    assert.equal(refused.ok, false, JSON.stringify(refused));
+    assert.equal(refused.code, 'REOPEN_APPROVAL_REQUIRED');
+    assert.doesNotMatch(String(refused.text ?? ''), /已中止/, '被拒不许回「已中止」');
+    let row = await getIssue(dir, '326cx1');
+    assert.equal(row.status, 'PARKED');
+    assert.equal(row.closedReason, undefined);
+    const ok = await runtime.cancelIssue(dir, '326cx1', ROOT_AGENT);
+    assert.equal(ok.ok, true, JSON.stringify(ok));
+    row = await getIssue(dir, '326cx1');
+    assert.equal(row.status, 'DONE');
+    assert.equal(row.closedReason, 'abandoned');
+  } finally { clearMarks(); cleanup(dir); }
+});
+
+test('watcher cancel：PARKED/TRIAGING 非主身份拒 kind:error，不打断子会话、不改台账', async () => {
+  const dir = await makeRepo();
+  clearMarks();
+  try {
+    await upsertIssue(dir, { id: '326cw1', title: 't', status: 'TRIAGING', reviewRounds: 2, reviewTriage: { attempts: 1, history: [] } });
+    let handler = null;
+    let stopped = 0;
+    registerWatchCommand({
+      ctx: { commands: { register: (def) => { handler = def.handler; return () => {}; } } },
+      config: {},
+      sessionCwd: () => dir,
+      executorFor: () => ({ stop() { stopped += 1; } }),
+      CONCERTO_CHILDREN: new Map(),
+    }, {});
+    const r = await handler({ agent: { name: 'w-326-watch' }, rawInput: 'cancel 326cw1' });
+    assert.equal(r.kind, 'error', JSON.stringify(r));
+    assert.match(String(r.text ?? ''), /冻结态/);
+    assert.equal(stopped, 0, '被拒前不许打断子会话');
+    const row = await getIssue(dir, '326cw1');
+    assert.equal(row.status, 'TRIAGING');
+    assert.equal(row.closedReason, undefined);
+  } finally { clearMarks(); cleanup(dir); }
+});
+
+test('现场视图：live 把 TRIAGING/PARKED 列进等主管，心跳单独行点名单号', () => {
+  const issues = [
+    { id: '1', status: 'TRIAGING' },
+    { id: '2', status: 'PARKED' },
+    { id: '3', status: 'FAILED' },
+  ];
+  const live = deriveLive('/repo', { issues }, new Date('2026-06-01T00:00:00.000Z'));
+  assert.deepEqual(live.awaitingMe, [
+    { id: '1', why: '待分诊' },
+    { id: '2', why: '已搁置（等恢复条件）' },
+  ]);
+  assert.deepEqual(live.stuck, [{ id: '3', why: '失败' }], 'PARKED 不是失败，别混进挂了');
+  const text = buildHeartbeatText({ repo: 'r', issues, now: Date.parse('2026-06-01T00:00:00.000Z') });
+  assert.match(text, /待分诊 1：#1 · 搁置 1：#2/, text);
 });

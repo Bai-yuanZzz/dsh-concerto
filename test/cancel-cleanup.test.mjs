@@ -234,6 +234,17 @@ test('messenger issue:<id> 拒 NO_CHILD：无台账 / 无 childId / 不在飞', 
     assert.equal(notFlying.code, 'NO_CHILD');
     assert.match(notFlying.report, /REVIEW/, '回执要带当前状态');
     assert.equal(controller.prompts.length, 0);
+
+    // #326：TRIAGING/PARKED 等主管处置，childId 是已结算的旧会话，仍然拒投但要说明在等什么
+    await seedWriter(dir, { id: '76', title: 'x', childId: 'child-6', status: 'TRIAGING' });
+    await seedWriter(dir, { id: '77', title: 'x', childId: 'child-7', status: 'PARKED' });
+    const triaging = await sendMessenger(h, dir, 'issue:76');
+    assert.equal(triaging.code, 'NO_CHILD');
+    assert.match(triaging.report, /在等主管分诊/);
+    const parked = await sendMessenger(h, dir, 'issue:77');
+    assert.equal(parked.code, 'NO_CHILD');
+    assert.match(parked.report, /已搁置/);
+    assert.equal(controller.prompts.length, 0, '等主管的单不许投给旧子会话');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -6,9 +6,9 @@
 本文件配 `lib/concerto-state.js`（纯数据 + 纯函数）与 `test/concerto-state.test.mjs`（24 个用例）。
 **这三个东西现在都没有接线**：没有任何生产路径 import `concerto-state.js`，合并闸、dispatch、`code_op set` 的行为一行未变。下游若要用，用法是「查好的事实 → `deriveState(record, facts)` → 要拒就带 `code`」，函数在 `lib/concerto-state.js` 里。
 
-## 1. 六个状态与它们的写点
+## 1. 八个有写点的状态与它们的写点
 
-`STATES`（`lib/concerto-state.js:33`）取台账现役的六个值。逐值 `git grep -n "status = \|status: '"` 只有下面这些**生产**写点（demo、断言、测试里的同名字符串不算）：
+`STATES`（`lib/concerto-state.js:33`）取台账现役的八个有写点的值。逐值 `git grep -n "status = \|status: '"` 只有下面这些**生产**写点（demo、断言、测试里的同名字符串不算）：
 
 | 状态 | 生产写点 |
 | --- | --- |
@@ -18,8 +18,10 @@
 | `APPROVING` | `lib/concerto-gate-policy.js:126`、`:139`、`lib/concerto-gates-merge.js:653` |
 | `DONE` | `lib/concerto-gate-policy.js:149`（返回值）、`lib/concerto-dispatch-land.js:288`（三分支三元式）+ 归并点 `lib/index-child-end.js:311`/`:369` |
 | `FAILED` | 只有 `lib/concerto-dispatch-land.js:288` 的失败支（子会话失败经 `lib/index-child-end.js:390-392` 的 `settleIssue({ ok:false })` 汇入）；全仓没有 `status: 'FAILED'` 字面量的生产写点 |
+| `TRIAGING` | `lib/index-child-end.js`（审校 FAIL 超轮后转分诊） |
+| `PARKED` | `lib/index-child-end.js`（triage 用尽自动搁置，`opts.system:true`）、`lib/concerto-review-triage.js`（主管 split/park 四动作） |
 
-`lib/concerto-store.js:58` 仍写着 8 值：`PLANNING` 与 `AUDITING` **零生产写点**（逐值 grep 无命中），只有 `code_op set status=<X>` 这条无白名单的人工通道写得进。本单不动它们：`STATES` 只收六个有写点的值，词表本身保留（`docs/state-machine-redesign.md:99`、`:159` 已裁定「删写点不删词」）。
+`lib/concerto-store.js:59` 写着 10 值：`PLANNING` 与 `AUDITING` **零生产写点**（逐值 grep 无命中），只有 `code_op set status=<X>` 这条无白名单的人工通道写得进。本单不动它们：`STATES` 只收八个有写点的值，词表本身保留（`docs/state-machine-redesign.md:99`、`:159` 已裁定「删写点不删词」）。
 
 写口只有一个：`applyIssuePatch`（`lib/concerto-store.js:567`），落盘走 `mutateLedger`（`:746`，持 `LEDGER_LOCK_FILE`，见 `:39`）与 `upsertIssue`（`:834`）。`saveIssues` 现在**不是函数**了——这名字只剩在注释里（`lib/concerto-live.js:10`、`lib/watcher-remote.js:122`）与静态守卫 `test/save-issues-guard.test.mjs`（它断言 `lib/*.js` 里不再出现裸 `saveIssues(` 调用）。读侧 `loadIssues` 在 `:309`。
 
