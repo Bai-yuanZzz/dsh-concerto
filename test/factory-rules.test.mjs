@@ -61,7 +61,7 @@ test('只补缺：已有的同文本规则不重复、原有 tags/scope/顺序�
   try {
     const factory = loadFactoryRules();
     const userText = factory[0].text;
-    const add = (await addRule(ws, { text: userText, scope: 'reviewer', tags: ['我的'], createdBy: 'me', source: 'chat' }));
+    const add = (await addRule(ws, { answers: { blocks: '测试', without: '测试', machine: '测试' },  text: userText, scope: 'reviewer', tags: ['我的'], createdBy: 'me', source: 'chat' }));
     assert.equal(add.ok, true);
     const before = loadRules(ws);
     assert.equal(before.rules.length, 1);
@@ -104,7 +104,7 @@ test('删过的出厂规则不复活：removeRule 记 disabledFactoryRules，重
     assert.equal(loadRules(ws).rules.some((r) => r.text === victim), false, '删过的出厂规则不许复活');
 
     // 用户自己写一条同文本规则后，再迁移也不该被当缺项
-    (await addRule(ws, { text: factory[1].text, source: 'chat' }));
+    (await addRule(ws, { answers: { blocks: '测试', without: '测试', machine: '测试' },  text: factory[1].text, source: 'chat' }));
     assert.equal((await ensureFactoryRules(ws)).added, 0);
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
@@ -159,7 +159,7 @@ test('删一条 → 用户回写整表（addRule）→ 禁用记录仍在且不�
     const ruleId = loadRules(ws).rules.find((r) => r.factoryId === victim.id).id;
     assert.equal((await removeRule(ws, ruleId)).ok, true);
     // addRule 走整表读-改-写；若 loadRules 丢了 disabledFactoryRules，这里就是丢失点
-    assert.equal((await addRule(ws, { text: '用户自己的一条规则', source: 'chat' })).ok, true);
+    assert.equal((await addRule(ws, { answers: { blocks: '测试', without: '测试', machine: '测试' },  text: '用户自己的一条规则', source: 'chat' })).ok, true);
     const doc = loadRules(ws);
     assert.deepEqual(doc.disabledFactoryRules, [victim.id], '回写后禁用记录不能丢');
 

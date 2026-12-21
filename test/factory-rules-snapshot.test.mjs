@@ -82,7 +82,7 @@ test('删除侧看身份不看 source：同文补盖 factoryId 的 chat 规则�
     const factory = loadFactoryRules();
     const target = factory[0];
     // 用户先手写一条同文规则（source=chat）；迁移层会给它补盖 factoryId，但不改 source。
-    assert.equal((await addRule(ws, { text: target.text, source: 'chat' })).ok, true);
+    assert.equal((await addRule(ws, { answers: { blocks: '测试', without: '测试', machine: '测试' },  text: target.text, source: 'chat' })).ok, true);
     assert.equal((await ensureFactoryRules(ws)).stamped, 1);
     const mine = loadRules(ws).rules.find((r) => r.factoryId === target.id);
     assert.equal(mine.source, 'chat', '补盖身份不改 source');
@@ -98,7 +98,7 @@ test('已知上限：source=factory 但无 factoryId 的条目删除不记账，
   try {
     const target = loadFactoryRules()[0];
     // #95 时代的老数据形态：来源是出厂，但身份没盖过（正文被用户改写过，信息已丢）。
-    assert.equal((await addRule(ws, { text: target.text, source: 'factory' })).ok, true);
+    assert.equal((await addRule(ws, { answers: { blocks: '测试', without: '测试', machine: '测试' },  text: target.text, source: 'factory' })).ok, true);
     const old = loadRules(ws).rules.find((r) => r.text === target.text);
     assert.equal(old.factoryId, undefined, '构造的就是没有 factoryId 的老条目');
 
