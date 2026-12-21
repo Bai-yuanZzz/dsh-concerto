@@ -13,7 +13,7 @@ import {
   readKnowledge, PROMOTE_MIN, PROMOTION_LIMIT, knowledgeFilePath, promotionExclusion, hardeningCandidates,
 } from '../lib/concerto-knowledge.js';
 import { writeStore, promotePromotionForIssue } from '../lib/concerto-knowledge-store.js';
-import { replayGate, retryPendingPromotions, syncPromotionForIssue } from '../lib/concerto-knowledge-audit.js';
+import { replayGate, syncPromotionForIssue } from '../lib/concerto-knowledge-audit.js';
 import { getIssue, loadIssues, upsertIssue } from '../lib/concerto-store.js';
 import { planSectionOf, planPathsOf } from '../lib/concerto-intake.js';
 import { BUILTIN, checkDiff, loadConstraints } from '../lib/concerto-constraints.js';
@@ -21,8 +21,6 @@ import { createRuntime } from '../lib/runtime.js';
 import { settleIssue } from '../lib/concerto-dispatch-land.js';
 import { setAction } from '../lib/tools-concerto-set.js';
 import { applyRemoteActions } from '../lib/watcher-remote.js';
-import { runGithubSync } from '../lib/watcher-sync.js';
-import { bindRepository } from '../lib/remote-store.js';
 import { reconcile } from '../lib/remote-sync.js';
 import { defBlocksOf, gatesProducedByMerge } from '../lib/concerto-gate-provenance.js';
 import { runFixture, runReplay } from '../lib/constraint-replay.js';
@@ -1490,7 +1488,7 @@ test('settleIssue：只认本单合并提交新增/修改的判据；未产出�
     assert.equal(after32.lastVerifiedAt, undefined);
     assert.match(after32.promotion.reason ?? '', /未通过可信根重放/);
 
-    // PR 模式：远端 PR 合并落账不经过 settleIssue，也要补上升格生命周期（#323 审校）。
+    // PR 模式：远端 PR 合并落账不经过 settleIssue；升格校验拆至 #327，此处只保留活跃态并记待验证原因。
     await openPromo('34');
     await upsertIssue(ws, {
       id: '34', title: '升格单', status: 'REVIEW', prNumber: '7', prAttempt: 1,
@@ -1512,12 +1510,13 @@ test('settleIssue：只认本单合并提交新增/修改的判据；未产出�
     assert.equal(row34.status, 'DONE');
     assert.equal(row34.mergeCommit, mc1);
     const after34 = await afterOf();
-    assert.equal(after34.promotion.state, 'promoted');
-    assert.deepEqual(after34.promotion.gateIds, ['secret-in-code']);
-    assert.equal(after34.gate, 'secret-in-code');
-    assert.equal(after34.nongate, undefined);
+    assert.equal(after34.promotion.state, 'opened');
+    assert.equal(after34.status, 'active');
+    assert.equal(after34.gate, undefined);
+    assert.deepEqual(after34.promotion.gateIds, []);
+    assert.match(after34.promotion.reason ?? '', /待验证/);
 
-    // 远端合并负例：产出弱闸仍不得 promoted，必须退回候选而不是卡在 opened。
+    // 远端合并负例（弱闸）：同样保持 opened + 待验证原因，不得 promote、不得误 retire。
     await openPromo('35');
     await upsertIssue(ws, {
       id: '35', title: '升格单', status: 'REVIEW', prNumber: '8', prAttempt: 1,
@@ -1532,9 +1531,10 @@ test('settleIssue：只认本单合并提交新增/修改的判据；未产出�
     assert.equal(weakOut.rejected.length, 0, JSON.stringify(weakOut));
     assert.equal((await getIssue(ws, '35')).status, 'DONE');
     const after35 = await afterOf();
-    assert.equal(after35.promotion.state, 'retired');
+    assert.equal(after35.promotion.state, 'opened');
     assert.equal(after35.status, 'active');
-    assert.match(after35.promotion.reason ?? '', /未通过可信根重放/);
+    assert.equal(after35.gate, undefined);
+    assert.match(after35.promotion.reason ?? '', /待验证/);
 
     // 判据定义文件口径：升格写域允许的壳文件里定义的判据也要能被归属核对识别。
     mkdirSync(join(ws, 'scripts'), { recursive: true });
@@ -1658,44 +1658,18 @@ test('upsertIssue 统一写入边界：终态落账推进/退回升格（set 路
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
 
-test('syncPromotionForIssue：PR 模式远端合并对象本地不存在 → fetch origin <sha> 后 promote；取不回不 retire', async () => {
-  const base = mkdtempSync(join(tmpdir(), 'promote-remote-'));
+test('syncPromotionForIssue：PR 模式远端合并（对象只在远端、本地未 pull）→ 不改 state、不 retire、不 promote，reason 待验证', async () => {
+  const fx = await remoteMergeFixture('remote', { push: true });
   try {
-    const ws = join(base, 'ws');
-    const bare = join(base, 'origin.git');
-    mkdirSync(join(ws, '.Concerto', 'memory'), { recursive: true });
-    mkdirSync(join(ws, 'lib'), { recursive: true });
-    const git = (cwd, args) => execFileSync(
-      'git', ['-c', 'user.name=test', '-c', 'user.email=test@example.com', ...args],
-      { cwd, stdio: 'ignore' },
-    );
-    git(base, ['init', '--bare', '-q', bare]);
-    git(ws, ['init', '-q']);
-    git(ws, ['checkout', '-q', '-b', 'main']);
-    const baseDefs = readFileSync(new URL('../lib/constraint-defs-core.js', import.meta.url), 'utf8');
-    writeFileSync(join(ws, 'lib', 'constraint-defs-core.js'), baseDefs, 'utf8');
-    git(ws, ['add', '-A']);
-    git(ws, ['commit', '-q', '-m', 'base']);
-    const baseSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: ws, encoding: 'utf8' }).trim();
-    git(ws, ['remote', 'add', 'origin', bare]);
-    git(ws, ['push', '-q', 'origin', 'main']);
-    // 远端独立克隆里造合并提交：本地 ws 从不 fetch/pull，模拟 GitHub PR 合并对象只在远端。
-    const other = join(base, 'other');
-    git(base, ['clone', '-q', '-b', 'main', bare, other]);
-    const modSecret = baseDefs.replace("    action: '打回并轮换凭证',", "    action: '打回并轮换凭证（升格单产出）',");
-    assert.notEqual(modSecret, baseDefs, '夹具必须真的改到 secret-in-code 定义语义');
-    writeFileSync(join(other, 'lib', 'constraint-defs-core.js'), modSecret, 'utf8');
-    git(other, ['add', '-A']);
-    git(other, ['commit', '-q', '-m', 'merge issue-52']);
-    const mc = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: other, encoding: 'utf8' }).trim();
-    git(other, ['push', '-q', 'origin', 'main']);
+    const { ws, mc } = fx;
+    const baseSha = execFileSync('git', ['rev-parse', 'main'], { cwd: ws, encoding: 'utf8' }).trim();
     assert.throws(
       () => execFileSync('git', ['cat-file', '-e', mc], { cwd: ws, stdio: 'ignore' }),
-      '本地仓一开始必须没有该合并对象',
+      '远端裸仓有合并对象、本地必须没有（未 pull）',
     );
 
     const { item } = await addKnowledge(ws, {
-      rule: '远端合并对象取回后再升格', repos: [basename(ws).toLowerCase()], nongate: '机器判不了', blame: ASSERTED,
+      rule: 'PR 模式远端合并保留待验证', repos: [basename(ws).toLowerCase()], nongate: '机器判不了', blame: ASSERTED,
       source: [{ issue: '70' }, { issue: '72' }],
     });
     const seed = await readKnowledge(ws);
@@ -1713,34 +1687,18 @@ test('syncPromotionForIssue：PR 模式远端合并对象本地不存在 → fet
     assert.equal(applied.rejected.length, 0, JSON.stringify(applied));
     assert.equal((await getIssue(ws, '52')).status, 'DONE');
     const after = (await readKnowledge(ws)).items.find((i) => i.id === item.id);
-    assert.equal(after.promotion.state, 'promoted', JSON.stringify(after.promotion));
-    assert.deepEqual(after.promotion.gateIds, ['secret-in-code']);
-    assert.equal(after.gate, 'secret-in-code');
-    assert.equal(after.nongate, undefined);
-    // 只取对象：本地 main 不动、不产生新本地提交。
-    assert.equal(execFileSync('git', ['rev-parse', 'main'], { cwd: ws, encoding: 'utf8' }).trim(), baseSha);
-
-    // 取回失败（远端没有该对象）：属于暂时无法验证 —— 保留活跃态等重试，不得 retire。
-    const seed2 = await readKnowledge(ws);
-    const cur2 = seed2.items.find((i) => i.id === item.id);
-    cur2.status = 'active';
-    delete cur2.gate;
-    cur2.nongate = '机器判不了';
-    cur2.promotion = { state: 'opened', issueId: '53', at: new Date().toISOString(), gateIds: [], contentHash: '' };
-    await writeStore(ws, seed2);
-    await upsertIssue(ws, { id: '53', title: '升格单', status: 'REVIEW', report: '新增判据 @gate:secret-in-code。' });
-    const missingSha = '0123456789abcdef0123456789abcdef01234567';
-    const pendingApplied = await applyRemoteActions(ws, [{
-      type: 'setStatus', id: '53', status: 'DONE', mergeCommit: missingSha, mergedAt: '2026-01-02T00:00:00Z', remoteMerged: true,
-    }]);
-    assert.equal(pendingApplied.rejected.length, 0, JSON.stringify(pendingApplied));
-    assert.equal((await getIssue(ws, '53')).status, 'DONE');
-    const kept = (await readKnowledge(ws)).items.find((i) => i.id === item.id);
-    assert.equal(kept.promotion.state, 'opened', '取不回对象不得 retire 升格关系');
-    assert.equal(kept.status, 'active');
-    assert.equal(kept.gate, undefined);
-    assert.match(kept.promotion.reason ?? '', /待验证/, '取回失败要记原因，不静默吞');
-  } finally { rmSync(base, { recursive: true, force: true }); }
+    assert.equal(after.promotion.state, 'opened', 'PR 模式远端合并不得 promote/retire，保持原状态');
+    assert.equal(after.status, 'active');
+    assert.equal(after.gate, undefined);
+    assert.deepEqual(after.promotion.gateIds, []);
+    assert.match(after.promotion.reason ?? '', /待验证/, '必须落待验证原因，不静默');
+    assert.match(after.promotion.reason ?? '', /#327/);
+    assert.equal(execFileSync('git', ['rev-parse', 'main'], { cwd: ws, encoding: 'utf8' }).trim(), baseSha, '不得改动本地 main');
+    assert.throws(
+      () => execFileSync('git', ['cat-file', '-e', mc], { cwd: ws, stdio: 'ignore' }),
+      '不得 fetch 远端合并对象',
+    );
+  } finally { fx.cleanup(); }
 });
 
 /** 远端合并对象只在 origin 的夹具（ws 本地从不 push/pull）：push:false 时本地和远端都没有该对象。 */
@@ -1774,74 +1732,12 @@ async function remoteMergeFixture(label, { push = false } = {}) {
   return { base, ws, bare, other, git, mc, cleanup: () => rmSync(base, { recursive: true, force: true }) };
 }
 
-test('升格周期重试：runGithubSync 重扫取回远端合并对象并 promote（不经过 upsert）；持续取回失败保持 opened', async () => {
-  const prevFetch = globalThis.fetch;
-  const fx = await remoteMergeFixture('retry', { push: false });
+test('已 promoted 条目在 PR 模式远端合并补新 @gate 线索：保持 promoted、gateIds 不变、reason 待验证', async () => {
+  const fx = await remoteMergeFixture('promoted-remote', { push: true });
   try {
-    const { ws, other, git, mc } = fx;
-    await bindRepository(ws, { repoId: 102, fullName: 'acme/app', defaultBranch: 'main' });
+    const { ws, mc } = fx;
     const { item } = await addKnowledge(ws, {
-      rule: '周期重试能取回远端合并对象', repos: [basename(ws).toLowerCase()], nongate: '机器判不了', blame: ASSERTED,
-      source: [{ issue: '70' }, { issue: '72' }],
-    });
-    const seed = await readKnowledge(ws);
-    const cur = seed.items.find((i) => i.id === item.id);
-    cur.status = 'active';
-    delete cur.gate;
-    cur.nongate = '机器判不了';
-    cur.promotion = { state: 'opened', issueId: '54', at: new Date().toISOString(), gateIds: [], contentHash: '' };
-    await writeStore(ws, seed);
-
-    // 第一次终态落账：取不回远端对象 → 保持 opened + reason 待验证（不 retire）。
-    await upsertIssue(ws, {
-      id: '54', title: '升格单', status: 'DONE', closedReason: 'merged', remoteMerged: true, mergeCommit: mc,
-      report: '新增判据 @gate:secret-in-code。',
-    });
-    const pending = (await readKnowledge(ws)).items.find((i) => i.id === item.id);
-    assert.equal(pending.promotion.state, 'opened');
-    assert.match(pending.promotion.reason ?? '', /待验证/);
-    assert.equal(pending.status, 'active', '取回失败不得降级/retire');
-
-    // 周期同步（不是 upsert）：远端此时仍没有该对象 → 再次失败仍保持 opened。
-    globalThis.fetch = async () => ({ ok: true, status: 200, headers: { get: () => undefined }, json: async () => [] });
-    const deps = {
-      ghCache: new Map(), issueStore: { loadIssues, getIssue },
-      githubRunCommand: async () => ({ code: 1, stdout: '', stderr: 'unused' }),
-      ensureConcerto: async () => {},
-    };
-    const firstSync = await runGithubSync(ws, null, { repo: 'acme/app' }, deps);
-    assert.equal(firstSync.ok, true, JSON.stringify(firstSync));
-    const stillPending = (await readKnowledge(ws)).items.find((i) => i.id === item.id);
-    assert.equal(stillPending.promotion.state, 'opened');
-    assert.match(stillPending.promotion.reason ?? '', /待验证/);
-
-    // 远端补上合并提交后，仅再次调用 runGithubSync（没有 upsert）→ 周期重试取回并 promote。
-    git(other, ['push', '-q', 'origin', 'main']);
-    assert.throws(
-      () => execFileSync('git', ['cat-file', '-e', mc], { cwd: ws, stdio: 'ignore' }),
-      '本地仓初始没有该合并对象',
-    );
-    const secondSync = await runGithubSync(ws, null, { repo: 'acme/app' }, deps);
-    assert.equal(secondSync.ok, true, JSON.stringify(secondSync));
-    const done = (await readKnowledge(ws)).items.find((i) => i.id === item.id);
-    assert.equal(done.promotion.state, 'promoted', JSON.stringify(done.promotion));
-    assert.deepEqual(done.promotion.gateIds, ['secret-in-code']);
-    assert.equal(done.gate, 'secret-in-code');
-    assert.equal(done.nongate, undefined);
-  } finally {
-    globalThis.fetch = prevFetch;
-    fx.cleanup();
-  }
-});
-
-test('已 promoted 条目补新 @gate 线索：取回失败记 reason 待验证（不跳过），周期重试取回后追加 gateIds', async () => {
-  const prevFetch = globalThis.fetch;
-  const fx = await remoteMergeFixture('promoted-retry', { push: false });
-  try {
-    const { ws, other, git, mc } = fx;
-    await bindRepository(ws, { repoId: 103, fullName: 'acme/app', defaultBranch: 'main' });
-    const { item } = await addKnowledge(ws, {
-      rule: '已晋升条目补新线索', repos: [basename(ws).toLowerCase()], nongate: '机器判不了', blame: ASSERTED,
+      rule: '已晋升条目 PR 远端合并保留待验证', repos: [basename(ws).toLowerCase()], nongate: '机器判不了', blame: ASSERTED,
       source: [{ issue: '70' }, { issue: '72' }],
     });
     const seed = await readKnowledge(ws);
@@ -1859,32 +1755,16 @@ test('已 promoted 条目补新 @gate 线索：取回失败记 reason 待验证�
       report: '新增判据 @gate:secret-in-code。',
     });
     const pending = (await readKnowledge(ws)).items.find((i) => i.id === item.id);
-    assert.equal(pending.promotion.state, 'promoted', '取回失败不得改变 promoted 状态');
-    assert.equal(pending.status, 'promoted', '取回失败不得降级 status');
-    assert.match(pending.promotion.reason ?? '', /待验证/, 'promoted 条目取回失败也必须落 reason，不能静默跳过');
-    assert.deepEqual(pending.promotion.gateIds, ['dependency-added']);
-
-    globalThis.fetch = async () => ({ ok: true, status: 200, headers: { get: () => undefined }, json: async () => [] });
-    git(other, ['push', '-q', 'origin', 'main']);
-    const deps = {
-      ghCache: new Map(), issueStore: { loadIssues, getIssue },
-      githubRunCommand: async () => ({ code: 1, stdout: '', stderr: 'unused' }),
-      ensureConcerto: async () => {},
-    };
-    const synced = await runGithubSync(ws, null, { repo: 'acme/app' }, deps);
-    assert.equal(synced.ok, true, JSON.stringify(synced));
-    const done = (await readKnowledge(ws)).items.find((i) => i.id === item.id);
-    assert.equal(done.promotion.state, 'promoted');
-    assert.deepEqual(done.promotion.gateIds, ['dependency-added', 'secret-in-code']);
-    assert.equal(done.promotion.reason, undefined, '补验成功后清掉待验证原因');
-    assert.equal(done.gate, 'dependency-added');
-  } finally {
-    globalThis.fetch = prevFetch;
-    fx.cleanup();
-  }
+    assert.equal(pending.promotion.state, 'promoted', '不得改变 promoted 状态');
+    assert.equal(pending.status, 'promoted', '不得降级 status');
+    assert.deepEqual(pending.promotion.gateIds, ['dependency-added'], '不得追加未经可信根验证的 gate');
+    assert.equal(pending.gate, 'dependency-added');
+    assert.match(pending.promotion.reason ?? '', /待验证/, '必须落待验证原因，不静默');
+    assert.match(pending.promotion.reason ?? '', /#327/);
+  } finally { fx.cleanup(); }
 });
 
-test('已 promoted 条目补新线索验证失败：记 reason 验证未通过、保留 promoted 不降级，重试扫描不再每轮重放', async () => {
+test('已 promoted 条目补新线索验证失败：记 reason 验证未通过、保留 promoted 不降级', async () => {
   const ws = mkdtempSync(join(tmpdir(), 'promote-promoted-fail-'));
   try {
     mkdirSync(join(ws, '.Concerto', 'memory'), { recursive: true });
@@ -1928,9 +1808,6 @@ test('已 promoted 条目补新线索验证失败：记 reason 验证未通过�
     assert.match(after.promotion.reason ?? '', /^验证未通过：/, '失败原因必须落盘，不能静默');
     assert.match(after.promotion.reason ?? '', /非本单新增或修改的判据/);
 
-    const retried = await retryPendingPromotions(ws, { issueStore: { getIssue } });
-    assert.equal(retried.retried, 0, '确定失败的 promoted 条目不得每轮重试重放');
-    assert.equal(retried.changed, 0);
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
 
