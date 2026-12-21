@@ -9,10 +9,10 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, parse, resolve } from 'node:path';
 import {
   LETTER_SCHEMA, archiveDir, archiveLetters, archivePath, compactAt, groupByTo,
-  inboxDir, isEnvelope, letterFileName, lettersPath, movedPath, normalizeBody,
+  inboxDir, isEnvelope, letterFileName, lettersPath, lettersRoot, movedPath, normalizeBody,
   scanMailbox, writeLetter,
 } from '../lib/letter-mailbox.js';
 import { createPoller } from '../lib/watcher-poll.js';
@@ -35,6 +35,40 @@ function withFixture(opts, fn) {
   const f = fixture(opts);
   try { return fn(f); } finally { rmSync(f.root, { recursive: true, force: true }); }
 }
+
+
+// #329：lettersRoot 上溯边界 —— .git 截断、盘根 .Concerto 不吞临时子树。
+test('lettersRoot：仓外祖先有 .Concerto 时，有 .git 的仓根/临时子树不越过边界', () => {
+  const outer = mkdtempSync(join(tmpdir(), 'cs-letters-root-git-'));
+  try {
+    mkdirSync(join(outer, '.Concerto'), { recursive: true });
+    const repo = join(outer, 'repo');
+    const sub = join(repo, 'tmp', 'work');
+    mkdirSync(join(repo, '.git'), { recursive: true });
+    mkdirSync(sub, { recursive: true });
+    assert.equal(resolve(lettersRoot(sub)), resolve(repo), '无 .git 的临时子树停在仓根，不越过到仓外 .Concerto');
+    assert.equal(resolve(lettersRoot(repo)), resolve(repo));
+    // .git 文件（worktree 形态）同样截断上溯
+    rmSync(join(repo, '.git'), { recursive: true, force: true });
+    writeFileSync(join(repo, '.git'), 'gitdir: ../main/.git/worktrees/x\n');
+    assert.equal(resolve(lettersRoot(sub)), resolve(repo), '.git 文件也是边界');
+    // 副本路径仍按 .Concerto/worktrees/<id> 正则归一到主仓根
+    const wtPath = join(outer, '.Concerto', 'worktrees', 'issue-9', 'src');
+    mkdirSync(wtPath, { recursive: true });
+    assert.equal(resolve(lettersRoot(wtPath)), resolve(outer));
+  } finally {
+    rmSync(outer, { recursive: true, force: true });
+  }
+});
+
+test('lettersRoot：裸盘根的 .Concerto 不吞 os.tmpdir() 下路径', () => {
+  const root = tmpdir();
+  const got = resolve(lettersRoot(root));
+  assert.notEqual(got, resolve(parse(root).root), 'os.tmpdir() 不得被归一成盘根');
+  assert.equal(got, resolve(root), '无 .git/.Concerto 边界时返回原路径');
+  const driveRoot = parse(root).root;
+  assert.equal(resolve(lettersRoot(driveRoot)), resolve(driveRoot), '传盘根自身仍返回它');
+});
 
 /** 造一个只跑 tick 的轮询器：不起真定时器、不派单、不碰生产台账。 */
 function pollerFixture(root, extraEnv = {}) {
