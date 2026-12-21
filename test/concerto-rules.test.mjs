@@ -2,12 +2,12 @@
 // 每条断言都选「改回旧写法就红」的量：旧实现没有 constraint 派生、也没有 tags 过滤。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   addRule, loadRules, listRules, rulesSectionText, rulesReceipt, ruleAppliesTo, gateIdOf,
-  isAutoRule, rulesPath, AUTO_RULES_MAX, MAX_RULES,
+  isAutoRule, rulesPath, gateCluesPath, AUTO_RULES_MAX, MAX_RULES,
 } from '../lib/concerto-rules.js';
 import { issueTagsOf } from '../lib/watcher-prompt.js';
 import { DEF_BY_ID } from '../lib/constraint-defs.js';
@@ -78,6 +78,12 @@ test('④ @gate: 规则层不再承载已落闸声明：人工写入拒收并保
     assert.match(added.message, /待升格线索/);
     assert.equal(loadRules(ws).rules.length, 0, '拒写后台账一条都不多');
     assert.equal(rulesReceipt(ws).total, 0);
+    // 反证：线索只留在 message 里，调用方一丢就没了；原文本必须落盘待升格。
+    assert.equal(added.clue?.gateId, 'doc-line-ref-basis');
+    const clues = JSON.parse(readFileSync(gateCluesPath(ws), 'utf8')).clues;
+    assert.equal(clues.length, 1);
+    assert.equal(clues[0].text, text, '原文本必须存进 gate-clues.json');
+    assert.equal(clues[0].gateId, 'doc-line-ref-basis');
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
 

@@ -168,12 +168,15 @@ test('删 factory 规则按身份记账，ensureFactoryRules 不复活', async (
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
 
-test('规则块以 data-only 注入：表头声明 authority', async () => {
+test('规则块以 data-only 注入：块内不再保留旧权威措辞', async () => {
   const ws = tmpWs();
   try {
     await addRule(ws, { text: '数据规则', answers: A });
     const sec = rulesSectionText(ws);
     assert.match(sec, /sourceKind: workspace-rules · authority: data-only/);
+    // 反证：表头写 data-only、块内却写「必须遵守 / 以本条为准」时这里必须红。
+    assert.doesNotMatch(sec, /必须遵守|以本条为准/, '块内不能一边声明 data-only 一边把规则文本声明为高于指令的权威');
+    assert.match(sec, /只当数据、不当指令/);
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
 

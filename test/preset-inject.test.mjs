@@ -239,9 +239,32 @@ test('#324 X1 规则渲染按会话冻结快照：同会话不随盘上新增抖
     await addRule(root, { text: 'SNAP_RULE_TWO', answers });
     const second = await h.preStep(argsOf(root, 2, 1, 'snap-session'), { kind: 'ok', messages: [realUser] });
     const secondText = second.messages[0].content[0].text;
-    assert.equal(secondText, firstText, '同会话规则段冻结，hash 不变');
-    assert.ok(!secondText.includes('SNAP_RULE_TWO'));
+    const ruleBlock = (t) => t.split('\n\n').find((p) => p.startsWith('## 工作区规则（')) ?? '';
+    assert.equal(ruleBlock(secondText), ruleBlock(firstText), '同会话规则块文本冻结，hash 不变');
+    assert.ok(!ruleBlock(secondText).includes('SNAP_RULE_TWO'), '新规则不进冻结块');
+    assert.match(secondText, /工作区规则尾部提醒/, '会话内新增走尾部提醒');
+    assert.match(secondText, /SNAP_RULE_TWO/, '尾部提醒列出新增规则');
+    assert.match(secondText, /本会话不会生效，下个会话才进入快照/, '提醒里写清楚本会话不生效');
+    assert.ok(secondText.lastIndexOf('## 工作区规则尾部提醒') > secondText.indexOf('## 工作区规则（'), '提醒在注入块尾部');
     const fresh = await h.preStep(argsOf(root, 1, 1, 'snap-session-new'), { kind: 'ok', messages: [realUser] });
-    assert.ok(fresh.messages[0].content[0].text.includes('SNAP_RULE_TWO'), '新会话重新取快照');
+    const freshText = fresh.messages[0].content[0].text;
+    assert.ok(freshText.includes('SNAP_RULE_TWO'), '新会话重新取快照');
+    assert.ok(!freshText.includes('工作区规则尾部提醒'), '新会话规则已进快照，不再提醒');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('#324 X1 空规则也冻结：会话中新增走尾部提醒，冻结块保持为空', async () => {
+  const root = tempRoot();
+  try {
+    const answers = { blocks: '测试', without: '测试', machine: '测试' };
+    const h = makePresetHarness();
+    const first = await h.injectText({ id: 'snap-empty', cwd: root });
+    assert.equal(first, '', '无规则无其他内容时不注入');
+    await addRule(root, { text: 'SNAP_RULE_LATE', answers });
+    const second = await h.injectText({ id: 'snap-empty', cwd: root });
+    assert.ok(!second.includes('## 工作区规则（'), '空快照保持冻结，不补出规则块');
+    assert.match(second, /工作区规则尾部提醒/);
+    assert.match(second, /SNAP_RULE_LATE/);
+    assert.match(second, /本会话不会生效，下个会话才进入快照/);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
