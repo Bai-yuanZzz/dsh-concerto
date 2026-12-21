@@ -19,10 +19,10 @@
 
 `retrieveKnowledge(root, { query, tags, repos, limit, includeDraft })` 固定顺序，任何入口不得另定序：
 
-1. **负结果缓存**：未过期且 query/repo 匹配 → 返回 `excluded:true` 与证据，不再往下查；过期只记 `negative-expired` 告警并继续。
+1. **负结果缓存**：未过期且 query/repo 匹配 → 返回 `excluded:true` 与证据，不再往下查；过期且与本次 query/scope 相关的才记 `negative-expired` 告警并继续（无关查询不被旧负缓存告警污染）。
 2. **仓库 verified 公开知识库**（`docs/knowledge/`，repo、`scope.folders`/env 匹配、ADR hash 有效、非 `stale`）；`draft` 默认过滤，仅 `includeDraft:true` 展示。先 fingerprint/issue/路径/标签确定性匹配，再词法匹配。
 3. **仓库 canonical**：`docs/ADR` 只按 `id+hash` 引用（失效即 stale 告警）、判据、当前 rules 快照。
-4. **本地私有记忆**：只认 `status=verified` 且有执行器 `VerifyRecord` 的条目，按 `level`（workspace/session 需查询显式同层）与 `scope.repos/folders/roles/env` 过滤；其余（记忆块、事件、历史单）作为私有层参考，不冒充 repo 级已验证。
+4. **本地私有记忆**：只认 `status=verified` 且有执行器 `VerifyRecord` 的条目，按 `level`（workspace/session 需查询显式同层）与 `scope.repos/folders/roles/env` 过滤；其余（记忆块、事件、历史单台账报告 `.Concerto/issues` 的 `report`）作为私有层参考，不冒充 repo 级已验证。
 5. **未命中**：逐层回退后仍无 verified（或 repo canonical）命中才输出 `degraded: "no-index-coverage"` + 同义词/标签建议；只有草稿/记忆块/事件命中不算覆盖；零命中不等于不存在。非法公开条目给 `invalid-public-entry`，`stale` 条目不作为有效命中。
 
 仓库归属默认取 git 主工作树目录名（副本 cwd 也解析回主仓名，不因 `issue-N` 副本目录名漂移；非 git 目录回退私有根目录名），也可用 `opts.repos` 显式指定；跨仓库读取必须显式指定仓库，不隐式联网、不隐式跨项目。`issue` 确定性匹配按 `sourceKeys` 的 `#<issue>` 尾部锚定（`issue=1` 不命中 `#12`）。
@@ -47,5 +47,6 @@
 - 公开 `verified` 条目：写路径要求本机 `VerifyRecord` 支撑；仓库文件读回按 canonical 口径校验（`verifyRefs` 非空即可），换 clone 不因本机没有审计记录而失效。
 - `fingerprint` 随 `canonicalPublicEntry` / `publicEntryViewFromItem` 保留，仓库 KB 的确定性指纹检索生效。
 - `verifyRefs` 只追加成功记录（失败记录留在审计日志与 `feedback.failures`），失败后重验成功可恢复召回。
-- 公开条目只存 `adrRefs` 引用（id 精确匹配，`ADR-1` 不匹配 `ADR-10`）；`reconcilePublicKB` 以仓库为 canonical：同 id 内容一致时移除本地完整条目（只留 `kb-projection.json` 的 id+hash 投影），内容冲突时本地标 `stale` + `conflict:"repo-canonical"`；每条按自身公开条目的 `scope.repos[0]` 计算本地对照视图，不拿第一条的仓库套全部。
+- 公开条目只存 `adrRefs` 引用（id 精确匹配，`ADR-1` 不匹配 `ADR-10`）；`reconcilePublicKB` 以仓库为 canonical：同 id 内容一致时移除本地完整条目（只留 `kb-projection.json` 的 id+hash 投影），内容冲突时本地标 `stale` + `conflict:"repo-canonical"`；对账与 `buildPublicEntry` 共用 `publicEntryViewForPublish` 视图（跨项目发布的 `scope.repos` 并上目标仓库、`PR`/`commits` 本地缺失时沿用公开条目、`status` 按本地实际值比对，draft↔draft 不再被强置 verified）。每条按自身公开条目补回发布时并上的目标仓库计算本地对照视图，不拿第一条的仓库套全部。
 - 公开写入路径仍是 worktree → 审校 → PR → 合并，不新增管理角色；格式与校验见 `docs/knowledge/README.md`。`writePublicEntry` 硬闸：只允许在 issue worktree（路径末三段 `.Concerto/worktrees/issue-*`）内发布，主工作区/普通目录直接返回 `PUBLISH_REQUIRES_WORKTREE` 并提示走 `code_op dispatch`；`code_memory knowledgeOp:"publish"` 只把 `docs/knowledge/<id>.md` 写进该副本，之后的审校与合并沿用现有 `code_op` worktree/PR/合并链（工具不自行调用 code_op，也不直接改主干）。
+  已知限制：该硬闸按路径形状判定，不是 git worktree 实证（不校验 `.git` link/分支）；在受信任的会话环境里作为防误写闸用，不能当作对抗性安全边界。

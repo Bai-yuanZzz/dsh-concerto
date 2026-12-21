@@ -14,7 +14,7 @@ import {
   scanSensitive, redactSensitive, previewSensitive, hashPublicEntry,
   archiveStale,
 } from '../lib/concerto-knowledge.js';
-import { hashText, projectionFile } from '../lib/concerto-public-kb.js';
+import { hashText, projectionFile, publicEntryViewForPublish } from '../lib/concerto-public-kb.js';
 import { adrHash } from '../lib/concerto-public-kb.js';
 import { readKnowledgeEvents } from '../lib/concerto-knowledge-events.js';
 import { fitKnowledge, renderInjection, buildInjection } from '../lib/concerto-dispatch-decide.js';
@@ -246,6 +246,9 @@ test('负结果缓存：命中排除；过期失效；新验证记录自动作�
     r = await retrieveKnowledge(root, { query: '过期查询', repos: ['repo-a'], includeMemory: false });
     assert.equal(r.excluded, false);
     assert.ok(r.warnings.some((w) => w.code === 'negative-expired'));
+    // 无关查询不被过期负缓存告警污染
+    r = await retrieveKnowledge(root, { query: '毫不相关主题xyz', repos: ['repo-a'], includeMemory: false });
+    assert.equal(r.warnings.some((w) => w.code === 'negative-expired'), false);
 
     // 同仓库新验证证据 → 自动作废旧负结果
     const { item } = await addKnowledge(root, { rule: '缓存失效处理办法', kind: 'problem', repos: ['repo-a'] });
@@ -1024,5 +1027,118 @@ test('repo-kb 确定性 path 匹配口径统一：按仓库命中时不因 scope
       query: '完全无关词xyz', repos: ['repo-a'], includeMemory: false, path: 'repo-a/lib/x.js',
     });
     assert.equal(r.hits.some((h) => h.layer === 'repo-kb' && h.id === item.id), true);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('reconcile 视图与发布共用：跨项目 scope、PR/commits、draft 状态 round-trip 不误报冲突', async () => {
+  const root = tmpWs();
+  try {
+    // 1) 跨项目发布：scope.repos 并上目标仓库后对账不报冲突
+    const { item: cross } = await addKnowledge(root, {
+      rule: '跨项目发布对账示例', kind: 'problem', repos: ['repo-a'], tags: ['cross'],
+      shareable: true, problem: { symptom: 's', rootCause: 'c', solution: 'sol' },
+    });
+    await verifyKnowledge(root, { id: cross.id, command: OK_CMD, cwd: root });
+    const crossNow = (await readKnowledge(root)).items.find((x) => x.id === cross.id);
+    const crossBuilt = buildPublicEntry(crossNow, { repo: 'repo-b', confirm: true });
+    assert.equal(crossBuilt.ok, true);
+    assert.deepEqual(crossBuilt.entry.scope.repos, ['repo-a', 'repo-b']);
+    assert.equal((await writePublicEntry(root, crossBuilt.entry, { repo: 'repo-b', confirm: true })).ok, true);
+    let rec = await reconcilePublicKB(root);
+    assert.equal(rec.conflicts.length, 0, `跨项目条目不应误报冲突: ${JSON.stringify(rec.conflicts)}`);
+    assert.equal((await readKnowledge(root)).items.some((x) => x.id === cross.id), false);
+
+    // 2) 带 PR/commits 的公开条目：本地条目没有这些发布层字段也不报冲突
+    const { item: prItem } = await addKnowledge(root, {
+      rule: '带 PR 提交的公开条目对账', kind: 'problem', repos: ['repo-a'], tags: ['prmeta'],
+      problem: { symptom: 's2', rootCause: 'c2', solution: 'sol2' },
+    });
+    await verifyKnowledge(root, { id: prItem.id, command: OK_CMD, cwd: root });
+    const prNow = (await readKnowledge(root)).items.find((x) => x.id === prItem.id);
+    const prBuilt = buildPublicEntry(prNow, { repo: 'repo-a' });
+    const prEntry = { ...prBuilt.entry, PR: ['#42'], commits: ['abc123'] };
+    assert.equal((await writePublicEntry(root, prEntry, { repo: 'repo-a' })).ok, true);
+    rec = await reconcilePublicKB(root);
+    assert.equal(rec.conflicts.length, 0, `PR/commits 条目不应误报冲突: ${JSON.stringify(rec.conflicts)}`);
+    assert.equal(rec.projection.some((p) => p.id === prItem.id), true);
+
+    // 3) 本地条目自身带 PR/commits：build 与 reconcile 视图同样保留
+    const { item: ownPr } = await addKnowledge(root, {
+      rule: '本地自带 PR 字段的条目', kind: 'fact', repos: ['repo-a'],
+    });
+    await verifyKnowledge(root, { id: ownPr.id, command: OK_CMD, cwd: root });
+    const ownNow = { ...(await readKnowledge(root)).items.find((x) => x.id === ownPr.id), PR: ['#7'], commits: ['def456'] };
+    const ownBuilt = buildPublicEntry(ownNow, { repo: 'repo-a' });
+    assert.deepEqual(ownBuilt.entry.PR, ['#7']);
+    assert.deepEqual(ownBuilt.entry.commits, ['def456']);
+
+    // 4) 本地 draft 与公开 draft 同内容：不再强置 verified，hash 一致
+    const { item: draftItem } = await addKnowledge(root, {
+      rule: '草稿对账示例', kind: 'fact', repos: ['repo-a'], status: 'draft', tags: ['draftrec'],
+    });
+    const draftNow = (await readKnowledge(root)).items.find((x) => x.id === draftItem.id);
+    const draftEntry = publicEntryViewForPublish(draftNow, 'repo-a');
+    assert.equal(draftEntry.status, 'draft');
+    assert.equal((await writePublicEntry(root, draftEntry, { repo: 'repo-a' })).ok, true);
+    rec = await reconcilePublicKB(root);
+    assert.equal(rec.conflicts.length, 0, `draft 同内容不应误报冲突: ${JSON.stringify(rec.conflicts)}`);
+    assert.equal(rec.projection.some((p) => p.id === draftItem.id), true);
+    assert.equal((await readKnowledge(root)).items.some((x) => x.id === draftItem.id), false);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('code_memory schema 声明 folders/level，检索过滤条件经工具层可达', async () => {
+  const root = tmpWs();
+  const tool = buildMemoryTool({ workDir: () => root, isWsAuthorized: () => true });
+  try {
+    const props = tool.parameters?.properties ?? {};
+    assert.equal(tool.parameters?.additionalProperties, false);
+    assert.equal(props.folders?.type, 'array');
+    assert.ok(props.level, 'level 必须声明在 schema properties 里');
+
+    const { item } = await addKnowledge(root, {
+      rule: '目录层级过滤工具示例', kind: 'fact', repos: ['repo-a'], tags: ['schema'],
+      scope: { folders: ['lib'] },
+    });
+    await verifyKnowledge(root, { id: item.id, command: OK_CMD, cwd: root });
+    let rt = await tool.execute({
+      action: 'knowledge', knowledgeOp: 'retrieve', q: '目录层级过滤工具示例',
+      repos: ['repo-a'], folders: ['lib'], level: 'repo',
+    }, {});
+    assert.ok(String(rt.report).includes(item.id), 'folders/level 透传后应命中');
+    rt = await tool.execute({
+      action: 'knowledge', knowledgeOp: 'retrieve', q: '目录层级过滤工具示例',
+      repos: ['repo-a'], folders: ['web'],
+    }, {});
+    assert.equal(String(rt.report).includes(item.id), false, 'folders 不在作用域内不应命中');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('统一检索私有记忆层含历史单台账报告（.Concerto/issues 的 report）', async () => {
+  const root = tmpWs();
+  try {
+    const main = resolve(root, '..', '..', '..');
+    const issuesDir = join(main, '.Concerto', 'issues');
+    mkdirSync(issuesDir, { recursive: true });
+    writeFileSync(join(issuesDir, '42.json'), JSON.stringify({
+      id: '42', title: '历史问题单标题', status: 'DONE',
+      report: '根因：历史单报告里的独特线索 zeta-qx。',
+    }));
+    writeFileSync(join(issuesDir, '_meta.json'), JSON.stringify({ version: 1, seq: 42 }));
+
+    let r = await retrieveKnowledge(root, { query: 'zeta-qx', repos: ['repo-a'], includeMemory: false });
+    assert.equal(r.hits.some((h) => h.layer === 'private-memory' && h.kind === 'issue'), false, 'includeMemory:false 不查历史单');
+
+    r = await retrieveKnowledge(root, { query: 'zeta-qx', repos: ['repo-a'] });
+    const hit = r.hits.find((h) => h.kind === 'issue');
+    assert.ok(hit, `历史单报告应被检索到: ${JSON.stringify(r.hits)}`);
+    assert.equal(hit.id, 'issue:42');
+    assert.equal(hit.layer, 'private-memory');
+    assert.ok(hit.title.includes('#42'));
+    assert.ok(hit.preview.includes('zeta-qx'));
+
+    // issue 确定性匹配：按单号直接命中历史单报告
+    r = await retrieveKnowledge(root, { issue: '42', repos: ['repo-a'] });
+    assert.equal(r.hits.some((h) => h.kind === 'issue' && h.id === 'issue:42'), true);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
