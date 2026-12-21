@@ -298,6 +298,8 @@ PR 模式里首次 PASS 落账时 PR 尚未创建，建 PR 落账后会补触发
 
 **本地 `code_merge` 的合并前置条件**（顺序即闸门顺序，任一不过不落地、改动留在副本）：
 
+`skipReview` / `skipAudit` / `skipTest` 只认主 Agent（根会话）；实现者/子会话传入会被拒 `SKIP_APPROVAL_REQUIRED` 且不写台账。
+
 | 闸 | 拒绝码 | 怎么过 |
 |---|---|---|
 | 审校结论 PASS | `REVIEW_REQUIRED` | `code_op dispatch id=N role=reviewer`（或 `skipReview=true` 留痕）。结论只能由审校会话在副本上写出：没有起点（没派过审校 / 老账手写）→ `REVIEW_UNBOUND`；副本读不出 HEAD → `REVIEW_UNVERIFIED`；副本有未提交改动 → `REVIEW_DIRTY_COPY`，回执点名待提交文件 |

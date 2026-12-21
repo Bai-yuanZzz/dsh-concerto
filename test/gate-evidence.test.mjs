@@ -6,7 +6,9 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { mergeWorkspace } from '../lib/concerto-dispatch.js';
+import { mergeWorkspace as rawMergeWorkspace } from '../lib/concerto-dispatch.js';
+import { ROOT_AGENT } from './helpers/root-agent.mjs';
+const mergeWorkspace = (opts) => rawMergeWorkspace({ agent: ROOT_AGENT, ...opts });
 import { autoMergeAfterPass } from '../lib/index.js';
 import { upsertIssue, getIssue } from '../lib/concerto-store.js';
 import { gitDouble } from './git-double.mjs';

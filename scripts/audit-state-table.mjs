@@ -420,6 +420,8 @@ export async function runAudit({ root, cases, tableOf = deriveState }) {
       issue: c.issue,
       dir: root,
       runCommand: gitDouble({ issueId: c.issue.id, dir: root }),
+      // #326：skipAudit 身份闸只认根会话；夹具用它隔离审校闸，故以主 Agent 身份调。
+      agent: { session: { header: { id: 'audit-state-table-root', parentSession: null, origin: 'user' } } },
       ...c.opts,
     });
     const gateCode = res.ok === true ? null : (res.code ?? 'UNKNOWN');

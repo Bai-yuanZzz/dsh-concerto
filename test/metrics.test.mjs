@@ -22,6 +22,8 @@ test('computeMetrics：只从台账/事件算，缺字段显式 unknown，同输
   const events = [
     { type: 'gate_refuse', code: 'REVIEW_REQUIRED' },
     { kind: 'gate_refuse', code: 'CONSTRAINT_FAILED' },
+    { type: 'gate_refuse', code: 'ALREADY_MERGED' },
+    { type: 'gate_refuse', code: 'MERGE_IN_PROGRESS' },
     { type: 'rule_added' }, { kind: 'rule_added' }, { type: 'rule_removed' },
     { type: 'reminder_injected', chars: 120 }, { kind: 'reminder_injected', chars: 30 },
     { kind: 'gate_false_kill' }, { type: 'defect_escape' },

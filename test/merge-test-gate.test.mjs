@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { mergeWorkspace, delegatesToNpm } from '../lib/concerto-dispatch.js';
+import { ROOT_AGENT } from './helpers/root-agent.mjs';
 import { landMerge, settleAlreadyMerged } from '../lib/concerto-dispatch-land.js';
 import { buildMergeTool } from '../lib/tools-merge.js';
 import { getIssue, upsertIssue } from '../lib/concerto-store.js';
@@ -153,7 +154,7 @@ test('测试闸④：skipTest=true → 跳过测试闸且账本留痕 testSkip',
     writeFileSync(join(wt, 'package.json'), JSON.stringify({ name: 'x', scripts: { test: 'exit 1' } }));
     await commitCopy(wt);
     const res = await mergeWorkspace({
-      issue, dir: repo, skipTest: true,
+      issue, dir: repo, skipTest: true, agent: ROOT_AGENT,
       runCommand: gate(() => ({ code: 1, timedOut: false, stdout: 'not ok\n', stderr: '' })),
     });
     assert.equal(res.ok, true, `skipTest 应跳过测试闸：${JSON.stringify(res)}`);

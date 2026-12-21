@@ -11,7 +11,7 @@ import { prepareIssue } from '../lib/concerto-dispatch.js';
 import { getIssue, upsertIssue } from '../lib/concerto-store.js';
 import { clearMarks, markChild, markOf, unmarkChild } from '../lib/session-roles.js';
 import { createChildEnd } from '../lib/index-child-end.js';
-import { evaluateReviewFail, applyTriageAction, TRIAGE_MAX } from '../lib/concerto-review-triage.js';
+import { evaluateReviewFail, applyTriageAction, triageWakeText, TRIAGE_MAX } from '../lib/concerto-review-triage.js';
 import { setAction } from '../lib/tools-concerto-set.js';
 import { eventsDir } from '../lib/concerto-memory-events.js';
 import { checkTriage } from '../lib/concerto-dispatch-prepare.js';
@@ -46,9 +46,12 @@ test('triage 四动作：continue 需 note 并重置轮次；split 1–3 子单�
   assert.equal(c.patch.reviewRounds, 0);
   assert.equal(applyTriageAction({ action: 'split', children: ['a', 'b', 'c', 'd'], reviewTriage: {} }).code, 'TRIAGE_SPLIT_LIMIT');
   assert.equal(applyTriageAction({ action: 'split', children: ['a'], issueId: 'a', reviewTriage: {} }).code, 'TRIAGE_SPLIT_SELF');
-  const sp = applyTriageAction({ action: 'split', children: ['31', '32'], issueId: '30', reviewTriage: {} });
+  const sp = applyTriageAction({ action: 'split', children: ['31', '32'], issueId: '30', knownIssues: ['30', '31', '32'], reviewTriage: {} });
   assert.equal(sp.patch.status, 'PARKED');
   assert.deepEqual(sp.patch.reviewTriage.children, ['31', '32']);
+  assert.ok(sp.patch.reviewTriage.parkedReason, 'split parked needs parkedReason');
+  assert.ok(sp.patch.reviewTriage.resumeWhen, 'split parked needs resumeWhen');
+  assert.equal(applyTriageAction({ action: 'split', children: ['99'], issueId: '30', knownIssues: ['30'], reviewTriage: {} }).code, 'TRIAGE_CHILD_UNKNOWN');
   assert.equal(applyTriageAction({ action: 'park', note: 'x', reviewTriage: {} }).code, 'TRIAGE_NOTE_REQUIRED');
   assert.equal(applyTriageAction({ action: 'continue', note: 'x', reviewTriage: { attempts: TRIAGE_MAX } }).code, 'TRIAGE_LIMIT');
   assert.equal(applyTriageAction({ action: 'park', note: 'x', resumeWhen: '条件满足', reviewTriage: { attempts: TRIAGE_MAX } }).ok, true);
@@ -245,6 +248,67 @@ test('dispatch 分流只看 issue.triage：reviewTriage 不会把 worker 拦成 
   assert.equal(ok.ledgerRow.id, '326d1');
   const split = { id: '326d2', triage: { decision: 'split', at: 'x', by: 'lead' } };
   assert.equal(checkTriage({ issues: [split], issue: split, issueId: '326d2', wantRole: 'worker' }).code, 'TRIAGE_SPLIT');
+});
+
+test('triageWakeText：剩余 triage 次数随 attempts 递减（0 → 2 次，1 → 1 次）', () => {
+  assert.match(triageWakeText({ issueId: '1', reviewRounds: 2, attempts: 0 }), /已用 triage 决定 0\/2 次；还可用 2 次/);
+  assert.match(triageWakeText({ issueId: '1', reviewRounds: 2, attempts: 1 }), /已用 triage 决定 1\/2 次；还可用 1 次/);
+});
+
+test('set triageAction 四动作：scope/park/split 落台账、progress、audit；split 校验子单存在', async () => {
+  const dir = await makeRepo();
+  const deps = { runCommand, resolveIssueDir: (d) => d, trackConcertoChild: () => {}, executorFor: () => null };
+  try {
+    // scope → READY + 轮次清零，清掉旧 parkedReason/resumeWhen
+    await upsertIssue(dir, { id: '326sc', title: 't', status: 'TRIAGING', reviewRounds: 2, reviewTriage: { attempts: 0, history: [], parkedReason: '旧', resumeWhen: '旧条件' } });
+    const sc = await setAction({ deps, args: { id: '326sc', triageAction: 'scope', triageNote: '收窄到 lib 并发' }, exec: { agent: { id: 'lead' } }, dir });
+    assert.equal(sc.ok, undefined, JSON.stringify(sc));
+    const r1 = await getIssue(dir, '326sc');
+    assert.equal(r1.status, 'READY');
+    assert.equal(r1.reviewRounds, 0);
+    assert.equal(r1.reviewTriage.lastAction, 'scope');
+    assert.equal(r1.reviewTriage.parkedReason, undefined);
+    assert.equal(r1.reviewTriage.resumeWhen, undefined);
+    assert.ok(r1.progress?.some((p) => /分诊决定：scope/.test(p.text)));
+
+    // park → PARKED + 原因/恢复条件
+    await upsertIssue(dir, { id: '326pk', title: 't', status: 'TRIAGING', reviewRounds: 2, reviewTriage: { attempts: 1, history: [] } });
+    const pk = await setAction({ deps, args: { id: '326pk', triageAction: 'park', triageNote: '依赖不可复现', triageResumeWhen: '依赖修好后重开' }, exec: { agent: { id: 'lead' } }, dir });
+    assert.equal(pk.ok, undefined, JSON.stringify(pk));
+    const r2 = await getIssue(dir, '326pk');
+    assert.equal(r2.status, 'PARKED');
+    assert.equal(r2.reviewTriage.attempts, 2);
+    assert.equal(r2.reviewTriage.parkedReason, '依赖不可复现');
+    assert.equal(r2.reviewTriage.resumeWhen, '依赖修好后重开');
+    assert.ok(r2.progress?.some((p) => /分诊决定：park/.test(p.text)));
+
+    // split → PARKED + children + parkedReason/resumeWhen；子单必须已在台账
+    await upsertIssue(dir, { id: '326c1', title: 'c1', status: 'READY' });
+    await upsertIssue(dir, { id: '326c2', title: 'c2', status: 'READY' });
+    await upsertIssue(dir, { id: '326sp', title: 't', status: 'TRIAGING', reviewRounds: 2, reviewTriage: { attempts: 0, history: [] } });
+    const sp = await setAction({ deps, args: { id: '326sp', triageAction: 'split', triageChildren: ['326c1', '326c2'] }, exec: { agent: { id: 'lead' } }, dir });
+    assert.equal(sp.ok, undefined, JSON.stringify(sp));
+    const r3 = await getIssue(dir, '326sp');
+    assert.equal(r3.status, 'PARKED');
+    assert.deepEqual(r3.reviewTriage.children, ['326c1', '326c2']);
+    assert.ok(r3.reviewTriage.parkedReason, JSON.stringify(r3.reviewTriage));
+    assert.ok(r3.reviewTriage.resumeWhen, JSON.stringify(r3.reviewTriage));
+    assert.ok(r3.progress?.some((p) => /子单：326c1、326c2/.test(p.text)), JSON.stringify(r3.progress));
+
+    const audit = readFileSync(join(eventsDir(dir), 'workspace.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    assert.ok(audit.some((e) => e.type === 'triage_decision' && e.issue === '326sp' && e.action === 'split' && JSON.stringify(e.children) === '["326c1","326c2"]'), JSON.stringify(audit));
+    assert.ok(audit.some((e) => e.type === 'triage_decision' && e.issue === '326pk' && e.action === 'park'), JSON.stringify(audit));
+    assert.ok(audit.some((e) => e.type === 'triage_decision' && e.issue === '326sc' && e.action === 'scope'), JSON.stringify(audit));
+
+    // split 不存在的子单 → 拒，台账不动
+    await upsertIssue(dir, { id: '326sp2', title: 't', status: 'TRIAGING', reviewRounds: 2, reviewTriage: { attempts: 0, history: [] } });
+    const bad = await setAction({ deps, args: { id: '326sp2', triageAction: 'split', triageChildren: ['99999'] }, exec: { agent: { id: 'lead' } }, dir });
+    assert.equal(bad.ok, false);
+    assert.equal(bad.code, 'TRIAGE_CHILD_UNKNOWN');
+    const r4 = await getIssue(dir, '326sp2');
+    assert.equal(r4.status, 'TRIAGING');
+    assert.equal(r4.reviewTriage.children, undefined);
+  } finally { cleanup(dir); }
 });
 
 test('结算边界：返工未派出（NO_PARENT）不消耗 reviewRounds', async () => {

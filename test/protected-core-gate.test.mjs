@@ -14,7 +14,10 @@ import { join, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runCommand } from '../lib/runner.js';
 import { upsertIssue, getIssue } from '../lib/concerto-store.js';
-import { mergeWorkspace } from '../lib/concerto-gates-merge.js';
+import { mergeWorkspace as rawMergeWorkspace } from '../lib/concerto-gates-merge.js';
+import { ROOT_AGENT } from './helpers/root-agent.mjs';
+// #326：skip* 身份闸只认根会话；本文件测受保护核心闸语义，统一以主 Agent 身份调。
+const mergeWorkspace = (opts) => rawMergeWorkspace({ agent: ROOT_AGENT, ...opts });
 import { eventsDir } from '../lib/concerto-memory-events.js';
 import { gitDouble } from './git-double.mjs';
 import { PROTECTED_CORE, protectedCoreHits } from '../lib/concerto-core-guard.js';

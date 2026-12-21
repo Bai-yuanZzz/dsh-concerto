@@ -15,7 +15,9 @@ import { mkdtempSync, writeFileSync, mkdirSync, rmSync, existsSync, readFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runCommand } from '../lib/runner.js';
-import { prepareIssue, commitWorktreePending, mergeWorkspace } from '../lib/concerto-dispatch.js';
+import { prepareIssue, commitWorktreePending, mergeWorkspace as rawMergeWorkspace } from '../lib/concerto-dispatch.js';
+import { ROOT_AGENT } from './helpers/root-agent.mjs';
+const mergeWorkspace = (opts) => rawMergeWorkspace({ agent: ROOT_AGENT, ...opts });
 import { recordReview, stampReviewStart } from '../lib/concerto-review-record.js';
 import { LEDGER_LOCK_FILE, getIssue } from '../lib/concerto-store.js';
 import { buildMergeTool } from '../lib/tools-merge.js';
