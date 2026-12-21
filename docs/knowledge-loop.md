@@ -6,13 +6,13 @@
 
 | 模块 | 职责 |
 |---|---|
-| `lib/concerto-knowledge-store.js` | 知识 schema 白名单新增 `kind/level/problem/verifyRefs/env/feedback/owner/reviewAfter/trust/supersedes/supersededBy/shareable/negative/adrRefs/conflict`；`draft` 不参与默认召回；`verified` 必须有执行器记录；入参带 `verify` 直接抛 `UNTRUSTED_VERIFY`；`sourceKeys` 持久去重，展示用 `source[]` 有界 |
+| `lib/concerto-knowledge-store.js` | 知识 schema 白名单新增 `kind/level/scope/problem/verifyRefs/env/feedback/owner/reviewAfter/trust/supersedes/supersededBy/shareable/negative/adrRefs/conflict`；`scope:{repos,folders,roles,env}` 落盘并合并取并集；`draft` 不参与默认召回；`verified` 必须有执行器记录；入参带 `verify` 直接抛 `UNTRUSTED_VERIFY`；`sourceKeys` 持久去重，展示用 `source[]` 有界 |
 | `lib/concerto-verify-records.js` | `VerifyRecord` 只追加落 `.Concerto/memory/audit/verify-records.jsonl`（主工作区）；id 由执行器 nonce 派生；校验拒绝非执行器记录 |
-| `lib/concerto-verify-runner.js` | 唯一验证执行器：`runVerify` 真实跑 `testId`（`node --test <testId>`，路径锚定在工作目录内）或 `command`，落记录（命令、退出码、输出 hash、时间、环境、commit、runner）；`verifyKnowledge` 回写 `status=verified` / 失败 `stale`+`feedback.failures`，成功后只作废与本次 query/条目相关（scope 对得上且词集重合）的未过期负结果，不按仓库整体清空 |
+| `lib/concerto-verify-runner.js` | 唯一验证执行器：`runVerify` 真实跑 `testId`（`node --test <testId>`，路径锚定在工作目录内）或 `command`，落记录（命令、退出码、输出 hash、时间、环境、commit、runner）；`verifyKnowledge` 回写 `status=verified` / 失败 `stale`+`feedback.failures`；成功时 `trust` 升为 `observed`（外搜 `unverified` 来源经本地复现后升级）；成功后只作废与本次 query/条目相关（scope 对得上且词集重合）的未过期负结果，不按仓库整体清空 |
 | `lib/concerto-private-root.js` | X2：私有知识、验证记录、反馈、负结果的写操作解析到**主工作区**根，副本内不留第二份真相 |
-| `lib/concerto-public-kb.js` | 仓库公开知识库 `docs/knowledge/`：schema/脱敏校验、一条目一文件、`adrRefs` 只存引用+hash、repo 优先对账与 `id+hash` 投影、preview 敏感信息 redact |
+| `lib/concerto-public-kb.js` | 仓库公开知识库 `docs/knowledge/`：schema/脱敏校验、一条目一文件、`adrRefs` 只存引用+hash、repo 优先对账与 `id+hash` 投影（合入后本地完整条目移除，只留投影，不再保留第二份 verified）、preview 敏感信息 redact |
 | `lib/concerto-knowledge-loop.js` | 统一检索 `retrieveKnowledge`、命中/失败反馈回写、负结果缓存（TTL 默认 7 天）、外部搜索权限适配器 |
-| `lib/tools-memory.js` | `code_memory knowledge` 带 `q`（或 `retrieve:true`/`knowledgeOp:"retrieve"`）走统一检索并透传 `issue/fingerprint/path/env/crossProject`；`knowledgeOp` 提供闭环写侧生产入口：`verify`（verifyKnowledge/runVerify）、`feedback`（recordKnowledgeFeedback）、`negative`（addNegativeKnowledge）、`publish`（buildPublicEntry+writePublicEntry）、`reconcile`（reconcilePublicKB）、`external`（externalSearch，默认 HTTP fetcher 只在 approved:true 时调用）；不带参数保持列表视图 |
+| `lib/tools-memory.js` | `code_memory knowledge` 带 `q`（或 `retrieve:true`/`knowledgeOp:"retrieve"`）走统一检索并透传 `issue/fingerprint/path/folders/role/roles/level/env/crossProject`；`knowledgeOp` 提供闭环写侧生产入口：`verify`（verifyKnowledge/runVerify）、`feedback`（recordKnowledgeFeedback）、`negative`（addNegativeKnowledge）、`publish`（buildPublicEntry+writePublicEntry）、`reconcile`（reconcilePublicKB）、`external`（externalSearch，默认 HTTP fetcher 只在 approved:true 时调用）；不带参数保持列表视图 |
 | `lib/concerto-dispatch-decide.js` | 派单注入双口径：`verified` 必须有执行器 VerifyRecord 支撑，存量 `active` 条目（旧采集入口写的状态）保持原注入行为；`draft`/`stale`/`retired`/`promoted` 不注入。注入硬预算：最多 5 条、2048 字节；`fitKnowledge` 返回预算内保留的条目数组 |
 
 ## 统一检索顺序
@@ -20,10 +20,10 @@
 `retrieveKnowledge(root, { query, tags, repos, limit, includeDraft })` 固定顺序，任何入口不得另定序：
 
 1. **负结果缓存**：未过期且 query/repo 匹配 → 返回 `excluded:true` 与证据，不再往下查；过期只记 `negative-expired` 告警并继续。
-2. **仓库 verified 公开知识库**（`docs/knowledge/`，repo、scope/env 匹配、ADR hash 有效、非 `stale`）；`draft` 默认过滤，仅 `includeDraft:true` 展示。先 fingerprint/issue/路径/标签确定性匹配，再词法匹配。
+2. **仓库 verified 公开知识库**（`docs/knowledge/`，repo、`scope.folders`/env 匹配、ADR hash 有效、非 `stale`）；`draft` 默认过滤，仅 `includeDraft:true` 展示。先 fingerprint/issue/路径/标签确定性匹配，再词法匹配。
 3. **仓库 canonical**：`docs/ADR` 只按 `id+hash` 引用（失效即 stale 告警）、判据、当前 rules 快照。
-4. **本地私有记忆**：只认 `status=verified` 且有执行器 `VerifyRecord` 的条目；其余（记忆块、事件、历史单）作为私有层参考，不冒充 repo 级已验证。
-5. **未命中**：`degraded: "no-index-coverage"` + 同义词/标签建议；零命中不等于不存在。非法公开条目给 `invalid-public-entry`，`stale` 条目不作为有效命中。
+4. **本地私有记忆**：只认 `status=verified` 且有执行器 `VerifyRecord` 的条目，按 `level`（workspace/session 需查询显式同层）与 `scope.repos/folders/roles/env` 过滤；其余（记忆块、事件、历史单）作为私有层参考，不冒充 repo 级已验证。
+5. **未命中**：逐层回退后仍无 verified（或 repo canonical）命中才输出 `degraded: "no-index-coverage"` + 同义词/标签建议；只有草稿/记忆块/事件命中不算覆盖；零命中不等于不存在。非法公开条目给 `invalid-public-entry`，`stale` 条目不作为有效命中。
 
 仓库归属默认取 git 主工作树目录名（副本 cwd 也解析回主仓名，不因 `issue-N` 副本目录名漂移；非 git 目录回退私有根目录名），也可用 `opts.repos` 显式指定；跨仓库读取必须显式指定仓库，不隐式联网、不隐式跨项目。`issue` 确定性匹配按 `sourceKeys` 的 `#<issue>` 尾部锚定（`issue=1` 不命中 `#12`）。
 
@@ -47,5 +47,5 @@
 - 公开 `verified` 条目：写路径要求本机 `VerifyRecord` 支撑；仓库文件读回按 canonical 口径校验（`verifyRefs` 非空即可），换 clone 不因本机没有审计记录而失效。
 - `fingerprint` 随 `canonicalPublicEntry` / `publicEntryViewFromItem` 保留，仓库 KB 的确定性指纹检索生效。
 - `verifyRefs` 只追加成功记录（失败记录留在审计日志与 `feedback.failures`），失败后重验成功可恢复召回。
-- 公开条目只存 `adrRefs` 引用（id 精确匹配，`ADR-1` 不匹配 `ADR-10`）；`reconcilePublicKB` 以仓库为 canonical，本地同 id 冲突标 `stale` + `conflict:"repo-canonical"`；每条按自身公开条目的 `scope.repos[0]` 计算本地对照视图，不拿第一条的仓库套全部。
-- 公开写入路径仍是 worktree → 审校 → PR → 合并，不新增管理角色；格式与校验见 `docs/knowledge/README.md`。`code_memory knowledgeOp:"publish"` 只把 `docs/knowledge/<id>.md` 写进调用方当前工作树/检出目录，之后的审校与合并沿用现有 `code_op` worktree/PR/合并链（工具不自行调用 code_op，也不直接改主干）。
+- 公开条目只存 `adrRefs` 引用（id 精确匹配，`ADR-1` 不匹配 `ADR-10`）；`reconcilePublicKB` 以仓库为 canonical：同 id 内容一致时移除本地完整条目（只留 `kb-projection.json` 的 id+hash 投影），内容冲突时本地标 `stale` + `conflict:"repo-canonical"`；每条按自身公开条目的 `scope.repos[0]` 计算本地对照视图，不拿第一条的仓库套全部。
+- 公开写入路径仍是 worktree → 审校 → PR → 合并，不新增管理角色；格式与校验见 `docs/knowledge/README.md`。`writePublicEntry` 硬闸：只允许在 issue worktree（路径末三段 `.Concerto/worktrees/issue-*`）内发布，主工作区/普通目录直接返回 `PUBLISH_REQUIRES_WORKTREE` 并提示走 `code_op dispatch`；`code_memory knowledgeOp:"publish"` 只把 `docs/knowledge/<id>.md` 写进该副本，之后的审校与合并沿用现有 `code_op` worktree/PR/合并链（工具不自行调用 code_op，也不直接改主干）。

@@ -1,9 +1,9 @@
 // #325 知识闭环：schema 白名单、验证执行器（唯一 VerifyRecord）、统一检索层序、负结果缓存、公开知识库与投影、外搜权限。
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
 
 import {
@@ -14,17 +14,22 @@ import {
   scanSensitive, redactSensitive, previewSensitive, hashPublicEntry,
   archiveStale,
 } from '../lib/concerto-knowledge.js';
-import { hashText } from '../lib/concerto-public-kb.js';
+import { hashText, projectionFile } from '../lib/concerto-public-kb.js';
 import { adrHash } from '../lib/concerto-public-kb.js';
 import { readKnowledgeEvents } from '../lib/concerto-knowledge-events.js';
 import { fitKnowledge, renderInjection, buildInjection } from '../lib/concerto-dispatch-decide.js';
 import { buildMemoryTool } from '../lib/tools-memory.js';
 
+const tmpMains = [];
 function tmpWs(prefix = 'kb-loop-') {
-  const root = mkdtempSync(join(tmpdir(), prefix));
-  mkdirSync(join(root, '.Concerto', 'memory'), { recursive: true });
-  return root;
+  const main = mkdtempSync(join(tmpdir(), prefix));
+  tmpMains.push(main);
+  mkdirSync(join(main, '.Concerto', 'memory'), { recursive: true });
+  const wt = join(main, '.Concerto', 'worktrees', 'issue-test');
+  mkdirSync(wt, { recursive: true });
+  return wt;
 }
+after(() => { for (const p of tmpMains) { try { rmSync(p, { recursive: true, force: true }); } catch { /* ignore */ } } });
 
 const NODE = JSON.stringify(process.execPath);
 const OK_CMD = `${NODE} -e "console.log('ok')"`;
@@ -58,6 +63,7 @@ test('schema 白名单：新字段落盘/回读，伪造 verify 被拒，无记�
       rule: '构建前先跑 lint', kind: 'invariant', level: 'repo', repos: ['repo-a'], tags: ['build'],
       problem: { symptom: 's1', errorSignature: 'E1', rootCause: 'cause', solution: 'sol', env: { os: process.platform } },
       env: { os: process.platform, runtime: 'node' },
+      scope: { repos: ['repo-a'], folders: ['lib'], roles: ['worker'], env: { os: process.platform } },
       owner: 'team', reviewAfter: '2027-01-01', trust: 'observed', shareable: true,
       adrRefs: [{ id: 'ADR-0001', hash: 'abc' }], supersedes: ['k-old'], evil: 'should-drop',
     });
@@ -73,6 +79,9 @@ test('schema 白名单：新字段落盘/回读，伪造 verify 被拒，无记�
     assert.equal(back.shareable, true);
     assert.equal(back.adrRefs[0].id, 'ADR-0001');
     assert.deepEqual(back.supersedes, ['k-old']);
+    assert.deepEqual(back.scope, {
+      repos: ['repo-a'], folders: ['lib'], roles: ['worker'], env: { os: process.platform },
+    });
     assert.deepEqual(back.verifyRefs ?? [], []);
     assert.equal(back.evil, undefined);
     assert.equal(back.verify, undefined);
@@ -329,14 +338,16 @@ test('公开 KB 对齐：repo 优先、投影只存 id+hash、同 id 本地标 s
     const written = await writePublicEntry(root, built.entry, { repo: 'repo-a' });
     assert.equal(written.ok, true);
 
-    // 初始对账：无冲突；投影只存 id+hash
+    // 初始对账：无冲突；投影只存 id+hash；本地完整副本转为只读投影（不再保留第二份 verified）
     let rec = await reconcilePublicKB(root);
     assert.equal(rec.conflicts.length, 0);
     assert.deepEqual(rec.projection, [{ id: item.id, hash: written.hash }]);
     const proj = await readKBProjection(root);
     assert.deepEqual(proj, [{ id: item.id, hash: written.hash }]);
-    const projText = readFileSync(join(root, '.Concerto', 'memory', 'kb-projection.json'), 'utf8');
+    const projText = readFileSync(projectionFile(root), 'utf8');
     assert.ok(!projText.includes('合并策略约定'));
+    const afterMerge = (await readKnowledge(root)).items.find((x) => x.id === item.id);
+    assert.equal(afterMerge, undefined, '合入 repo 后本地不再保留完整条目');
 
     // 检索：repo-kb 优先，同一 id 的本地不重复召回
     let r = await retrieveKnowledge(root, { query: '合并策略', repos: ['repo-a'], includeMemory: false });
@@ -345,9 +356,9 @@ test('公开 KB 对齐：repo 优先、投影只存 id+hash、同 id 本地标 s
     assert.equal(r.hits.some((h) => h.layer === 'private' && h.id === item.id), false);
     assert.equal(r.hits.some((h) => h.layer === 'repo-canonical' && h.kind === 'adr' && String(h.id).includes('ADR-0001')), true);
 
-    // 本地内容与 repo 不同 → 对账标 stale/conflict，检索仍 repo 优先
+    // 本地先发现新证据（同 id 内容不同）→ 对账标 stale/conflict，检索仍 repo 优先
     const store = await readKnowledge(root);
-    store.items.find((x) => x.id === item.id).rule = '合并策略约定（本地被改）';
+    store.items.push({ ...JSON.parse(JSON.stringify(itemNow)), rule: '合并策略约定（本地被改）' });
     await writeStore(root, store);
     rec = await reconcilePublicKB(root);
     assert.equal(rec.conflicts.length, 1);
@@ -511,7 +522,7 @@ test('公开库写闸：跨项目须 shareable+confirm（validate/write 边界�
 
 test('跨 clone 可读：没有本机 VerifyRecord 时仓库公开 verified 条目仍 valid', async () => {
   const author = tmpWs('kb-author-');
-  const reader = mkdtempSync(join(tmpdir(), 'kb-reader-'));
+  const reader = tmpWs('kb-reader-');
   try {
     const { item } = await addKnowledge(author, {
       rule: '跨 clone 公开条目', kind: 'fact', repos: ['repo-a'], tags: ['share'],
@@ -614,10 +625,13 @@ test('端到端闭环：本地草稿→未授权外搜不联网→最小验证�
     assert.ok(Date.parse(negAfter.negative.expiresAt) <= Date.now());
 
     await archiveStale(root, 0);
-    const stale = (await readKnowledge(root)).items.find((x) => x.id === item.id);
-    assert.equal(stale.status, 'stale');
+    // 已合入 repo 的条目不保留本地副本；archiveStale 作用在本地条目（fresh）上
+    assert.equal((await readKnowledge(root)).items.some((x) => x.id === item.id), false);
+    const staleFresh = (await readKnowledge(root)).items.find((x) => x.id === fresh.id);
+    assert.equal(staleFresh.status, 'stale');
     r = await retrieveKnowledge(root, { query: '构建产物缺失', repos: ['repo-a'], includeMemory: false });
     assert.equal(r.hits.some((h) => h.layer === 'private' && h.id === item.id), false);
+    assert.equal(r.hits.some((h) => h.id === item.id && h.layer === 'repo-kb'), true);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -889,5 +903,126 @@ test('code_memory 工具层：写侧闭环 ops 与检索透传入参', async () 
       targets: ['http://127.0.0.1:1/never'], approved: false,
     }, {});
     assert.ok(String(ext.report).includes('NOT_AUTHORIZED'));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('作用域过滤：私有层 level/scope.folders/roles 与 repo-kb scope.folders 生效', async () => {
+  const root = tmpWs();
+  try {
+    const mk = async (fields) => {
+      const { item } = await addKnowledge(root, { kind: 'fact', repos: ['repo-a'], ...fields });
+      await verifyKnowledge(root, { id: item.id, command: OK_CMD });
+      return item;
+    };
+    const wsItem = await mk({ rule: '工作区限定经验甲乙', level: 'workspace', tags: ['scope'] });
+    const sessItem = await mk({ rule: '会话限定经验甲乙', level: 'session', tags: ['scope'] });
+    const folderItem = await mk({ rule: '目录限定经验甲乙', tags: ['scope'], scope: { folders: ['lib'] } });
+    const roleItem = await mk({ rule: '角色限定经验甲乙', tags: ['scope'], scope: { roles: ['worker'] } });
+
+    // 默认 repo 查询：workspace/session/folders/roles 限定条目都不召回
+    let r = await retrieveKnowledge(root, { query: '经验甲乙', repos: ['repo-a'], includeMemory: false });
+    for (const it of [wsItem, sessItem, folderItem, roleItem]) {
+      assert.equal(r.hits.some((h) => h.id === it.id), false, `${it.rule} 默认查询不应召回`);
+    }
+
+    // 显式同层查询才召回 workspace/session
+    r = await retrieveKnowledge(root, { query: '经验甲乙', repos: ['repo-a'], includeMemory: false, level: 'workspace' });
+    assert.equal(r.hits.some((h) => h.id === wsItem.id), true);
+    assert.equal(r.hits.some((h) => h.id === sessItem.id), false);
+    r = await retrieveKnowledge(root, { query: '经验甲乙', repos: ['repo-a'], includeMemory: false, level: 'session' });
+    assert.equal(r.hits.some((h) => h.id === sessItem.id), true);
+
+    // scope.folders / scope.roles 命中条件
+    r = await retrieveKnowledge(root, { query: '经验甲乙', repos: ['repo-a'], includeMemory: false, path: 'lib/x.js' });
+    assert.equal(r.hits.some((h) => h.id === folderItem.id), true);
+    r = await retrieveKnowledge(root, { query: '经验甲乙', repos: ['repo-a'], includeMemory: false, path: 'web/x.js' });
+    assert.equal(r.hits.some((h) => h.id === folderItem.id), false);
+    r = await retrieveKnowledge(root, { query: '经验甲乙', repos: ['repo-a'], includeMemory: false, role: 'worker' });
+    assert.equal(r.hits.some((h) => h.id === roleItem.id), true);
+    r = await retrieveKnowledge(root, { query: '经验甲乙', repos: ['repo-a'], includeMemory: false, role: 'reviewer' });
+    assert.equal(r.hits.some((h) => h.id === roleItem.id), false);
+
+    // 公开条目 scope.folders：只有查询路径落在目录内才召回
+    const pubItem = await mk({
+      rule: '公开目录限定经验丙丁', kind: 'problem', tags: ['pubscope'],
+      scope: { folders: ['lib'] }, problem: { symptom: '症状丙丁' },
+    });
+    const built = buildPublicEntry((await readKnowledge(root)).items.find((x) => x.id === pubItem.id), { repo: 'repo-a' });
+    assert.equal(built.ok, true);
+    assert.equal((await writePublicEntry(root, built.entry, { repo: 'repo-a' })).ok, true);
+    r = await retrieveKnowledge(root, { query: '经验丙丁', repos: ['repo-a'], includeMemory: false, path: 'lib/a.js' });
+    assert.equal(r.hits.some((h) => h.layer === 'repo-kb' && h.id === pubItem.id), true);
+    r = await retrieveKnowledge(root, { query: '经验丙丁', repos: ['repo-a'], includeMemory: false, path: 'web/a.js' });
+    assert.equal(r.hits.some((h) => h.layer === 'repo-kb' && h.id === pubItem.id), false);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('degraded 只在没有 verified/canonical 命中时输出：非 verified 命中不充数', async () => {
+  const root = tmpWs();
+  try {
+    await addKnowledge(root, { rule: '草稿命中经验戊己', kind: 'fact', repos: ['repo-a'], status: 'draft', tags: ['d'] });
+    const r = await retrieveKnowledge(root, { query: '经验戊己', repos: ['repo-a'], includeMemory: false, includeDraft: true });
+    assert.ok(r.hits.some((h) => h.layer === 'private' && h.status === 'draft'));
+    assert.equal(r.degraded, 'no-index-coverage');
+    assert.ok(r.suggestions.length > 0);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('外搜来源 trust=unverified 经执行器验证后升级 observed', async () => {
+  const root = tmpWs();
+  try {
+    const { item } = await addKnowledge(root, {
+      rule: '外搜来源经验庚辛', kind: 'fact', repos: ['repo-a'], trust: 'unverified', tags: ['ext'],
+    });
+    const v = await verifyKnowledge(root, { id: item.id, command: OK_CMD });
+    assert.equal(v.ok, true);
+    assert.equal(v.item.trust, 'observed');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('公开知识发布边界：只能在 issue worktree 发布，主工作区/普通目录拒绝并指路 code_op dispatch', async () => {
+  const root = tmpWs();
+  const plain = mkdtempSync(join(tmpdir(), 'kb-plain-'));
+  const main = resolve(root, '..', '..', '..');
+  try {
+    mkdirSync(join(plain, '.Concerto', 'memory'), { recursive: true });
+    const { item } = await addKnowledge(root, {
+      rule: '发布边界示例', kind: 'fact', repos: ['repo-a'], tags: ['boundary'],
+    });
+    await verifyKnowledge(root, { id: item.id, command: OK_CMD });
+    const built = buildPublicEntry((await readKnowledge(root)).items.find((x) => x.id === item.id), { repo: 'repo-a' });
+    assert.equal(built.ok, true);
+
+    for (const dir of [plain, main]) {
+      const res = await writePublicEntry(dir, built.entry, { repo: 'repo-a' });
+      assert.equal(res.ok, false);
+      assert.ok(res.errors.some((e) => e.code === 'PUBLISH_REQUIRES_WORKTREE' && /code_op dispatch/.test(e.msg)));
+    }
+    const ok = await writePublicEntry(root, built.entry, { repo: 'repo-a' });
+    assert.equal(ok.ok, true);
+
+    const tool = buildMemoryTool({ workDir: () => main, isWsAuthorized: () => true });
+    const pub = await tool.execute({ action: 'knowledge', knowledgeOp: 'publish', id: item.id, repo: 'repo-a' }, {});
+    assert.match(String(pub.report), /PUBLISH_REQUIRES_WORKTREE/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(plain, { recursive: true, force: true });
+  }
+});
+
+test('repo-kb 确定性 path 匹配口径统一：按仓库命中时不因 scope.folders 为空被丢', async () => {
+  const root = tmpWs();
+  try {
+    const { item } = await addKnowledge(root, {
+      rule: '路径确定性口径示例', kind: 'fact', repos: ['repo-a'], tags: ['pathmatch'],
+      problem: { symptom: '无检索词命中的症状' },
+    });
+    await verifyKnowledge(root, { id: item.id, command: OK_CMD });
+    const built = buildPublicEntry((await readKnowledge(root)).items.find((x) => x.id === item.id), { repo: 'repo-a' });
+    assert.equal((await writePublicEntry(root, built.entry, { repo: 'repo-a' })).ok, true);
+    const r = await retrieveKnowledge(root, {
+      query: '完全无关词xyz', repos: ['repo-a'], includeMemory: false, path: 'repo-a/lib/x.js',
+    });
+    assert.equal(r.hits.some((h) => h.layer === 'repo-kb' && h.id === item.id), true);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
