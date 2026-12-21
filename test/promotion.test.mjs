@@ -1498,7 +1498,7 @@ test('settleIssue：只认本单合并提交新增/修改的判据；未产出�
     assert.equal(after.gate, 'secret-in-code', '晋升后归宿写回 @gate');
     assert.equal(after.nongate, undefined, '晋升后不得保留 @nongate');
     assert.ok(after.lastVerifiedAt, '验证通过才写 lastVerifiedAt');
-    assert.equal(after.promotion.reason, undefined);
+    assert.match(after.promotion.reason ?? '', /^验证未通过：.*no-such-gate.*dependency-added/, '部分通过时其余失败线索必须落 reason，不得静默丢弃');
 
     // 仅引用既有内置闸（本单合并提交未触碰其定义）：不得 promoted，保留原状态并记录原因。
     await openPromo('33', mc1);
@@ -1977,7 +1977,7 @@ test('syncPromotionForIssue：#327 本地合并路径归属暂解析失败保持
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
 
-test('retryPendingPromotions：#327 不扫没有待验证原因的活跃条目，只保留真正待重试者', async () => {
+test('retryPendingPromotions：#327 无待验证原因的活跃条目只读台账判终态，在途/查不到不计数', async () => {
   const ws = tmpWs();
   try {
     const repo = basename(ws).toLowerCase();
@@ -2003,9 +2003,31 @@ test('retryPendingPromotions：#327 不扫没有待验证原因的活跃条目�
       maxAttempts: 3,
       issueStore: { getIssue: async (_root, id) => { asked.push(id); return null; } },
     });
-    assert.deepEqual(asked, ['72'], '无待验证原因的活跃条目不得读台账/计数');
+    assert.deepEqual(asked, ['71', '72'], '无待验证原因的活跃条目只读台账判终态，查不到不计数');
     assert.deepEqual(out.ids, []);
     assert.equal(out.retried, 1, '只计入真正到期待重试的条目');
+  } finally { rmSync(ws, { recursive: true, force: true }); }
+});
+
+test('retryPendingPromotions：#327 无待验证原因的终态活跃升格按台账自愈', async () => {
+  const ws = tmpWs();
+  try {
+    const { item } = await addKnowledge(ws, {
+      rule: '终态无原因自愈', repos: ['lib'], nongate: '机器判不了', blame: ASSERTED,
+      source: [{ issue: '70' }, { issue: '72' }],
+    });
+    const seed = await readKnowledge(ws);
+    const cur = seed.items.find((i) => i.id === item.id);
+    cur.promotion = { state: 'opened', issueId: '73', at: new Date().toISOString(), gateIds: [], contentHash: '' };
+    await writeStore(ws, seed);
+    const out = await retryPendingPromotions(ws, {
+      now: 1000,
+      issueStore: { getIssue: async (_root, id) => ({ id, status: 'FAILED', closedReason: 'abandoned' }) },
+    });
+    assert.deepEqual(out.ids, ['73']);
+    assert.equal(out.retried, 1);
+    const after = (await readKnowledge(ws)).items.find((i) => i.id === item.id);
+    assert.equal(after.promotion.state, 'retired', '终态单的活跃升格必须能自愈，不得永久卡死');
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
 
@@ -2072,6 +2094,7 @@ test('定义词法（#327）：模板字符串 ${} 嵌套与正则字面量边�
   assert.equal(normalizeDefText(tpl("')'")), normalizeDefText(tpl("')'")));
   assert.equal(normalizeDefText(tpl("')'")), normalizeDefText(tpl(" /* c */ ')' ")));
   assert.notEqual(normalizeDefText(tpl("')'")), normalizeDefText(tpl("']'")), '模板表达式里的字符串内容差异必须被识别');
+  assert.notEqual(normalizeDefText('return x;'), normalizeDefText('returnx;'), 'token 边界不得被拼接抹掉');
 });
 
 /** 远端合并对象只在 origin 的夹具（ws 本地从不 push/pull）：push:false 时本地和远端都没有该对象。 */
@@ -2267,6 +2290,72 @@ test('已 promoted 条目补新线索验证失败：记 reason 验证未通过�
     assert.match(after.promotion.reason ?? '', /^验证未通过：/, '失败原因必须落盘，不能静默');
     assert.match(after.promotion.reason ?? '', /非本单新增或修改的判据/);
 
+  } finally { rmSync(ws, { recursive: true, force: true }); }
+});
+
+test('syncPromotionForIssue：#327 多线索混合（部分通过/部分失败或待验证）不丢弃其余线索、不每轮空转', async () => {
+  const ws = mkdtempSync(join(tmpdir(), 'promote-mixed-clues-'));
+  try {
+    mkdirSync(join(ws, '.Concerto', 'memory'), { recursive: true });
+    mkdirSync(join(ws, 'lib'), { recursive: true });
+    const git = (args) => execFileSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@example.com', ...args], { cwd: ws, stdio: 'ignore' });
+    git(['init', '-q']);
+    const corePath = join(ws, 'lib', 'constraint-defs-core.js');
+    const baseDefs = readFileSync(new URL('../lib/constraint-defs-core.js', import.meta.url), 'utf8');
+    writeFileSync(corePath, baseDefs, 'utf8');
+    git(['add', '-A']);
+    git(['commit', '-q', '-m', 'base']);
+    const modBoth = baseDefs
+      .replace("    action: '打回并轮换凭证',", "    action: '打回并轮换凭证（升格单产出）',")
+      .replace("    action: '人工确认鉴权是否被削弱（只收紧不放宽）',", "    action: '人工确认鉴权是否被削弱（只收紧不放宽，升格单产出）',");
+    assert.notEqual(modBoth, baseDefs);
+    writeFileSync(corePath, modBoth, 'utf8');
+    git(['add', '-A']);
+    git(['commit', '-q', '-m', 'merge issue-51']);
+    const mc = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: ws, encoding: 'utf8' }).trim();
+    const repo = basename(ws).toLowerCase();
+    const { item } = await addKnowledge(ws, {
+      rule: '多线索混合不丢失败', repos: [repo], nongate: '机器判不了', blame: ASSERTED,
+      source: [{ issue: '70' }, { issue: '72' }],
+    });
+    const seed = await readKnowledge(ws);
+    const cur = seed.items.find((i) => i.id === item.id);
+    cur.status = 'active';
+    delete cur.gate;
+    cur.nongate = '机器判不了';
+    cur.promotion = { state: 'opened', issueId: '51', at: new Date().toISOString(), gateIds: [], contentHash: '' };
+    await writeStore(ws, seed);
+    const row = { id: '51', status: 'DONE', closedReason: 'merged', mergeCommit: mc, report: '新增 @gate:secret-in-code 与 @gate:auth-weakened。' };
+    const afterOf = async () => (await readKnowledge(ws)).items.find((i) => i.id === item.id);
+    const ok = () => ({ status: 'red', red: true, positive: { checked: true, pass: true } });
+    const notRed = () => ({ status: 'not_red', red: false, positive: { checked: true, pass: true } });
+    // 部分通过 + 部分明确失败：通过项晋升，失败项落永久原因；重试扫描不得再命中该单。
+    const mixedFail = (_root, gateId) => (gateId === 'secret-in-code' ? ok() : notRed());
+    assert.equal(await syncPromotionForIssue(ws, '51', row, { replay: mixedFail }), 2);
+    let after = await afterOf();
+    assert.equal(after.promotion.state, 'promoted');
+    assert.deepEqual(after.promotion.gateIds, ['secret-in-code']);
+    assert.match(after.promotion.reason ?? '', /^验证未通过：.*auth-weakened/);
+    let asked = 0;
+    const retryFail = await retryPendingPromotions(ws, {
+      now: 1000, issueStore: { getIssue: async () => { asked += 1; return null; } },
+    });
+    assert.equal(retryFail.retried, 0, '永久失败原因不得每轮重新命中');
+    assert.equal(asked, 0);
+    // 部分通过 + 部分暂时无法验证：通过项晋升，未验证项入待验证簿记，不因早退被丢弃。
+    const reset = await readKnowledge(ws);
+    const cur2 = reset.items.find((i) => i.id === item.id);
+    cur2.status = 'active';
+    delete cur2.gate;
+    cur2.promotion = { state: 'opened', issueId: '51', at: new Date().toISOString(), gateIds: [], contentHash: '' };
+    await writeStore(ws, reset);
+    const mixedPending = (_root, gateId) => (gateId === 'secret-in-code' ? ok() : { status: 'unverified', reason: 'fixture missing' });
+    assert.equal(await syncPromotionForIssue(ws, '51', row, { replay: mixedPending, now: 1000 }), 2);
+    after = await afterOf();
+    assert.equal(after.promotion.state, 'promoted');
+    assert.deepEqual(after.promotion.gateIds, ['secret-in-code']);
+    assert.match(after.promotion.reason ?? '', /^待验证：.*auth-weakened/);
+    assert.equal(after.promotion.attempts, 1);
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
 
