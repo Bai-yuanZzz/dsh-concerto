@@ -8,12 +8,12 @@
 |---|---|
 | `lib/concerto-knowledge-store.js` | 知识 schema 白名单新增 `kind/level/problem/verifyRefs/env/feedback/owner/reviewAfter/trust/supersedes/supersededBy/shareable/negative/adrRefs/conflict`；`draft` 不参与默认召回；`verified` 必须有执行器记录；入参带 `verify` 直接抛 `UNTRUSTED_VERIFY`；`sourceKeys` 持久去重，展示用 `source[]` 有界 |
 | `lib/concerto-verify-records.js` | `VerifyRecord` 只追加落 `.Concerto/memory/audit/verify-records.jsonl`（主工作区）；id 由执行器 nonce 派生；校验拒绝非执行器记录 |
-| `lib/concerto-verify-runner.js` | 唯一验证执行器：`runVerify` 真实跑 `testId`（`node --test <testId>`，路径锚定在工作目录内）或 `command`，落记录（命令、退出码、输出 hash、时间、环境、commit、runner）；`verifyKnowledge` 回写 `status=verified` / 失败 `stale`+`feedback.failures`，成功后自动作废同 id 负结果 |
+| `lib/concerto-verify-runner.js` | 唯一验证执行器：`runVerify` 真实跑 `testId`（`node --test <testId>`，路径锚定在工作目录内）或 `command`，落记录（命令、退出码、输出 hash、时间、环境、commit、runner）；`verifyKnowledge` 回写 `status=verified` / 失败 `stale`+`feedback.failures`，成功后只作废与本次 query/条目相关（scope 对得上且词集重合）的未过期负结果，不按仓库整体清空 |
 | `lib/concerto-private-root.js` | X2：私有知识、验证记录、反馈、负结果的写操作解析到**主工作区**根，副本内不留第二份真相 |
 | `lib/concerto-public-kb.js` | 仓库公开知识库 `docs/knowledge/`：schema/脱敏校验、一条目一文件、`adrRefs` 只存引用+hash、repo 优先对账与 `id+hash` 投影、preview 敏感信息 redact |
 | `lib/concerto-knowledge-loop.js` | 统一检索 `retrieveKnowledge`、命中/失败反馈回写、负结果缓存（TTL 默认 7 天）、外部搜索权限适配器 |
-| `lib/tools-memory.js` | `code_memory knowledge` 带 `q`（或 `retrieve:true`）走统一检索并输出 `degraded`/建议/告警；不带 q 保持列表视图 |
-| `lib/concerto-dispatch-decide.js` | 派单注入只取 `status=verified` 且 `verifyRefs` 可验证的条目；注入硬预算：最多 5 条、2048 字节；`fitKnowledge` 返回预算内保留的条目数组 |
+| `lib/tools-memory.js` | `code_memory knowledge` 带 `q`（或 `retrieve:true`/`knowledgeOp:"retrieve"`）走统一检索并透传 `issue/fingerprint/path/env/crossProject`；`knowledgeOp` 提供闭环写侧生产入口：`verify`（verifyKnowledge/runVerify）、`feedback`（recordKnowledgeFeedback）、`negative`（addNegativeKnowledge）、`publish`（buildPublicEntry+writePublicEntry）、`reconcile`（reconcilePublicKB）、`external`（externalSearch，默认 HTTP fetcher 只在 approved:true 时调用）；不带参数保持列表视图 |
+| `lib/concerto-dispatch-decide.js` | 派单注入双口径：`verified` 必须有执行器 VerifyRecord 支撑，存量 `active` 条目（旧采集入口写的状态）保持原注入行为；`draft`/`stale`/`retired`/`promoted` 不注入。注入硬预算：最多 5 条、2048 字节；`fitKnowledge` 返回预算内保留的条目数组 |
 
 ## 统一检索顺序
 
@@ -38,14 +38,14 @@
 ## 反馈与负结果
 
 - `recordKnowledgeFeedback(root, id, { outcome: 'hit' | 'fail' })`：回写 `feedback.hits/failures` 与 `lastHitAt/lastFailedAt`，追加知识事件。
-- `addNegativeKnowledge(root, { query, scope: { repos }, evidence, ttlMs })`：写负结果缓存条目并带 evidence 与过期时间（默认 7 天）；新验证证据在 `verifyKnowledge` 成功后自动作废同 id 负结果。
+- `addNegativeKnowledge(root, { query, scope: { repos, folders, tags }, evidence, ttlMs })`：写负结果缓存条目并带 evidence 与过期时间（默认 7 天）；检索时按声明的 repos/folders/tags 作用域匹配（没声明就不收窄）；新验证证据在 `verifyKnowledge` 成功后只作废与本次 query/条目相关（scope 对得上且词集重合）的负结果，不按仓库整体清空。
 
 ## 注入预算与公开层边界
 
-- 注入只认有执行器记录的 verified 条目，最多 5 条 / 2048 字节；候选列表本身有界。
+- 注入见 `lib/concerto-dispatch-decide.js` 双口径；最多 5 条 / 2048 字节；候选列表本身有界。
 - 跨项目发布：`buildPublicEntry(item, { repo, crossProject, confirm })` 与落盘边界 `writePublicEntry(root, entry, { repo, confirm })` 都要求 `shareable:true` 且 `confirm:true`（多仓库条目在 `validatePublicEntry` 同样拦）；安装级出厂知识不自动进仓库知识库。
 - 公开 `verified` 条目：写路径要求本机 `VerifyRecord` 支撑；仓库文件读回按 canonical 口径校验（`verifyRefs` 非空即可），换 clone 不因本机没有审计记录而失效。
 - `fingerprint` 随 `canonicalPublicEntry` / `publicEntryViewFromItem` 保留，仓库 KB 的确定性指纹检索生效。
 - `verifyRefs` 只追加成功记录（失败记录留在审计日志与 `feedback.failures`），失败后重验成功可恢复召回。
-- 公开条目只存 `adrRefs` 引用；`reconcilePublicKB` 以仓库为 canonical，本地同 id 冲突标 `stale` + `conflict:"repo-canonical"`。
-- 公开写入路径仍是 worktree → 审校 → PR → 合并，不新增管理角色；格式与校验见 `docs/knowledge/README.md`。
+- 公开条目只存 `adrRefs` 引用（id 精确匹配，`ADR-1` 不匹配 `ADR-10`）；`reconcilePublicKB` 以仓库为 canonical，本地同 id 冲突标 `stale` + `conflict:"repo-canonical"`；每条按自身公开条目的 `scope.repos[0]` 计算本地对照视图，不拿第一条的仓库套全部。
+- 公开写入路径仍是 worktree → 审校 → PR → 合并，不新增管理角色；格式与校验见 `docs/knowledge/README.md`。`code_memory knowledgeOp:"publish"` 只把 `docs/knowledge/<id>.md` 写进调用方当前工作树/检出目录，之后的审校与合并沿用现有 `code_op` worktree/PR/合并链（工具不自行调用 code_op，也不直接改主干）。
