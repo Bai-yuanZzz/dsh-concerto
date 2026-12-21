@@ -80,6 +80,46 @@ test('预算满时拒写、回执带候选与建议删项，规则数不变且�
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
 
+test('同文更新 tags 也走预算闸：满块拒写且规则/tags 原样保留', async () => {
+  const ws = tmpWs();
+  try {
+    for (let i = 0; i < 9; i += 1) {
+      const r = await addRule(ws, { text: `规则${i}${'x'.repeat(197)}`, answers: A });
+      assert.equal(r.ok, true, `rule ${i} added`);
+    }
+    const before = rulesSectionText(ws);
+    assert.ok(before.length <= SECTION_MAX_CHARS, `夹具必须先装得下：${before.length}`);
+    const target = `规则0${'x'.repeat(197)}`;
+    const tags = Array.from({ length: 6 }, (_, i) => `tag${i}xxxxxx`);
+    const suffix = ` [${tags.join(',')}]`;
+    assert.ok(before.length + suffix.length > SECTION_MAX_CHARS, '夹具必须给 tags 留出越限空间');
+
+    const res = await addRule(ws, { text: target, tags, answers: A });
+    assert.equal(res.ok, false);
+    assert.equal(res.error, 'RULES_BUDGET_EXCEEDED');
+    assert.ok(res.budget.hits.includes('block-overflow'));
+    assert.deepEqual(loadRules(ws).rules.find((r) => r.text === target).tags, [], '拒写后原 tags 不变');
+    assert.equal(rulesSectionText(ws), before, '注入块不因被拒更新而改变');
+  } finally { rmSync(ws, { recursive: true, force: true }); }
+});
+
+test('factory 补种受整块预算约束：超限停在当前条并报 skipped:budget', async () => {
+  const ws = tmpWs();
+  try {
+    for (let i = 0; i < 25; i += 1) {
+      const r = await addRule(ws, { text: `手工${i}${'规'.repeat(70)}`.slice(0, 64), answers: A });
+      assert.equal(r.ok, true, `manual rule ${i} added`);
+    }
+    const before = rulesSectionText(ws);
+    assert.ok(before.length <= SECTION_MAX_CHARS, `夹具必须先装得下：${before.length}`);
+    const factory = loadFactoryRules();
+    const res = await ensureFactoryRules(ws);
+    assert.equal(res.skipped, 'budget');
+    assert.ok(res.added < factory.length, `不能把整批 factory 都塞进超限块（added=${res.added}）`);
+    assert.ok(rulesSectionText(ws).length <= SECTION_MAX_CHARS, '补种后注入块不得越过 SECTION_MAX_CHARS');
+  } finally { rmSync(ws, { recursive: true, force: true }); }
+});
+
 test('factory 规则计入 MAX_RULES，不占自动字符配额；到顶返回 skipped:budget', async () => {
   const ws = tmpWs();
   try {
