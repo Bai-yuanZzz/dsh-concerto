@@ -1249,6 +1249,12 @@ test('VerifyRecord 绑定目标条目：无关记录被拒、内容改动失效�
     mkdirSync(sub, { recursive: true });
     const subOk = await verifyKnowledge(root, { id: a.id, command: OK_CMD, cwd: sub });
     assert.equal(subOk.ok, true);
+    // 相对 cwd 按工作区 root 解析（不按 process.cwd()），越界同样拒
+    const relOk = await verifyKnowledge(root, { id: a.id, command: OK_CMD, cwd: 'sub' });
+    assert.equal(relOk.ok, true);
+    const relOut = await verifyKnowledge(root, { id: a.id, command: OK_CMD, cwd: '../..' });
+    assert.equal(relOut.code, 'CWD_OUT_OF_ROOT');
+    assert.equal(relOut.record, null);
   } finally {
     rmSync(root, { recursive: true, force: true });
     rmSync(outside, { recursive: true, force: true });
