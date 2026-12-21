@@ -58,7 +58,7 @@ const RECORD_VARIANTS = [
   { label: "closedReason:'abandoned'", extra: { closedReason: 'abandoned' } },
 ];
 
-const STATUSES = ['READY', 'RUNNING', 'REVIEW', 'APPROVING', 'DONE', 'FAILED'];
+const STATUSES = ['READY', 'RUNNING', 'REVIEW', 'APPROVING', 'DONE', 'FAILED', 'TRIAGING', 'PARKED'];
 
 /**
  * 全枚举写守卫两侧：同一组参数分别喂 `transitionTo` 与 `applyIssuePatch`。
@@ -420,6 +420,8 @@ export async function runAudit({ root, cases, tableOf = deriveState }) {
       issue: c.issue,
       dir: root,
       runCommand: gitDouble({ issueId: c.issue.id, dir: root }),
+      // #326：skipAudit 身份闸只认根会话；夹具用它隔离审校闸，故以主 Agent 身份调。
+      agent: { session: { header: { id: 'audit-state-table-root', parentSession: null, origin: 'user' } } },
       ...c.opts,
     });
     const gateCode = res.ok === true ? null : (res.code ?? 'UNKNOWN');

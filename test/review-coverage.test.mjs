@@ -7,7 +7,10 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { mergeWorkspace } from '../lib/concerto-dispatch.js';
+import { mergeWorkspace as rawMergeWorkspace } from '../lib/concerto-dispatch.js';
+import { ROOT_AGENT } from './helpers/root-agent.mjs';
+// #326：skip* 身份闸只认根会话；本文件测覆盖率闸语义，统一以主 Agent 身份调。
+const mergeWorkspace = (opts) => rawMergeWorkspace({ agent: ROOT_AGENT, ...opts });
 import { parseTestCoverage } from '../lib/concerto-review-parse.js';
 import { buildReviewPrompt } from '../lib/concerto-review.js';
 import { runCommand } from '../lib/runner.js';

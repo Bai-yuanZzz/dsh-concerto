@@ -6,9 +6,9 @@
 本文件配 `lib/concerto-state.js`（纯数据 + 纯函数）与 `test/concerto-state.test.mjs`（24 个用例）。
 **这三个东西现在都没有接线**：没有任何生产路径 import `concerto-state.js`，合并闸、dispatch、`code_op set` 的行为一行未变。下游若要用，用法是「查好的事实 → `deriveState(record, facts)` → 要拒就带 `code`」，函数在 `lib/concerto-state.js` 里。
 
-## 1. 六个状态与它们的写点
+## 1. 八个有写点的状态与它们的写点
 
-`STATES`（`lib/concerto-state.js:33`）取台账现役的六个值。逐值 `git grep -n "status = \|status: '"` 只有下面这些**生产**写点（demo、断言、测试里的同名字符串不算）：
+`STATES`（`lib/concerto-state.js:33`）取台账现役的八个有写点的值。逐值 `git grep -n "status = \|status: '"` 只有下面这些**生产**写点（demo、断言、测试里的同名字符串不算）：
 
 | 状态 | 生产写点 |
 | --- | --- |
@@ -18,8 +18,10 @@
 | `APPROVING` | `lib/concerto-gate-policy.js:126`、`:139`、`lib/concerto-gates-merge.js:653` |
 | `DONE` | `lib/concerto-gate-policy.js:149`（返回值）、`lib/concerto-dispatch-land.js:288`（三分支三元式）+ 归并点 `lib/index-child-end.js:311`/`:369` |
 | `FAILED` | 只有 `lib/concerto-dispatch-land.js:288` 的失败支（子会话失败经 `lib/index-child-end.js:390-392` 的 `settleIssue({ ok:false })` 汇入）；全仓没有 `status: 'FAILED'` 字面量的生产写点 |
+| `TRIAGING` | `lib/index-child-end.js`（审校 FAIL 超轮后转分诊） |
+| `PARKED` | `lib/index-child-end.js`（triage 用尽自动搁置，`opts.system:true`）、`lib/concerto-review-triage.js`（主管 split/park 四动作） |
 
-`lib/concerto-store.js:58` 仍写着 8 值：`PLANNING` 与 `AUDITING` **零生产写点**（逐值 grep 无命中），只有 `code_op set status=<X>` 这条无白名单的人工通道写得进。本单不动它们：`STATES` 只收六个有写点的值，词表本身保留（`docs/state-machine-redesign.md:99`、`:159` 已裁定「删写点不删词」）。
+`lib/concerto-store.js:59` 写着 10 值：`PLANNING` 与 `AUDITING` **零生产写点**（逐值 grep 无命中），只有 `code_op set status=<X>` 这条无白名单的人工通道写得进。本单不动它们：`STATES` 只收八个有写点的值，词表本身保留（`docs/state-machine-redesign.md:99`、`:159` 已裁定「删写点不删词」）。
 
 写口只有一个：`applyIssuePatch`（`lib/concerto-store.js:567`），落盘走 `mutateLedger`（`:746`，持 `LEDGER_LOCK_FILE`，见 `:39`）与 `upsertIssue`（`:834`）。`saveIssues` 现在**不是函数**了——这名字只剩在注释里（`lib/concerto-live.js:10`、`lib/watcher-remote.js:122`）与静态守卫 `test/save-issues-guard.test.mjs`（它断言 `lib/*.js` 里不再出现裸 `saveIssues(` 调用）。读侧 `loadIssues` 在 `:309`。
 
@@ -155,6 +157,6 @@ code 分布: ALREADY_MERGED 243 / NO_WORKSPACE 4 / (无) 8
 - `DONE` 但台账没有 `mergeCommit` 且**有副本**（旧台账遗留，#114/#143）：闸不会短路成 `ALREADY_MERGED`，会继续往后段闸走，答案取决于审校/判据等更多事实，所以行表只对「无副本」这条确定结论建行（`:229` → `NO_WORKSPACE`），不替脏台账编一个落地判定。
 - `NO_RUN_COMMAND`（`lib/concerto-gates-merge.js:176`）是调用方前置条件（没给 `runCommand` 函数），不是台账事实，行表里没有对应行；它排在 `NO_ISSUE_ID` 之后、任何台账读取之前。
 - **表答的是拒绝码，不答拒绝后的状态回落**：真闸只在 `decision.action === 'refuse'` 分支里把 `APPROVING` 写回 `REVIEW`（`lib/concerto-gates-merge.js:610` / `:621`）；审校/审计那几道是 `:446` / `:481` / `:504` / `:530` / `:552` 的直接 return，不改台账状态。实际可达的回落只有走 `decideRelease` 的 `CONSTRAINT_*` 两条，所以那种情况下表答既有 `APPROVING`、真闸写回后是 `REVIEW`，差一档。要精确到「回落后的台账快照」得再加一维开关，本单不建（零接线，先用不上）。
-- `skipReview` / `skipAudit` / `skipTest` 是 `code_merge` 的入参开关（`:441` / `:571` / `:802`），只**降级**对应那行（审校行被当 PASS、判据闸跳过、测试闸不跑）；表不建模它们 —— 把开关当事实传进来，等于让调用方自己给自己发 PASS，正是这套闸要防的事。要表达「审校被跳过」就传 `review:{verdict:'PASS'}` 之外的事实或直接别问表。
+- `skipReview` / `skipAudit` / `skipTest` 是 `code_merge` 的入参开关（`:441` / `:571` / `:802`），只**降级**对应那行（审校行被当 PASS、判据闸跳过、测试闸不跑），且只认主 Agent（根会话），实现者/子会话传入回 `SKIP_APPROVAL_REQUIRED`；表不建模它们 —— 把开关当事实传进来，等于让调用方自己给自己发 PASS，正是这套闸要防的事。要表达「审校被跳过」就传 `review:{verdict:'PASS'}` 之外的事实或直接别问表。
 - 判活结论来自调用方查好的事实；`deriveState` 自己不探活、不读 marks。判不出死活一律 `CHILD_LIVENESS_UNKNOWN`，宁可拒也不猜。
 - `PLANNING`/`AUDITING` 不在 `STATES` 里：写点为零。真有人用 `code_op set status=PLANNING` 写进去，`deriveState` 会走兜底行保留它，不报错——这是有意的（未知状态不改写台账）。

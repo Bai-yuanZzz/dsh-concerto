@@ -14,7 +14,9 @@ import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runCommand } from '../lib/runner.js';
-import { prepareIssue, commitWorktreePending, mergeWorkspace, dispatchIssue } from '../lib/concerto-dispatch.js';
+import { prepareIssue, commitWorktreePending, mergeWorkspace as rawMergeWorkspace, dispatchIssue } from '../lib/concerto-dispatch.js';
+import { ROOT_AGENT } from './helpers/root-agent.mjs';
+const mergeWorkspace = (opts) => rawMergeWorkspace({ agent: ROOT_AGENT, ...opts });
 import { recordReview, stampReviewStart } from '../lib/concerto-review-record.js';
 import { getIssue, upsertIssue } from '../lib/concerto-store.js';
 import { buildMergeTool } from '../lib/tools-merge.js';
@@ -347,5 +349,4 @@ test('#201 只有 sha、没有 dirty 的老结论 → 视图说「干净未证�
     rmSync(dir, { recursive: true, force: true });
   }
 });
-
 

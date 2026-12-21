@@ -10,8 +10,8 @@
 //   9   体检结果的分母口径字段（total / withCode / withoutCode / noAnchorNotCounted）必须都在。
 //
 // 为什么注入而不是真去改 `lib/`：本单写域不含 `lib/`，测试进程也不该改被审代码。
-// 注入 = 在**临时目录**里改一份副本（`lib/concerto-state.js` 零 import，单文件搬过去就能跑），
-// 真文件一个字节都没动。
+// 注入 = 在**临时目录**里改一份副本（#326 起 concerto-state.js import 了 review-identity，
+// 副本里的相对 import 改写成绝对 URL，真文件一个字节都没动）。
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -38,8 +38,8 @@ function fixture(t) {
 
 test('写守卫差分：transitionTo 与 applyIssuePatch 全枚举零不一致', () => {
   const rows = diffWriteGuard();
-  // 6 状态 × 3 行形态 × 5 开关 × 7 个 next —— 少一条就是枚举被悄悄削了。
-  assert.equal(rows.length, 6 * 3 * 5 * 7, '枚举规模变了：看 STATUSES / RECORD_VARIANTS / SWITCHES');
+  // 8 状态 × 3 行形态 × 5 开关 × 9 个 next —— 少一条就是枚举被悄悄削了。
+  assert.equal(rows.length, 8 * 3 * 5 * 9, '枚举规模变了：看 STATUSES / RECORD_VARIANTS / SWITCHES');
 
   const bad = rows.filter((r) => !r.agree);
   assert.deepEqual(bad.map((r) => `${r.label}（表 ${r.tableCode ?? '放行'} / 真 ${r.realCode ?? '放行'}）`), [],
@@ -56,7 +56,11 @@ test('写守卫不是自证：注掉 transitionTo 里 source!==\'remote\' 那半
   const dir = mkdtempSync(join(tmpdir(), 'cs-state-inject-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const file = join(dir, 'concerto-state.mutated.mjs');
-  writeFileSync(file, src.replace(half, 'true /* #268 注入：注掉这半句 */'));
+  const identityUrl = pathToFileURL(fileURLToPath(new URL('../lib/concerto-review-identity.js', import.meta.url))).href;
+  const mutatedSrc = src
+    .replace(half, 'true /* #268 注入：注掉这半句 */')
+    .replace("from './concerto-review-identity.js'", `from '${identityUrl}'`);
+  writeFileSync(file, mutatedSrc);
   const mutated = await import(pathToFileURL(file).href);
 
   const bad = diffWriteGuard({ transitionOf: mutated.transitionTo }).filter((r) => !r.agree);

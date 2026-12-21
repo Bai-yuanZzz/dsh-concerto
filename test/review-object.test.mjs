@@ -10,7 +10,9 @@ import { join } from 'node:path';
 import { existsSync } from 'node:fs';
 
 import {
-  dispatchIssue, mergeWorkspace, commitWorktreePending } from '../lib/concerto-dispatch.js';
+  dispatchIssue, mergeWorkspace as rawMergeWorkspace, commitWorktreePending } from '../lib/concerto-dispatch.js';
+import { ROOT_AGENT } from './helpers/root-agent.mjs';
+const mergeWorkspace = (opts) => rawMergeWorkspace({ agent: ROOT_AGENT, ...opts });
 import { recordReview } from '../lib/concerto-review-record.js';
 import { getIssue } from '../lib/concerto-store.js';
 import { runCommand as rc } from '../lib/runner.js';

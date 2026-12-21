@@ -79,7 +79,7 @@
 | status `status:*` 标签 | GitHub | 远程标签 → 本地 `status`/`executionStatus`（仅本轮真实抓取的快照；缓存快照的 labels 不作状态真源）；本地状态变化（含 watcher 驱动的 PR 合并 → DONE、关闭未合并 PR → READY）→ 只写 `status:*`（单枚 add / 逐枚 remove，绝不整表替换、不 PATCH） |
 | 负责人 assignees | GitHub | 远程改 → 本地 `assignee`/`assignees`/`assigneeWarning`：0 人 = 未认领、1 人 = 认领者、>1 人 = 告警（取列表第一个，告警落 `runtime/remote-writeback-warnings.jsonl`） |
 | issue open/closed | GitHub | 远程关 → 只记 `closedByRemote`（`lib/watcher-remote.js:86` 早返回，`status`/`closedReason` 都不动）；远程重开 → 本地回 READY |
-| 状态映射（#298） | GitHub 标签 | 单一来源 `lib/status-labels.js`：`status:ready/running/review/approving/failed/done` ↔ `READY/RUNNING/REVIEW/APPROVING/FAILED/DONE`；`PLANNING`/`AUDITING` 写入时并入 `status:running`，读回为 `RUNNING`。open issue 没有 `status:*` 标签按 READY 口径：本地快照曾带过 `status:*` 又被移除 → 回落 READY；从未带过标签的老单保持本地状态（不误降级）。标签驱动的状态写不改用 `source:'remote'`/`reopen`：不重开本地终态（DONE/FAILED），`RUNNING → READY` 按本地守卫拒绝；被拒时把 `status:*` 标签收敛回本地状态。多枚 `status:*` 冲突（如 `status:ready` + `status:done`）取第一个已知标签、记 `status-label-conflict` 告警并把标签收敛为单枚。生命周期事件优先于标签真源：远端重开（`newAttempt`）当轮跳过一切标签覆盖，本地落 READY 后由 watcher 把远端旧 `status:*` 收敛成 `status:ready`。**写回失败留 `statusLabelPending` 标记**：本地状态已推进但 `status:*` 写回失败时记下该状态，下一轮 fresh 抓取的旧标签不当真源（否则会把 REVIEW/APPROVING 回退成旧 running），写回成功后清标记；远端标签与本地一致时也会清掉残留标记 |
+| 状态映射（#298） | GitHub 标签 | 单一来源 `lib/status-labels.js`：`status:ready/running/review/approving/triaging/parked/failed/done` ↔ `READY/RUNNING/REVIEW/APPROVING/TRIAGING/PARKED/FAILED/DONE`；`PLANNING`/`AUDITING` 写入时并入 `status:running`，读回为 `RUNNING`。open issue 没有 `status:*` 标签按 READY 口径：本地快照曾带过 `status:*` 又被移除 → 回落 READY；从未带过标签的老单保持本地状态（不误降级）。标签驱动的状态写不改用 `source:'remote'`/`reopen`：不重开本地终态（DONE/FAILED），`RUNNING → READY` 按本地守卫拒绝；被拒时把 `status:*` 标签收敛回本地状态。多枚 `status:*` 冲突（如 `status:ready` + `status:done`）取第一个已知标签、记 `status-label-conflict` 告警并把标签收敛为单枚。生命周期事件优先于标签真源：远端重开（`newAttempt`）当轮跳过一切标签覆盖，本地落 READY 后由 watcher 把远端旧 `status:*` 收敛成 `status:ready`。**写回失败留 `statusLabelPending` 标记**：本地状态已推进但 `status:*` 写回失败时记下该状态，下一轮 fresh 抓取的旧标签不当真源（否则会把 REVIEW/APPROVING 回退成旧 running），写回成功后清标记；远端标签与本地一致时也会清掉残留标记 |
 | 本机字段（childId/worktree/会话/marks/报告） | 本地 | 远端对账不覆盖；远端写回失败（标签 add/remove 出错）不回滚本地状态，只留告警与回执 |
 | 终态与关单理由 | status 走 `status:*` 标签；`closedReason` 本地 | 远程 PR 合并 → 本地 DONE + `closedReason=merged` + 关单 + 回写 `status:done`；结算/改状态（含 watcher 驱动的状态变化）→ 同步 `status:*` 标签。远端 close 仍只记 `closedByRemote`（不改本地 status，故不写 `status:done`） |
 | 本地报告/PR 链接 | 本地 | 结算时摘要评论到远程（≤1500 字截断） |
@@ -87,7 +87,7 @@
 实现：复用现有轮询器（ETag/304，分钟级），扩 `syncGithub` 为一轮对账；幂等，只在真变化时写盘/回写。
 
 **终态与关单理由（#256）**：状态只答「到哪一步」，`closedReason` 答「为什么结束」。
-- 状态集合：`READY / RUNNING / PLANNING / AUDITING / APPROVING / REVIEW / DONE / FAILED`（`lib/concerto-store.js` 的 `STATUSES`）。
+- 状态集合：`READY / RUNNING / PLANNING / AUDITING / APPROVING / REVIEW / TRIAGING / PARKED / DONE / FAILED`（`lib/concerto-store.js` 的 `STATUSES`）。
   `PLANNING`/`AUDITING` 保留但零写点（#261）—— 现状没有任何写入方，词表是给外部写入立据的；零写点 ≠ 该删词表，要收敛就删写点。
 - 关单理由五值：`merged`（合进主干）`/ abandoned`（判了不做、人工叫停）`/ superseded`（被别的单取代）`/
   blocked`（外部阻塞）`/ failed`（跑挂）。写入方只有结算（`lib/concerto-dispatch-land.js` 的 `settleIssue`）；
@@ -183,7 +183,7 @@
 
 `status` 只答「到哪一步」，`closedReason` 只答「为什么结束」——两件事两个字段，谁也不能顶替谁（#256 / #257 / #260）。
 
-- **`status`**：8 值，来自 `lib/concerto-store.js` 的 `STATUSES` —— `READY / RUNNING / PLANNING / AUDITING / APPROVING / REVIEW / DONE / FAILED`。
+- **`status`**：10 值，来自 `lib/concerto-store.js` 的 `STATUSES` —— `READY / RUNNING / PLANNING / AUDITING / APPROVING / TRIAGING / PARKED / REVIEW / DONE / FAILED`（`TRIAGING`/`PARKED` 为 #326 新增：审校 FAIL 超轮待主管分流 / 已搁置）。
   它只说「还没结束 / 已结束」（`DONE`、`FAILED`），说不出「怎么结束的」；`PLANNING` / `AUDITING` 保留但零写点（#261）。
 - **`closedReason`**：5 值，来自 `lib/concerto-outcome.js` 的 `CLOSED_REASONS` —— `merged / abandoned / superseded / blocked / failed`。
   三种典型组合：`DONE + merged` 正常合入、`DONE + abandoned` 人工中止（判了不做）、`FAILED + failed` 异常结局（跑挂）。
@@ -298,6 +298,8 @@ PR 模式里首次 PASS 落账时 PR 尚未创建，建 PR 落账后会补触发
 
 **本地 `code_merge` 的合并前置条件**（顺序即闸门顺序，任一不过不落地、改动留在副本）：
 
+`skipReview` / `skipAudit` / `skipTest` 只认主 Agent（根会话）；实现者/子会话传入会被拒 `SKIP_APPROVAL_REQUIRED` 且不写台账。
+
 | 闸 | 拒绝码 | 怎么过 |
 |---|---|---|
 | 审校结论 PASS | `REVIEW_REQUIRED` | `code_op dispatch id=N role=reviewer`（或 `skipReview=true` 留痕）。结论只能由审校会话在副本上写出：没有起点（没派过审校 / 老账手写）→ `REVIEW_UNBOUND`；副本读不出 HEAD → `REVIEW_UNVERIFIED`；副本有未提交改动 → `REVIEW_DIRTY_COPY`，回执点名待提交文件 |
@@ -408,7 +410,7 @@ node scripts/migrate-issues-to-github.mjs --work <仓库根> --json             
 字段映射：
 
 - title / body：原样带过去；正文尾部追加 `<!-- concerto:local-issue:<本地id> -->` 标记与「写域（write_scope）」段（`write_scope` 优先，否则由 `folders` 派生 `<folder>/**`）。
-- labels：只写一枚机器标签 `status:*`（READY→status:ready、RUNNING/PLANNING/AUDITING→status:running、REVIEW→status:review、APPROVING→status:approving、FAILED→status:failed；未知/空状态按 READY 兜底）。由 #298 的 `lib/status-labels.js` 单一来源映射承接。
+- labels：只写一枚机器标签 `status:*`（READY→status:ready、RUNNING/PLANNING/AUDITING→status:running、REVIEW→status:review、APPROVING→status:approving、TRIAGING→status:triaging、PARKED→status:parked、FAILED→status:failed；未知/空状态按 READY 兜底）。由 #298 的 `lib/status-labels.js` 单一来源映射承接。
 - assignees：只认本地单上显式写的 `assignee` / `assignees`；`childId` 是本地会话 id，**不映射**为 GitHub 用户。
 
 执行语义：
@@ -421,3 +423,13 @@ node scripts/migrate-issues-to-github.mjs --work <仓库根> --json             
 
 - 将创建 6 条：`#295`（review）、`#296`（review）、`#297`（review）、`#298`（ready）、`#299`（ready）、`#300`（running）。
 - 跳过 7 条：`#288`–`#294` 全部为 `DONE`。
+
+
+## 14. 自维护核心步骤 5（#326）现状
+
+- **审校轮次自动 triage**：台账字段 `reviewRounds`（返工轮次）与 `reviewTriage`（`{attempts, history, children, lastAction, resumeWhen}`，与派单分流档位 `triage` 分字段，`set triage=branch` 不会覆盖它）。
+  - 纯状态机在 `lib/concerto-review-triage.js`：默认 2 轮返工后仍 FAIL → `TRIAGING`，由 `lib/index-child-end.js` 经现有 `messenger`（`lib/tools-concerto-messenger.js`）自动唤醒主管；每单最多 2 次 triage，仍失败自动 `PARKED`（写原因与恢复条件）。`triageAction` 只接受当前状态为 `TRIAGING` 的单。
+  - 主管四动作走 `code_op set`：`triageAction=continue|split|scope|park`（配套 `triageNote` / `triageResumeWhen` / `triageChildren`）；`continue`/`scope` 回 `READY` 并清零轮次，`split`（`triageChildren` 传 1–3 个子单号）/`park` 落 `PARKED`；每次决定进 `reviewTriage.history`、`progress` 与 workspace 事件 `triage_decision`（audit）。分诊四动作只认主 Agent（根会话），实现者/子会话/未知身份拒 `TRIAGE_APPROVAL_REQUIRED`。`PARKED`/`TRIAGING` 是冻结态，所有状态出边（不只 →`READY`，也包括 →`REVIEW`/`RUNNING`/`DONE` 等）只认主 Agent，非根拒 `REOPEN_APPROVAL_REQUIRED` 且轮次/计数不变；插件内部既定自动 `TRIAGING`→`PARKED` 走显式 system 通道，工具 `set` 不透传。主管不能把 FAIL 改成 PASS；`skip` 仍需用户批准。
+- **受保护核心清单**：`lib/concerto-core-guard.js` 列出判据引擎/判据定义/判据零件（含 `constraint-shell-scan.js`、`constraint-doc-line-ref.js`、`constraint-replay.js`）/gate-policy/合并闸/合并锁（`concerto-merge-lock.js`）/fs-lock（及守卫自身）与合并闸/审校闸的直接 import 闭包（测试闸、审校记录/解析、台账等，有机器推导测试防漏列）；判定随判据子进程跑 —— guard 从合并目标（可信 rulesRoot）加载、diff 读副本，副本改 guard 不能给自己降级；合并闸（`lib/concerto-gates-merge.js`）命中即转 `APPROVING` 交人确认；删/弱化判据定义（`id:` / `level: 'FAIL'` 行）硬拒 `PROTECTED_CORE_WEAKENED`，`skipAudit` 也绕不过（单跑 core 模式）；diff 不可判拒绝 `PROTECTED_CORE_UNVERIFIED`。
+- **skip 过期**：`lib/concerto-skip-policy.js`；`reviewSkip/auditSkip/testSkip` 留痕带 `expiresAt`（默认 7 天）与 `binding`（审校 verdict + 副本 HEAD + diff patch-id），绑定一致且未过期才沿用（原样保留 `expiresAt`、不重写留痕、不重发 `skip_grant`）；patchId 参与比较，同 HEAD 下 diff 变化也不继承；旧留痕**完全没有 patchId 字段**时显式按 verdict+HEAD 兼容。过期或新提交/新审校结论导致 binding 不一致都不再放行，写回 `expiredAt` + 事件 `skip_expire`；新跳过写 `skip_grant` 事件。
+- **结果指标**：`lib/concerto-metrics.js` 只从台账字段/事件算六项（规则净增、注入字符、闸命中/误杀、缺陷逃逸、返工轮次），缺字段显式 `unknown`；`code_state` 末尾渲染「结果指标」一行（`readAllEvents` 读 workspace 热层+归档冷层，`rollEvents` 下沉后指标不缩水）。测试见 `test/review-triage.test.mjs`、`test/protected-core-gate.test.mjs`、`test/metrics.test.mjs`。
