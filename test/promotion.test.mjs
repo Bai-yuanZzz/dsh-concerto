@@ -16,7 +16,7 @@ import { writeStore, promotePromotionForIssue } from '../lib/concerto-knowledge-
 import { replayGate, syncPromotionForIssue } from '../lib/concerto-knowledge-audit.js';
 import { getIssue, loadIssues, upsertIssue } from '../lib/concerto-store.js';
 import { planSectionOf, planPathsOf } from '../lib/concerto-intake.js';
-import { BUILTIN, loadConstraints } from '../lib/concerto-constraints.js';
+import { BUILTIN, checkDiff, loadConstraints } from '../lib/concerto-constraints.js';
 import { createRuntime } from '../lib/runtime.js';
 import { settleIssue } from '../lib/concerto-dispatch-land.js';
 import { setAction } from '../lib/tools-concerto-set.js';
@@ -321,6 +321,17 @@ test('constraint-cli replay：负例红 + 正例通过（真闸四条里的正�
     assert.equal(out.positive?.checked, true);
     assert.equal(out.positive?.pass, true, JSON.stringify(out.positive));
   } finally { rmSync(ws, { recursive: true, force: true }); }
+});
+
+test('secret-in-code 夹具内容仍命中，且本分支自身 diff 不再因夹具被 FAIL', () => {
+  const root = fileURLToPath(new URL('..', import.meta.url));
+  const rep = replayGate(root, 'secret-in-code');
+  assert.equal(rep.status, 'red', JSON.stringify(rep));
+  assert.equal(rep.red, true);
+  assert.equal(rep.positive?.pass, true);
+  const own = checkDiff(root, { base: 'main', scope: ['**'], constraints: BUILTIN });
+  assert.notEqual(own.verdict, 'FAIL', JSON.stringify(own.hits.filter((h) => h.level === 'FAIL')));
+  assert.equal(own.hits.some((h) => h.id === 'secret-in-code'), false, '夹具假密钥不得成为本分支新增行命中');
 });
 
 test('runReplay：负例 UNKNOWN/抛错不判 not_red；正例 UNKNOWN/WARN 不算 pass', () => {
