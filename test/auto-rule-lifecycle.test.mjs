@@ -2,7 +2,7 @@
 // 存量 rule-budget 待办只读归档清单、live 缓存标记。全用真实 tmp 目录，固定 now 断言可复现。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, rmSync, readFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -38,7 +38,7 @@ test('① produceAutoRule 是自动规则唯一入口：固定 scope=all/source=
   try {
     const mem = memOf(ws);
     for (let i = 0; i < AUTO_RULES_MAX; i += 1) {
-      const r = await addRule(ws, { text: LESSON(i), source: `lesson:${i}` });
+      const r = await addRule(ws, { answers: { blocks: '测试', without: '测试', machine: '测试' },  text: LESSON(i), source: `lesson:${i}` });
       assert.equal(r.ok, true, `夹具自动规则 ${i} 应写入`);
     }
     const item = (await addKnowledge(mem, {
@@ -69,12 +69,12 @@ test('① produceAutoRule 是自动规则唯一入口：固定 scope=all/source=
   }
 });
 
-test('② 近重复写入即收敛；存量重复对收敛/防复活/退役带理由；overflow 同理由', async () => {
+test('② 近重复写入即收敛；存量重复对收敛/防复活/退役带理由；超预算拒写不静默归档', async () => {
   const ws = tmpWs();
   try {
     const base = '大改前先读调用方，避免改到一半才发现共享契约被破坏，返工成本比多读十分钟高得多';
-    const a = await addRule(ws, { text: base, source: 'lesson:1', tags: ['甲'] });
-    const b = await addRule(ws, { text: `${base}，所以要读全。`, source: 'lesson:2', tags: ['乙'] });
+    const a = await addRule(ws, { answers: { blocks: '测试', without: '测试', machine: '测试' },  text: base, source: 'lesson:1', tags: ['甲'] });
+    const b = await addRule(ws, { answers: { blocks: '测试', without: '测试', machine: '测试' },  text: `${base}，所以要读全。`, source: 'lesson:2', tags: ['乙'] });
     assert.equal(a.ok && b.ok, true);
     assert.equal(b.nearDuplicate, true, '写入路径就近重复收敛，不等 CLI 清');
     assert.equal(b.rule.id, a.rule.id);
@@ -106,20 +106,25 @@ test('② 近重复写入即收敛；存量重复对收敛/防复活/退役带�
     assert.equal((await dedupeAutoRules(ws)).retired.length, 0);
     assert.equal(JSON.parse(readFileSync(archivePath(ws), 'utf8')).rules.length, 1, '归档不重复追加');
     // 被退役文本再写 → 返回保留条，不重新建规则也不重复归档
-    const back = await addRule(ws, { text: `${base}，所以要读全。`, source: 'lesson:3' });
+    const back = await addRule(ws, { answers: { blocks: '测试', without: '测试', machine: '测试' },  text: `${base}，所以要读全。`, source: 'lesson:3' });
     assert.equal(back.ok, true);
     assert.equal(back.retiredDuplicate, 'r-legacy-dup');
     assert.equal(back.rule.id, a.rule.id);
     assert.equal(loadRules(ws).rules.length, 1);
     assert.equal(JSON.parse(readFileSync(archivePath(ws), 'utf8')).rules.length, 1);
 
-    // 普通 overflow 轮转：归档项同样带 retiredReason=overflow-limit
+    // 普通 overflow 不再静默轮转：写入期预算拒写，归档文件不产生。
     const ws2 = tmpWs();
     try {
-      for (let i = 0; i < MAX_RULES + 5; i += 1) await addRule(ws2, { text: `手工规则 ${i} ${'规'.repeat(180)}`.slice(0, MAX_TEXT), source: 'chat' });
-      const arc = JSON.parse(readFileSync(archivePath(ws2), 'utf8')).rules;
-      assert.ok(arc.length > 0, '夹具必须触发轮转');
-      assert.ok(arc.every((r) => r.status === 'retired' && r.retiredReason === 'overflow-limit'));
+      let refusal = null;
+      for (let i = 0; i < MAX_RULES + 5; i += 1) {
+        const r = await addRule(ws2, { answers: { blocks: '测试', without: '测试', machine: '测试' },  text: `手工规则 ${i} ${'规'.repeat(180)}`.slice(0, MAX_TEXT), source: 'chat' });
+        if (!r.ok) { refusal = r; break; }
+      }
+      assert.ok(refusal, '夹具必须触发预算闸');
+      assert.equal(refusal.error, 'RULES_BUDGET_EXCEEDED');
+      assert.ok(refusal.budget.candidates.length > 0, '回执列出候选');
+      assert.equal(existsSync(archivePath(ws2)), false, '不静默归档');
     } finally {
       rmSync(ws2, { recursive: true, force: true });
     }
@@ -142,7 +147,7 @@ test('③ gate 规则不占自动预算；候选队列有界且过期自愈（�
       createdBy: 'lesson', createdAt: '2026-01-01T00:00:00.000Z', source: 'lesson:1',
     });
     await writeJsonAtomic(rulesPath(ws), doc);
-    const added = await addRule(ws, { text: LESSON(77), source: 'lesson:77' });
+    const added = await addRule(ws, { answers: { blocks: '测试', without: '测试', machine: '测试' },  text: LESSON(77), source: 'lesson:77' });
     assert.equal(added.ok, true, '存在 gate 规则时自动规则仍可写入');
 
     // 有界：写入超过 AUTO_BUDGET_MAX 条 → 只保留最新 cap 条阻断标记，知识条目一条不丢

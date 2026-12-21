@@ -2,12 +2,12 @@
 // 每条断言都选「改回旧写法就红」的量：旧实现没有 constraint 派生、也没有 tags 过滤。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   addRule, loadRules, listRules, rulesSectionText, rulesReceipt, ruleAppliesTo, gateIdOf,
-  isAutoRule, rulesPath, AUTO_RULES_MAX, MAX_RULES,
+  isAutoRule, rulesPath, gateCluesPath, AUTO_RULES_MAX, MAX_RULES,
 } from '../lib/concerto-rules.js';
 import { issueTagsOf } from '../lib/watcher-prompt.js';
 import { DEF_BY_ID } from '../lib/constraint-defs.js';
@@ -22,8 +22,8 @@ function tmpWs() {
 test('① role 回归：scope=all 与 scope=roles 的过滤口径没被 tags 改动碰坏', async () => {
   const ws = tmpWs();
   try {
-    await addRule(ws, { text: '全员纪律', scope: 'all' });
-    await addRule(ws, { text: '审校专用纪律', scope: 'reviewer' });
+    await addRule(ws, { answers: { blocks: '测试', without: '测试', machine: '测试' },  text: '全员纪律', scope: 'all' });
+    await addRule(ws, { answers: { blocks: '测试', without: '测试', machine: '测试' },  text: '审校专用纪律', scope: 'reviewer' });
     assert.equal(listRules(ws, { role: 'reviewer' }).rules.length, 2);
     assert.equal(listRules(ws, { role: 'worker' }).rules.length, 1);
     assert.ok(rulesSectionText(ws, { role: 'reviewer' }).includes('审校专用纪律'));
@@ -34,9 +34,9 @@ test('① role 回归：scope=all 与 scope=roles 的过滤口径没被 tags 改
 test('② tags 过滤：只留交集命中的规则 + 无 tags 的 always-on 核心规则', async () => {
   const ws = tmpWs();
   try {
-    await addRule(ws, { text: '核心纪律', tags: [] });
-    await addRule(ws, { text: '闸门纪律', tags: ['gate', 'lesson'] });
-    await addRule(ws, { text: '文档纪律', tags: ['docs'] });
+    await addRule(ws, { answers: { blocks: '测试', without: '测试', machine: '测试' },  text: '核心纪律', tags: [] });
+    await addRule(ws, { answers: { blocks: '测试', without: '测试', machine: '测试' },  text: '闸门纪律', tags: ['gate', 'lesson'] });
+    await addRule(ws, { answers: { blocks: '测试', without: '测试', machine: '测试' },  text: '文档纪律', tags: ['docs'] });
     const sec = rulesSectionText(ws, { tags: ['gate'] });
     assert.ok(sec.includes('核心纪律'), '无 tags 的规则必须 always-on');
     assert.ok(sec.includes('闸门纪律'), '有交集的规则必须留下');
@@ -50,8 +50,8 @@ test('② tags 过滤：只留交集命中的规则 + 无 tags 的 always-on 核
 test('③ opts.tags 缺省行为完全一致，且回执与注入同源', async () => {
   const ws = tmpWs();
   try {
-    await addRule(ws, { text: '核心纪律', tags: [] });
-    await addRule(ws, { text: '闸门纪律', tags: ['gate'] });
+    await addRule(ws, { answers: { blocks: '测试', without: '测试', machine: '测试' },  text: '核心纪律', tags: [] });
+    await addRule(ws, { answers: { blocks: '测试', without: '测试', machine: '测试' },  text: '闸门纪律', tags: ['gate'] });
     const plain = rulesSectionText(ws);
     // 反证：把 tags 变成「不给也过滤」的实现，下面两条会红。
     assert.ok(plain.includes('闸门纪律') && plain.includes('核心纪律'));
@@ -63,7 +63,7 @@ test('③ opts.tags 缺省行为完全一致，且回执与注入同源', async 
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
 
-test('④ @gate: 派生 constraint + scope=gate，gate 规则退出提示词注入', async () => {
+test('④ @gate: 规则层不再承载已落闸声明：人工写入拒收并保留线索', async () => {
   const ws = tmpWs();
   try {
     assert.equal(gateIdOf('经验 @gate:doc-line-ref-basis'), 'doc-line-ref-basis');
@@ -71,27 +71,26 @@ test('④ @gate: 派生 constraint + scope=gate，gate 规则退出提示词注�
     assert.equal(gateIdOf('经验 @gate:<判据id>'), '', '占位符不该派生出判据');
 
     const text = '文档坐标按合并后的树取 @gate:doc-line-ref-basis';
-    const added = await addRule(ws, { text, tags: ['gate'] });
-    const rule = added.rule;
-    // 反证：改回「addRuleCore 不派生 constraint」的旧实现，下面三条会红。
-    assert.deepEqual(rule.constraint, { id: 'doc-line-ref-basis', level: 'WARN' });
-    assert.equal(rule.scope.kind, 'gate');
-    assert.equal(ruleAppliesTo(rule, 'tech-lead'), false);
-    assert.ok(!rulesSectionText(ws).includes(text), 'gate 规则不许进注入块');
-    assert.ok(!rulesSectionText(ws, { tags: ['gate'] }).includes(text));
-    // 去重命中的路径也要带同一份派生（改回只在新加分支派生即红）。
-    const again = await addRule(ws, { text, tags: ['gate', 'docs'] });
-    assert.equal(again.duplicate, true);
-    assert.deepEqual(again.rule.constraint, { id: 'doc-line-ref-basis', level: 'WARN' });
-    assert.equal(again.rule.scope.kind, 'gate');
-    assert.deepEqual(loadRules(ws).rules[0].constraint, { id: 'doc-line-ref-basis', level: 'WARN' });
+    const added = await addRule(ws, { answers: { blocks: '测试', without: '测试', machine: '测试' },  text, tags: ['gate'] });
+    assert.equal(added.ok, false);
+    assert.equal(added.error, 'RULE_GATE_REFUSED');
+    assert.equal(added.gateId, 'doc-line-ref-basis');
+    assert.match(added.message, /待升格线索/);
+    assert.equal(loadRules(ws).rules.length, 0, '拒写后台账一条都不多');
+    assert.equal(rulesReceipt(ws).total, 0);
+    // 反证：线索只留在 message 里，调用方一丢就没了；原文本必须落盘待升格。
+    assert.equal(added.clue?.gateId, 'doc-line-ref-basis');
+    const clues = JSON.parse(readFileSync(gateCluesPath(ws), 'utf8')).clues;
+    assert.equal(clues.length, 1);
+    assert.equal(clues[0].text, text, '原文本必须存进 gate-clues.json');
+    assert.equal(clues[0].gateId, 'doc-line-ref-basis');
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
 
 test('⑤ 无 @gate 的手工规则行为不变：scope/tags 照旧', async () => {
   const ws = tmpWs();
   try {
-    const r = await addRule(ws, { text: '纯手工纪律', scope: 'reviewer', tags: ['gate'] });
+    const r = await addRule(ws, { answers: { blocks: '测试', without: '测试', machine: '测试' },  text: '纯手工纪律', scope: 'reviewer', tags: ['gate'] });
     assert.equal(r.rule.constraint, undefined);
     assert.equal(r.rule.scope.kind, 'roles');
     assert.equal(ruleAppliesTo(r.rule, 'reviewer'), true);
@@ -109,28 +108,25 @@ test('⑥ issueTagsOf：角色 + issue.tags + issue.folders 去重/trim/小写',
   assert.deepEqual(issueTagsOf('reviewer', null), ['reviewer']);
 });
 
-test('⑦ #284 写入期校验 @gate id：拼错/大小写不符都拒写，台账不变，回执带候选', async () => {
+test('⑦ #324 写入期拒绝 @gate 冒充机器闸：任何 id 都拒写，台账不变', async () => {
   const ws = tmpWs();
   try {
-    const typo = await addRule(ws, { text: '文档坐标 @gate:doc-line-ref-bass' });
-    // 反证：改回「不查 DEF_BY_ID 只派生 scope=gate」的旧实现，ok 会是 true、台账会多一条。
+    const typo = await addRule(ws, { answers: { blocks: '测试', without: '测试', machine: '测试' },  text: '文档坐标 @gate:doc-line-ref-bass' });
     assert.equal(typo.ok, false, '拼错的 id 必须拒写');
-    assert.equal(typo.error, 'UNKNOWN_GATE_ID');
+    assert.equal(typo.error, 'RULE_GATE_REFUSED');
     assert.equal(typo.gateId, 'doc-line-ref-bass', '回执带回传的 id');
-    assert.ok(typo.candidates.includes('doc-line-ref-basis'), '回执给相近候选');
     assert.ok(typo.message.includes('doc-line-ref-bass'));
-    const casing = await addRule(ws, { text: '写域纪律 @gate:OUTSIDE-WRITE-SCOPE' });
-    assert.equal(casing.error, 'UNKNOWN_GATE_ID', '大小写不符同样按未知 id 拒');
-    assert.ok(casing.candidates.includes('outside-write-scope'), '候选给出小写的真实 id');
+    const casing = await addRule(ws, { answers: { blocks: '测试', without: '测试', machine: '测试' },  text: '写域纪律 @gate:OUTSIDE-WRITE-SCOPE' });
+    assert.equal(casing.error, 'RULE_GATE_REFUSED', '任何 @gate 文本都按规则层拒收');
     assert.equal(loadRules(ws).rules.length, 0, '拒写后台账一条都不多');
     assert.equal(rulesReceipt(ws).total, 0);
-    const ok = await addRule(ws, { text: '文档坐标 @gate:doc-line-ref-basis' });
-    assert.equal(ok.ok, true, '真 id 照常写入');
-    assert.deepEqual(ok.rule.constraint, { id: 'doc-line-ref-basis', level: 'WARN' });
+    const ok = await addRule(ws, { answers: { blocks: '测试', without: '测试', machine: '测试' },  text: '文档坐标 @gate:doc-line-ref-basis' });
+    assert.equal(ok.ok, false, '真 id 也不能写进规则层');
+    assert.equal(ok.error, 'RULE_GATE_REFUSED');
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
 
-test('⑧ #284 legacy 通道（去重命中的老条目）同样拒未知 id，且不改老条目', async () => {
+test('⑧ #324 legacy 通道（去重命中的老条目）同样拒 @gate，且不改老条目', async () => {
   const ws = tmpWs();
   try {
     // 手改 rules.json 留下的老形态：文本里带着拼错的 @gate，scope 还是 all。
@@ -140,8 +136,8 @@ test('⑧ #284 legacy 通道（去重命中的老条目）同样拒未知 id，�
       updatedAt: '',
     }));
     // 反证：改回「只在新加分支校验」的旧实现，去重分支会把它刷成 gate + 未知 constraint。
-    const res = await addRule(ws, { text: '老规则 @gate:doc-line-ref-bass', tags: ['docs'] });
-    assert.equal(res.error, 'UNKNOWN_GATE_ID');
+    const res = await addRule(ws, { answers: { blocks: '测试', without: '测试', machine: '测试' },  text: '老规则 @gate:doc-line-ref-bass', tags: ['docs'] });
+    assert.equal(res.error, 'RULE_GATE_REFUSED');
     const old = loadRules(ws).rules[0];
     assert.equal(old.scope.kind, 'all');
     assert.equal(old.constraint, undefined);
@@ -149,43 +145,41 @@ test('⑧ #284 legacy 通道（去重命中的老条目）同样拒未知 id，�
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
 
-test('⑨ #284 滚档口径排除 gate：gate 永不被挤掉，auto 仍按原上限滚', async () => {
+test('⑨ #324 预算闸不静默滚档：超限拒写，候选与建议删项随回执返回', async () => {
   const ws = tmpWs();
   try {
     // 近重复阈值 0.4：每条自动规则给不同词集，避免被写入路径按设计收敛成一条。
     const autoText = (n) => {
       const seed = Number.isFinite(Number(n)) ? Number(n) : [...String(n)].reduce((h, c) => h + c.codePointAt(0), 0);
-      const chars = Array.from({ length: 6 }, (_, k) => String.fromCodePoint(0x4e00 + (((seed + 1) * 997 + k * 17) % 20000))).join('');
+      const chars = Array.from({ length: 120 }, (_, k) => String.fromCodePoint(0x4e00 + (((seed + 1) * 997 + k * 17) % 20000))).join('');
       return `教训 ${n} ${chars}`;
     };
     for (let i = 0; i < AUTO_RULES_MAX; i++) {
-      assert.equal((await addRule(ws, { text: autoText(i), source: `lesson:${i}` })).ok, true);
+      assert.equal((await addRule(ws, { answers: { blocks: '测试', without: '测试', machine: '测试' },  text: autoText(i), source: `lesson:${i}` })).ok, true);
     }
-    for (let i = 0; i < 6; i++) {
-      assert.equal((await addRule(ws, { text: `判据规则 ${i} @gate:doc-line-ref-basis` })).ok, true);
-    }
-    // 反证：改回「autos/rest 都数 doc.rules 全量」的旧实现，这里会挤掉 gate 或让 auto 少滚。
-    const added = await addRule(ws, { text: autoText('溢出'), source: 'lesson:999' });
-    assert.equal(added.rotated, 1, 'AUTO_RULES_MAX 仍触发滚档');
+    const added = await addRule(ws, { answers: { blocks: '测试', without: '测试', machine: '测试' },  text: autoText('溢出'), source: 'lesson:999' });
+    assert.equal(added.ok, false);
+    assert.equal(added.error, 'RULES_BUDGET_EXCEEDED');
+    assert.ok(added.budget.candidates.length >= 1, '回执列出候选删除项');
+    assert.ok(added.budget.suggest, '回执带建议删哪条');
+    assert.match(added.message, /未做自动归档/);
     const doc = loadRules(ws);
-    assert.equal(doc.rules.filter((r) => r.scope.kind === 'gate').length, 6, '6 条 gate 一条不少');
     assert.equal(doc.rules.filter(isAutoRule).length, AUTO_RULES_MAX, 'auto 子集仍按原上限');
-    assert.ok(!doc.rules.some((r) => r.text === autoText(0)), '滚掉的是最老的 auto');
+    assert.ok(doc.rules.some((r) => r.text === autoText(0)), '没有静默滚掉最老的 auto');
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
 
-test('⑩ #284 MAX_RULES 只数可注入规则：50 手工 + gate 不互相挤', async () => {
+test('⑩ #324 MAX_RULES 满额拒写：候选列出可删规则，不静默挤掉旧规则', async () => {
   const ws = tmpWs();
   try {
-    for (let i = 0; i < MAX_RULES; i++) await addRule(ws, { text: `手工 ${i}` });
-    for (let i = 0; i < 10; i++) await addRule(ws, { text: `判据 ${i} @gate:doc-line-ref-basis` });
-    // 反证：改回「rest.length 数全量」的旧实现，这次会滚掉 11 条（含 gate）。
-    const added = await addRule(ws, { text: '手工 50' });
-    assert.equal(added.rotated, 1);
+    for (let i = 0; i < MAX_RULES; i++) await addRule(ws, { answers: { blocks: '测试', without: '测试', machine: '测试' },  text: `手工 ${i}` });
+    const added = await addRule(ws, { answers: { blocks: '测试', without: '测试', machine: '测试' },  text: '手工 50' });
+    assert.equal(added.ok, false);
+    assert.equal(added.error, 'RULES_BUDGET_EXCEEDED');
+    assert.ok(added.budget.candidates.length >= 1, '回执列出候选删除项');
     const doc = loadRules(ws);
-    assert.equal(doc.rules.filter((r) => r.scope.kind === 'gate').length, 10, 'gate 一条不被挤掉');
-    assert.equal(doc.rules.filter((r) => r.scope.kind !== 'gate').length, MAX_RULES);
-    assert.ok(!doc.rules.some((r) => r.text === '手工 0'), '滚掉的是最老的手工规则');
+    assert.equal(doc.rules.length, MAX_RULES, '满额后一条不多一条不少');
+    assert.ok(doc.rules.some((r) => r.text === '手工 0'), '最老的手工规则没有被挤掉');
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
 
@@ -194,9 +188,9 @@ test('⑪ #284 folders 当 tag 归一：docs/ 与 lib/** 分别命中 [docs] / [
   try {
     const tags = issueTagsOf('worker', { folders: ['docs/', 'lib/**'] });
     assert.deepEqual(tags, ['worker', 'docs', 'lib']);
-    await addRule(ws, { text: '文档纪律', tags: ['docs'] });
-    await addRule(ws, { text: 'lib 纪律', tags: ['lib'] });
-    await addRule(ws, { text: '合并纪律', tags: ['merge'] });
+    await addRule(ws, { answers: { blocks: '测试', without: '测试', machine: '测试' },  text: '文档纪律', tags: ['docs'] });
+    await addRule(ws, { answers: { blocks: '测试', without: '测试', machine: '测试' },  text: 'lib 纪律', tags: ['lib'] });
+    await addRule(ws, { answers: { blocks: '测试', without: '测试', machine: '测试' },  text: '合并纪律', tags: ['merge'] });
     const sec = rulesSectionText(ws, { role: 'worker', tags });
     // 反证：改回「folders 只小写不归一」的旧实现，docs/ 与 lib/** 都命中不了，下面两条必红。
     assert.ok(sec.includes('文档纪律') && sec.includes('lib 纪律'));
@@ -204,7 +198,7 @@ test('⑪ #284 folders 当 tag 归一：docs/ 与 lib/** 分别命中 [docs] / [
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
 
-test('⑫ #284 校验集合 = 三层合并 id：项目层/规则层自定义 @gate id 不再被误拒', async () => {
+test('⑫ #324 规则层不再派生 constraint：自定义 id 的 @gate 同样拒收，判据引擎不出现 rule 来源', async () => {
   const ws = tmpWs();
   try {
     // 项目层判据：docs/constraints.md 表格里的自定义 id（不在 DEF_BY_ID 的 40 条内置里）。
@@ -224,21 +218,17 @@ test('⑫ #284 校验集合 = 三层合并 id：项目层/规则层自定义 @ga
       }],
       updatedAt: '',
     }));
-    const ids = new Set(loadConstraints(ws).items.map((d) => String(d.id)));
     assert.ok(!DEF_BY_ID.has('project-no-console') && !DEF_BY_ID.has('custom-todo-check'), '前置：两条自定义 id 都不在内置 40 条里');
-    assert.ok(ids.has('project-no-console') && ids.has('custom-todo-check'), '前置：三层合并集合含两条自定义 id');
-    // 反证：改回只查 DEF_BY_ID 的旧实现，下面两次 addRule 都会返回 UNKNOWN_GATE_ID。
-    const fromProject = await addRule(ws, { text: '调试输出按判据收口 @gate:project-no-console' });
-    assert.equal(fromProject.ok, true, '项目层判据 id 必须放行');
-    assert.deepEqual(fromProject.rule.constraint, { id: 'project-no-console', level: 'WARN' });
-    const fromRule = await addRule(ws, { text: 'TODO 判据收口 @gate:custom-todo-check' });
-    assert.equal(fromRule.ok, true, '规则层派生判据 id 必须放行');
-    assert.equal(fromRule.rule.scope.kind, 'gate');
-    assert.equal(loadConstraints(ws).items.find((d) => d.id === 'custom-todo-check').regex, true, '自定义 id 仍是真机器判据');
-    // 未知 id 仍拒；knownIds 与候选都来自合并集合，不是固定的 40 条内置。
-    const typo = await addRule(ws, { text: '不存在的 id @gate:project-no-consol' });
-    assert.equal(typo.error, 'UNKNOWN_GATE_ID');
-    assert.equal(typo.knownIds, ids.size, 'knownIds 报的是合并后条数');
-    assert.ok(typo.candidates.includes('project-no-console'), '相近候选也来自合并后的 id 集合');
+    assert.ok(loadConstraints(ws).items.some((d) => d.id === 'project-no-console'), '前置：项目层判据仍从 docs/constraints.md 加载');
+    assert.ok(!loadConstraints(ws).items.some((d) => d.source === 'rule'), '规则层不再派生 constraint');
+    const fromProject = await addRule(ws, { answers: { blocks: '测试', without: '测试', machine: '测试' },  text: '调试输出按判据收口 @gate:project-no-console' });
+    assert.equal(fromProject.ok, false, '任何 @gate 文本都不能进规则层');
+    assert.equal(fromProject.error, 'RULE_GATE_REFUSED');
+    const fromRule = await addRule(ws, { answers: { blocks: '测试', without: '测试', machine: '测试' },  text: 'TODO 判据收口 @gate:custom-todo-check' });
+    assert.equal(fromRule.ok, false);
+    assert.equal(fromRule.error, 'RULE_GATE_REFUSED');
+    const typo = await addRule(ws, { answers: { blocks: '测试', without: '测试', machine: '测试' },  text: '不存在的 id @gate:project-no-consol' });
+    assert.equal(typo.error, 'RULE_GATE_REFUSED');
+    assert.equal(loadRules(ws).rules.length, 1, '只有原文件里那条老规则');
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
