@@ -215,7 +215,7 @@
 | 规则元数据最小集 | 只有 `source/origin`、`owner`、`reviewAfter`、`answers` 四项，其余默认自动带出 | 旧规则读回自动补默认或进入复核清单，不阻断读取 |
 | 满额拒写 | `autoBudgetRefusal` 拒写并列出现有规则/建议删除项/候选；不滚动归档自动规则；教训落 `blockedReason: auto-budget` 进有界候选队列 | 预算加满后再加一条 → 规则数不变、回执含候选、知识条目存在、无新逐条待办 |
 | 不新增管理 Agent/审批 | 沿用 lead/reviewer/合并闸；不新增角色、不发新消息链路 | diff 中不出现新角色/新服务/新常驻脚本 |
-| 超轮次自动 triage | 台账记录 `reviewRounds`；第 2 轮返工后仍 FAIL 转 `TRIAGING` 并自动唤醒主管分流，主管四选一（继续/拆单/改范围/搁置），每单最多 2 次 triage，详见 §5.1 | 第 2 轮后 FAIL → `TRIAGING` 且主管被唤醒；四动作与 2 次上限有测试；台账 `reviewRounds`/`triage` 可查 |
+| 超轮次自动 triage | 台账记录 `reviewRounds`；第 2 轮返工后仍 FAIL 转 `TRIAGING` 并自动唤醒主管分流，主管四选一（继续/拆单/改范围/搁置），每单最多 2 次 triage，详见 §5.1 | 第 2 轮后 FAIL → `TRIAGING` 且主管被唤醒；四动作与 2 次上限有测试；台账 `reviewRounds`/`reviewTriage` 可查 |
 | skip 留痕有期限 | `skipReview`/`skipTest` 留痕带 `expiresAt`（建议 7 天或下一单），过期未确认不继承 | 过期 skip 不再放行；事件日志有 `skip_grant`/`skip_expire` |
 | 闸必须带会红测试 | 判据定义必填负例夹具；审查与审计真跑负例，必须红 | 无负例的判据不接合并闸；负例不红 → 判据判错/拒 |
 | 少量结果指标 | 只取：规则净增、注入字符、闸命中/误杀、缺陷逃逸、返工轮次；指标从台账字段/判据命中计算，不从报告文本自报 | 指标可由事件/台账重算；缺字段显式标 unknown |
@@ -237,7 +237,7 @@
   4. **搁置**：转 `PARKED`，写清原因与恢复条件。
 - **上限**：每单最多 2 次 triage；仍失败自动 `PARKED`。
 - **审计与通知**：每次决定写入 `progress`/`audit`；仅 `PARKED` 或需改政策/范围时非阻塞通知用户；主管不能把 FAIL 改成 PASS；`skip` 仍需用户批准。
-- **验收断言**：第 2 轮返工后仍 FAIL → issue 为 `TRIAGING` 且主管被自动唤醒（不等待人工）；四种动作各自落 `progress`/`audit` 且状态正确迁移；第 2 次 triage 后仍失败 → 自动 `PARKED` 且带原因/恢复条件；`reviewRounds`/`triage` 字段可查；主管无法把 FAIL 写回 PASS；`skip` 未经用户批准不放行。
+- **验收断言**：第 2 轮返工后仍 FAIL → issue 为 `TRIAGING` 且主管被自动唤醒（不等待人工）；四种动作各自落 `progress`/`audit` 且状态正确迁移；第 2 次 triage 后仍失败 → 自动 `PARKED` 且带原因/恢复条件；`reviewRounds`/`reviewTriage` 字段可查；主管无法把 FAIL 写回 PASS；`skip` 未经用户批准不放行。
 
 ## 6. 通用化边界与适配器
 

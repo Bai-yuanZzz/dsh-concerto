@@ -14,6 +14,7 @@ import { createChildEnd } from '../lib/index-child-end.js';
 import { evaluateReviewFail, applyTriageAction, TRIAGE_MAX } from '../lib/concerto-review-triage.js';
 import { setAction } from '../lib/tools-concerto-set.js';
 import { eventsDir } from '../lib/concerto-memory-events.js';
+import { checkTriage } from '../lib/concerto-dispatch-prepare.js';
 
 const git = async (cwd, args) => {
   // gate: safe cwd 是 mkdtempSync 现建的临时目录，args 全是本文件硬编码串，不接用户输入
@@ -33,24 +34,24 @@ async function makeRepo() {
 test('纯状态机：返工 2 轮 → TRIAGING；2 次 triage 后仍 FAIL → 自动 PARKED', () => {
   assert.deepEqual(evaluateReviewFail({ reviewRounds: 0 }), { action: 'rework', reviewRounds: 1 });
   assert.deepEqual(evaluateReviewFail({ reviewRounds: 1 }), { action: 'rework', reviewRounds: 2 });
-  assert.equal(evaluateReviewFail({ reviewRounds: 2, triage: { attempts: 0 } }).action, 'triage');
-  assert.equal(evaluateReviewFail({ reviewRounds: 2, triage: { attempts: TRIAGE_MAX } }).action, 'park');
+  assert.equal(evaluateReviewFail({ reviewRounds: 2, reviewTriage: { attempts: 0 } }).action, 'triage');
+  assert.equal(evaluateReviewFail({ reviewRounds: 2, reviewTriage: { attempts: TRIAGE_MAX } }).action, 'park');
 });
 
 test('triage 四动作：continue 需 note 并重置轮次；split 1–3 子单；park 需恢复条件；达上限只许 park', () => {
-  assert.equal(applyTriageAction({ action: 'continue', triage: {} }).code, 'TRIAGE_NOTE_REQUIRED');
-  const c = applyTriageAction({ action: 'continue', note: '逐条修订', triage: {} });
+  assert.equal(applyTriageAction({ action: 'continue', reviewTriage: {} }).code, 'TRIAGE_NOTE_REQUIRED');
+  const c = applyTriageAction({ action: 'continue', note: '逐条修订', reviewTriage: {} });
   assert.equal(c.ok, true);
   assert.equal(c.patch.status, 'READY');
   assert.equal(c.patch.reviewRounds, 0);
-  assert.equal(applyTriageAction({ action: 'split', children: ['a', 'b', 'c', 'd'], triage: {} }).code, 'TRIAGE_SPLIT_LIMIT');
-  assert.equal(applyTriageAction({ action: 'split', children: ['a'], issueId: 'a', triage: {} }).code, 'TRIAGE_SPLIT_SELF');
-  const sp = applyTriageAction({ action: 'split', children: ['31', '32'], issueId: '30', triage: {} });
+  assert.equal(applyTriageAction({ action: 'split', children: ['a', 'b', 'c', 'd'], reviewTriage: {} }).code, 'TRIAGE_SPLIT_LIMIT');
+  assert.equal(applyTriageAction({ action: 'split', children: ['a'], issueId: 'a', reviewTriage: {} }).code, 'TRIAGE_SPLIT_SELF');
+  const sp = applyTriageAction({ action: 'split', children: ['31', '32'], issueId: '30', reviewTriage: {} });
   assert.equal(sp.patch.status, 'PARKED');
-  assert.deepEqual(sp.patch.triage.children, ['31', '32']);
-  assert.equal(applyTriageAction({ action: 'park', note: 'x', triage: {} }).code, 'TRIAGE_NOTE_REQUIRED');
-  assert.equal(applyTriageAction({ action: 'continue', note: 'x', triage: { attempts: TRIAGE_MAX } }).code, 'TRIAGE_LIMIT');
-  assert.equal(applyTriageAction({ action: 'park', note: 'x', resumeWhen: '条件满足', triage: { attempts: TRIAGE_MAX } }).ok, true);
+  assert.deepEqual(sp.patch.reviewTriage.children, ['31', '32']);
+  assert.equal(applyTriageAction({ action: 'park', note: 'x', reviewTriage: {} }).code, 'TRIAGE_NOTE_REQUIRED');
+  assert.equal(applyTriageAction({ action: 'continue', note: 'x', reviewTriage: { attempts: TRIAGE_MAX } }).code, 'TRIAGE_LIMIT');
+  assert.equal(applyTriageAction({ action: 'park', note: 'x', resumeWhen: '条件满足', reviewTriage: { attempts: TRIAGE_MAX } }).ok, true);
 });
 
 async function finishReviewerFail(issueId, seed, { onPrompt, dirty, catchEnd } = {}) {
@@ -107,14 +108,15 @@ test('结算边界：第 3 次审校 FAIL → 不再打回，转 TRIAGING 并留
 });
 
 test('结算边界：2 次 triage 后仍 FAIL → 自动 PARKED', async () => {
-  const { dir, row } = await finishReviewerFail('326t2', { reviewRounds: 2, triage: { attempts: TRIAGE_MAX, history: [] } });
+  const { dir, row } = await finishReviewerFail('326t2', { reviewRounds: 2, reviewTriage: { attempts: TRIAGE_MAX, history: [] } });
   try {
     assert.equal(row.status, 'PARKED', JSON.stringify(row));
-    assert.equal(row.triage.attempts, TRIAGE_MAX);
-    assert.match(String(row.triage.parkedReason ?? ''), /自动搁置/);
-    assert.match(String(row.triage.parkedReason ?? ''), /triage 2 次/);
-    assert.ok(String(row.triage.resumeWhen ?? '').trim(), JSON.stringify(row.triage));
-    assert.equal(row.triage.history.at(-1).resumeWhen, row.triage.resumeWhen);
+    assert.equal(row.reviewTriage.attempts, TRIAGE_MAX);
+    assert.match(String(row.reviewTriage.parkedReason ?? ''), /自动搁置/);
+    assert.match(String(row.reviewTriage.parkedReason ?? ''), /triage 2 次/);
+    assert.ok(String(row.reviewTriage.resumeWhen ?? '').trim(), JSON.stringify(row.reviewTriage));
+    assert.equal(row.reviewTriage.history.at(-1).resumeWhen, row.reviewTriage.resumeWhen);
+    assert.equal(row.triage, undefined, '分流档位 issue.triage 与审校 triage 必须是两个字段');
   } finally { cleanup(dir); }
 });
 
@@ -134,7 +136,7 @@ test('结算边界：转 TRIAGING 经 messenger 唤醒主管（成功路径可�
 test('set triageAction：continue 放回 READY 并重置轮次；progress 留痕；达上限拒 continue', async () => {
   const dir = await makeRepo();
   try {
-    await upsertIssue(dir, { id: '326s1', title: 't', status: 'TRIAGING', reviewRounds: 2, triage: { attempts: 0, history: [] } });
+    await upsertIssue(dir, { id: '326s1', title: 't', status: 'TRIAGING', reviewRounds: 2, reviewTriage: { attempts: 0, history: [] } });
     const deps = { runCommand, resolveIssueDir: (d) => d, trackConcertoChild: () => {}, executorFor: () => null };
     const out = await setAction({
       deps, args: { id: '326s1', triageAction: 'continue', triageNote: '修 A、补 B' }, exec: { agent: { id: 'lead' } }, dir,
@@ -143,12 +145,12 @@ test('set triageAction：continue 放回 READY 并重置轮次；progress 留痕
     const row = await getIssue(dir, '326s1');
     assert.equal(row.status, 'READY');
     assert.equal(row.reviewRounds, 0);
-    assert.equal(row.triage.attempts, 1);
+    assert.equal(row.reviewTriage.attempts, 1);
     assert.ok(row.progress?.some((p) => /分诊决定：continue/.test(p.text)));
     const audit = readFileSync(join(eventsDir(dir), 'workspace.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
     assert.ok(audit.some((e) => e.type === 'triage_decision' && e.issue === '326s1' && e.action === 'continue'), JSON.stringify(audit));
 
-    await upsertIssue(dir, { id: '326s2', title: 't', status: 'TRIAGING', triage: { attempts: TRIAGE_MAX, history: [] } });
+    await upsertIssue(dir, { id: '326s2', title: 't', status: 'TRIAGING', reviewTriage: { attempts: TRIAGE_MAX, history: [] } });
     const refused = await setAction({
       deps, args: { id: '326s2', triageAction: 'continue', triageNote: 'x' }, exec: { agent: { id: 'lead' } }, dir,
     });
@@ -164,18 +166,18 @@ test('set triageAction：continue 放回 READY 并重置轮次；progress 留痕
     assert.equal(notTriaging.code, 'TRIAGE_NOT_TRIAGING');
     const row3 = await getIssue(dir, '326s3');
     assert.equal(row3.status, 'REVIEW');
-    assert.equal(row3.triage, undefined);
+    assert.equal(row3.reviewTriage, undefined);
   } finally { cleanup(dir); }
 });
 
 test('审校 FAIL 未落账（脏副本 REVIEW_DIRTY_COPY）：不返工、不转 TRIAGING、不消耗轮次与审计', async () => {
   const { dir, row } = await finishReviewerFail(
-    '326r1', { reviewRounds: 2, triage: { attempts: 0, history: [] } }, { dirty: true, catchEnd: true },
+    '326r1', { reviewRounds: 2, reviewTriage: { attempts: 0, history: [] } }, { dirty: true, catchEnd: true },
   );
   try {
     assert.equal(row.status, 'REVIEW', JSON.stringify(row));
     assert.equal(row.reviewRounds, 2);
-    assert.equal(row.triage?.attempts ?? 0, 0);
+    assert.equal(row.reviewTriage?.attempts ?? 0, 0);
     assert.equal(row.review?.verdict, undefined);
     assert.equal(markOf('w-326r1'), undefined);
     assert.ok(row.progress?.some((p) => /审校结论未落账/.test(p.text)), JSON.stringify(row.progress));
@@ -191,7 +193,7 @@ test('PARKED 重开：reviewRounds 与 triage.attempts 清零（保留 history�
     const history = [{ at: '2026-12-21T00:00:00.000Z', action: 'park', note: 'x', resumeWhen: 'y' }];
     await upsertIssue(dir, {
       id: '326p1', title: 't', status: 'PARKED', reviewRounds: 2,
-      triage: { attempts: TRIAGE_MAX, history, parkedReason: 'x', resumeWhen: 'y' },
+      reviewTriage: { attempts: TRIAGE_MAX, history, parkedReason: 'x', resumeWhen: 'y' },
     });
     const deps = { runCommand, resolveIssueDir: (d) => d, trackConcertoChild: () => {}, executorFor: () => null };
     const out = await setAction({
@@ -201,8 +203,57 @@ test('PARKED 重开：reviewRounds 与 triage.attempts 清零（保留 history�
     const row = await getIssue(dir, '326p1');
     assert.equal(row.status, 'READY');
     assert.equal(row.reviewRounds, 0);
-    assert.equal(row.triage.attempts, 0);
-    assert.deepEqual(row.triage.history, history);
-    assert.deepEqual(evaluateReviewFail({ reviewRounds: row.reviewRounds, triage: row.triage }), { action: 'rework', reviewRounds: 1 });
+    assert.equal(row.reviewTriage.attempts, 0);
+    assert.deepEqual(row.reviewTriage.history, history);
+    assert.deepEqual(evaluateReviewFail({ reviewRounds: row.reviewRounds, reviewTriage: row.reviewTriage }), { action: 'rework', reviewRounds: 1 });
+  } finally { cleanup(dir); }
+});
+
+test('set triage=branch 不清掉 reviewTriage：attempts/history 保留，triage 上限仍生效', async () => {
+  const dir = await makeRepo();
+  try {
+    const history = [{ at: '2026-12-21T00:00:00.000Z', action: 'continue', note: 'x' }];
+    await upsertIssue(dir, {
+      id: '326x1', title: 't', status: 'TRIAGING', reviewRounds: 2,
+      triage: { decision: 'split', at: '2026-12-21T00:00:00.000Z', by: 'lead' },
+      reviewTriage: { attempts: TRIAGE_MAX, history, children: ['41', '42'] },
+    });
+    const deps = { runCommand, resolveIssueDir: (d) => d, trackConcertoChild: () => {}, executorFor: () => null };
+    await setAction({
+      deps, args: { id: '326x1', triage: 'branch' }, exec: { agent: { id: 'lead' } }, dir,
+    });
+    const row = await getIssue(dir, '326x1');
+    assert.equal(row.triage.decision, 'branch', JSON.stringify(row.triage));
+    assert.equal(row.reviewTriage.attempts, TRIAGE_MAX, 'set triage=branch 不得清掉审校 triage 次数');
+    assert.deepEqual(row.reviewTriage.history, history);
+    assert.deepEqual(row.reviewTriage.children, ['41', '42']);
+    const refused = await setAction({
+      deps, args: { id: '326x1', triageAction: 'continue', triageNote: 'x' }, exec: { agent: { id: 'lead' } }, dir,
+    });
+    assert.equal(refused.code, 'TRIAGE_LIMIT', '上限仍按 reviewTriage.attempts 判');
+  } finally { cleanup(dir); }
+});
+
+test('dispatch 分流只看 issue.triage：reviewTriage 不会把 worker 拦成 TRIAGE_SPLIT', () => {
+  const branch = {
+    id: '326d1', write_scope: ['lib/**'],
+    triage: { decision: 'branch', at: '2026-12-21T00:00:00.000Z', by: 'lead' },
+    reviewTriage: { attempts: 1, history: [{ at: 'x', action: 'split' }] },
+  };
+  const ok = checkTriage({ issues: [branch], issue: branch, issueId: '326d1', wantRole: 'worker' });
+  assert.equal(ok.ok, undefined, JSON.stringify(ok));
+  assert.equal(ok.ledgerRow.id, '326d1');
+  const split = { id: '326d2', triage: { decision: 'split', at: 'x', by: 'lead' } };
+  assert.equal(checkTriage({ issues: [split], issue: split, issueId: '326d2', wantRole: 'worker' }).code, 'TRIAGE_SPLIT');
+});
+
+test('结算边界：返工未派出（NO_PARENT）不消耗 reviewRounds', async () => {
+  const { dir, row } = await finishReviewerFail('326b1', { reviewRounds: 0 });
+  try {
+    assert.equal(row.status, 'REVIEW', JSON.stringify(row));
+    assert.equal(row.reviewRounds, 0, '没派出实现者会话就不该 +1 轮次');
+    assert.equal(Math.trunc(Number(row.review?.bounces) || 0), 0);
+    assert.match(String(row.reviewNote ?? ''), /NO_PARENT/);
+    assert.ok(row.progress?.some((p) => /返工未派出/.test(p.text)), JSON.stringify(row.progress));
   } finally { cleanup(dir); }
 });
