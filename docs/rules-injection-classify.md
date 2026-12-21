@@ -14,7 +14,7 @@
 | ② | #280 新写 17 条机器判据 | 主管合并后按 `@gate:<id>` 收口，形态同 ① | 退出 |
 | ③ | 判不了（流程/身份/环境经验） | 留 phase tag 与 `scope.roles` | 按 `role` + `opts.tags` 交集收窄 |
 
-①②合计 28 条已退出注入；③ 16 条仍在提示词里。`@gate:` 的 id 必须存在于 `loadConstraints` 三层合并后的 id 集合（内置 + `docs/constraints.md` 项目层 + `rules.json` 规则层派生，与 `auditKnowledge` 的归宿校验同源）：写入期 `addRuleCore` 用 `gateIdRefusal` 拒未知 id 并给相近候选，不再静默落 `scope=all` 且丢判据；去重命中的老条目（legacy 通道）走同一校验点。gate 规则也不计入 `AUTO_RULES_MAX`/`MAX_RULES` 的滚档与上限统计（统计口径过滤，常量未动）。
+①②合计 28 条已退出注入；③ 16 条仍在提示词里。自 #324 起规则层不再承载「已落闸」声明：任何含 `@gate:<id>` 的规则文本写入 `addRuleCore` 一律返回 `RULE_GATE_REFUSED`（只作待升格线索，不派生 `constraint`、不进判据引擎、不阻塞合并），`lib/constraint-load.js` 也不再从 `rules.json` 规则层派生判据；写入期不再校验 id 是否存在于 `loadConstraints` 三层合并集合。历史存量里 `scope.kind='gate'` 的规则仍按读侧口径排除在注入块外（`ruleAppliesTo`/`rulesSectionText`），并在 `rulesReceipt` 里单列 `gate`、不计入 `injectable` 与 `MAX_RULES` 上限统计。
 
 ## 六个场景的 tag 集合（复算输入，逐字）
 
