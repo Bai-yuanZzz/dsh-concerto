@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { lettersRoot } from '../lib/letter-mailbox.js';
 import { resolveMemoryRootDir } from '../lib/concerto-memory-events.js';
+import { findWorkspaceRoot } from '../lib/concerto-workspace.js';
 
 function inTemp(prefix, fn) {
   const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -66,6 +67,24 @@ test('lettersRoot：受控盘根 .Concerto 不吞临时子树；传盘根自身�
     const sub = join(drive, 'tmp', 'work');
     mkdirSync(sub, { recursive: true });
     assert.equal(resolve(lettersRoot(sub, { rootDir: drive })), resolve(sub));
+  });
+  // 盘根的 .git 是文件（worktree 形态）同样算真实仓
+  inTemp('cs-root-drive-gitfile-', (drive) => {
+    writeFileSync(join(drive, '.git'), 'gitdir: ../main/.git/worktrees/x\n');
+    const sub = join(drive, 'tmp', 'work');
+    mkdirSync(sub, { recursive: true });
+    assert.equal(resolve(lettersRoot(sub, { rootDir: drive })), resolve(drive));
+  });
+  // 盘根 .git 的 stat/readdir 抛错：按非边界处理，不抛给调用方
+  inTemp('cs-root-drive-git-error-', (drive) => {
+    mkdirSync(join(drive, '.git'), { recursive: true });
+    writeFileSync(join(drive, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+    const sub = join(drive, 'tmp', 'work');
+    mkdirSync(sub, { recursive: true });
+    const boom = () => { throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' }); };
+    assert.equal(findWorkspaceRoot(sub, { rootDir: drive, statSync: boom }), null, 'stat 失败按非边界');
+    assert.equal(findWorkspaceRoot(sub, { rootDir: drive, readdirSync: boom }), null, 'readdir 失败按非边界');
+    assert.equal(resolve(lettersRoot(sub, { rootDir: drive, statSync: boom })), resolve(sub), 'lettersRoot 不抛');
   });
 });
 
