@@ -1,7 +1,7 @@
 // #323 升格地基：来源键复发计数、负例重放弱闸、正向白名单候选、验证时间过期、promote 幂等与写域定位。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cpSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -196,7 +196,7 @@ test('weakGate 审计从可信主工作树加载判据引擎，副本内 docs/co
     await addKnowledge(wt, { rule: '弱闸经验', repos: ['lib'], source: { issue: '72' }, gate: 'dependency-added' });
     const audit = await auditKnowledge(wt);
     assert.equal(audit.rootError, undefined, JSON.stringify(audit));
-    assert.equal(resolve(audit.rulesRoot), resolve(main), '判据必须从主工作树加载');
+    assert.equal(realpathSync.native(resolve(audit.rulesRoot)), realpathSync.native(resolve(main)), '判据必须从主工作树加载');
     // 重放子进程也必须从可信根加载引擎与 gate-policy：副本篡改 lib 不得影响重放结果。
     const rep = replayGate(main, 'dependency-added');
     assert.equal(rep.status, 'not_red', JSON.stringify(rep));
