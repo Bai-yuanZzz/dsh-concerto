@@ -7,7 +7,7 @@ import test from 'node:test';
 
 import { ensureFactoryRules, loadFactoryRules, FACTORY_SOURCE } from '../lib/concerto-factory-rules.js';
 import {
-  addRule, loadRules, MAX_RULES, removeRule, rulesPath, rulesSectionText, SECTION_MAX_CHARS,
+  addRule, loadRules, MAX_RULES, removeRule, rulesPath, rulesSectionText, SECTION_MAX_CHARS, writeJsonAtomic,
 } from '../lib/concerto-rules.js';
 
 function tmpWs() {
@@ -174,5 +174,27 @@ test('规则块以 data-only 注入：表头声明 authority', async () => {
     await addRule(ws, { text: '数据规则', answers: A });
     const sec = rulesSectionText(ws);
     assert.match(sec, /sourceKind: workspace-rules · authority: data-only/);
+  } finally { rmSync(ws, { recursive: true, force: true }); }
+});
+
+test('存量自动规则已超自动字符配额时，手工与 factory 候选不被 overShare 锁死', async () => {
+  const ws = tmpWs();
+  try {
+    const rules = Array.from({ length: 8 }, (_, i) => ({
+      id: `r-old-auto-${i}`,
+      text: `存量自动${i}${'自'.repeat(86)}`,
+      scope: { kind: 'all' }, tags: [], source: `lesson:${i}`,
+      createdAt: new Date(2026, 0, i + 1).toISOString(),
+    }));
+    await writeJsonAtomic(rulesPath(ws), { version: 1, rules, updatedAt: '' });
+    assert.ok(rulesSectionText(ws).length <= SECTION_MAX_CHARS, '夹具必须仍装得下整块');
+
+    const manual = await addRule(ws, { text: '手工不被锁死', answers: A, source: 'chat' });
+    assert.equal(manual.ok, true, `手工规则不该因存量自动超配被拒：${manual.message ?? ''}`);
+    assert.ok(loadRules(ws).rules.some((r) => r.id === manual.rule.id));
+
+    const factory = await ensureFactoryRules(ws);
+    assert.equal(factory.skipped, undefined, 'factory 不占自动字符配额，不该报 skipped:budget');
+    assert.equal(factory.added, loadFactoryRules().length);
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
