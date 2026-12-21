@@ -287,8 +287,13 @@ test('公开知识库：schema 闭集、脱敏拦截、verified 需执行器记�
     assert.equal(crossOk.ok, true);
     assert.equal(crossOk.crossProject, true);
 
-    // factory 级 / invariant 不发布
-    assert.ok(buildPublicEntry({ ...itemNow, level: 'factory' }, { repo: 'repo-a' }).errors.some((e) => e.code === 'LEVEL_NOT_PUBLIC'));
+    // workspace/session 私有记忆、factory 出厂知识 / invariant 不发布
+    for (const level of ['factory', 'workspace', 'session']) {
+      assert.ok(buildPublicEntry({ ...itemNow, level }, { repo: 'repo-a' }).errors.some((e) => e.code === 'LEVEL_NOT_PUBLIC'));
+    }
+    const lvlForged = await writePublicEntry(root, { ...built.entry, id: 'gateway-502-ws', level: 'workspace' }, { repo: 'repo-a' });
+    assert.equal(lvlForged.ok, false);
+    assert.ok(lvlForged.errors.some((e) => e.code === 'LEVEL_NOT_PUBLIC'));
     assert.ok(buildPublicEntry({ ...itemNow, kind: 'invariant' }, { repo: 'repo-a' }).errors.some((e) => e.code === 'INVALID_TYPE'));
 
     // verified 必须有有效 VerifyRecord
@@ -1238,6 +1243,26 @@ test('VerifyRecord 绑定目标条目：无关记录被拒、内容改动失效�
     const stale = validateVerifyRefs(root, aNow.verifyRefs, { id: a.id, hash: verifyTargetHash(changed) });
     assert.equal(stale.ok, false);
     assert.match(stale.reason, /TARGET_CHANGED/);
+    // 环境改动（env / problem.env / scope.env）同样使旧记录失效
+    const envAdded = await addKnowledge(root, {
+      rule: '环境绑定验证条目', kind: 'fact', repos: ['repo-a'], tags: ['envbind'],
+      env: { os: 'linux' }, problem: { symptom: 's', env: { os: 'linux' } },
+      scope: { repos: ['repo-a'], env: { os: 'linux' } },
+    });
+    const envOk = await verifyKnowledge(root, { id: envAdded.item.id, command: OK_CMD, cwd: root });
+    assert.equal(envOk.ok, true);
+    const envNow = (await readKnowledge(root)).items.find((x) => x.id === envAdded.item.id);
+    assert.equal(validateVerifyRefs(root, envOk.item.verifyRefs, { id: envNow.id, hash: verifyTargetHash(envNow) }).ok, true);
+    const envVariants = [
+      { ...envNow, env: { ...envNow.env, os: 'windows' } },
+      { ...envNow, problem: { ...envNow.problem, env: { os: 'windows' } } },
+      { ...envNow, scope: { ...envNow.scope, env: { os: 'windows' } } },
+    ];
+    for (const changedEnv of envVariants) {
+      const res = validateVerifyRefs(root, envOk.item.verifyRefs, { id: envNow.id, hash: verifyTargetHash(changedEnv) });
+      assert.equal(res.ok, false);
+      assert.match(res.reason, /TARGET_CHANGED/);
+    }
     // cwd 越界 → 拒且不写记录
     const beforeCount = readVerifyRecords(root).length;
     const out = await verifyKnowledge(root, { id: a.id, command: OK_CMD, cwd: outside });
@@ -1259,4 +1284,68 @@ test('VerifyRecord 绑定目标条目：无关记录被拒、内容改动失效�
     rmSync(root, { recursive: true, force: true });
     rmSync(outside, { recursive: true, force: true });
   }
+});
+
+test('addKnowledge 的 verified 校验绑定最终落盘 id：显式 id 不被偷换、合并条目按已有 id 校验', async () => {
+  const root = tmpWs();
+  try {
+    const rec = runVerify(root, {
+      command: OK_CMD, cwd: root,
+      target: { id: 'k-pre', rule: '预验证显式 id 条目', kind: 'fact', repos: ['repo-a'], tags: ['idbind'] },
+    });
+    await assert.rejects(
+      () => addKnowledge(root, {
+        id: 'k-pre', rule: '预验证显式 id 条目', kind: 'fact', repos: ['repo-a'], tags: ['idbind'],
+        status: 'verified', verifyRefs: [rec.id],
+      }),
+      (e) => e.code === 'VERIFY_REQUIRED' && /TARGET_MISMATCH/.test(e.message),
+    );
+    assert.equal((await readKnowledge(root)).items.some((x) => x.rule === '预验证显式 id 条目'), false);
+
+    // 合并到已有条目：按已有条目 id 校验，有效记录保留
+    const { item: first } = await addKnowledge(root, { rule: '合并校验已有 id 条目', kind: 'fact', repos: ['repo-a'], tags: ['mergeid'] });
+    const v = await verifyKnowledge(root, { id: first.id, command: OK_CMD, cwd: root });
+    assert.equal(v.ok, true);
+    const again = await addKnowledge(root, {
+      rule: '合并校验已有 id 条目', kind: 'fact', repos: ['repo-a'], tags: ['mergeid'],
+      status: 'verified', verifyRefs: [v.record.id],
+    });
+    assert.equal(again.merged, true);
+    assert.equal(again.item.id, first.id);
+    assert.equal(validateVerifyRefs(root, again.item.verifyRefs, { id: again.item.id, hash: verifyTargetHash(again.item) }).ok, true);
+    assert.equal((await readKnowledge(root)).items.filter((x) => x.rule === '合并校验已有 id 条目').length, 1);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('对账只认校验通过的公开条目：无效公开文件不删除/降级本地 verified 条目', async () => {
+  const root = tmpWs();
+  try {
+    const { item } = await addKnowledge(root, {
+      rule: '对账保护本地有效条目', kind: 'problem', repos: ['repo-a'], tags: ['reconcile'],
+      problem: { symptom: 'x', rootCause: 'y', solution: 'z' },
+    });
+    await verifyKnowledge(root, { id: item.id, command: OK_CMD, cwd: root });
+    const itemNow = (await readKnowledge(root)).items.find((x) => x.id === item.id);
+    const built = buildPublicEntry(itemNow, { repo: 'repo-a' });
+    assert.equal(built.ok, true);
+    const written = await writePublicEntry(root, built.entry, { repo: 'repo-a' });
+    assert.equal(written.ok, true);
+    // 篡改公开文件正文注入敏感样本 → 结构可读但校验失败
+    const token = `ghp_${'B'.repeat(36)}`;
+    writeFileSync(written.path, `${readFileSync(written.path, 'utf8')}\n泄漏 ${token}\n`);
+    const kb = readPublicKB(root);
+    assert.equal(kb.entries.length, 1);
+    assert.equal(kb.entries[0].valid, false);
+    assert.ok(kb.entries[0].errors.some((e) => e.code === 'SENSITIVE_CONTENT'));
+    const rec = await reconcilePublicKB(root);
+    assert.equal(rec.conflicts.length, 0);
+    assert.deepEqual(rec.projection, []);
+    assert.ok(rec.warnings.some((w) => w.code === 'SENSITIVE_CONTENT'));
+    const local = (await readKnowledge(root)).items.find((x) => x.id === item.id);
+    assert.ok(local, '无效公开条目不得移除本地 verified 条目');
+    assert.equal(local.status, 'verified');
+    assert.equal(local.conflict, undefined);
+    const r = await retrieveKnowledge(root, { query: '对账保护本地有效条目', repos: ['repo-a'], includeMemory: false });
+    assert.equal(r.hits.some((h) => h.id === item.id && h.layer === 'private'), true);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
