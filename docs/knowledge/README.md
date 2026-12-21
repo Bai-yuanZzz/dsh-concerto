@@ -64,7 +64,7 @@
 2. 用唯一验证执行器跑真实命令/测试，写入不可覆盖的 `VerifyRecord`：
    - 编程入口：`lib/concerto-verify-runner.js` 的 `runVerify(root, { testId })` 或 `verifyKnowledge(root, { id, testId | command })`。
    - 成功回写条目 `status=verified` 与 `verifyRefs`；失败标 `stale` 并累计 `feedback.failures`。
-3. 在 worktree 里发布：`buildPublicEntry(item, { repo, confirm, crossProject })` → `writePublicEntry(root, entry, { repo, confirm })`，写 `docs/knowledge/<id>.md`；跨项目条目缺 `confirm:true` 或 `shareable:true` 直接拒。
+3. 在 worktree 里发布：`buildPublicEntry(item, { repo, confirm, crossProject, root })` → `writePublicEntry(root, entry, { repo, confirm })`，写 `docs/knowledge/<id>.md`；跨项目条目缺 `confirm:true` 或 `shareable:true` 直接拒；发布路径会用本地条目当前内容（`verifyTargetHash`）复核 `verifyRefs`，内容改过即拒 `TARGET_CHANGED`。
 4. 走现有 `code_op` 审校、PR、合并链进入 main。合并后仓库文件成为 canonical，本地同 id 投影在 `reconcilePublicKB(root)` 时刷新；冲突时以仓库为准并标 stale。
 5. 退役/修改公开条目只经 PR 改仓库文件（删除或改 `stale` 并写理由），不直接改本机缓存。
 

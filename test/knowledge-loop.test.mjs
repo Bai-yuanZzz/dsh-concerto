@@ -1150,9 +1150,43 @@ test('统一检索私有记忆层含历史单台账报告（.Concerto/issues 的
 test('脱敏：私网地址各段（10/192.168/172.16-31）都拦截并 redact', () => {
   for (const ip of ['10.0.0.5', '192.168.1.5', '172.16.5.9', '172.31.255.1']) {
     assert.ok(scanSensitive(`host ${ip} offline`).some((h) => h.kind === 'private-ip'), `${ip} 应命中 private-ip`);
-    assert.ok(previewSensitive(`host ${ip} offline`).includes('[REDACTED:private-ip]'), `${ip} 应被脱敏`);
+    const red = previewSensitive(`host ${ip} offline`);
+    assert.ok(red.includes('[REDACTED:private-ip]'), `${ip} 应被脱敏`);
+    assert.equal(red.includes(ip), false, `${ip} 脱敏后不应残留任何片段: ${red}`);
+    assert.equal(red, 'host [REDACTED:private-ip] offline');
   }
   assert.equal(scanSensitive('version 1.0.0.1 / host 8.8.8.8').some((h) => h.kind === 'private-ip'), false);
+  assert.equal(scanSensitive('version 10.1.2 / build 172.15.0.1').some((h) => h.kind === 'private-ip'), false);
+  assert.equal(redactSensitive('version 10.1.2'), 'version 10.1.2');
+  assert.equal(scanSensitive('version 110.0.0.5 / build 10.0.0.5123').some((h) => h.kind === 'private-ip'), false);
+});
+
+test('发布路径复核 VerifyRecord：条目内容改动后 buildPublicEntry/writePublicEntry 均拒 TARGET_CHANGED', async () => {
+  const root = tmpWs();
+  try {
+    const { item } = await addKnowledge(root, {
+      rule: '发布绑定检查', kind: 'fact', repos: ['repo-a'], tags: ['pub-bind'],
+    });
+    await verifyKnowledge(root, { id: item.id, command: OK_CMD, cwd: root });
+    const verified = (await readKnowledge(root)).items.find((x) => x.id === item.id);
+    assert.equal(buildPublicEntry(verified, { repo: 'repo-a', root }).ok, true);
+
+    const store = await readKnowledge(root);
+    store.items.find((x) => x.id === item.id).rule = '发布绑定检查（改过）';
+    await writeStore(root, store);
+    const changed = (await readKnowledge(root)).items.find((x) => x.id === item.id);
+    const built = buildPublicEntry(changed, { repo: 'repo-a', root });
+    assert.equal(built.ok, false);
+    assert.ok(built.errors.some((e) => e.code === 'TARGET_CHANGED'), JSON.stringify(built.errors));
+
+    // 用改前内容构造公开条目直接落盘：本地条目内容已变，同样拒
+    const oldEntry = publicEntryViewForPublish(verified, 'repo-a');
+    oldEntry.updatedAt = new Date().toISOString();
+    const written = await writePublicEntry(root, oldEntry, { repo: 'repo-a' });
+    assert.equal(written.ok, false);
+    assert.ok(written.errors.some((e) => e.code === 'TARGET_CHANGED'), JSON.stringify(written.errors));
+    assert.equal(existsSync(join(root, 'docs', 'knowledge', `${item.id}.md`)), false);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test('空/空白 fingerprint 不算确定性选项：不绕过 query 过滤', async () => {
