@@ -7,8 +7,8 @@
 | 模块 | 职责 |
 |---|---|
 | `lib/concerto-knowledge-store.js` | 知识 schema 白名单新增 `kind/level/scope/problem/verifyRefs/env/feedback/owner/reviewAfter/trust/supersedes/supersededBy/shareable/negative/adrRefs/conflict`；`scope:{repos,folders,roles,env}` 落盘并合并取并集；`draft` 不参与默认召回；`verified` 必须有执行器记录；入参带 `verify` 直接抛 `UNTRUSTED_VERIFY`；`sourceKeys` 持久去重，展示用 `source[]` 有界 |
-| `lib/concerto-verify-records.js` | `VerifyRecord` 只追加落 `.Concerto/memory/audit/verify-records.jsonl`（主工作区）；id 由执行器 nonce 派生；校验拒绝非执行器记录 |
-| `lib/concerto-verify-runner.js` | 唯一验证执行器：`runVerify` 真实跑 `testId`（`node --test <testId>`，路径锚定在工作目录内）或 `command`，落记录（命令、退出码、输出 hash、时间、环境、commit、runner）；`verifyKnowledge` 回写 `status=verified` / 失败 `stale`+`feedback.failures`；成功时 `trust` 升为 `observed`（外搜 `unverified` 来源经本地复现后升级）；成功后只作废与本次 query/条目相关（scope 对得上且词集重合）的未过期负结果，不按仓库整体清空 |
+| `lib/concerto-verify-records.js` | `VerifyRecord` 只追加落 `.Concerto/memory/audit/verify-records.jsonl`（主工作区）；id 由执行器 nonce 派生；校验拒绝非执行器记录；记录绑定目标条目 `targetId` + 内容指纹 `targetHash`，条目校验时要求两者一致（换条目 / 改内容均拒） |
+| `lib/concerto-verify-runner.js` | 唯一验证执行器：`runVerify` 真实跑 `testId`（`node --test <testId>`，路径锚定在工作目录内）或 `command`（`cwd` 必须落在工作区内，越界返回 `CWD_OUT_OF_ROOT`），落记录（命令、退出码、输出 hash、时间、环境、commit、runner、`targetId`/`targetHash`）；`verifyKnowledge` 回写 `status=verified` / 失败 `stale`+`feedback.failures`；执行期间条目内容被改则返回 `TARGET_CHANGED` 不挂记录；成功时 `trust` 升为 `observed`（外搜 `unverified` 来源经本地复现后升级）；成功后只作废与本次 query/条目相关（scope 对得上且词集重合）的未过期负结果，不按仓库整体清空 |
 | `lib/concerto-private-root.js` | X2：私有知识、验证记录、反馈、负结果的写操作解析到**主工作区**根，副本内不留第二份真相 |
 | `lib/concerto-public-kb.js` | 仓库公开知识库 `docs/knowledge/`：schema/脱敏校验、一条目一文件、`adrRefs` 只存引用+hash、repo 优先对账与 `id+hash` 投影（合入后本地完整条目移除，只留投影，不再保留第二份 verified）、preview 敏感信息 redact |
 | `lib/concerto-knowledge-loop.js` | 统一检索 `retrieveKnowledge`、命中/失败反馈回写、负结果缓存（TTL 默认 7 天）、外部搜索权限适配器 |
@@ -46,7 +46,7 @@
 - 跨项目发布：`buildPublicEntry(item, { repo, crossProject, confirm })` 与落盘边界 `writePublicEntry(root, entry, { repo, confirm })` 都要求 `shareable:true` 且 `confirm:true`（多仓库条目在 `validatePublicEntry` 同样拦）；安装级出厂知识不自动进仓库知识库。
 - 公开 `verified` 条目：写路径要求本机 `VerifyRecord` 支撑；仓库文件读回按 canonical 口径校验（`verifyRefs` 非空即可），换 clone 不因本机没有审计记录而失效。
 - `fingerprint` 随 `canonicalPublicEntry` / `publicEntryViewFromItem` 保留，仓库 KB 的确定性指纹检索生效。
-- `verifyRefs` 只追加成功记录（失败记录留在审计日志与 `feedback.failures`），失败后重验成功可恢复召回。
+- `verifyRefs` 只追加成功记录（失败记录留在审计日志与 `feedback.failures`），且记录必须绑定该条目（`targetId` 一致、内容指纹未变；内容改动须重验）；失败后重验成功可恢复召回。
 - 公开条目只存 `adrRefs` 引用（id 精确匹配，`ADR-1` 不匹配 `ADR-10`）；`reconcilePublicKB` 以仓库为 canonical：同 id 内容一致时移除本地完整条目（只留 `kb-projection.json` 的 id+hash 投影），内容冲突时本地标 `stale` + `conflict:"repo-canonical"`；对账与 `buildPublicEntry` 共用 `publicEntryViewForPublish` 视图（跨项目发布的 `scope.repos` 并上目标仓库、`PR`/`commits` 本地缺失时沿用公开条目、`status` 按本地实际值比对，draft↔draft 不再被强置 verified）。每条按自身公开条目补回发布时并上的目标仓库计算本地对照视图，不拿第一条的仓库套全部。
 - 公开写入路径仍是 worktree → 审校 → PR → 合并，不新增管理角色；格式与校验见 `docs/knowledge/README.md`。`writePublicEntry` 硬闸：只允许在 issue worktree（路径末三段 `.Concerto/worktrees/issue-*`）内发布，主工作区/普通目录直接返回 `PUBLISH_REQUIRES_WORKTREE` 并提示走 `code_op dispatch`；`code_memory knowledgeOp:"publish"` 只把 `docs/knowledge/<id>.md` 写进该副本，之后的审校与合并沿用现有 `code_op` worktree/PR/合并链（工具不自行调用 code_op，也不直接改主干）。
   已知限制：该硬闸按路径形状判定，不是 git worktree 实证（不校验 `.git` link/分支）；在受信任的会话环境里作为防误写闸用，不能当作对抗性安全边界。

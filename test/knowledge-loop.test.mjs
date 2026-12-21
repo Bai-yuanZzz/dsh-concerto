@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 
 import {
   addKnowledge, readKnowledge, writeStore, listKnowledge,
-  runVerify, verifyKnowledge, VERIFY_RUNNER_ID, readVerifyRecords, validateVerifyRefs,
+  runVerify, verifyKnowledge, VERIFY_RUNNER_ID, readVerifyRecords, validateVerifyRefs, verifyTargetHash,
   retrieveKnowledge, recordKnowledgeFeedback, addNegativeKnowledge, externalSearch, SEARCH_LAYER_ORDER,
   writePublicEntry, readPublicKB, validatePublicEntry, buildPublicEntry, reconcilePublicKB, readKBProjection,
   scanSensitive, redactSensitive, previewSensitive, hashPublicEntry,
@@ -102,7 +102,7 @@ test('验证执行器：唯一 VerifyRecord、真实进程退出码、不可篡�
     assert.ok('commit' in ok.record);
     assert.equal(ok.item.status, 'verified');
     assert.ok(ok.item.verifyRefs.includes(ok.record.id));
-    assert.equal(validateVerifyRefs(root, ok.item.verifyRefs).ok, true);
+    assert.equal(validateVerifyRefs(root, ok.item.verifyRefs, { id: ok.item.id, hash: verifyTargetHash(ok.item) }).ok, true);
     assert.equal(readVerifyRecords(root).length, 1);
     assert.equal(readVerifyRecords(root)[0].runner, VERIFY_RUNNER_ID);
 
@@ -473,7 +473,7 @@ test('失败→修复→重验成功：旧失败记录不堵死召回（verifyRe
     assert.equal(good.ok, true);
     assert.equal(good.item.status, 'verified');
     assert.equal(good.item.verifyRefs.includes(bad.record.id), false);
-    assert.equal(validateVerifyRefs(root, good.item.verifyRefs).ok, true);
+    assert.equal(validateVerifyRefs(root, good.item.verifyRefs, { id: good.item.id, hash: verifyTargetHash(good.item) }).ok, true);
     r = await retrieveKnowledge(root, { query: '重验恢复例子', repos: ['repo-a'], includeMemory: false });
     assert.equal(r.hits.some((h) => h.id === item.id), true);
     // 失败记录仍在审计日志
@@ -498,7 +498,7 @@ test('公开库写闸：跨项目须 shareable+confirm（validate/write 边界�
 
     // 直接构造跨项目条目绕过 buildPublicEntry：write/validate 必须拒
     const forged = {
-      ...built.entry, id: 'cross-forged', shareable: false,
+      ...built.entry, shareable: false,
       scope: { ...built.entry.scope, repos: ['repo-a', 'repo-other'] },
     };
     const direct = await writePublicEntry(root, forged, { repo: 'repo-a' });
@@ -507,9 +507,13 @@ test('公开库写闸：跨项目须 shareable+confirm（validate/write 边界�
     const noConfirm = await writePublicEntry(root, { ...forged, shareable: true }, { repo: 'repo-a' });
     assert.equal(noConfirm.ok, false);
     assert.ok(noConfirm.errors.some((e) => e.code === 'CONFIRM_REQUIRED'));
-    assert.equal(existsSync(join(root, 'docs', 'knowledge', 'cross-forged.md')), false);
+    assert.equal(existsSync(join(root, 'docs', 'knowledge', `${item.id}.md`)), false);
     const confirmed = await writePublicEntry(root, { ...forged, shareable: true }, { repo: 'repo-a', confirm: true });
     assert.equal(confirmed.ok, true);
+    // 换 id 复用别人的 VerifyRecord → 绑定校验拒绝
+    const renamed = await writePublicEntry(root, { ...built.entry, id: 'cross-forged' }, { repo: 'repo-a' });
+    assert.equal(renamed.ok, false);
+    assert.ok(renamed.errors.some((e) => e.code === 'VERIFY_RECORD_MISSING'));
 
     // fingerprint 写入文件、读回仍在，确定性检索命中
     const written = await writePublicEntry(root, built.entry, { repo: 'repo-a' });
@@ -1141,4 +1145,78 @@ test('统一检索私有记忆层含历史单台账报告（.Concerto/issues 的
     r = await retrieveKnowledge(root, { issue: '42', repos: ['repo-a'] });
     assert.equal(r.hits.some((h) => h.kind === 'issue' && h.id === 'issue:42'), true);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('脱敏：私网地址各段（10/192.168/172.16-31）都拦截并 redact', () => {
+  for (const ip of ['10.0.0.5', '192.168.1.5', '172.16.5.9', '172.31.255.1']) {
+    assert.ok(scanSensitive(`host ${ip} offline`).some((h) => h.kind === 'private-ip'), `${ip} 应命中 private-ip`);
+    assert.ok(previewSensitive(`host ${ip} offline`).includes('[REDACTED:private-ip]'), `${ip} 应被脱敏`);
+  }
+  assert.equal(scanSensitive('version 1.0.0.1 / host 8.8.8.8').some((h) => h.kind === 'private-ip'), false);
+});
+
+test('空/空白 fingerprint 不算确定性选项：不绕过 query 过滤', async () => {
+  const root = tmpWs();
+  try {
+    const { item } = await addKnowledge(root, {
+      rule: '缓存预热策略甲', kind: 'fact', repos: ['repo-a'], tags: ['fpempty'],
+    });
+    await verifyKnowledge(root, { id: item.id, command: OK_CMD, cwd: root });
+    const built = buildPublicEntry((await readKnowledge(root)).items.find((x) => x.id === item.id), { repo: 'repo-a' });
+    assert.equal((await writePublicEntry(root, built.entry, { repo: 'repo-a' })).ok, true);
+    for (const fp of ['', '   ']) {
+      const r = await retrieveKnowledge(root, { query: '完全无关词zzz', fingerprint: fp, repos: ['repo-a'], includeMemory: false });
+      assert.equal(r.hits.some((h) => h.id === item.id), false, `空 fingerprint (${JSON.stringify(fp)}) 不应绕过 query 过滤`);
+    }
+    const miss = await retrieveKnowledge(root, { fingerprint: 'none-such', repos: ['repo-a'], includeMemory: false });
+    assert.equal(miss.hits.some((h) => h.id === item.id), false, '非空 fingerprint 不匹配时也不应命中');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('VerifyRecord 绑定目标条目：无关记录被拒、内容改动失效；command cwd 必须落在工作区内', async () => {
+  const root = tmpWs();
+  const outside = mkdtempSync(join(tmpdir(), 'kb-outside-'));
+  try {
+    const { item: a } = await addKnowledge(root, { rule: '验证绑定条目甲', kind: 'fact', repos: ['repo-a'], tags: ['bind'] });
+    const { item: b } = await addKnowledge(root, { rule: '验证绑定条目乙', kind: 'fact', repos: ['repo-a'], tags: ['bind'] });
+    const ok = await verifyKnowledge(root, { id: a.id, command: OK_CMD, cwd: root });
+    assert.equal(ok.ok, true);
+    assert.equal(ok.record.targetId, a.id);
+    assert.match(ok.record.targetHash, /^[a-f0-9]{16}$/);
+    const aNow = (await readKnowledge(root)).items.find((x) => x.id === a.id);
+    const bNow = (await readKnowledge(root)).items.find((x) => x.id === b.id);
+    assert.equal(validateVerifyRefs(root, ok.item.verifyRefs, { id: a.id, hash: verifyTargetHash(aNow) }).ok, true);
+    // 无关条目附上甲的记录 → 拒
+    const cross = validateVerifyRefs(root, ok.item.verifyRefs, { id: b.id, hash: verifyTargetHash(bNow) });
+    assert.equal(cross.ok, false);
+    assert.match(cross.reason, /TARGET_MISMATCH/);
+    // 直接篡改条目：乙挂甲的成功记录并自称 verified → 检索不召回
+    const store = await readKnowledge(root);
+    const bRec = store.items.find((x) => x.id === b.id);
+    bRec.status = 'verified';
+    bRec.verifyRefs = [ok.record.id];
+    await writeStore(root, store);
+    const r = await retrieveKnowledge(root, { query: '验证绑定条目乙', repos: ['repo-a'], includeMemory: false });
+    assert.equal(r.hits.some((h) => h.id === b.id), false);
+    assert.ok((r.warnings ?? []).some((w) => w.code === 'missing-verify-record' && w.id === b.id));
+    // 内容改动后旧记录失效
+    const changed = { ...aNow, rule: '验证绑定条目甲（改过）' };
+    const stale = validateVerifyRefs(root, aNow.verifyRefs, { id: a.id, hash: verifyTargetHash(changed) });
+    assert.equal(stale.ok, false);
+    assert.match(stale.reason, /TARGET_CHANGED/);
+    // cwd 越界 → 拒且不写记录
+    const beforeCount = readVerifyRecords(root).length;
+    const out = await verifyKnowledge(root, { id: a.id, command: OK_CMD, cwd: outside });
+    assert.equal(out.code, 'CWD_OUT_OF_ROOT');
+    assert.equal(out.record, null);
+    assert.equal(readVerifyRecords(root).length, beforeCount);
+    // 工作区内的子目录可用
+    const sub = join(root, 'sub');
+    mkdirSync(sub, { recursive: true });
+    const subOk = await verifyKnowledge(root, { id: a.id, command: OK_CMD, cwd: sub });
+    assert.equal(subOk.ok, true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+  }
 });
