@@ -16,6 +16,7 @@ import { upsertIssue, getIssue } from '../lib/concerto-store.js';
 import { mergeWorkspace } from '../lib/concerto-gates-merge.js';
 import { eventsDir } from '../lib/concerto-memory-events.js';
 import { gitDouble } from './git-double.mjs';
+import { PROTECTED_CORE } from '../lib/concerto-core-guard.js';
 
 const PASS_REVIEW = { verdict: 'PASS', by: 'r1', at: new Date().toISOString() };
 
@@ -110,4 +111,46 @@ test('过期的 skip 不再继承：REVIEW_REQUIRED + expiredAt + skip_expire �
   assert.ok(existsSync(eventsFile), 'skip 事件文件应存在');
   const lines = readFileSync(eventsFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
   assert.ok(lines.some((e) => e.kind === 'skip_expire' && e.issue === '902' && e.gate === 'review'), JSON.stringify(lines));
+});
+
+test('受保护核心清单覆盖判据零件与合并锁', () => {
+  for (const f of [
+    'lib/constraint-shell-scan.js',
+    'lib/constraint-doc-line-ref.js',
+    'lib/constraint-replay.js',
+    'lib/concerto-merge-lock.js',
+  ]) {
+    assert.ok(PROTECTED_CORE.includes(f), `${f} 应在受保护核心清单`);
+  }
+});
+
+test('继承未过期的 skip：原样保留 expiresAt，不重发 skip_grant', async () => {
+  const dir = await makeRepo(
+    { 'lib/other.js': 'x\n' },
+    (d) => writeFileSync(join(d, 'lib/other.js'), 'x\ny\n'),
+  );
+  const future = new Date(Date.now() + 3600_000).toISOString();
+  await upsertIssue(dir, {
+    id: '903', title: 't', status: 'REVIEW', worktree: dir, write_scope: ['**'],
+    review: PASS_REVIEW,
+    reviewSkip: {
+      at: new Date(Date.now() - 7200_000).toISOString(), by: 'u', reason: 'pass',
+      overrode: 'PASS', expiresAt: future,
+    },
+  });
+  const res = await mergeWorkspace({
+    issue: await getIssue(dir, '903'), dir, runCommand: gateFor('903', dir), skipAudit: true, skipTest: true,
+  });
+  assert.equal(res.ok, true, JSON.stringify(res));
+  const row = await getIssue(dir, '903');
+  assert.equal(row.reviewSkip.expiresAt, future, JSON.stringify(row.reviewSkip));
+  const eventsFile = join(eventsDir(dir), 'workspace.jsonl');
+  const lines = existsSync(eventsFile)
+    ? readFileSync(eventsFile, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l))
+    : [];
+  assert.equal(
+    lines.filter((e) => (e.kind === 'skip_grant' || e.type === 'skip_grant') && e.gate === 'review').length,
+    0,
+    JSON.stringify(lines),
+  );
 });
