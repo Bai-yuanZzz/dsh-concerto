@@ -39,7 +39,7 @@ test('rule add 回执带 root/file/total/注入字符，total 与文件里实际
   const dir = mkws();
   try {
     const concerto = makeConcertoTool(createTools, dir);
-    const res = await runRule(concerto, { action: 'rule', ruleOp: 'add', text: '回执必须能核对落点', scope: 'all' });
+    const res = await runRule(concerto, { action: 'rule', ruleOp: 'add', text: '回执必须能核对落点', scope: 'all', answers: { blocks: '测试', without: '测试', machine: '测试' } });
     const report = res.report;
     assertNamesTargetFile(report, dir);
     assert.ok(report.includes(`root=${resolve(dir)}`), `回执必须报解析后的 root：${report}`);
@@ -53,8 +53,8 @@ test('rule add 回执带 root/file/total/注入字符，total 与文件里实际
 test('rule list 带 role：同时说清「按角色过滤后 N 条 / 文件共 M 条」', async () => {
   const dir = mkws();
   try {
-    await addRule(dir, { text: '只有实现者看得到', scope: 'implementer' });
-    await addRule(dir, { text: '全员规则', scope: 'all' });
+    await addRule(dir, { answers: { blocks: '测试', without: '测试', machine: '测试' },  text: '只有实现者看得到', scope: 'implementer' });
+    await addRule(dir, { answers: { blocks: '测试', without: '测试', machine: '测试' },  text: '全员规则', scope: 'all' });
     const concerto = makeConcertoTool(createTools, dir);
     const res = await runRule(concerto, { action: 'rule', ruleOp: 'list', role: 'reviewer' });
     assert.match(res.report, /按角色过滤后 1 条 \/ 文件共 2 条（role=reviewer）/, `过滤差异必须写清：${res.report}`);
@@ -84,7 +84,7 @@ test('改名前的旧 writer 戳：rule list 正常列规则且不追加旁路�
 test('role 视角：注入字符与该角色实际注入块同源，不是文件全量块', async () => {
   const dir = mkws();
   try {
-    await addRule(dir, { text: '只有实现者看得到', scope: 'implementer' });
+    await addRule(dir, { answers: { blocks: '测试', without: '测试', machine: '测试' },  text: '只有实现者看得到', scope: 'implementer' });
     const concerto = makeConcertoTool(createTools, dir);
     const full = rulesSectionText(dir).length;
     assert.ok(full > 0, '前置：文件全量块非空');
@@ -99,7 +99,7 @@ test('role 视角：注入字符与该角色实际注入块同源，不是文件
 test('角色滤空：不再补一句「尚无工作区规则」自打嘴', async () => {
   const dir = mkws();
   try {
-    await addRule(dir, { text: '只有实现者看得到', scope: 'implementer' });
+    await addRule(dir, { answers: { blocks: '测试', without: '测试', machine: '测试' },  text: '只有实现者看得到', scope: 'implementer' });
     const concerto = makeConcertoTool(createTools, dir);
     const res = await runRule(concerto, { action: 'rule', ruleOp: 'list', role: 'security' });
     assert.match(res.report, /按角色过滤后 0 条 \/ 文件共 1 条（role=security）/, `滤空要说清文件里其实有：${res.report}`);
@@ -129,7 +129,7 @@ test('坏数据：scope.kind=roles 却没有 roles（tags 也不是数组）时�
     const listed = await runRule(concerto, { action: 'rule', ruleOp: 'list' });
     assertNamesTargetFile(listed.report, dir);
     assert.ok(listed.report.includes('现共 1 条'), `坏数据下 total 仍要报：${listed.report}`);
-    const added = await runRule(concerto, { action: 'rule', ruleOp: 'add', text: '坏数据之后仍能加', scope: 'all' });
+    const added = await runRule(concerto, { action: 'rule', ruleOp: 'add', text: '坏数据之后仍能加', scope: 'all', answers: { blocks: '测试', without: '测试', machine: '测试' } });
     assertNamesTargetFile(added.report, dir);
     const removed = await runRule(concerto, { action: 'rule', ruleOp: 'remove', text: '坏范围的老规则' });
     assertNamesTargetFile(removed.report, dir);
@@ -154,7 +154,7 @@ test('反证：回执里没有 file 字段时，第 1 条的「点名目标文�
 
     const patchedTools = await import(pathToFileURL(join(tmp, 'lib', 'tools.js')).href);
     const concerto = makeConcertoTool(patchedTools.createTools, dir);
-    const res = await runRule(concerto, { action: 'rule', ruleOp: 'add', text: '没有 file 字段的回执', scope: 'all' });
+    const res = await runRule(concerto, { action: 'rule', ruleOp: 'add', text: '没有 file 字段的回执', scope: 'all', answers: { blocks: '测试', without: '测试', machine: '测试' } });
     assert.throws(() => assertNamesTargetFile(res.report, dir), /必须点名目标文件/, `缺 file 字段时断言必须红：${res.report}`);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
@@ -162,15 +162,20 @@ test('反证：回执里没有 file 字段时，第 1 条的「点名目标文�
   }
 });
 
-test('#284 回执分开报「可注入条数」与「已落判据条数」，gate 范围显示为已落判据', async () => {
+test('#324 回执分开报「可注入条数」与「已落判据条数」，@gate 文本写入被拒', async () => {
   const dir = mkws();
   try {
-    await addRule(dir, { text: '普通纪律' });
-    await addRule(dir, { text: '判据纪律 @gate:doc-line-ref-basis' });
+    await addRule(dir, { answers: { blocks: '测试', without: '测试', machine: '测试' },  text: '普通纪律' });
+    const refused = await addRule(dir, { answers: { blocks: '测试', without: '测试', machine: '测试' },  text: '判据纪律 @gate:doc-line-ref-basis' });
+    assert.equal(refused.error, 'RULE_GATE_REFUSED');
+    // 存量 gate 数据仍按「已落判据」统计，不混进可注入条数。
+    const doc = loadRules(dir);
+    mkdirSync(dirname(rulesPath(dir)), { recursive: true });
+    doc.rules.push({ id: 'r-legacy-gate', text: '旧判据纪律', scope: { kind: 'gate' }, tags: [], createdAt: '2026-01-01T00:00:00.000Z' });
+    writeFileSync(rulesPath(dir), JSON.stringify(doc, null, 2));
     const res = await runRule(makeConcertoTool(createTools, dir), { action: 'rule', ruleOp: 'list' });
-    // 反证：改回 stats 印 res.total 的旧写法，这里会报「现共 2 条」且没有 gate 说明。
     assert.match(res.report, /现共 1 条，另有 1 条已落判据（不进注入）/);
-    assert.match(res.report, /判据纪律 @gate:doc-line-ref-basis（已落判据）/, 'ruleScopeLabel 不该把 gate 说成全 Agent');
+    assert.match(res.report, /旧判据纪律（已落判据）/, 'ruleScopeLabel 不该把 gate 说成全 Agent');
     assert.equal(rulesReceipt(dir).total, 2, 'total 仍是文件真实条数');
     assert.equal(rulesReceipt(dir).injectable, 1);
     assert.equal(rulesReceipt(dir).gate, 1);
@@ -185,8 +190,8 @@ test('#284 opts.tags 空值语义进回执：null/[] 是「只留无标签规则
     // 反证：改回「空 tags 与不给 tags 混为一谈」的旧写法，这两条会报 off。
     assert.equal(rulesReceipt(dir, { tags: [] }).tagFilter, 'core-only');
     assert.equal(rulesReceipt(dir, { tags: null }).tagFilter, 'core-only');
-    await addRule(dir, { text: '核心纪律', tags: [] });
-    await addRule(dir, { text: '文档纪律', tags: ['docs'] });
+    await addRule(dir, { answers: { blocks: '测试', without: '测试', machine: '测试' },  text: '核心纪律', tags: [] });
+    await addRule(dir, { answers: { blocks: '测试', without: '测试', machine: '测试' },  text: '文档纪律', tags: ['docs'] });
     assert.ok(!rulesSectionText(dir, { tags: [] }).includes('文档纪律'), '空标签确实会挡掉有标签规则');
     assert.ok(rulesSectionText(dir).includes('文档纪律'), '不给 tags 才不收窄');
   } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -195,8 +200,18 @@ test('#284 opts.tags 空值语义进回执：null/[] 是「只留无标签规则
 test('#284 预算告警的「共 N 条」排除已落判据规则', async () => {
   const dir = mkws();
   try {
-    for (let i = 0; i < 20; i++) await addRule(dir, { text: `手工 ${i} ${'填'.repeat(100)}` });
-    for (let i = 0; i < 3; i++) await addRule(dir, { text: `判据 ${i} @gate:doc-line-ref-basis` });
+    const manual = Array.from({ length: 20 }, (_, i) => ({
+      id: `r-manual-${i}`, text: `手工 ${i} ${'填'.repeat(100)}`,
+      scope: { kind: 'all' }, tags: [], kind: 'manual', owner: 'tech-lead',
+      answers: { blocks: '测试', without: '测试', machine: '测试' },
+      createdAt: new Date(2026, 0, i + 1).toISOString(), source: 'chat',
+    }));
+    const gates = Array.from({ length: 3 }, (_, i) => ({
+      id: `r-gate-${i}`, text: `判据 ${i}`, scope: { kind: 'gate' }, tags: [],
+      createdAt: new Date(2026, 0, i + 1).toISOString(), source: 'chat',
+    }));
+    mkdirSync(dirname(rulesPath(dir)), { recursive: true });
+    writeFileSync(rulesPath(dir), JSON.stringify({ version: 1, rules: [...manual, ...gates], updatedAt: '' }));
     const sec = rulesSectionText(dir);
     // 反证：改回「用 doc.rules.length」的旧写法，告警会说 23 条。
     assert.match(sec, /工作区规则共 20 条，已超出每会话预算/, sec);
