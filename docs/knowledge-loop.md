@@ -25,14 +25,14 @@
 4. **本地私有记忆**：只认 `status=verified` 且有执行器 `VerifyRecord` 的条目；其余（记忆块、事件、历史单）作为私有层参考，不冒充 repo 级已验证。
 5. **未命中**：`degraded: "no-index-coverage"` + 同义词/标签建议；零命中不等于不存在。非法公开条目给 `invalid-public-entry`，`stale` 条目不作为有效命中。
 
-仓库归属默认取当前仓库（或 `opts.repos` 显式指定）；跨仓库读取必须显式指定仓库，不隐式联网、不隐式跨项目。
+仓库归属默认取 git 主工作树目录名（副本 cwd 也解析回主仓名，不因 `issue-N` 副本目录名漂移；非 git 目录回退私有根目录名），也可用 `opts.repos` 显式指定；跨仓库读取必须显式指定仓库，不隐式联网、不隐式跨项目。`issue` 确定性匹配按 `sourceKeys` 的 `#<issue>` 尾部锚定（`issue=1` 不命中 `#12`）。
 
 ## 外部搜索
 
-`externalSearch({ query, targets, maxQueries, approved, online, fetcher })`：
+`await externalSearch({ query, targets, maxQueries, approved, online, fetcher })`（异步：`fetcher` 返回 Promise 时等待真实结果）：
 
 - 未 `approved` → `executed:false, reason:"NOT_AUTHORIZED"`，**不调用** `fetcher`、不联网；
-- `online:false` → `OFFLINE` 降级；无 fetcher → `NO_FETCHER`；
+- `online:false` → `OFFLINE` 降级；无 fetcher → `NO_FETCHER`；fetcher 抛错/拒绝 → `FETCH_FAILED`；
 - 返回 `requested`（次数与目标）供审计；结果一律 `trust:"unverified"`，本地用执行器复现后才可转 `verified`。
 
 ## 反馈与负结果

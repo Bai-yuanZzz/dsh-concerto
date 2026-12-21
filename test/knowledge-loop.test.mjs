@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 
 import {
@@ -364,28 +364,46 @@ test('公开 KB 对齐：repo 优先、投影只存 id+hash、同 id 本地标 s
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test('外搜权限适配器：未授权绝不调 fetcher；离线降级；结果 unverified', () => {
+test('外搜权限适配器：未授权绝不调 fetcher；离线降级；结果 unverified', async () => {
   let called = 0;
   const fetcher = () => { called += 1; return [{ title: 't', url: 'https://example.test', snippet: 's' }]; };
-  const noAuth = externalSearch({ query: 'x', targets: ['https://example.test'], maxQueries: 2, approved: false, fetcher });
+  const noAuth = await externalSearch({ query: 'x', targets: ['https://example.test'], maxQueries: 2, approved: false, fetcher });
   assert.equal(noAuth.executed, false);
   assert.equal(noAuth.reason, 'NOT_AUTHORIZED');
   assert.equal(noAuth.degraded, 'external-not-authorized');
   assert.equal(called, 0);
   assert.equal(noAuth.trust, 'unverified');
 
-  const offline = externalSearch({ query: 'x', targets: ['https://example.test'], approved: true, online: false, fetcher });
+  const offline = await externalSearch({ query: 'x', targets: ['https://example.test'], approved: true, online: false, fetcher });
   assert.equal(offline.executed, false);
   assert.equal(offline.reason, 'OFFLINE');
   assert.equal(called, 0);
 
-  const ok = externalSearch({ query: 'x', targets: ['https://example.test'], maxQueries: 2, approved: true, fetcher });
+  const ok = await externalSearch({ query: 'x', targets: ['https://example.test'], maxQueries: 2, approved: true, fetcher });
   assert.equal(ok.executed, true);
   assert.equal(called, 1);
   assert.equal(ok.trust, 'unverified');
   assert.equal(ok.results.length, 1);
   assert.equal(ok.results[0].trust, 'unverified');
   assert.equal(ok.results[0].source, 'external');
+
+  // 异步 fetcher：await 真实结果与真实失败，不再丢弃 Promise 谎称 executed
+  const asyncOk = await externalSearch({
+    query: 'x', approved: true, maxQueries: 1,
+    fetcher: async () => [{ title: 'async-t', url: 'https://example.test/a', snippet: 's' }, { title: 'drop', url: 'https://example.test/b', snippet: 's' }],
+  });
+  assert.equal(asyncOk.executed, true);
+  assert.equal(asyncOk.pending, undefined);
+  assert.equal(asyncOk.results.length, 1);
+  assert.equal(asyncOk.results[0].title, 'async-t');
+  assert.equal(asyncOk.results[0].trust, 'unverified');
+  const asyncFail = await externalSearch({
+    query: 'x', approved: true,
+    fetcher: async () => { throw new Error('boom'); },
+  });
+  assert.equal(asyncFail.executed, false);
+  assert.equal(asyncFail.reason, 'FETCH_FAILED');
+  assert.match(asyncFail.detail, /boom/);
 });
 
 test('X2 副本纪律：worktree 里写私有知识落主工作区，不落副本', async () => {
@@ -553,7 +571,7 @@ test('端到端闭环：本地草稿→未授权外搜不联网→最小验证�
     assert.equal(r.hits.some((h) => h.id === item.id), false);
 
     let fetched = 0;
-    const ext = externalSearch({
+    const ext = await externalSearch({
       query: '构建产物缺失', targets: ['https://example.test'], approved: false,
       fetcher: () => { fetched += 1; return []; },
     });
@@ -598,5 +616,45 @@ test('端到端闭环：本地草稿→未授权外搜不联网→最小验证�
     assert.equal(stale.status, 'stale');
     r = await retrieveKnowledge(root, { query: '构建产物缺失', repos: ['repo-a'], includeMemory: false });
     assert.equal(r.hits.some((h) => h.layer === 'private' && h.id === item.id), false);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('worktree 默认召回：不传 repos 时按主工作树仓库身份命中私有 verified 条目', async () => {
+  const main = mkdtempSync(join(tmpdir(), 'kb-default-main-'));
+  const wt = mkdtempSync(join(tmpdir(), 'kb-default-wt-'));
+  rmSync(wt, { recursive: true, force: true });
+  try {
+    const repo = basename(main);
+    mkdirSync(join(main, '.Concerto', 'memory'), { recursive: true });
+    writeFileSync(join(main, 'README.md'), 'x\n');
+    execFileSync('git', ['init', '-q'], { cwd: main });
+    execFileSync('git', ['add', 'README.md'], { cwd: main });
+    execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '-m', 'init'], { cwd: main });
+    execFileSync('git', ['worktree', 'add', '-q', '-b', 'issue-default', wt], { cwd: main });
+
+    const { item } = await addKnowledge(wt, { rule: 'worktree 默认仓库召回', kind: 'fact', repos: [repo], tags: ['x'] });
+    await verifyKnowledge(wt, { id: item.id, command: OK_CMD, cwd: wt });
+    const r = await retrieveKnowledge(wt, { query: 'worktree 默认仓库召回', includeMemory: false });
+    assert.equal(r.repo, repo.toLowerCase());
+    assert.equal(r.hits.some((h) => h.layer === 'private' && h.id === item.id), true);
+    assert.equal(r.degraded, '');
+  } finally {
+    try { rmSync(wt, { recursive: true, force: true }); } catch { /* ignore */ }
+    rmSync(main, { recursive: true, force: true });
+  }
+});
+
+test('issue 确定性匹配按 #<issue> 尾部锚定：issue=1 不命中 #12', async () => {
+  const root = tmpWs();
+  try {
+    const { item } = await addKnowledge(root, {
+      rule: 'issue 锚定匹配验证', kind: 'fact', repos: ['repo-a'],
+      source: { issue: '12', repo: 'repo-a', role: 'worker' },
+    });
+    await verifyKnowledge(root, { id: item.id, command: OK_CMD, cwd: root });
+    let r = await retrieveKnowledge(root, { issue: '1', repos: ['repo-a'], includeMemory: false });
+    assert.equal(r.hits.some((h) => h.id === item.id), false);
+    r = await retrieveKnowledge(root, { issue: '12', repos: ['repo-a'], includeMemory: false });
+    assert.equal(r.hits.some((h) => h.id === item.id), true);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
