@@ -67,6 +67,7 @@ test('锁：同根（大小写/尾斜杠不同）串行执行，且 index.js 的
     await Promise.all([first, second]);
     assert.deepEqual(order, ['a-start', 'a-end', 'b-start']);
   } finally {
+    release();
     rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -87,6 +88,7 @@ test('锁：仓根与 .Concerto/worktrees/<id> 必须是同一把锁（否则手
     await Promise.all([first, second]);
     assert.deepEqual(order, ['root-start', 'root-end', 'wt-start']);
   } finally {
+    release();
     rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -109,6 +111,7 @@ test('code_merge：排队期间写的台账必须在锁内被读到（快照不�
     assert.notEqual(res.code, 'NO_ISSUE', `锁内读不到新写的台账：${JSON.stringify(res)}`);
     assert.equal(res.code, 'NO_WORKSPACE', JSON.stringify(res));
   } finally {
+    release();
     rmSync(dir, { recursive: true, force: true });
   }
 });
