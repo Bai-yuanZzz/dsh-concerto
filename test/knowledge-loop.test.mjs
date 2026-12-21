@@ -1,7 +1,7 @@
 // #325 知识闭环：schema 白名单、验证执行器（唯一 VerifyRecord）、统一检索层序、负结果缓存、公开知识库与投影、外搜权限。
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -30,6 +30,14 @@ function tmpWs(prefix = 'kb-loop-') {
   return wt;
 }
 after(() => { for (const p of tmpMains) { try { rmSync(p, { recursive: true, force: true }); } catch { /* ignore */ } } });
+
+// 公开 KB 对账只在主工作区（已合并后的 canonical）执行；测试模拟 merge 把副本文档带过去。
+function mainOf(root) { return resolve(root, '..', '..', '..'); }
+async function reconcileMerged(root) {
+  const main = mainOf(root);
+  cpSync(join(root, 'docs'), join(main, 'docs'), { recursive: true, force: true });
+  return reconcilePublicKB(main);
+}
 
 const NODE = JSON.stringify(process.execPath);
 const OK_CMD = `${NODE} -e "console.log('ok')"`;
@@ -351,7 +359,7 @@ test('公开 KB 对齐：repo 优先、投影只存 id+hash、同 id 本地标 s
     assert.equal(written.ok, true);
 
     // 初始对账：无冲突；投影只存 id+hash；本地完整副本转为只读投影（不再保留第二份 verified）
-    let rec = await reconcilePublicKB(root);
+    let rec = await reconcileMerged(root);
     assert.equal(rec.conflicts.length, 0);
     assert.deepEqual(rec.projection, [{ id: item.id, hash: written.hash }]);
     const proj = await readKBProjection(root);
@@ -372,7 +380,7 @@ test('公开 KB 对齐：repo 优先、投影只存 id+hash、同 id 本地标 s
     const store = await readKnowledge(root);
     store.items.push({ ...JSON.parse(JSON.stringify(itemNow)), rule: '合并策略约定（本地被改）' });
     await writeStore(root, store);
-    rec = await reconcilePublicKB(root);
+    rec = await reconcileMerged(root);
     assert.equal(rec.conflicts.length, 1);
     assert.equal(rec.conflicts[0].id, item.id);
     const local = (await readKnowledge(root)).items.find((x) => x.id === item.id);
@@ -384,7 +392,7 @@ test('公开 KB 对齐：repo 优先、投影只存 id+hash、同 id 本地标 s
     r = await retrieveKnowledge(root, { query: '合并策略', repos: ['repo-a'], includeMemory: false });
     assert.equal(r.hits.some((h) => h.layer === 'repo-kb' && h.id === item.id), false);
     assert.ok(r.warnings.some((w) => w.code === 'stale' && w.id === item.id));
-    rec = await reconcilePublicKB(root);
+    rec = await reconcileMerged(root);
     assert.ok(rec.warnings.some((w) => w.code === 'ADR_HASH_MISMATCH'));
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
@@ -517,8 +525,10 @@ test('公开库写闸：跨项目须 shareable+confirm（validate/write 边界�
     assert.equal(noConfirm.ok, false);
     assert.ok(noConfirm.errors.some((e) => e.code === 'CONFIRM_REQUIRED'));
     assert.equal(existsSync(join(root, 'docs', 'knowledge', `${item.id}.md`)), false);
+    // 即使带 confirm，手改 scope 与本地条目视图不一致也必须拒（不能绕过 buildPublicEntry）
     const confirmed = await writePublicEntry(root, { ...forged, shareable: true }, { repo: 'repo-a', confirm: true });
-    assert.equal(confirmed.ok, true);
+    assert.equal(confirmed.ok, false);
+    assert.ok(confirmed.errors.some((e) => e.code === 'TARGET_CHANGED'));
     // 换 id 复用别人的 VerifyRecord → 绑定校验拒绝
     const renamed = await writePublicEntry(root, { ...built.entry, id: 'cross-forged' }, { repo: 'repo-a' });
     assert.equal(renamed.ok, false);
@@ -623,7 +633,7 @@ test('端到端闭环：本地草稿→未授权外搜不联网→最小验证�
     assert.equal(built.ok, true);
     const written = await writePublicEntry(root, built.entry, { repo: 'repo-a' });
     assert.equal(written.ok, true);
-    const rec = await reconcilePublicKB(root);
+    const rec = await reconcileMerged(root);
     assert.ok(rec.projection.some((p) => p.id === item.id));
     r = await retrieveKnowledge(root, { query: '构建产物缺失', repos: ['repo-a'], includeMemory: false });
     assert.equal(r.hits.some((h) => h.id === item.id && h.layer === 'repo-kb'), true);
@@ -862,7 +872,7 @@ test('reconcile 每条按自身仓库算哈希：两条不同仓库公开条目�
     assert.equal(builtB.ok, true);
     assert.equal((await writePublicEntry(root, builtA.entry, { repo: 'repo-a' })).ok, true);
     assert.equal((await writePublicEntry(root, builtB.entry, { repo: 'repo-b' })).ok, true);
-    const rec = await reconcilePublicKB(root);
+    const rec = await reconcileMerged(root);
     assert.equal(rec.conflicts.length, 0, `不应误报冲突: ${JSON.stringify(rec.conflicts)}`);
     assert.equal(rec.projection.length, 2);
   } finally { rmSync(root, { recursive: true, force: true }); }
@@ -1057,7 +1067,7 @@ test('reconcile 视图与发布共用：跨项目 scope、PR/commits、draft 状
     assert.equal(crossBuilt.ok, true);
     assert.deepEqual(crossBuilt.entry.scope.repos, ['repo-a', 'repo-b']);
     assert.equal((await writePublicEntry(root, crossBuilt.entry, { repo: 'repo-b', confirm: true })).ok, true);
-    let rec = await reconcilePublicKB(root);
+    let rec = await reconcileMerged(root);
     assert.equal(rec.conflicts.length, 0, `跨项目条目不应误报冲突: ${JSON.stringify(rec.conflicts)}`);
     assert.equal((await readKnowledge(root)).items.some((x) => x.id === cross.id), false);
 
@@ -1071,7 +1081,7 @@ test('reconcile 视图与发布共用：跨项目 scope、PR/commits、draft 状
     const prBuilt = buildPublicEntry(prNow, { repo: 'repo-a' });
     const prEntry = { ...prBuilt.entry, PR: ['#42'], commits: ['abc123'] };
     assert.equal((await writePublicEntry(root, prEntry, { repo: 'repo-a' })).ok, true);
-    rec = await reconcilePublicKB(root);
+    rec = await reconcileMerged(root);
     assert.equal(rec.conflicts.length, 0, `PR/commits 条目不应误报冲突: ${JSON.stringify(rec.conflicts)}`);
     assert.equal(rec.projection.some((p) => p.id === prItem.id), true);
 
@@ -1093,7 +1103,7 @@ test('reconcile 视图与发布共用：跨项目 scope、PR/commits、draft 状
     const draftEntry = publicEntryViewForPublish(draftNow, 'repo-a');
     assert.equal(draftEntry.status, 'draft');
     assert.equal((await writePublicEntry(root, draftEntry, { repo: 'repo-a' })).ok, true);
-    rec = await reconcilePublicKB(root);
+    rec = await reconcileMerged(root);
     assert.equal(rec.conflicts.length, 0, `draft 同内容不应误报冲突: ${JSON.stringify(rec.conflicts)}`);
     assert.equal(rec.projection.some((p) => p.id === draftItem.id), true);
     assert.equal((await readKnowledge(root)).items.some((x) => x.id === draftItem.id), false);
@@ -1341,7 +1351,7 @@ test('对账只认校验通过的公开条目：无效公开文件不删除/降�
     assert.equal(kb.entries.length, 1);
     assert.equal(kb.entries[0].valid, false);
     assert.ok(kb.entries[0].errors.some((e) => e.code === 'SENSITIVE_CONTENT'));
-    const rec = await reconcilePublicKB(root);
+    const rec = await reconcileMerged(root);
     assert.equal(rec.conflicts.length, 0);
     assert.deepEqual(rec.projection, []);
     assert.ok(rec.warnings.some((w) => w.code === 'SENSITIVE_CONTENT'));
@@ -1368,7 +1378,7 @@ test('审校回归：reconcile 清掉本地条目后，改写公开条目复用�
     const written = await writePublicEntry(root, built.entry, { repo: 'repo-a' });
     assert.equal(written.ok, true);
 
-    await reconcilePublicKB(root);
+    await reconcileMerged(root);
     assert.equal((await readKnowledge(root)).items.some((x) => x.id === item.id), false);
 
     const forged = { ...built.entry, title: '改写后的内容', solution: '伪造解法', updatedAt: new Date().toISOString() };
@@ -1446,4 +1456,124 @@ test('审校回归：reviewAfter 过期在检索与注入都提醒并降级，�
     const inj2 = await buildInjection(root, { role: 'worker', folders: ['lib'], repos: ['repo-a'] });
     assert.equal(inj2.ids.includes(fresh.id), true);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('审校回归4：副本 reconcile 被拒且不降级本地条目/不写主投影', async () => {
+  const root = tmpWs();
+  try {
+    const { item } = await addKnowledge(root, { rule: '副本对账不得降级本地', kind: 'fact', repos: ['repo-a'] });
+    await verifyKnowledge(root, { id: item.id, command: OK_CMD, cwd: root });
+    const main = mainOf(root);
+    const rec = await reconcilePublicKB(root);
+    assert.deepEqual(rec.projection, []);
+    assert.deepEqual(rec.conflicts, []);
+    assert.ok(rec.warnings.some((w) => w.code === 'RECONCILE_REQUIRES_MAIN_WORKTREE'));
+    const local = (await readKnowledge(root)).items.find((x) => x.id === item.id);
+    assert.equal(local?.status, 'verified');
+    assert.equal(existsSync(projectionFile(main)), false);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('审校回归4：伪造公开条目内容被拒，合法发布层元数据可更新', async () => {
+  const root = tmpWs();
+  try {
+    const { item } = await addKnowledge(root, {
+      rule: '公开内容一致性', kind: 'problem', repos: ['repo-a'],
+      problem: { symptom: 's', rootCause: 'c', solution: 'sol' },
+    });
+    await verifyKnowledge(root, { id: item.id, command: OK_CMD, cwd: root });
+    const now = (await readKnowledge(root)).items.find((x) => x.id === item.id);
+    const built = buildPublicEntry(now, { repo: 'repo-a' });
+    assert.equal(built.ok, true);
+    assert.equal((await writePublicEntry(root, built.entry, { repo: 'repo-a' })).ok, true);
+
+    const forged = { ...built.entry, title: '伪造标题', solution: '伪造解法' };
+    const bad = await writePublicEntry(root, forged, { repo: 'repo-a' });
+    assert.equal(bad.ok, false);
+    assert.ok(bad.errors.some((e) => e.code === 'TARGET_CHANGED'));
+    const bodyForged = await writePublicEntry(root, built.entry, { repo: 'repo-a', body: '# 伪造正文\n' });
+    assert.equal(bodyForged.ok, false);
+    assert.ok(bodyForged.errors.some((e) => e.code === 'TARGET_CHANGED'));
+
+    const meta = { ...built.entry, updatedAt: '2027-01-01T00:00:00.000Z', PR: ['#9'], commits: ['abc123'] };
+    const good = await writePublicEntry(root, meta, { repo: 'repo-a' });
+    assert.equal(good.ok, true);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('审校回归4：verify-runner ..cache 路径、并发删除、失败路径漂移', async () => {
+  const root = tmpWs();
+  try {
+    const { item: cacheItem } = await addKnowledge(root, { rule: '..cache 目录可用', kind: 'fact', repos: ['repo-a'] });
+    mkdirSync(join(root, '..cache'), { recursive: true });
+    const cacheOk = await verifyKnowledge(root, { id: cacheItem.id, command: OK_CMD, cwd: '..cache' });
+    assert.equal(cacheOk.ok, true);
+
+    const storePath = join(mainOf(root), '.Concerto', 'memory', 'knowledge.json');
+    const { item: delItem } = await addKnowledge(root, { rule: '并发删除目标', kind: 'fact', repos: ['repo-a'] });
+    writeFileSync(join(root, 'del-item.cjs'),
+      `const fs=require('fs');const p=${JSON.stringify(storePath)};const s=JSON.parse(fs.readFileSync(p,'utf8'));s.items=s.items.filter(x=>x.id!==${JSON.stringify(delItem.id)});fs.writeFileSync(p,JSON.stringify(s));`);
+    const deleted = await verifyKnowledge(root, { id: delItem.id, command: `${NODE} del-item.cjs`, cwd: root });
+    assert.equal(deleted.ok, false);
+    assert.equal(deleted.code, 'KNOWLEDGE_NOT_FOUND');
+
+    const { item: driftItem } = await addKnowledge(root, { rule: '失败并发漂移目标', kind: 'fact', repos: ['repo-a'] });
+    writeFileSync(join(root, 'drift-fail.cjs'),
+      `const fs=require('fs');const p=${JSON.stringify(storePath)};const s=JSON.parse(fs.readFileSync(p,'utf8'));const it=s.items.find(x=>x.id===${JSON.stringify(driftItem.id)});it.rule+=' 并发改';fs.writeFileSync(p,JSON.stringify(s));process.exit(3);`);
+    const drift = await verifyKnowledge(root, { id: driftItem.id, command: `${NODE} drift-fail.cjs`, cwd: root });
+    assert.equal(drift.ok, false);
+    assert.equal(drift.code, 'TARGET_CHANGED');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('审校回归4：负结果 folders 作用域作废、注入候选上限、合并后重新校验', async () => {
+  const root = tmpWs();
+  try {
+    const { item } = await addKnowledge(root, {
+      rule: '作用域文件夹关联条目', kind: 'fact', repos: ['repo-a'], scope: { folders: ['lib'] }, tags: ['other'],
+    });
+    const { item: neg } = await addNegativeKnowledge(root, {
+      query: '缓存失效', scope: { repos: ['repo-a'], folders: ['lib'] }, evidence: 'e', ttlMs: 60000,
+    });
+    await verifyKnowledge(root, { id: item.id, command: OK_CMD, cwd: root, query: '缓存失效' });
+    const negAfter = (await readKnowledge(root)).items.find((x) => x.id === neg.id);
+    assert.ok(Date.parse(negAfter.negative.expiresAt) <= Date.now(), 'folders 命中应作废旧负结果');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+
+  const capRoot = tmpWs();
+  try {
+    const store = await readKnowledge(capRoot);
+    for (let i = 0; i < 50; i += 1) {
+      store.items.push({
+        id: `k-inv-${i}`, rule: `无记录候选 ${i}`, detail: '', tags: ['lib'], repos: ['repo-a'],
+        source: [{ issue: String(i), role: 'worker', repo: 'repo-a' }], hits: 1000 - i,
+        status: 'verified', verifyRefs: ['v-missing'], createdAt: new Date().toISOString(),
+      });
+    }
+    await writeStore(capRoot, store);
+    const { item: active } = await addKnowledge(capRoot, {
+      rule: '候补有效条目', kind: 'fact', repos: ['repo-a'], tags: ['lib'],
+      source: { issue: '99', role: 'worker', repo: 'repo-a' },
+    });
+    const inj = await buildInjection(capRoot, { role: 'worker', folders: ['lib'], repos: ['repo-a'] });
+    assert.equal(inj.ids.includes(active.id), false, '候选上限后的条目不应被加载');
+    assert.equal(inj.ids.length, 0);
+  } finally { rmSync(capRoot, { recursive: true, force: true }); }
+
+  const mergeRoot = tmpWs();
+  try {
+    const base = {
+      rule: '合并后需按最终内容复验', kind: 'problem', repos: ['repo-a'],
+      problem: { symptom: 's1', rootCause: '旧根因', solution: '旧解法' },
+    };
+    const { item } = await addKnowledge(mergeRoot, base);
+    const v = await verifyKnowledge(mergeRoot, { id: item.id, command: OK_CMD, cwd: mergeRoot });
+    await assert.rejects(
+      () => addKnowledge(mergeRoot, {
+        ...base, status: 'verified', verifyRefs: [v.record.id],
+        problem: { symptom: 's1', rootCause: '新根因', solution: '新解法' },
+      }),
+      /VERIFY_REQUIRED|TARGET_CHANGED/,
+    );
+  } finally { rmSync(mergeRoot, { recursive: true, force: true }); }
 });
