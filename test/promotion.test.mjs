@@ -1,7 +1,7 @@
 // #323 升格地基：来源键复发计数、负例重放弱闸、正向白名单候选、验证时间过期、promote 幂等与写域定位。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cpSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -1613,6 +1613,124 @@ test('upsertIssue 统一写入边界：终态落账推进/退回升格（set 路
     assert.equal(failed.promotion.issueId, '42');
     assert.equal(failed.status, 'active');
     assert.equal(failed.gate, undefined);
+  } finally { rmSync(ws, { recursive: true, force: true }); }
+});
+
+test('syncPromotionForIssue：PR 模式远端合并对象本地不存在 → fetch origin <sha> 后 promote；取不回不 retire', async () => {
+  const base = mkdtempSync(join(tmpdir(), 'promote-remote-'));
+  try {
+    const ws = join(base, 'ws');
+    const bare = join(base, 'origin.git');
+    mkdirSync(join(ws, '.Concerto', 'memory'), { recursive: true });
+    mkdirSync(join(ws, 'lib'), { recursive: true });
+    const git = (cwd, args) => execFileSync(
+      'git', ['-c', 'user.name=test', '-c', 'user.email=test@example.com', ...args],
+      { cwd, stdio: 'ignore' },
+    );
+    git(base, ['init', '--bare', '-q', bare]);
+    git(ws, ['init', '-q']);
+    git(ws, ['checkout', '-q', '-b', 'main']);
+    const baseDefs = readFileSync(new URL('../lib/constraint-defs-core.js', import.meta.url), 'utf8');
+    writeFileSync(join(ws, 'lib', 'constraint-defs-core.js'), baseDefs, 'utf8');
+    git(ws, ['add', '-A']);
+    git(ws, ['commit', '-q', '-m', 'base']);
+    const baseSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: ws, encoding: 'utf8' }).trim();
+    git(ws, ['remote', 'add', 'origin', bare]);
+    git(ws, ['push', '-q', 'origin', 'main']);
+    // 远端独立克隆里造合并提交：本地 ws 从不 fetch/pull，模拟 GitHub PR 合并对象只在远端。
+    const other = join(base, 'other');
+    git(base, ['clone', '-q', '-b', 'main', bare, other]);
+    const modSecret = baseDefs.replace("    action: '打回并轮换凭证',", "    action: '打回并轮换凭证（升格单产出）',");
+    assert.notEqual(modSecret, baseDefs, '夹具必须真的改到 secret-in-code 定义语义');
+    writeFileSync(join(other, 'lib', 'constraint-defs-core.js'), modSecret, 'utf8');
+    git(other, ['add', '-A']);
+    git(other, ['commit', '-q', '-m', 'merge issue-52']);
+    const mc = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: other, encoding: 'utf8' }).trim();
+    git(other, ['push', '-q', 'origin', 'main']);
+    assert.throws(
+      () => execFileSync('git', ['cat-file', '-e', mc], { cwd: ws, stdio: 'ignore' }),
+      '本地仓一开始必须没有该合并对象',
+    );
+
+    const { item } = await addKnowledge(ws, {
+      rule: '远端合并对象取回后再升格', repos: [basename(ws).toLowerCase()], nongate: '机器判不了', blame: ASSERTED,
+      source: [{ issue: '70' }, { issue: '72' }],
+    });
+    const seed = await readKnowledge(ws);
+    const cur = seed.items.find((i) => i.id === item.id);
+    cur.status = 'active';
+    delete cur.gate;
+    cur.nongate = '机器判不了';
+    cur.promotion = { state: 'opened', issueId: '52', at: new Date().toISOString(), gateIds: [], contentHash: '' };
+    await writeStore(ws, seed);
+    await upsertIssue(ws, { id: '52', title: '升格单', status: 'REVIEW', report: '新增判据 @gate:secret-in-code。' });
+    // 走真实 PR 合并落账路径（watcher reconcile → applyRemoteActions → upsertIssue 唯一写口）。
+    const applied = await applyRemoteActions(ws, [{
+      type: 'setStatus', id: '52', status: 'DONE', mergeCommit: mc, mergedAt: '2026-01-02T00:00:00Z', remoteMerged: true,
+    }]);
+    assert.equal(applied.rejected.length, 0, JSON.stringify(applied));
+    assert.equal((await getIssue(ws, '52')).status, 'DONE');
+    const after = (await readKnowledge(ws)).items.find((i) => i.id === item.id);
+    assert.equal(after.promotion.state, 'promoted', JSON.stringify(after.promotion));
+    assert.deepEqual(after.promotion.gateIds, ['secret-in-code']);
+    assert.equal(after.gate, 'secret-in-code');
+    assert.equal(after.nongate, undefined);
+    // 只取对象：本地 main 不动、不产生新本地提交。
+    assert.equal(execFileSync('git', ['rev-parse', 'main'], { cwd: ws, encoding: 'utf8' }).trim(), baseSha);
+
+    // 取回失败（远端没有该对象）：属于暂时无法验证 —— 保留活跃态等重试，不得 retire。
+    const seed2 = await readKnowledge(ws);
+    const cur2 = seed2.items.find((i) => i.id === item.id);
+    cur2.status = 'active';
+    delete cur2.gate;
+    cur2.nongate = '机器判不了';
+    cur2.promotion = { state: 'opened', issueId: '53', at: new Date().toISOString(), gateIds: [], contentHash: '' };
+    await writeStore(ws, seed2);
+    await upsertIssue(ws, { id: '53', title: '升格单', status: 'REVIEW', report: '新增判据 @gate:secret-in-code。' });
+    const missingSha = '0123456789abcdef0123456789abcdef01234567';
+    const pendingApplied = await applyRemoteActions(ws, [{
+      type: 'setStatus', id: '53', status: 'DONE', mergeCommit: missingSha, mergedAt: '2026-01-02T00:00:00Z', remoteMerged: true,
+    }]);
+    assert.equal(pendingApplied.rejected.length, 0, JSON.stringify(pendingApplied));
+    assert.equal((await getIssue(ws, '53')).status, 'DONE');
+    const kept = (await readKnowledge(ws)).items.find((i) => i.id === item.id);
+    assert.equal(kept.promotion.state, 'opened', '取不回对象不得 retire 升格关系');
+    assert.equal(kept.status, 'active');
+    assert.equal(kept.gate, undefined);
+    assert.match(kept.promotion.reason ?? '', /待验证/, '取回失败要记原因，不静默吞');
+  } finally { rmSync(base, { recursive: true, force: true }); }
+});
+
+test('syncPromotionForIssue：无关联升格条目的 DONE 单带 @gate: 不得 spawn 重放', async () => {
+  const ws = mkdtempSync(join(tmpdir(), 'promote-unlinked-'));
+  try {
+    mkdirSync(join(ws, '.Concerto', 'memory'), { recursive: true });
+    mkdirSync(join(ws, 'lib'), { recursive: true });
+    const git = (args) => execFileSync(
+      'git', ['-c', 'user.name=test', '-c', 'user.email=test@example.com', ...args],
+      { cwd: ws, stdio: 'ignore' },
+    );
+    git(['init', '-q']);
+    const marker = join(ws, 'replay-called.txt');
+    // 可信根的 runner 被调用就会写 marker：用来断言「没 spawn」。
+    writeFileSync(join(ws, 'lib', 'constraint-cli.mjs'),
+      `import { appendFileSync } from 'node:fs';\nappendFileSync(${JSON.stringify(marker)}, 'called');\nprocess.stdout.write('{}');\n`, 'utf8');
+    const baseDefs = readFileSync(new URL('../lib/constraint-defs-core.js', import.meta.url), 'utf8');
+    writeFileSync(join(ws, 'lib', 'constraint-defs-core.js'), baseDefs, 'utf8');
+    git(['add', '-A']);
+    git(['commit', '-q', '-m', 'base']);
+    writeFileSync(join(ws, 'lib', 'constraint-defs-core.js'),
+      baseDefs.replace("    action: '打回并轮换凭证',", "    action: '打回并轮换凭证（升格单产出）',"), 'utf8');
+    git(['add', '-A']);
+    git(['commit', '-q', '-m', 'merge issue-99']);
+    const mc = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: ws, encoding: 'utf8' }).trim();
+    await addKnowledge(ws, {
+      rule: '无关联普通条目', repos: [basename(ws).toLowerCase()], nongate: '机器判不了', blame: ASSERTED,
+      source: [{ issue: '70' }, { issue: '72' }],
+    });
+    const row = { id: '99', status: 'DONE', closedReason: 'merged', mergeCommit: mc, report: '新增判据 @gate:secret-in-code。' };
+    assert.equal(await syncPromotionForIssue(ws, '99', row), 0);
+    assert.equal(existsSync(marker), false, '没有 promotion.issueId 匹配的条目时必须早退、不 spawn 重放');
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
 
