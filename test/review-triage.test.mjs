@@ -360,7 +360,7 @@ test('set triageAction 四动作只认根会话：worker/子会话/未知身份�
   } finally { clearMarks(); cleanup(dir); }
 });
 
-test('PARKED/TRIAGING→READY 只认根会话：worker/子会话拒且计数不变，根会话可重开 PARKED 并清零', async () => {
+test('PARKED/TRIAGING 的所有状态出边只认根会话：worker/子会话/未知身份全拒且计数不变，根会话可重开 PARKED 并清零', async () => {
   const dir = await makeRepo();
   clearMarks();
   try {
@@ -380,14 +380,16 @@ test('PARKED/TRIAGING→READY 只认根会话：worker/子会话拒且计数不�
         { session: { header: { id: 'sub-326reopen', parentSession: 'root-326-test', origin: 'subagent' } } },
         null,
       ];
-      for (const agent of agents) {
-        const out = await setAction({ deps, args: { id: cfg.id, status: 'READY' }, exec: { agent }, dir });
-        assert.equal(out.ok, false, JSON.stringify({ cfg, agent, out }));
-        assert.equal(out.code, 'REOPEN_APPROVAL_REQUIRED', JSON.stringify({ cfg, agent, out }));
-        const row = await getIssue(dir, cfg.id);
-        assert.equal(row.status, cfg.prev, JSON.stringify(row));
-        assert.equal(row.reviewRounds, 2, JSON.stringify(row));
-        assert.equal(row.reviewTriage.attempts, cfg.attempts, JSON.stringify(row));
+      for (const status of ['READY', 'REVIEW', 'RUNNING', 'DONE', 'FAILED']) {
+        for (const agent of agents) {
+          const out = await setAction({ deps, args: { id: cfg.id, status }, exec: { agent }, dir });
+          assert.equal(out.ok, false, JSON.stringify({ cfg, status, agent, out }));
+          assert.equal(out.code, 'REOPEN_APPROVAL_REQUIRED', JSON.stringify({ cfg, status, agent, out }));
+          const row = await getIssue(dir, cfg.id);
+          assert.equal(row.status, cfg.prev, JSON.stringify(row));
+          assert.equal(row.reviewRounds, 2, JSON.stringify(row));
+          assert.equal(row.reviewTriage.attempts, cfg.attempts, JSON.stringify(row));
+        }
       }
     }
     const rootOut = await setAction({ deps, args: { id: '326ro1', status: 'READY' }, exec: { agent: ROOT_AGENT }, dir });

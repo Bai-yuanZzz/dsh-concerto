@@ -50,10 +50,10 @@
 `code_merge` 真合（`action: "merge"`）前依次过：
 
 - **漂移检查**：主工作树有未提交改动 → 拒 `USER_DRIFT`（`allowDrift=true` 显式覆盖，先备份）；副本工作树有未提交改动 → 拒 `DIRTY_COPY`。冲突不落地，副本留现场，解完 `rebased=true` 重试。
-- **审校闸**：账本没有 `issue.review.verdict === "PASS"` → 拒 `REVIEW_REQUIRED`。审校由主 Agent `code_op { op: "dispatch", id: N, role: "reviewer" }` 派（插件自己写任务书，报告最后一行行首写 `VERDICT: PASS|FAIL`，结算自动回写）。审校/审计会话拿一份可写草稿副本（`workspace-write`，从被审 commit 检出当 cwd），真 worktree 由任务书约束只读、草稿里的改动不会被合并；草稿建不成才退化为只读真副本（`read-only`）。`skipReview=true` 留痕跳过（只认主 Agent／根会话）。
-- **审计票（可选）**：`dispatch id=N role="auditor"` 起审计会话（草稿副本规则同上）；`audit.verdict === "FAIL"` 拒 `AUDIT_FAILED`。审计票默认没有不影响合并，但 `skipAudit=true` 只跳判据闸，不绕过审计 FAIL（只认主 Agent／根会话）。
-- **判据闸**：按 `issue.write_scope` 现跑 diff；FAIL 拒 `CONSTRAINT_FAILED`，UNKNOWN 拒 `CONSTRAINT_UNVERIFIED`；`skipAudit=true` 可留痕跳过（只认主 Agent／根会话）。
-- **测试闸**：在合并树上跑 `npm test`（`merge --no-commit` 之后、commit 之前）；FAIL 拒 `TEST_FAILED`，跑不动/超时拒 `TEST_UNVERIFIED`，合并目标和副本都没有 test 脚本才跳过；`skipTest=true` 留痕跳过（只认主 Agent／根会话）。
+- **审校闸**：账本没有 `issue.review.verdict === "PASS"` → 拒 `REVIEW_REQUIRED`。审校由主 Agent `code_op { op: "dispatch", id: N, role: "reviewer" }` 派（插件自己写任务书，报告最后一行行首写 `VERDICT: PASS|FAIL`，结算自动回写）。审校/审计会话拿一份可写草稿副本（`workspace-write`，从被审 commit 检出当 cwd），真 worktree 由任务书约束只读、草稿里的改动不会被合并；草稿建不成才退化为只读真副本（`read-only`）。`skipReview=true` 留痕跳过。
+- **审计票（可选）**：`dispatch id=N role="auditor"` 起审计会话（草稿副本规则同上）；`audit.verdict === "FAIL"` 拒 `AUDIT_FAILED`。审计票默认没有不影响合并，但 `skipAudit=true` 只跳判据闸，不绕过审计 FAIL。
+- **判据闸**：按 `issue.write_scope` 现跑 diff；FAIL 拒 `CONSTRAINT_FAILED`，UNKNOWN 拒 `CONSTRAINT_UNVERIFIED`；`skipAudit=true` 可留痕跳过。
+- **测试闸**：在合并树上跑 `npm test`（`merge --no-commit` 之后、commit 之前）；FAIL 拒 `TEST_FAILED`，跑不动/超时拒 `TEST_UNVERIFIED`，合并目标和副本都没有 test 脚本才跳过；`skipTest=true` 留痕跳过。
 - **敏感/高危放行**：`lib/concerto-gate-policy.js` 的纯函数 `decideRelease` 只喂一份报告：`issue.review.report` 优先，没有审校报告才退回 `issue.audit.report`，两者都没有才用实现者 `issue.report`（两份都有时审计报告文本不参与高危抽取）；报告里有人工级（高/严重/high）表格行，或判据 WARN 命中 `data-migration` / `secret-in-code` / `auth-weakened` 敏感类别 → issue 转 `APPROVING`，拒合并 `APPROVAL_REQUIRED`，主 Agent 确认后 `approve=true` 重试（实现者/子会话调用被拒 `APPROVAL_IDENTITY_UNKNOWN`）。
 - 合并成功才转 `DONE` 并自动清理副本；失败时副本留作现场。
 
@@ -77,7 +77,7 @@
 - **配置跟着会话走**：`<repo>/.Concerto/sessions/<sid>/github.json`（`enabled`、`autoMerge` 默认 false、`repo`、`labels`（可选，只用带这些标签的 issue）、`assignee`（可选）、`intervalMs` 默认 120000、最小 30000）与同目录 `github-token`（0600，不进版本库）。会话目录没有配置时回退读工作区旧配置 `<workspace>/.Concerto/github.json` / `github-token`；首次写会话配置时把旧配置迁入会话目录。
 - **绑定**：`/concerto-watch github owner/repo` 或完整 URL；`github off` 关掉。PAT：`/concerto-watch token <pat>`（或面板顶部 PAT 输入框），`token off` 清除；面板只显示已存/未存。`github.json` 的 `enabled` 要显式为 `true` 且给了 `repo` 才开启；只读 / 同步 op 会校验 `repoDir` 必须落在已授权仓库内。
 - **拉取**：`state=open` 且排除 PR；带 ETag（304 不重拉），内存 FIFO 缓存 500 条；`/concerto-watch scan` 立即拉一次；已派过的记在台账，不重派。`folders` 只取正文显式 `folders: …` 标记（或 `<!-- folders: … -->`）。
-- **回写**：`source === 'github'` 的 issue 结算后把处理结果评论回写原 issue；建 PR 成功后评论 PR 链接。状态标签写 `status:ready / running / review / approving / triaging / parked / failed / done`；认领按 assignee——0 个未认领、1 个为认领人、>1 取第一个并告警。
+- **回写**：`source === 'github'` 的 issue 结算后把处理结果评论回写原 issue；建 PR 成功后评论 PR 链接。状态标签写 `status:ready / running / review / approving / failed / done`；认领按 assignee——0 个未认领、1 个为认领人、>1 取第一个并告警。
 
 ### 建 PR
 

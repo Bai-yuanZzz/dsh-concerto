@@ -9,7 +9,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { computeMetrics } from '../lib/concerto-metrics.js';
-import { appendEvent, readAllEvents } from '../lib/concerto-memory-events.js';
+import { appendEvent, readAllEvents, rollEvents, archiveDir } from '../lib/concerto-memory-events.js';
 import { upsertIssue } from '../lib/concerto-store.js';
 import { buildStateTool } from '../lib/tools-basic.js';
 
@@ -63,4 +63,38 @@ test('code_state 渲染结果指标行，并与 workspace 事件流一致', asyn
   assert.match(report, /返工轮次 2/);
   assert.match(report, /闸命中 1/);
   assert.match(report, /规则净增 unknown/);
+});
+
+test('rollEvents 下沉后指标不变：readAllEvents 同时读热层与归档', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cs-metrics-roll-'));
+  const old = '2026-01-05T00:00:00.000Z';
+  await upsertIssue(dir, { id: '1', title: 'a', status: 'REVIEW', reviewRounds: 2 });
+  appendEvent(dir, { ev: { ts: old, type: 'gate_refuse', kind: 'gate_refuse', issue: '1', code: 'REVIEW_REQUIRED' } });
+  appendEvent(dir, { ev: { ts: old, type: 'rule_added' } });
+  appendEvent(dir, { ev: { ts: old, type: 'rule_removed' } });
+  appendEvent(dir, { ev: { ts: old, type: 'reminder_injected', chars: 120 } });
+  appendEvent(dir, { ev: { ts: old, type: 'gate_false_kill' } });
+  const issues = [{ id: '1', reviewRounds: 2 }];
+  const beforeEvents = readAllEvents(dir);
+  assert.equal(beforeEvents.length, 5);
+  const before = computeMetrics({ issues, events: beforeEvents });
+  assert.equal(before.gateHits.value, 1);
+  assert.equal(before.rulesNetAdded.value, 0);
+  assert.equal(before.injectedChars.value, 120);
+  assert.equal(before.gateFalseKills.value, 1);
+
+  const rolled = await rollEvents(dir, new Date('2026-02-01T00:00:00.000Z'));
+  assert.equal(rolled.archived, 5, JSON.stringify(rolled));
+  assert.ok(archiveDir(dir));
+  const afterEvents = readAllEvents(dir);
+  assert.equal(afterEvents.length, 5, '归档事件必须仍进入事件全集');
+  const after = computeMetrics({ issues, events: afterEvents });
+  for (const k of ['gateHits', 'rulesNetAdded', 'injectedChars', 'gateFalseKills']) {
+    assert.equal(after[k].unknown, false, `${k} 不应因 roll 变 unknown`);
+  }
+  assert.deepEqual(after, before, 'roll 前后指标必须一致');
+  const report = String((await buildStateTool({ workDir: () => dir }).execute({}, {})).report ?? '');
+  assert.match(report, /闸命中 1/);
+  assert.match(report, /规则净增 0/);
+  assert.match(report, /注入字符 120/);
 });

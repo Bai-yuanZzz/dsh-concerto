@@ -271,4 +271,4 @@ messenger/
 ## 12. 事件流补充（#326）
 
 - `workspace.jsonl` 新增几类运维事件（只追加，读取侧照旧容忍坏行）：`gate_refuse`（合并闸拒绝，带 `issue`/`code`）、`skip_grant` / `skip_expire`（跳过留痕的发放与过期，带 `issue`/`gate`/`expiresAt`）。
-- `lib/concerto-memory-events.js` 导出 `readAllEvents(root, {scope, sid})`：读热层全部原始事件（不裁剪、不去重），供 `lib/concerto-metrics.js` 的 `computeMetrics` 从事件/台账重算结果指标（缺字段显式 `unknown`）；`code_state` 末尾输出「结果指标」行。设计依据见 `docs/self-maintaining-core-design.md` §5 / §10。
+- `lib/concerto-memory-events.js` 导出 `readAllEvents(root, {scope, sid})`：读热层 + 同 scope 的冷层归档全部原始事件（不裁剪、不去重），供 `lib/concerto-metrics.js` 的 `computeMetrics` 从事件/台账重算结果指标（缺字段显式 `unknown`；`rollEvents` 下沉后事件仍在，指标不缩水）；`code_state` 末尾输出「结果指标」行。设计依据见 `docs/self-maintaining-core-design.md` §5 / §10。

@@ -21,6 +21,7 @@ const mergeWorkspace = (opts) => rawMergeWorkspace({ agent: ROOT_AGENT, ...opts 
 import { eventsDir } from '../lib/concerto-memory-events.js';
 import { gitDouble } from './git-double.mjs';
 import { PROTECTED_CORE, protectedCoreHits } from '../lib/concerto-core-guard.js';
+import { patchIdOf } from '../lib/concerto-worktree.js';
 
 const LIB_DIR = fileURLToPath(new URL('../lib/', import.meta.url));
 
@@ -193,6 +194,9 @@ test('继承未过期的 skip：binding 对得上才沿用，保留 expiresAt，
     (d) => writeFileSync(join(d, 'lib/other.js'), 'x\ny\n'),
   );
   const head = (await git(dir, 'rev-parse HEAD')).stdout.trim();
+  const pid = patchIdOf(dir);
+  assert.equal(pid.ok, true);
+  assert.ok(pid.patchId, '测试仓库应有非空 diff patch-id');
   const future = new Date(Date.now() + 3600_000).toISOString();
   await upsertIssue(dir, {
     id: '903', title: 't', status: 'REVIEW', worktree: dir, write_scope: ['**'],
@@ -200,7 +204,7 @@ test('继承未过期的 skip：binding 对得上才沿用，保留 expiresAt，
     reviewSkip: {
       at: new Date(Date.now() - 7200_000).toISOString(), by: 'u', reason: 'pass',
       overrode: 'PASS', expiresAt: future,
-      binding: { verdict: 'FAIL', headSha: head, patchId: 'legacy' },
+      binding: { verdict: 'FAIL', headSha: head, patchId: pid.patchId },
     },
   });
   const res = await mergeWorkspace({
@@ -218,6 +222,65 @@ test('继承未过期的 skip：binding 对得上才沿用，保留 expiresAt，
     0,
     JSON.stringify(lines),
   );
+});
+
+test('旧 skip 留痕完全没有 patchId 字段（#326 前形状）：显式按 verdict+HEAD 兼容继承', async () => {
+  const dir = await makeRepo(
+    { 'lib/other.js': 'x\n' },
+    (d) => writeFileSync(join(d, 'lib/other.js'), 'x\ny\n'),
+  );
+  const head = (await git(dir, 'rev-parse HEAD')).stdout.trim();
+  const future = new Date(Date.now() + 3600_000).toISOString();
+  await upsertIssue(dir, {
+    id: '903b', title: 't', status: 'REVIEW', worktree: dir, write_scope: ['**'],
+    review: { verdict: 'FAIL', by: 'r1', at: new Date().toISOString(), headSha: head },
+    reviewSkip: {
+      at: new Date(Date.now() - 7200_000).toISOString(), by: 'u', reason: 'pass',
+      overrode: 'PASS', expiresAt: future,
+      binding: { verdict: 'FAIL', headSha: head },
+    },
+  });
+  const res = await mergeWorkspace({
+    issue: await getIssue(dir, '903b'), dir, runCommand: gateFor('903b', dir), skipAudit: true, skipTest: true,
+  });
+  assert.equal(res.ok, true, JSON.stringify(res));
+});
+
+test('旧 skip 绑的 HEAD 相同但 diff 变了：patchId 不一致不继承，REVIEW_REQUIRED + skip_expire', async () => {
+  const dir = await makeRepo(
+    { 'lib/other.js': 'x\n' },
+    (d) => writeFileSync(join(d, 'lib/other.js'), 'x\ny\n'),
+  );
+  const head = (await git(dir, 'rev-parse HEAD')).stdout.trim();
+  const pid = patchIdOf(dir);
+  assert.equal(pid.ok, true);
+  assert.ok(pid.patchId, 'diff 变动前应算出 patch-id');
+  const future = new Date(Date.now() + 3600_000).toISOString();
+  await upsertIssue(dir, {
+    id: '908', title: 't', status: 'REVIEW', worktree: dir, write_scope: ['**'],
+    review: { verdict: 'FAIL', by: 'r1', at: new Date().toISOString(), headSha: head },
+    reviewSkip: {
+      at: new Date(Date.now() - 7200_000).toISOString(), by: 'u', reason: 'fail',
+      overrode: 'FAIL', expiresAt: future,
+      binding: { verdict: 'FAIL', headSha: head, patchId: pid.patchId },
+    },
+  });
+  // HEAD 不动、diff 变：把 main 指到同一提交，merge-base..HEAD 由非空变空 → patch-id 变为 ''。
+  await git(dir, 'branch -f main HEAD');
+  const nowPid = patchIdOf(dir);
+  assert.equal(nowPid.ok, true);
+  assert.notEqual(nowPid.patchId, pid.patchId, '同 HEAD 下 diff 必须已变');
+  const res = await mergeWorkspace({
+    issue: await getIssue(dir, '908'), dir, runCommand: gateFor('908', dir), skipAudit: true, skipTest: true,
+  });
+  assert.equal(res.ok, false, JSON.stringify(res));
+  assert.equal(res.code, 'REVIEW_REQUIRED', JSON.stringify(res));
+  assert.match(res.reason ?? '', /不一致|失效|diff/);
+  const row = await getIssue(dir, '908');
+  assert.ok(row.reviewSkip?.expiredAt, '失效留痕应写回 expiredAt');
+  const eventsFile = join(eventsDir(dir), 'workspace.jsonl');
+  const lines = readFileSync(eventsFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.ok(lines.some((e) => e.kind === 'skip_expire' && e.issue === '908' && e.gate === 'review'), JSON.stringify(lines));
 });
 
 test('旧 skip 绑的是旧 HEAD：新提交后不继承，REVIEW_REQUIRED + skip_expire', async () => {
