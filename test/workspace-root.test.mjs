@@ -1,5 +1,6 @@
 /**
- * #329：工作区根上溯边界（lettersRoot / resolveMemoryRootDir 同源 `findWorkspaceRoot`）。
+ * #329：lettersRoot 的 `.git`/`.Concerto` 边界 + resolveMemoryRootDir 的 `.Concerto` 上溯
+ * （记忆根不以 `.git` 截断：副本/多仓子仓仍归一到主工作区）。
  * 全部受控夹具：用 `{ rootDir }` 把临时目录模拟成盘根，不依赖真机 C:\ 状态。
  */
 import test from 'node:test';
@@ -50,23 +51,43 @@ test('lettersRoot：受控盘根 .Concerto 不吞临时子树；传盘根自身�
     // 无边界时返回入参
     assert.equal(resolve(lettersRoot(sub, { rootDir: plain })), resolve(sub));
   });
+  // F2：盘根自身是真实 git 仓（非空 .git）时仍返回该根
+  inTemp('cs-root-drive-git-', (drive) => {
+    mkdirSync(join(drive, '.git'), { recursive: true });
+    writeFileSync(join(drive, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+    mkdirSync(join(drive, '.Concerto'), { recursive: true });
+    const sub = join(drive, 'tmp', 'work');
+    mkdirSync(sub, { recursive: true });
+    assert.equal(resolve(lettersRoot(sub, { rootDir: drive })), resolve(drive));
+  });
+  // 盘根的空 .git 遗留目录（如真机 C:\.git）不算边界，临时子树不被吞
+  inTemp('cs-root-drive-empty-git-', (drive) => {
+    mkdirSync(join(drive, '.git'), { recursive: true });
+    const sub = join(drive, 'tmp', 'work');
+    mkdirSync(sub, { recursive: true });
+    assert.equal(resolve(lettersRoot(sub, { rootDir: drive })), resolve(sub));
+  });
 });
 
-test('resolveMemoryRootDir：祖先 .Concerto 被内层 .git 截断；仓根/子目录归一到 .Concerto 根', () => {
-  inTemp('cs-memroot-git-', (outer) => {
-    mkdirSync(join(outer, '.Concerto'), { recursive: true });
-    const repo = join(outer, 'repo');
+test('resolveMemoryRootDir：副本路径与多仓子仓归一到主工作区 .Concerto；仓根/子目录仍归一', () => {
+  inTemp('cs-memroot-ws-', (ws) => {
+    mkdirSync(join(ws, '.Concerto'), { recursive: true });
+    // 多仓子仓：带 .git 目录也不截断，归一到工作区共享的 .Concerto
+    const repo = join(ws, 'repoA');
     const sub = join(repo, 'src', 'deep');
     mkdirSync(join(repo, '.git'), { recursive: true });
     mkdirSync(sub, { recursive: true });
-    // 旧实现上红：穿过仓根捡到 outer/.Concerto
-    assert.equal(resolve(resolveMemoryRootDir(sub)), resolve(repo));
-    assert.equal(resolve(resolveMemoryRootDir(repo)), resolve(repo));
-    // .git 文件同样截断
-    rmSync(join(repo, '.git'), { recursive: true, force: true });
-    writeFileSync(join(repo, '.git'), 'gitdir: ../main/.git/worktrees/x\n');
-    assert.equal(resolve(resolveMemoryRootDir(sub)), resolve(repo));
-    // 仓根本身带 .Concerto 时：根与子目录都归一到它
+    // 0936136 上红：.git 截断在子仓根
+    assert.equal(resolve(resolveMemoryRootDir(sub)), resolve(ws));
+    assert.equal(resolve(resolveMemoryRootDir(repo)), resolve(ws));
+    // 副本路径（.git 文件）归一到主仓 .Concerto
+    const wt = join(ws, '.Concerto', 'worktrees', 'issue-1');
+    const wtSub = join(wt, 'lib');
+    mkdirSync(wtSub, { recursive: true });
+    writeFileSync(join(wt, '.git'), 'gitdir: ../../.git/worktrees/issue-1\n');
+    assert.equal(resolve(resolveMemoryRootDir(wtSub)), resolve(ws));
+    assert.equal(resolve(resolveMemoryRootDir(wt)), resolve(ws));
+    // 仓根自带 .Concerto 时：根与子目录都归一到它
     mkdirSync(join(repo, '.Concerto'), { recursive: true });
     assert.equal(resolve(resolveMemoryRootDir(sub)), resolve(repo));
     assert.equal(resolve(resolveMemoryRootDir(repo)), resolve(repo));
