@@ -12,6 +12,8 @@
 | `status:running` | 进行中 | RUNNING |
 | `status:review` | 等审校 | REVIEW |
 | `status:approving` | 待放行 | APPROVING |
+| `status:triaging` | 审校超轮待分诊 | TRIAGING |
+| `status:parked` | 已搁置 | PARKED |
 | `status:failed` | 失败 | FAILED |
 | `status:done` | 完成 | DONE |
 
@@ -55,4 +57,4 @@
 ## 已知边界
 
 - `/claim` 的判定基于脚本内 `issues.get` 读到的实时 issue；workflow `concurrency` 只负责串行执行同一 issue 的 job，不承担状态互斥。同一 issue 同时涌入多条评论时 GitHub 只保留 1 个 running + 1 个 pending，更早的 pending 会被取消（被取消的评论不执行，可重发）。
-- 未配置 `status:*` 标签的仓库先由人建齐六枚标签；`removeLabel` 对缺失标签按 404 忽略。
+- 未配置 `status:*` 标签的仓库先由人建齐八枚标签（含 #326 新增的 `status:triaging`/`status:parked`）；`removeLabel` 对缺失标签按 404 忽略。

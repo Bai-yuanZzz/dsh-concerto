@@ -8,7 +8,7 @@ import './helpers/coordinate-home.mjs';
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, renameSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runCommand } from '../lib/runner.js';
@@ -86,6 +86,45 @@ test('删判据定义 → PROTECTED_CORE_WEAKENED 硬拒，skipAudit 也绕不�
   assert.equal(res.code, 'PROTECTED_CORE_WEAKENED', JSON.stringify(res));
   assert.match(res.reason ?? '', /弱化|判据定义|删/);
   const row = await getIssue(dir, '901');
+  assert.equal(row.status, 'REVIEW');
+  assert.equal(row.gate?.code, 'PROTECTED_CORE_WEAKENED');
+});
+
+test('rename 受保护核心 → 仍转 APPROVING（旧路径保留比对）', async () => {
+  const dir = await makeRepo(
+    { 'lib/concerto-gates-merge.js': '// core\n', 'lib/other.js': 'x\n' },
+    (d) => renameSync(join(d, 'lib/concerto-gates-merge.js'), join(d, 'lib/moved.js')),
+  );
+  const issue = await upsertIssue(dir, {
+    id: '904', title: 't', status: 'REVIEW', worktree: dir, write_scope: ['**'], review: PASS_REVIEW,
+  });
+  const res = await mergeWorkspace({
+    issue, dir, runCommand: gateFor('904', dir), skipAudit: true, skipTest: true,
+  });
+  assert.equal(res.ok, false, JSON.stringify(res));
+  assert.equal(res.code, 'APPROVAL_REQUIRED', JSON.stringify(res));
+  const row = await getIssue(dir, '904');
+  assert.equal(row.status, 'APPROVING');
+  assert.ok(row.approving?.risks?.some((r) => r.id === 'protected-core' && r.path === 'lib/concerto-gates-merge.js'), JSON.stringify(row.approving));
+});
+
+test('rename 判据定义并删 id/level → PROTECTED_CORE_WEAKENED 仍命中', async () => {
+  const dir = await makeRepo(
+    { 'lib/constraint-defs-core.js': "export const defs = [\n  {\n    id: 'x',\n    level: 'FAIL',\n  },\n];\n" },
+    (d) => {
+      renameSync(join(d, 'lib/constraint-defs-core.js'), join(d, 'lib/defs-moved.js'));
+      writeFileSync(join(d, 'lib/defs-moved.js'), "export const defs = [\n  {\n  },\n];\n");
+    },
+  );
+  const issue = await upsertIssue(dir, {
+    id: '905', title: 't', status: 'REVIEW', worktree: dir, write_scope: ['**'], review: PASS_REVIEW,
+  });
+  const res = await mergeWorkspace({
+    issue, dir, runCommand: gateFor('905', dir), skipAudit: true, skipTest: true,
+  });
+  assert.equal(res.ok, false, JSON.stringify(res));
+  assert.equal(res.code, 'PROTECTED_CORE_WEAKENED', JSON.stringify(res));
+  const row = await getIssue(dir, '905');
   assert.equal(row.status, 'REVIEW');
   assert.equal(row.gate?.code, 'PROTECTED_CORE_WEAKENED');
 });

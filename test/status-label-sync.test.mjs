@@ -57,7 +57,8 @@ function withRoot(fn) {
 
 test('标签映射：单一来源双向转换、PLANNING/AUDITING 并入 running、无标签=READY', () => {
   const pairs = [['READY', 'status:ready'], ['RUNNING', 'status:running'], ['REVIEW', 'status:review'],
-    ['APPROVING', 'status:approving'], ['FAILED', 'status:failed'], ['DONE', 'status:done']];
+    ['APPROVING', 'status:approving'], ['TRIAGING', 'status:triaging'], ['PARKED', 'status:parked'],
+    ['FAILED', 'status:failed'], ['DONE', 'status:done']];
   for (const [status, label] of pairs) {
     assert.equal(statusLabelFor(status), label);
     assert.equal(statusLabelFor(status.toLowerCase()), label);

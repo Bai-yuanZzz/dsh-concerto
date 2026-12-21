@@ -77,7 +77,7 @@
 - **配置跟着会话走**：`<repo>/.Concerto/sessions/<sid>/github.json`（`enabled`、`autoMerge` 默认 false、`repo`、`labels`（可选，只用带这些标签的 issue）、`assignee`（可选）、`intervalMs` 默认 120000、最小 30000）与同目录 `github-token`（0600，不进版本库）。会话目录没有配置时回退读工作区旧配置 `<workspace>/.Concerto/github.json` / `github-token`；首次写会话配置时把旧配置迁入会话目录。
 - **绑定**：`/concerto-watch github owner/repo` 或完整 URL；`github off` 关掉。PAT：`/concerto-watch token <pat>`（或面板顶部 PAT 输入框），`token off` 清除；面板只显示已存/未存。`github.json` 的 `enabled` 要显式为 `true` 且给了 `repo` 才开启；只读 / 同步 op 会校验 `repoDir` 必须落在已授权仓库内。
 - **拉取**：`state=open` 且排除 PR；带 ETag（304 不重拉），内存 FIFO 缓存 500 条；`/concerto-watch scan` 立即拉一次；已派过的记在台账，不重派。`folders` 只取正文显式 `folders: …` 标记（或 `<!-- folders: … -->`）。
-- **回写**：`source === 'github'` 的 issue 结算后把处理结果评论回写原 issue；建 PR 成功后评论 PR 链接。状态标签写 `status:ready / running / review / approving / failed / done`；认领按 assignee——0 个未认领、1 个为认领人、>1 取第一个并告警。
+- **回写**：`source === 'github'` 的 issue 结算后把处理结果评论回写原 issue；建 PR 成功后评论 PR 链接。状态标签写 `status:ready / running / review / approving / triaging / parked / failed / done`；认领按 assignee——0 个未认领、1 个为认领人、>1 取第一个并告警。
 
 ### 建 PR
 

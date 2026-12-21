@@ -3,7 +3,7 @@
 import './helpers/coordinate-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runCommand } from '../lib/runner.js';
@@ -53,7 +53,7 @@ test('triage 四动作：continue 需 note 并重置轮次；split 1–3 子单�
   assert.equal(applyTriageAction({ action: 'park', note: 'x', resumeWhen: '条件满足', triage: { attempts: TRIAGE_MAX } }).ok, true);
 });
 
-async function finishReviewerFail(issueId, seed, { onPrompt } = {}) {
+async function finishReviewerFail(issueId, seed, { onPrompt, dirty, catchEnd } = {}) {
   const dir = await makeRepo();
   const prepared = await prepareIssue({ dir, issue: { id: issueId, title: 't', folders: ['src'] }, runCommand });
   assert.equal(prepared.ok, true, JSON.stringify(prepared));
@@ -63,6 +63,7 @@ async function finishReviewerFail(issueId, seed, { onPrompt } = {}) {
     review: { startedAtSha: sha, startedAt: new Date().toISOString() },
     ...seed,
   });
+  if (dirty) writeFileSync(join(prepared.worktree, 'uncommitted.txt'), 'dirty\n');
   clearMarks();
   const REVIEWER = `rev-${issueId}`;
   const parentId = `lead-${issueId}`;
@@ -82,7 +83,9 @@ async function finishReviewerFail(issueId, seed, { onPrompt } = {}) {
     makeMemoryFor: () => (async () => ''),
     autoMergeAfterPass: async () => {},
   });
-  await handleChildEnd({ childId: REVIEWER, lastAssistantMessage: 'VERDICT: FAIL', stopReason: 'end_turn' });
+  const ended = handleChildEnd({ childId: REVIEWER, lastAssistantMessage: 'VERDICT: FAIL', stopReason: 'end_turn' });
+  if (catchEnd) await ended.catch(() => {});
+  else await ended;
   const row = await getIssue(dir, issueId);
   return { dir, row, worktree: prepared.worktree };
 }
@@ -107,8 +110,9 @@ test('结算边界：2 次 triage 后仍 FAIL → 自动 PARKED', async () => {
   const { dir, row } = await finishReviewerFail('326t2', { reviewRounds: 2, triage: { attempts: TRIAGE_MAX, history: [] } });
   try {
     assert.equal(row.status, 'PARKED', JSON.stringify(row));
-    assert.equal(row.triage.attempts, TRIAGE_MAX + 1);
+    assert.equal(row.triage.attempts, TRIAGE_MAX);
     assert.match(String(row.triage.parkedReason ?? ''), /自动搁置/);
+    assert.match(String(row.triage.parkedReason ?? ''), /triage 2 次/);
     assert.ok(String(row.triage.resumeWhen ?? '').trim(), JSON.stringify(row.triage));
     assert.equal(row.triage.history.at(-1).resumeWhen, row.triage.resumeWhen);
   } finally { cleanup(dir); }
@@ -161,5 +165,44 @@ test('set triageAction：continue 放回 READY 并重置轮次；progress 留痕
     const row3 = await getIssue(dir, '326s3');
     assert.equal(row3.status, 'REVIEW');
     assert.equal(row3.triage, undefined);
+  } finally { cleanup(dir); }
+});
+
+test('审校 FAIL 未落账（脏副本 REVIEW_DIRTY_COPY）：不返工、不转 TRIAGING、不消耗轮次与审计', async () => {
+  const { dir, row } = await finishReviewerFail(
+    '326r1', { reviewRounds: 2, triage: { attempts: 0, history: [] } }, { dirty: true, catchEnd: true },
+  );
+  try {
+    assert.equal(row.status, 'REVIEW', JSON.stringify(row));
+    assert.equal(row.reviewRounds, 2);
+    assert.equal(row.triage?.attempts ?? 0, 0);
+    assert.equal(row.review?.verdict, undefined);
+    assert.equal(markOf('w-326r1'), undefined);
+    assert.ok(row.progress?.some((p) => /审校结论未落账/.test(p.text)), JSON.stringify(row.progress));
+    const evFile = join(eventsDir(dir), 'workspace.jsonl');
+    const evs = existsSync(evFile) ? readFileSync(evFile, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+    assert.equal(evs.filter((e) => (e.type === 'triage_decision' || e.kind === 'triage_decision')).length, 0, JSON.stringify(evs));
+  } finally { cleanup(dir); }
+});
+
+test('PARKED 重开：reviewRounds 与 triage.attempts 清零（保留 history），下一次 FAIL 回到返工', async () => {
+  const dir = await makeRepo();
+  try {
+    const history = [{ at: '2026-12-21T00:00:00.000Z', action: 'park', note: 'x', resumeWhen: 'y' }];
+    await upsertIssue(dir, {
+      id: '326p1', title: 't', status: 'PARKED', reviewRounds: 2,
+      triage: { attempts: TRIAGE_MAX, history, parkedReason: 'x', resumeWhen: 'y' },
+    });
+    const deps = { runCommand, resolveIssueDir: (d) => d, trackConcertoChild: () => {}, executorFor: () => null };
+    const out = await setAction({
+      deps, args: { id: '326p1', status: 'READY' }, exec: { agent: { id: 'lead' } }, dir,
+    });
+    assert.match(String(out.report ?? ''), /READY/, JSON.stringify(out));
+    const row = await getIssue(dir, '326p1');
+    assert.equal(row.status, 'READY');
+    assert.equal(row.reviewRounds, 0);
+    assert.equal(row.triage.attempts, 0);
+    assert.deepEqual(row.triage.history, history);
+    assert.deepEqual(evaluateReviewFail({ reviewRounds: row.reviewRounds, triage: row.triage }), { action: 'rework', reviewRounds: 1 });
   } finally { cleanup(dir); }
 });
