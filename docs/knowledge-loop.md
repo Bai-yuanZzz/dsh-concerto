@@ -13,7 +13,7 @@
 | `lib/concerto-public-kb.js` | 仓库公开知识库 `docs/knowledge/`：schema/脱敏校验、一条目一文件、`adrRefs` 只存引用+hash、repo 优先对账与 `id+hash` 投影、preview 敏感信息 redact |
 | `lib/concerto-knowledge-loop.js` | 统一检索 `retrieveKnowledge`、命中/失败反馈回写、负结果缓存（TTL 默认 7 天）、外部搜索权限适配器 |
 | `lib/tools-memory.js` | `code_memory knowledge` 带 `q`（或 `retrieve:true`）走统一检索并输出 `degraded`/建议/告警；不带 q 保持列表视图 |
-| `lib/concerto-dispatch-decide.js` | 派单注入只取 `status=verified` 且 `verifyRefs` 可验证的条目；注入硬预算：最多 5 条、2048 字节；`fitKnowledge` 返回被删清单 |
+| `lib/concerto-dispatch-decide.js` | 派单注入只取 `status=verified` 且 `verifyRefs` 可验证的条目；注入硬预算：最多 5 条、2048 字节；`fitKnowledge` 返回预算内保留的条目数组 |
 
 ## 统一检索顺序
 
@@ -43,6 +43,9 @@
 ## 注入预算与公开层边界
 
 - 注入只认有执行器记录的 verified 条目，最多 5 条 / 2048 字节；候选列表本身有界。
-- 跨项目发布：`buildPublicEntry(item, { repo, crossProject, confirm })` 要求 `shareable:true` 且 `confirm:true`；安装级出厂知识不自动进仓库知识库。
+- 跨项目发布：`buildPublicEntry(item, { repo, crossProject, confirm })` 与落盘边界 `writePublicEntry(root, entry, { repo, confirm })` 都要求 `shareable:true` 且 `confirm:true`（多仓库条目在 `validatePublicEntry` 同样拦）；安装级出厂知识不自动进仓库知识库。
+- 公开 `verified` 条目：写路径要求本机 `VerifyRecord` 支撑；仓库文件读回按 canonical 口径校验（`verifyRefs` 非空即可），换 clone 不因本机没有审计记录而失效。
+- `fingerprint` 随 `canonicalPublicEntry` / `publicEntryViewFromItem` 保留，仓库 KB 的确定性指纹检索生效。
+- `verifyRefs` 只追加成功记录（失败记录留在审计日志与 `feedback.failures`），失败后重验成功可恢复召回。
 - 公开条目只存 `adrRefs` 引用；`reconcilePublicKB` 以仓库为 canonical，本地同 id 冲突标 `stale` + `conflict:"repo-canonical"`。
 - 公开写入路径仍是 worktree → 审校 → PR → 合并，不新增管理角色；格式与校验见 `docs/knowledge/README.md`。
