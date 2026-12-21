@@ -13,7 +13,7 @@ import {
   readKnowledge, PROMOTE_MIN, PROMOTION_LIMIT, knowledgeFilePath, promotionExclusion, hardeningCandidates,
 } from '../lib/concerto-knowledge.js';
 import { writeStore, promotePromotionForIssue } from '../lib/concerto-knowledge-store.js';
-import { replayGate, syncPromotionForIssue } from '../lib/concerto-knowledge-audit.js';
+import { replayGate, retryPendingPromotions, syncPromotionForIssue } from '../lib/concerto-knowledge-audit.js';
 import { getIssue, loadIssues, upsertIssue } from '../lib/concerto-store.js';
 import { planSectionOf, planPathsOf } from '../lib/concerto-intake.js';
 import { BUILTIN, checkDiff, loadConstraints } from '../lib/concerto-constraints.js';
@@ -21,6 +21,8 @@ import { createRuntime } from '../lib/runtime.js';
 import { settleIssue } from '../lib/concerto-dispatch-land.js';
 import { setAction } from '../lib/tools-concerto-set.js';
 import { applyRemoteActions } from '../lib/watcher-remote.js';
+import { runGithubSync } from '../lib/watcher-sync.js';
+import { bindRepository } from '../lib/remote-store.js';
 import { reconcile } from '../lib/remote-sync.js';
 import { defBlocksOf, gatesProducedByMerge } from '../lib/concerto-gate-provenance.js';
 import { runFixture, runReplay } from '../lib/constraint-replay.js';
@@ -752,6 +754,46 @@ test('promote：上次建单后 promotion 写回失败，重试复用同一张�
     const cur = (await readKnowledge(ws)).items.find((i) => i.id === item.id);
     assert.equal(cur.promotion?.issueId, issueId);
     assert.equal(cur.promotion?.state, 'opened');
+  } finally { rmSync(ws, { recursive: true, force: true }); }
+});
+
+test('promote：contentHash 变化时 ALREADY_PROMOTED 明确告知差异；旧数据空 hash 兼容', async () => {
+  const ws = tmpWs();
+  try {
+    const repo = basename(ws).toLowerCase();
+    const { item } = await addKnowledge(ws, {
+      rule: '幂等键读 contentHash', detail: '原内容', repos: [repo], nongate: '机器判不了', blame: ASSERTED,
+      source: [{ issue: '70', role: 'worker' }, { issue: '72', role: 'worker' }],
+    });
+    const tools = createTools({ workDir: () => ws, isAuthorizedWorkspace: () => true, config: {} });
+    const run = (args) => tools.opRegistry.run('promote', { work: ws, ...args }, { dir: ws, exec });
+    const first = await run({ knowledge: item.id });
+    assert.equal(first.ok, true, first.text ?? '');
+    const same = await run({ knowledge: item.id });
+    assert.equal(same.data?.code, 'ALREADY_PROMOTED');
+    assert.equal(same.data?.hashChanged, false, '内容未变应判同请求幂等');
+    assert.doesNotMatch(same.text, /内容已变/);
+
+    // 条目内容被修订但原升格关系仍活跃：不能静默当同一请求，也不得新建第二张单。
+    const store = await readKnowledge(ws);
+    store.items.find((i) => i.id === item.id).detail = '修订后的内容';
+    await writeStore(ws, store);
+    const changed = await run({ knowledge: item.id });
+    assert.equal(changed.ok, false);
+    assert.equal(changed.data?.code, 'ALREADY_PROMOTED');
+    assert.equal(changed.data?.hashChanged, true, '内容已变须带出差异');
+    assert.match(changed.text, /内容已变/);
+    assert.match(changed.text, /contentHash/);
+    assert.equal((await loadIssues(ws)).issues.length, 1, '不得新建第二张升格单');
+
+    // 旧数据 contentHash 为空：无从判断，按同请求幂等处理并说明。
+    const legacyStore = await readKnowledge(ws);
+    delete legacyStore.items.find((i) => i.id === item.id).promotion.contentHash;
+    await writeStore(ws, legacyStore);
+    const legacy = await run({ knowledge: item.id });
+    assert.equal(legacy.data?.code, 'ALREADY_PROMOTED');
+    assert.equal(legacy.data?.hashChanged, false, '旧数据空 hash 不得误报变更');
+    assert.match(legacy.text, /旧数据未记 contentHash/);
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
 
@@ -1699,6 +1741,197 @@ test('syncPromotionForIssue：PR 模式远端合并对象本地不存在 → fet
     assert.equal(kept.gate, undefined);
     assert.match(kept.promotion.reason ?? '', /待验证/, '取回失败要记原因，不静默吞');
   } finally { rmSync(base, { recursive: true, force: true }); }
+});
+
+/** 远端合并对象只在 origin 的夹具（ws 本地从不 push/pull）：push:false 时本地和远端都没有该对象。 */
+async function remoteMergeFixture(label, { push = false } = {}) {
+  const base = mkdtempSync(join(tmpdir(), `promote-${label}-`));
+  const ws = join(base, 'ws');
+  const bare = join(base, 'origin.git');
+  const other = join(base, 'other');
+  mkdirSync(join(ws, '.Concerto', 'memory'), { recursive: true });
+  mkdirSync(join(ws, 'lib'), { recursive: true });
+  const git = (cwd, args) => execFileSync(
+    'git', ['-c', 'user.name=test', '-c', 'user.email=test@example.com', ...args],
+    { cwd, stdio: 'ignore' },
+  );
+  git(base, ['init', '--bare', '-q', bare]);
+  git(ws, ['init', '-q']);
+  git(ws, ['checkout', '-q', '-b', 'main']);
+  const baseDefs = readFileSync(new URL('../lib/constraint-defs-core.js', import.meta.url), 'utf8');
+  writeFileSync(join(ws, 'lib', 'constraint-defs-core.js'), baseDefs, 'utf8');
+  git(ws, ['add', '-A']);
+  git(ws, ['commit', '-q', '-m', 'base']);
+  git(ws, ['remote', 'add', 'origin', bare]);
+  git(ws, ['push', '-q', 'origin', 'main']);
+  git(base, ['clone', '-q', '-b', 'main', bare, other]);
+  writeFileSync(join(other, 'lib', 'constraint-defs-core.js'),
+    baseDefs.replace("    action: '打回并轮换凭证',", "    action: '打回并轮换凭证（升格单产出）',"), 'utf8');
+  git(other, ['add', '-A']);
+  git(other, ['commit', '-q', '-m', `merge ${label}`]);
+  const mc = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: other, encoding: 'utf8' }).trim();
+  if (push) git(other, ['push', '-q', 'origin', 'main']);
+  return { base, ws, bare, other, git, mc, cleanup: () => rmSync(base, { recursive: true, force: true }) };
+}
+
+test('升格周期重试：runGithubSync 重扫取回远端合并对象并 promote（不经过 upsert）；持续取回失败保持 opened', async () => {
+  const prevFetch = globalThis.fetch;
+  const fx = await remoteMergeFixture('retry', { push: false });
+  try {
+    const { ws, other, git, mc } = fx;
+    await bindRepository(ws, { repoId: 102, fullName: 'acme/app', defaultBranch: 'main' });
+    const { item } = await addKnowledge(ws, {
+      rule: '周期重试能取回远端合并对象', repos: [basename(ws).toLowerCase()], nongate: '机器判不了', blame: ASSERTED,
+      source: [{ issue: '70' }, { issue: '72' }],
+    });
+    const seed = await readKnowledge(ws);
+    const cur = seed.items.find((i) => i.id === item.id);
+    cur.status = 'active';
+    delete cur.gate;
+    cur.nongate = '机器判不了';
+    cur.promotion = { state: 'opened', issueId: '54', at: new Date().toISOString(), gateIds: [], contentHash: '' };
+    await writeStore(ws, seed);
+
+    // 第一次终态落账：取不回远端对象 → 保持 opened + reason 待验证（不 retire）。
+    await upsertIssue(ws, {
+      id: '54', title: '升格单', status: 'DONE', closedReason: 'merged', remoteMerged: true, mergeCommit: mc,
+      report: '新增判据 @gate:secret-in-code。',
+    });
+    const pending = (await readKnowledge(ws)).items.find((i) => i.id === item.id);
+    assert.equal(pending.promotion.state, 'opened');
+    assert.match(pending.promotion.reason ?? '', /待验证/);
+    assert.equal(pending.status, 'active', '取回失败不得降级/retire');
+
+    // 周期同步（不是 upsert）：远端此时仍没有该对象 → 再次失败仍保持 opened。
+    globalThis.fetch = async () => ({ ok: true, status: 200, headers: { get: () => undefined }, json: async () => [] });
+    const deps = {
+      ghCache: new Map(), issueStore: { loadIssues, getIssue },
+      githubRunCommand: async () => ({ code: 1, stdout: '', stderr: 'unused' }),
+      ensureConcerto: async () => {},
+    };
+    const firstSync = await runGithubSync(ws, null, { repo: 'acme/app' }, deps);
+    assert.equal(firstSync.ok, true, JSON.stringify(firstSync));
+    const stillPending = (await readKnowledge(ws)).items.find((i) => i.id === item.id);
+    assert.equal(stillPending.promotion.state, 'opened');
+    assert.match(stillPending.promotion.reason ?? '', /待验证/);
+
+    // 远端补上合并提交后，仅再次调用 runGithubSync（没有 upsert）→ 周期重试取回并 promote。
+    git(other, ['push', '-q', 'origin', 'main']);
+    assert.throws(
+      () => execFileSync('git', ['cat-file', '-e', mc], { cwd: ws, stdio: 'ignore' }),
+      '本地仓初始没有该合并对象',
+    );
+    const secondSync = await runGithubSync(ws, null, { repo: 'acme/app' }, deps);
+    assert.equal(secondSync.ok, true, JSON.stringify(secondSync));
+    const done = (await readKnowledge(ws)).items.find((i) => i.id === item.id);
+    assert.equal(done.promotion.state, 'promoted', JSON.stringify(done.promotion));
+    assert.deepEqual(done.promotion.gateIds, ['secret-in-code']);
+    assert.equal(done.gate, 'secret-in-code');
+    assert.equal(done.nongate, undefined);
+  } finally {
+    globalThis.fetch = prevFetch;
+    fx.cleanup();
+  }
+});
+
+test('已 promoted 条目补新 @gate 线索：取回失败记 reason 待验证（不跳过），周期重试取回后追加 gateIds', async () => {
+  const prevFetch = globalThis.fetch;
+  const fx = await remoteMergeFixture('promoted-retry', { push: false });
+  try {
+    const { ws, other, git, mc } = fx;
+    await bindRepository(ws, { repoId: 103, fullName: 'acme/app', defaultBranch: 'main' });
+    const { item } = await addKnowledge(ws, {
+      rule: '已晋升条目补新线索', repos: [basename(ws).toLowerCase()], nongate: '机器判不了', blame: ASSERTED,
+      source: [{ issue: '70' }, { issue: '72' }],
+    });
+    const seed = await readKnowledge(ws);
+    const cur = seed.items.find((i) => i.id === item.id);
+    cur.status = 'promoted';
+    cur.gate = 'dependency-added';
+    delete cur.nongate;
+    cur.promotion = {
+      state: 'promoted', issueId: '60', at: new Date().toISOString(), gateIds: ['dependency-added'], contentHash: '',
+    };
+    await writeStore(ws, seed);
+
+    await upsertIssue(ws, {
+      id: '60', title: '升格单', status: 'DONE', closedReason: 'merged', remoteMerged: true, mergeCommit: mc,
+      report: '新增判据 @gate:secret-in-code。',
+    });
+    const pending = (await readKnowledge(ws)).items.find((i) => i.id === item.id);
+    assert.equal(pending.promotion.state, 'promoted', '取回失败不得改变 promoted 状态');
+    assert.equal(pending.status, 'promoted', '取回失败不得降级 status');
+    assert.match(pending.promotion.reason ?? '', /待验证/, 'promoted 条目取回失败也必须落 reason，不能静默跳过');
+    assert.deepEqual(pending.promotion.gateIds, ['dependency-added']);
+
+    globalThis.fetch = async () => ({ ok: true, status: 200, headers: { get: () => undefined }, json: async () => [] });
+    git(other, ['push', '-q', 'origin', 'main']);
+    const deps = {
+      ghCache: new Map(), issueStore: { loadIssues, getIssue },
+      githubRunCommand: async () => ({ code: 1, stdout: '', stderr: 'unused' }),
+      ensureConcerto: async () => {},
+    };
+    const synced = await runGithubSync(ws, null, { repo: 'acme/app' }, deps);
+    assert.equal(synced.ok, true, JSON.stringify(synced));
+    const done = (await readKnowledge(ws)).items.find((i) => i.id === item.id);
+    assert.equal(done.promotion.state, 'promoted');
+    assert.deepEqual(done.promotion.gateIds, ['dependency-added', 'secret-in-code']);
+    assert.equal(done.promotion.reason, undefined, '补验成功后清掉待验证原因');
+    assert.equal(done.gate, 'dependency-added');
+  } finally {
+    globalThis.fetch = prevFetch;
+    fx.cleanup();
+  }
+});
+
+test('已 promoted 条目补新线索验证失败：记 reason 验证未通过、保留 promoted 不降级，重试扫描不再每轮重放', async () => {
+  const ws = mkdtempSync(join(tmpdir(), 'promote-promoted-fail-'));
+  try {
+    mkdirSync(join(ws, '.Concerto', 'memory'), { recursive: true });
+    mkdirSync(join(ws, 'lib'), { recursive: true });
+    const git = (args) => execFileSync(
+      'git', ['-c', 'user.name=test', '-c', 'user.email=test@example.com', ...args],
+      { cwd: ws, stdio: 'ignore' },
+    );
+    git(['init', '-q']);
+    writeFileSync(join(ws, 'lib', 'unrelated.js'), 'export const x = 1;\n', 'utf8');
+    git(['add', '-A']);
+    git(['commit', '-q', '-m', 'base']);
+    writeFileSync(join(ws, 'lib', 'unrelated.js'), 'export const x = 2;\n', 'utf8');
+    git(['add', '-A']);
+    git(['commit', '-q', '-m', 'no def change']);
+    const mc = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: ws, encoding: 'utf8' }).trim();
+
+    const { item } = await addKnowledge(ws, {
+      rule: '已晋升条目补新线索验证失败', repos: [basename(ws).toLowerCase()], nongate: '机器判不了', blame: ASSERTED,
+      source: [{ issue: '70' }, { issue: '72' }],
+    });
+    const seed = await readKnowledge(ws);
+    const cur = seed.items.find((i) => i.id === item.id);
+    cur.status = 'promoted';
+    cur.gate = 'dependency-added';
+    delete cur.nongate;
+    cur.promotion = {
+      state: 'promoted', issueId: '61', at: new Date().toISOString(), gateIds: ['dependency-added'], contentHash: '',
+    };
+    await writeStore(ws, seed);
+
+    await upsertIssue(ws, {
+      id: '61', title: '升格单', status: 'DONE', closedReason: 'merged', mergeCommit: mc,
+      report: '新增判据 @gate:secret-in-code。',
+    });
+    const after = (await readKnowledge(ws)).items.find((i) => i.id === item.id);
+    assert.equal(after.promotion.state, 'promoted', '失败原因不得把 promoted 降级/retire');
+    assert.equal(after.status, 'promoted');
+    assert.equal(after.gate, 'dependency-added');
+    assert.deepEqual(after.promotion.gateIds, ['dependency-added']);
+    assert.match(after.promotion.reason ?? '', /^验证未通过：/, '失败原因必须落盘，不能静默');
+    assert.match(after.promotion.reason ?? '', /非本单新增或修改的判据/);
+
+    const retried = await retryPendingPromotions(ws, { issueStore: { getIssue } });
+    assert.equal(retried.retried, 0, '确定失败的 promoted 条目不得每轮重试重放');
+    assert.equal(retried.changed, 0);
+  } finally { rmSync(ws, { recursive: true, force: true }); }
 });
 
 test('syncPromotionForIssue：无关联升格条目的 DONE 单带 @gate: 不得 spawn 重放', async () => {
