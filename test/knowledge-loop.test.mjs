@@ -1,0 +1,427 @@
+// #325 知识闭环：schema 白名单、验证执行器（唯一 VerifyRecord）、统一检索层序、负结果缓存、公开知识库与投影、外搜权限。
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
+
+import {
+  addKnowledge, readKnowledge, writeStore, listKnowledge,
+  runVerify, verifyKnowledge, VERIFY_RUNNER_ID, readVerifyRecords, validateVerifyRefs,
+  retrieveKnowledge, recordKnowledgeFeedback, addNegativeKnowledge, externalSearch, SEARCH_LAYER_ORDER,
+  writePublicEntry, readPublicKB, validatePublicEntry, buildPublicEntry, reconcilePublicKB, readKBProjection,
+  scanSensitive, redactSensitive, previewSensitive, hashPublicEntry,
+  archiveStale,
+} from '../lib/concerto-knowledge.js';
+import { hashText } from '../lib/concerto-public-kb.js';
+import { readKnowledgeEvents } from '../lib/concerto-knowledge-events.js';
+import { fitKnowledge, renderInjection } from '../lib/concerto-dispatch-decide.js';
+
+function tmpWs(prefix = 'kb-loop-') {
+  const root = mkdtempSync(join(tmpdir(), prefix));
+  mkdirSync(join(root, '.Concerto', 'memory'), { recursive: true });
+  return root;
+}
+
+const NODE = JSON.stringify(process.execPath);
+const OK_CMD = `${NODE} -e "console.log('ok')"`;
+const FAIL_CMD = `${NODE} -e "process.exit(3)"`;
+
+test('schema 白名单：新字段落盘/回读，伪造 verify 被拒，无记录不能自称 verified', async () => {
+  const root = tmpWs();
+  try {
+    let forged = null;
+    await addKnowledge(root, {
+      rule: '构建前先跑 lint', kind: 'invariant', level: 'repo', repos: ['repo-a'], tags: ['build'],
+      problem: { symptom: 's1', errorSignature: 'E1', rootCause: 'cause', solution: 'sol', env: { os: process.platform } },
+      env: { os: process.platform, runtime: 'node' },
+      owner: 'team', reviewAfter: '2027-01-01', trust: 'observed', shareable: true,
+      adrRefs: [{ id: 'ADR-0001', hash: 'abc' }], supersedes: ['k-old'],
+      evil: 'should-drop', verify: { exitCode: 0 },
+    }).catch((e) => { forged = e; return null; });
+    // 上面带了 verify：必须整体拒绝
+    assert.equal(forged?.code, 'UNTRUSTED_VERIFY');
+
+    await assert.rejects(
+      () => addKnowledge(root, { rule: '伪造验证', repos: ['repo-a'], verify: { exitCode: 0 } }),
+      (e) => e.code === 'UNTRUSTED_VERIFY',
+    );
+    await assert.rejects(
+      () => addKnowledge(root, { rule: '自称已验证', repos: ['repo-a'], status: 'verified', verifyRefs: ['v-none'] }),
+      (e) => e.code === 'VERIFY_REQUIRED',
+    );
+
+    const { item: good } = await addKnowledge(root, {
+      rule: '构建前先跑 lint', kind: 'invariant', level: 'repo', repos: ['repo-a'], tags: ['build'],
+      problem: { symptom: 's1', errorSignature: 'E1', rootCause: 'cause', solution: 'sol', env: { os: process.platform } },
+      env: { os: process.platform, runtime: 'node' },
+      owner: 'team', reviewAfter: '2027-01-01', trust: 'observed', shareable: true,
+      adrRefs: [{ id: 'ADR-0001', hash: 'abc' }], supersedes: ['k-old'], evil: 'should-drop',
+    });
+    const store = await readKnowledge(root);
+    const back = store.items.find((x) => x.id === good.id);
+    assert.equal(back.kind, 'invariant');
+    assert.equal(back.level, 'repo');
+    assert.equal(back.problem.symptom, 's1');
+    assert.equal(back.problem.errorSignature, 'E1');
+    assert.equal(back.owner, 'team');
+    assert.equal(back.reviewAfter, '2027-01-01');
+    assert.equal(back.trust, 'observed');
+    assert.equal(back.shareable, true);
+    assert.equal(back.adrRefs[0].id, 'ADR-0001');
+    assert.deepEqual(back.supersedes, ['k-old']);
+    assert.deepEqual(back.verifyRefs ?? [], []);
+    assert.equal(back.evil, undefined);
+    assert.equal(back.verify, undefined);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('验证执行器：唯一 VerifyRecord、真实进程退出码、不可篡改、失败置 stale', async () => {
+  const root = tmpWs();
+  try {
+    const { item } = await addKnowledge(root, { rule: '验证命令可执行', kind: 'fact', repos: ['repo-a'], tags: ['verify'] });
+    const ok = await verifyKnowledge(root, { id: item.id, command: OK_CMD, exitCode: 1, runner: 'evil', cwd: root });
+    assert.equal(ok.ok, true);
+    assert.equal(ok.record.exitCode, 0);
+    assert.equal(ok.record.runner, VERIFY_RUNNER_ID);
+    assert.match(ok.record.outputHash, /^[a-f0-9]{64}$/);
+    assert.ok(ok.record.at);
+    assert.equal(ok.record.env.os, process.platform);
+    assert.ok('commit' in ok.record);
+    assert.equal(ok.item.status, 'verified');
+    assert.ok(ok.item.verifyRefs.includes(ok.record.id));
+    assert.equal(validateVerifyRefs(root, ok.item.verifyRefs).ok, true);
+    assert.equal(readVerifyRecords(root).length, 1);
+    assert.equal(readVerifyRecords(root)[0].runner, VERIFY_RUNNER_ID);
+
+    // 失败命令：exitCode 非 0 → 记录如实写入，条目标 stale，feedback.failures++
+    const before = (await readKnowledge(root)).items.find((x) => x.id === item.id);
+    const beforeFailures = before.feedback?.failures ?? 0;
+    const bad = await verifyKnowledge(root, { id: item.id, command: FAIL_CMD, cwd: root });
+    assert.equal(bad.ok, false);
+    assert.equal(bad.code, 'VERIFY_FAILED');
+    assert.equal(bad.record.exitCode, 3);
+    assert.equal(bad.item.status, 'stale');
+    assert.equal(bad.item.feedback.failures, beforeFailures + 1);
+    assert.equal(validateVerifyRefs(root, [bad.record.id]).ok, false);
+
+    // 无目标 / 越界 testId
+    const noTarget = await verifyKnowledge(root, { id: item.id, cwd: root });
+    assert.equal(noTarget.code, 'NO_VERIFY_TARGET');
+    const out = await verifyKnowledge(root, { id: item.id, testId: '../outside.test.mjs', cwd: root });
+    assert.equal(out.code, 'TEST_ID_OUT_OF_ROOT');
+
+    // testId 真实执行
+    writeFileSync(join(root, 'sample.test.mjs'), "import test from 'node:test'; import assert from 'node:assert/strict'; test('ok', () => assert.equal(1, 1));\n");
+    const testRun = runVerify(root, { testId: 'sample.test.mjs', cwd: root });
+    assert.equal(testRun.exitCode, 0);
+    assert.equal(testRun.testId, 'sample.test.mjs');
+
+    // 事件日志：verify/fail 都在
+    const actions = readKnowledgeEvents(root).map((e) => e.action);
+    assert.ok(actions.includes('verify'));
+    assert.ok(actions.includes('fail'));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('统一检索：层序、仅 verified 可召回、draft 显式、missing-verify-record 警告、env 不匹配告警', async () => {
+  const root = tmpWs();
+  try {
+    const { item: a } = await addKnowledge(root, {
+      rule: '构建缓存损坏时清空 node_modules 再装', kind: 'problem', repos: ['repo-a'], tags: ['build'],
+      problem: { symptom: '构建缓存损坏', rootCause: '旧缓存', solution: '清空 node_modules 重装' },
+    });
+    // 未验证前：active 不召回
+    let r = await retrieveKnowledge(root, { query: '缓存损坏', repos: ['repo-a'], includeMemory: false });
+    assert.equal(r.excluded, false);
+    assert.equal(r.hits.some((h) => h.id === a.id), false);
+    assert.ok(r.layers.includes('private'));
+
+    const v = await verifyKnowledge(root, { id: a.id, command: OK_CMD });
+    assert.equal(v.ok, true);
+    r = await retrieveKnowledge(root, { query: '缓存损坏', repos: ['repo-a'], includeMemory: false });
+    assert.equal(r.hits[0].layer, 'private');
+    assert.equal(r.hits[0].id, a.id);
+    assert.equal(r.degraded, '');
+    // 层序固定
+    assert.deepEqual(r.layers, SEARCH_LAYER_ORDER);
+
+    // draft：默认不召回，includeDraft 才展示
+    const { item: d } = await addKnowledge(root, { rule: '草稿：部署前检查环境变量', repos: ['repo-a'], status: 'draft' });
+    r = await retrieveKnowledge(root, { query: '部署前检查环境变量', repos: ['repo-a'], includeMemory: false });
+    assert.equal(r.hits.some((h) => h.id === d.id), false);
+    r = await retrieveKnowledge(root, { query: '部署前检查环境变量', repos: ['repo-a'], includeMemory: false, includeDraft: true });
+    assert.equal(r.hits.some((h) => h.id === d.id && h.draft === true), true);
+
+    // 手工塞一个 verified 但无 VerifyRecord 的条目 → 不召回 + 警告
+    const store = await readKnowledge(root);
+    store.items.push({
+      id: 'k-forged', rule: '伪造记录的已验证条目', detail: '', tags: [], repos: ['repo-a'], source: [], sourceKeys: [],
+      hits: 0, status: 'verified', verifyRefs: ['v-forged'], createdAt: new Date().toISOString(),
+    });
+    await writeStore(root, store);
+    r = await retrieveKnowledge(root, { query: '伪造记录的已验证条目', repos: ['repo-a'], includeMemory: false });
+    assert.equal(r.hits.some((h) => h.id === 'k-forged'), false);
+    assert.ok(r.warnings.some((w) => w.code === 'missing-verify-record' && w.id === 'k-forged'));
+
+    // env 不匹配：给 warning，不硬召回；不传 env 时召回
+    const { item: e } = await addKnowledge(root, {
+      rule: '平台环境不匹配示例条目', kind: 'fact', repos: ['repo-a'], env: { os: 'plan9', runtime: 'node' },
+    });
+    await verifyKnowledge(root, { id: e.id, command: OK_CMD });
+    r = await retrieveKnowledge(root, { query: '平台环境不匹配', repos: ['repo-a'], includeMemory: false, env: { os: process.platform } });
+    assert.equal(r.hits.some((h) => h.id === e.id), false);
+    assert.ok(r.warnings.some((w) => w.code === 'env-mismatch' && w.id === e.id));
+    r = await retrieveKnowledge(root, { query: '平台环境不匹配', repos: ['repo-a'], includeMemory: false });
+    assert.equal(r.hits.some((h) => h.id === e.id), true);
+
+    // 过期条目（archiveStale 只看验证时间）→ stale，不召回（也不给 missing 警告）
+    const { item: old } = await addKnowledge(root, { rule: '很久以前验证过的陈旧条目', kind: 'fact', repos: ['repo-a'] });
+    await verifyKnowledge(root, { id: old.id, command: OK_CMD });
+    const archived = await archiveStale(root, 0);
+    assert.ok(archived >= 1);
+    r = await retrieveKnowledge(root, { query: '很久以前验证过的陈旧条目', repos: ['repo-a'], includeMemory: false });
+    assert.equal(r.hits.some((h) => h.id === old.id), false);
+    const draftOrStale = (await readKnowledge(root)).items.find((x) => x.id === old.id);
+    assert.equal(draftOrStale.status, 'stale');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('反馈回写：hit 累加 hits，fail 累加 failures；degraded 给同义词建议', async () => {
+  const root = tmpWs();
+  try {
+    const { item } = await addKnowledge(root, { rule: '合并冲突先解再重试', kind: 'problem', repos: ['repo-a'], tags: ['merge'] });
+    await verifyKnowledge(root, { id: item.id, command: OK_CMD });
+
+    const miss = await recordKnowledgeFeedback(root, 'k-missing', { outcome: 'hit' });
+    assert.equal(miss.ok, false);
+    assert.equal(miss.code, 'KNOWLEDGE_NOT_FOUND');
+
+    const fail = await recordKnowledgeFeedback(root, item.id, { outcome: 'fail' });
+    assert.equal(fail.ok, true);
+    assert.equal(fail.item.feedback.failures, 1);
+    assert.ok(fail.item.feedback.lastFailedAt);
+    const hit = await recordKnowledgeFeedback(root, item.id, { outcome: 'hit' });
+    assert.equal(hit.ok, true);
+    assert.equal(hit.item.hits, 1);
+    assert.equal(hit.item.feedback.hits, 1);
+    assert.ok(hit.item.feedback.lastHitAt);
+
+    const r = await retrieveKnowledge(root, { query: '量子计算完全不相关xyz', repos: ['repo-a'], includeMemory: false });
+    assert.equal(r.degraded, 'no-index-coverage');
+    assert.ok(Array.isArray(r.suggestions) && r.suggestions.length >= 1);
+    const actions = readKnowledgeEvents(root).map((e) => e.action);
+    assert.ok(actions.includes('feedback-hit'));
+    assert.ok(actions.includes('feedback-fail'));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('负结果缓存：命中排除；过期失效；新验证记录自动作废', async () => {
+  const root = tmpWs();
+  try {
+    const neg = await addNegativeKnowledge(root, {
+      query: '缓存损坏 查不到', scope: { repos: ['repo-a'] }, evidence: '上次复现失败', ttlMs: 60000,
+    });
+    assert.equal(neg.ok, true);
+    let r = await retrieveKnowledge(root, { query: '缓存损坏 查不到', repos: ['repo-a'], includeMemory: false });
+    assert.equal(r.excluded, true);
+    assert.equal(r.hits.length, 0);
+    assert.equal(r.layers[0], 'negative-cache');
+    assert.ok(r.negatives[0].evidence.includes('复现失败'));
+
+    // 已过期 → 不再排除，给 negative-expired 警告
+    await addNegativeKnowledge(root, { query: '过期查询', scope: { repos: ['repo-a'] }, evidence: 'x', ttlMs: -1000 });
+    r = await retrieveKnowledge(root, { query: '过期查询', repos: ['repo-a'], includeMemory: false });
+    assert.equal(r.excluded, false);
+    assert.ok(r.warnings.some((w) => w.code === 'negative-expired'));
+
+    // 同仓库新验证证据 → 自动作废旧负结果
+    const { item } = await addKnowledge(root, { rule: '缓存失效处理办法', kind: 'problem', repos: ['repo-a'] });
+    await verifyKnowledge(root, { id: item.id, command: OK_CMD });
+    r = await retrieveKnowledge(root, { query: '缓存损坏 查不到', repos: ['repo-a'], includeMemory: false });
+    assert.equal(r.excluded, false);
+    assert.ok(r.warnings.some((w) => w.code === 'negative-expired'));
+    const expired = (await readKnowledge(root)).items.find((x) => x.id === neg.item.id);
+    assert.ok(Date.parse(expired.negative.expiresAt) <= Date.now());
+    assert.ok(readKnowledgeEvents(root).map((e) => e.action).includes('negative_expire'));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('公开知识库：schema 闭集、脱敏拦截、verified 需执行器记录、跨项目需 shareable+确认', async () => {
+  const root = tmpWs();
+  try {
+    const { item } = await addKnowledge(root, {
+      rule: '网关 502 先查上游健康检查', kind: 'problem', repos: ['repo-a'], tags: ['gateway'],
+      problem: { symptom: '网关 502', errorSignature: '502', rootCause: '上游不健康', solution: '检查上游健康检查' },
+    });
+    await verifyKnowledge(root, { id: item.id, command: OK_CMD });
+    const itemNow = (await readKnowledge(root)).items.find((x) => x.id === item.id);
+
+    const built = buildPublicEntry(itemNow, { repo: 'repo-a' });
+    assert.equal(built.ok, true);
+    assert.equal(built.entry.type, 'problem');
+    assert.equal(built.entry.status, 'verified');
+    assert.equal(built.entry.scope.roles.length, 0);
+
+    // 跨项目未 shareable + 未确认 → 拒
+    const crossBad = buildPublicEntry(itemNow, { repo: 'repo-b' });
+    assert.equal(crossBad.ok, false);
+    assert.ok(crossBad.errors.some((e) => e.code === 'SHAREABLE_REQUIRED'));
+    assert.ok(crossBad.errors.some((e) => e.code === 'CONFIRM_REQUIRED'));
+    const crossOk = buildPublicEntry({ ...itemNow, shareable: true }, { repo: 'repo-b', confirm: true });
+    assert.equal(crossOk.ok, true);
+    assert.equal(crossOk.crossProject, true);
+
+    // factory 级 / invariant 不发布
+    assert.ok(buildPublicEntry({ ...itemNow, level: 'factory' }, { repo: 'repo-a' }).errors.some((e) => e.code === 'LEVEL_NOT_PUBLIC'));
+    assert.ok(buildPublicEntry({ ...itemNow, kind: 'invariant' }, { repo: 'repo-a' }).errors.some((e) => e.code === 'INVALID_TYPE'));
+
+    // verified 必须有有效 VerifyRecord
+    const fake = { ...built.entry, id: 'gateway-502-fake', verifyRefs: ['v-missing'] };
+    const v = validatePublicEntry(fake, { root, repo: 'repo-a' });
+    assert.equal(v.ok, false);
+    assert.ok(v.errors.some((e) => e.code === 'VERIFY_RECORD_MISSING'));
+    const wf = await writePublicEntry(root, fake, { repo: 'repo-a' });
+    assert.equal(wf.ok, false);
+
+    // 敏感样本：拦截 + 脱敏预览
+    const token = `ghp_${'A'.repeat(36)}`;
+    assert.ok(scanSensitive(`token ${token}`).some((h) => h.kind === 'github-token'));
+    assert.ok(redactSensitive(`token ${token}`).includes('[REDACTED:github-token]'));
+    assert.ok(!previewSensitive(`token ${token}`).includes('AAAA'));
+    const sens = await writePublicEntry(root, { ...built.entry, id: 'gateway-502-sens' }, { repo: 'repo-a', body: `遗漏密钥 ${token}` });
+    assert.equal(sens.ok, false);
+    assert.ok(sens.errors.some((e) => e.code === 'SENSITIVE_CONTENT'));
+
+    // 正常写入 + 读回
+    const written = await writePublicEntry(root, built.entry, { repo: 'repo-a' });
+    assert.equal(written.ok, true);
+    assert.ok(existsSync(written.path));
+    assert.ok(written.path.replace(/\\/g, '/').endsWith(`docs/knowledge/${item.id}.md`));
+    const kb = readPublicKB(root);
+    assert.equal(kb.entries.length, 1);
+    assert.equal(kb.entries[0].entry.id, item.id);
+    assert.equal(kb.entries[0].hash, hashPublicEntry(built.entry));
+    assert.equal(kb.entries[0].valid, true);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('公开 KB 对齐：repo 优先、投影只存 id+hash、同 id 本地标 stale/conflict、ADR 引用 hash 过期告警', async () => {
+  const root = tmpWs();
+  try {
+    const { item } = await addKnowledge(root, {
+      rule: '合并策略约定', kind: 'decision', repos: ['repo-a'], tags: ['merge'],
+      problem: { symptom: 'worktree 合并冲突', rootCause: '基线漂移', solution: 'rebase 后重试' },
+    });
+    await verifyKnowledge(root, { id: item.id, command: OK_CMD });
+    const adrDir = join(root, 'docs', 'ADR');
+    mkdirSync(adrDir, { recursive: true });
+    const adrText = 'ADR-0001：合并策略使用 worktree 合并\n';
+    writeFileSync(join(adrDir, 'ADR-0001.md'), adrText);
+    const pre = await readKnowledge(root);
+    pre.items.find((x) => x.id === item.id).adrRefs = [{ id: 'ADR-0001', hash: hashText(adrText) }];
+    await writeStore(root, pre);
+    const itemNow = (await readKnowledge(root)).items.find((x) => x.id === item.id);
+    const built = buildPublicEntry(itemNow, { repo: 'repo-a' });
+    const written = await writePublicEntry(root, built.entry, { repo: 'repo-a' });
+    assert.equal(written.ok, true);
+
+    // 初始对账：无冲突；投影只存 id+hash
+    let rec = await reconcilePublicKB(root);
+    assert.equal(rec.conflicts.length, 0);
+    assert.deepEqual(rec.projection, [{ id: item.id, hash: written.hash }]);
+    const proj = await readKBProjection(root);
+    assert.deepEqual(proj, [{ id: item.id, hash: written.hash }]);
+    const projText = readFileSync(join(root, '.Concerto', 'memory', 'kb-projection.json'), 'utf8');
+    assert.ok(!projText.includes('合并策略约定'));
+
+    // 检索：repo-kb 优先，同一 id 的本地不重复召回
+    let r = await retrieveKnowledge(root, { query: '合并策略', repos: ['repo-a'], includeMemory: false });
+    assert.equal(r.hits[0].layer, 'repo-kb');
+    assert.equal(r.hits[0].id, item.id);
+    assert.equal(r.hits.some((h) => h.layer === 'private' && h.id === item.id), false);
+    assert.equal(r.hits.some((h) => h.layer === 'repo-canonical' && h.kind === 'adr' && String(h.id).includes('ADR-0001')), true);
+
+    // 本地内容与 repo 不同 → 对账标 stale/conflict，检索仍 repo 优先
+    const store = await readKnowledge(root);
+    store.items.find((x) => x.id === item.id).rule = '合并策略约定（本地被改）';
+    await writeStore(root, store);
+    rec = await reconcilePublicKB(root);
+    assert.equal(rec.conflicts.length, 1);
+    assert.equal(rec.conflicts[0].id, item.id);
+    const local = (await readKnowledge(root)).items.find((x) => x.id === item.id);
+    assert.equal(local.status, 'stale');
+    assert.equal(local.conflict, 'repo-canonical');
+
+    // ADR 内容变了 → 引用 hash 失配 → 公开条目不再召回 + stale 警告
+    writeFileSync(join(adrDir, 'ADR-0001.md'), 'ADR-0001：合并策略已变更\n');
+    r = await retrieveKnowledge(root, { query: '合并策略', repos: ['repo-a'], includeMemory: false });
+    assert.equal(r.hits.some((h) => h.layer === 'repo-kb' && h.id === item.id), false);
+    assert.ok(r.warnings.some((w) => w.code === 'stale' && w.id === item.id));
+    rec = await reconcilePublicKB(root);
+    assert.ok(rec.warnings.some((w) => w.code === 'ADR_HASH_MISMATCH'));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('外搜权限适配器：未授权绝不调 fetcher；离线降级；结果 unverified', () => {
+  let called = 0;
+  const fetcher = () => { called += 1; return [{ title: 't', url: 'https://example.test', snippet: 's' }]; };
+  const noAuth = externalSearch({ query: 'x', targets: ['https://example.test'], maxQueries: 2, approved: false, fetcher });
+  assert.equal(noAuth.executed, false);
+  assert.equal(noAuth.reason, 'NOT_AUTHORIZED');
+  assert.equal(noAuth.degraded, 'external-not-authorized');
+  assert.equal(called, 0);
+  assert.equal(noAuth.trust, 'unverified');
+
+  const offline = externalSearch({ query: 'x', targets: ['https://example.test'], approved: true, online: false, fetcher });
+  assert.equal(offline.executed, false);
+  assert.equal(offline.reason, 'OFFLINE');
+  assert.equal(called, 0);
+
+  const ok = externalSearch({ query: 'x', targets: ['https://example.test'], maxQueries: 2, approved: true, fetcher });
+  assert.equal(ok.executed, true);
+  assert.equal(called, 1);
+  assert.equal(ok.trust, 'unverified');
+  assert.equal(ok.results.length, 1);
+  assert.equal(ok.results[0].trust, 'unverified');
+  assert.equal(ok.results[0].source, 'external');
+});
+
+test('X2 副本纪律：worktree 里写私有知识落主工作区，不落副本', async () => {
+  const main = mkdtempSync(join(tmpdir(), 'kb-main-'));
+  const wt = mkdtempSync(join(tmpdir(), 'kb-wt-'));
+  rmSync(wt, { recursive: true, force: true });
+  try {
+    mkdirSync(join(main, '.Concerto', 'memory'), { recursive: true });
+    writeFileSync(join(main, 'README.md'), 'x\n');
+    execFileSync('git', ['init', '-q'], { cwd: main });
+    execFileSync('git', ['add', 'README.md'], { cwd: main });
+    execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '-m', 'init'], { cwd: main });
+    execFileSync('git', ['worktree', 'add', '-q', '-b', 'issue-x', wt], { cwd: main });
+
+    const { item } = await addKnowledge(wt, { rule: 'worktree 写主工作区', kind: 'fact', repos: ['repo-a'], tags: ['x'] });
+    await verifyKnowledge(wt, { id: item.id, command: OK_CMD, cwd: wt });
+    const mainStore = await readKnowledge(main);
+    assert.ok(mainStore.items.some((x) => x.id === item.id && x.status === 'verified'));
+    assert.equal(existsSync(join(wt, '.Concerto', 'memory', 'knowledge.json')), false);
+    assert.equal(existsSync(join(main, '.Concerto', 'memory', 'knowledge.json')), true);
+    assert.ok(readVerifyRecords(main).length >= 1);
+  } finally {
+    try { rmSync(wt, { recursive: true, force: true }); } catch { /* ignore */ }
+    rmSync(main, { recursive: true, force: true });
+  }
+});
+
+test('知识注入预算：条数/字节上限生效，超预算整条不进', () => {
+  const many = Array.from({ length: 8 }, (_, i) => ({ id: `k-${i}`, rule: `${'长'.repeat(300)}-${i}`, tags: ['t'], source: [{ issue: '1' }] }));
+  const fitted = fitKnowledge(many);
+  assert.ok(fitted.length >= 1 && fitted.length < 8);
+  const text = renderInjection({ knowledge: many });
+  // 只渲染 fitted 条，且每行 ≤ 2048 字节总量
+  assert.ok(Buffer.byteLength(text, 'utf8') <= 2048 + 100);
+  const lines = text.split('\n').filter((l) => l.startsWith('- ['));
+  assert.equal(lines.length, fitted.length);
+  const tight = fitKnowledge(many, { maxItems: 8, maxBytes: 120 });
+  assert.equal(tight.length, 0);
+});
