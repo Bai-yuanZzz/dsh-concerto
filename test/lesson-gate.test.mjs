@@ -71,7 +71,11 @@ test('auditKnowledge：合法 gate 通过；@gate:no-such-gate 进 invalidGate�
     await addKnowledge(ws, { rule: '坏的', source: { issue: '1' }, gate: 'no-such-gate' });
     await addKnowledge(ws, { rule: '老的', source: { issue: '1' } });
     await addKnowledge(ws, { rule: '豁免的', source: { issue: '1' }, nongate: '主观' });
-    const audit = await auditKnowledge(ws);
+    const catalog = [{ id: 'secret-in-code', level: 'FAIL' }];
+    const replay = (_root, gateId) => (gateId === 'secret-in-code'
+      ? { status: 'red', red: true, catalog, positive: { checked: true, pass: true } }
+      : { status: 'unverified', red: false, reason: 'NO_DEF', catalog });
+    const audit = await auditKnowledge(ws, { replay });
     assert.equal(audit.invalidGate.length, 1);
     assert.equal(audit.invalidGate[0].gate, 'no-such-gate');
     assert.equal(audit.unclassified, 1);
