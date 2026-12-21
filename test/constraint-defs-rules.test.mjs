@@ -29,7 +29,7 @@ async function fixture({ files = [], baseline = [], deletePaths = [], commitSubj
     git(dir, ['init', '-q', '-b', 'main']);
     git(dir, ['config', 'user.email', 't@e.com']);
     git(dir, ['config', 'user.name', 't']);
-    await addRule(dir, { text: RULE_TEXT });
+    await addRule(dir, { answers: { blocks: '测试', without: '测试', machine: '测试' },  text: RULE_TEXT });
     for (const b of baseline) write(dir, b.path, b.lines);
     git(dir, ['add', '-A']);
     git(dir, ['commit', '-q', '--allow-empty', '-m', 'base']);

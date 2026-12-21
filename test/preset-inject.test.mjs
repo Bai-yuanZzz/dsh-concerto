@@ -15,6 +15,7 @@ import { writeProjection } from '../lib/memory-blocks-store.js';
 import { resolveArchiveRoot } from '../lib/memory-blocks.js';
 import { createTools } from '../lib/tools.js';
 import { makePresetHarness } from './helpers/preset-harness.mjs';
+import { addRule } from '../lib/concerto-rules.js';
 
 function tempRoot() {
   const root = mkdtempSync(join(tmpdir(), 'cs-preset-inject-'));
@@ -224,4 +225,23 @@ test('#289 动态块顺序固定：workspace memory → director anchor → lett
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('#324 X1 规则渲染按会话冻结快照：同会话不随盘上新增抖动，新会话取新内容', async () => {
+  const root = tempRoot();
+  try {
+    const answers = { blocks: '测试', without: '测试', machine: '测试' };
+    await addRule(root, { text: 'SNAP_RULE_ONE', answers });
+    const h = makePresetHarness();
+    const first = await h.preStep(argsOf(root, 1, 1, 'snap-session'), { kind: 'ok', messages: [realUser] });
+    const firstText = first.messages[0].content[0].text;
+    assert.ok(firstText.includes('SNAP_RULE_ONE'), '首轮取到快照');
+    await addRule(root, { text: 'SNAP_RULE_TWO', answers });
+    const second = await h.preStep(argsOf(root, 2, 1, 'snap-session'), { kind: 'ok', messages: [realUser] });
+    const secondText = second.messages[0].content[0].text;
+    assert.equal(secondText, firstText, '同会话规则段冻结，hash 不变');
+    assert.ok(!secondText.includes('SNAP_RULE_TWO'));
+    const fresh = await h.preStep(argsOf(root, 1, 1, 'snap-session-new'), { kind: 'ok', messages: [realUser] });
+    assert.ok(fresh.messages[0].content[0].text.includes('SNAP_RULE_TWO'), '新会话重新取快照');
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
