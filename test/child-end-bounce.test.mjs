@@ -210,17 +210,18 @@ test('#227 结算被拒（幽灵 sha）⇒ 不把报告回写 GitHub 评论', as
 // #201：结算那侧的两处 fail-open
 // ---------------------------------------------------------------------------
 
-test('#201 结论没落账（脏副本）：bounce 只补 bounces，上一轮的 startedAtSha 不被 `{verdict:FAIL}` 盖掉', async () => {
+test('#201 结论没落账（脏副本）：不返工不消耗 bounces，上一轮的 startedAtSha 不被 `{verdict:FAIL}` 盖掉', async () => {
   const { dir, seededSha, row, settleRejection } = await runBounce('20101', { taken: false, trackFails: false, seedReview: 'current', dirtyCopy: true });
   try {
     assert.ok(seededSha, '夹具前提：起点 sha 记下来了');
     assert.equal(settleRejection?.code, 'REVIEW_WRITE_FAILED', `结论没写进台账就必须让结算失败：#187 ${settleRejection?.message ?? '（没有拒绝）'}`);
-    assert.ok(row?.reviewNote, `应落下 reviewNote：${JSON.stringify(row)}`);
-    // 结论没落账的原因记在 progress（FAIL 分支只留痕、不改 reviewNote —— 那一栏给 bounce 用）
+    // 结论没落账的原因记在 progress / reviewWriteFailed（#326：落账失败不算一轮 FAIL，不返工、不消耗 bounces）
     const progress = Array.isArray(row.progress) ? row.progress.map((p) => String(p?.text ?? '')).join('\n') : '';
     assert.match(progress, /REVIEW_DIRTY_COPY/, `回执要写清结论没落账的原因：${progress}`);
     assert.equal(row.review?.startedAtSha, seededSha, '起点 sha 必须还在（旧实现被 verdict:FAIL 整块盖掉）');
-    assert.equal(row.review?.bounces, 1, '打回仍然计数');
+    assert.equal(row.review?.bounces ?? 0, 0, '结论没落账不消耗打回轮次（rec.ok 才是门槛）');
+    assert.match(String(row.reviewWriteFailed?.reason ?? ''), /REVIEW_DIRTY_COPY/, '原文留档要写明落账失败原因');
+    assert.equal(row.status, 'REVIEW', '台账里的状态不应被未落账的 FAIL 推动');
   } finally {
     cleanup(dir);
   }
