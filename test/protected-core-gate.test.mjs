@@ -178,6 +178,8 @@ test('能把身份/治理参数传给写守卫的调用方全部受保护（改�
     'lib/tools-merge.js',
     'lib/runtime.js',
     'lib/watcher-command.js',
+    'lib/watcher-remote.js',
+    'lib/remote-store.js',
     'lib/index-child-end.js',
   ];
   for (const f of callers) {
@@ -243,7 +245,7 @@ test('继承未过期的 skip：binding 对得上才沿用，保留 expiresAt，
   );
 });
 
-test('旧 skip 留痕完全没有 patchId 字段（#326 前形状）：显式按 verdict+HEAD 兼容继承', async () => {
+test('旧 skip 留痕缺审校结论身份（#326 前形状）：fail-closed，不再按 verdict+HEAD 继承', async () => {
   const dir = await makeRepo(
     { 'lib/other.js': 'x\n' },
     (d) => writeFileSync(join(d, 'lib/other.js'), 'x\ny\n'),
@@ -258,13 +260,15 @@ test('旧 skip 留痕完全没有 patchId 字段（#326 前形状）：显式按
     reviewSkip: {
       at: new Date(Date.now() - 7200_000).toISOString(), by: 'u', reason: 'pass',
       overrode: 'PASS', expiresAt: future,
-      binding: { verdict: 'FAIL', headSha: head, patchOk: true, ...reviewSkipIdentity(seededReview) },
+      binding: { verdict: 'FAIL', headSha: head },
     },
   });
   const res = await mergeWorkspace({
     issue: await getIssue(dir, '903b'), dir, runCommand: gateFor('903b', dir), skipAudit: true, skipTest: true,
   });
-  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.equal(res.ok, false, JSON.stringify(res));
+  assert.equal(res.code, 'REVIEW_REQUIRED', JSON.stringify(res));
+  assert.match(String(res.reason ?? ''), /失效/);
 });
 
 test('旧 skip 绑的 HEAD 相同但 diff 变了：patchId 不一致不继承，REVIEW_REQUIRED + skip_expire', async () => {
