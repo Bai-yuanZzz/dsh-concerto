@@ -1,40 +1,59 @@
 # 公开知识库（仓库共享层）
 
-这里是**仓库协作者可见**的知识层：随 git 版本化、经 PR 审校合并进 main 后，所有合作者和 worktree 都读当前树快照。它和本机 `.Concerto/` 里的私有记忆是两层，不要混写。
+这里是**仓库协作者可见**的知识层：随 git 版本化、经 PR 审校合并进 main 后，所有合作者和 worktree 都读**合并提交快照**（git 对象，如 `main` 最新提交的 `docs/knowledge/<id>.md`）。它和本机 `.Concerto/` 里的私有记忆是两层，不要混写。
 
 - 私有草稿/未验证采集/本地 verified/会话原文 → 留在 `.Concerto/`，不进本目录。
-- 事实与决策全文 → `docs/ADR/`；本目录只存 `adrRefs: [{ id, hash }]` 引用，ADR 改动导致 hash 不匹配时条目判 `stale`。
-- 本目录 canonical 的条目是 `docs/knowledge/<id>.md`；本地对同 id 只保留 `id+hash` 投影。同 id 内容冲突时以仓库文件为准，本地条目标 `stale` / `conflict: "repo-canonical"`。
+- 事实与决策全文 → `docs/ADR/`；本目录只存 `adrRefs` 引用（`ADR-<id>@<16位内容hash>`），ADR canonical 快照随条目同样读 git HEAD（不读工作树脏改），HEAD 中 ADR 改动导致 hash 不匹配时条目判 `stale` 并告警。
+- 本目录 canonical 的条目是 `docs/knowledge/<id>.md`；本地对同 id 只保留 `id+hash` 投影（`.Concerto/memory/kb-projection.json`）。同 id 内容冲突时以仓库文件为准，本地条目标 `stale` / `conflict: "repo-canonical"`。
+- **Obsidian 编辑公开层**：可以直接用 Obsidian 打开/阅读 `docs/knowledge/`，但修改必须在 **issue worktree（`.Concerto/worktrees/issue-*`）** 里进行，提交后走 `code_op` 审校、测试、判据闸与 PR 合并流程进入 main。主工作树里的 `docs/knowledge/` 直改不是 canonical（`readPublicKB` 读 git 合并快照，不是脏工作树文件），`writePublicEntry` 也会以 `PUBLISH_REQUIRES_WORKTREE` 拒绝主工作区/普通目录直接写入；不要绕过 PR 直接改 main 分支。
 
-## 一个条目一个文件
+## 一个条目一个文件（v2 格式）
 
-`README.md` 被读取器跳过；其余 `*.md` 都是条目，frontmatter 必须是合法 JSON（`---` 包住），正文是给人读的说明。文件名就是稳定 id，小写字母数字与 `. _ -`，不随修改变化、不复用。
+`README.md` 被读取器跳过；其余 `*.md` 都是条目，frontmatter 是 **YAML**（`---` 包住），正文是给人读的说明。文件名就是稳定 id，小写字母数字与 `. _ -`，不随修改变化、不复用。v1 的 JSON frontmatter 文件仅作**只读基线**保留，不再新写；新条目一律 v2。
 
 ```md
 ---
-{
-  "id": "example-entry-id",
-  "type": "problem",
-  "status": "draft",
-  "title": "一句话结论",
-  "symptoms": ["报错码或关键词"],
-  "fingerprint": { "errorCode": "E42" },
-  "scope": { "repos": ["owner/repo"], "folders": [], "roles": [], "env": null },
-  "cause": "根因",
-  "solution": "解法与适用条件",
-  "verifyRefs": [],
-  "sourceIssues": ["123"],
-  "PR": [],
-  "commits": [],
-  "tags": ["example"],
-  "owner": "",
-  "createdAt": "2026-01-01T00:00:00.000Z",
-  "updatedAt": "2026-01-01T00:00:00.000Z",
-  "lastVerifiedAt": "",
-  "reviewAfter": "",
-  "shareable": false,
-  "adrRefs": []
-}
+formatVersion: 2
+id: example-entry-id
+type: problem
+level: repo
+status: draft
+title: 一句话结论
+symptoms:
+  - "报错码或关键词"
+gate: ""
+nongate: ""
+trust: observed
+scopeRepos:
+  - "owner/repo"
+scopeFolders: []
+scopeRoles: []
+scopeEnv: '{"os":"windows","runtime":"node-22"}'
+fingerprintGateId: ""
+fingerprintErrorCode: "E42"
+fingerprintPathClass: ""
+fingerprintCommandClass: ""
+fingerprintErrorSignature: ""
+fingerprintText: ""
+cause: "根因"
+solution: "解法与适用条件"
+verifyRefs:
+  - "vr-20261222-0001"
+adrRefs:
+  - "ADR-001@0123456789abcdef"
+sourceIssues:
+  - "123"
+supersedes: []
+supersededBy: []
+PR: []
+commits: []
+tags:
+  - "example"
+owner: ""
+shareable: false
+createdAt: "2026-12-22T00:00:00.000Z"
+updatedAt: "2026-12-22T00:00:00.000Z"
+reviewAfter: ""
 ---
 
 # 一句话结论
@@ -44,19 +63,28 @@
 
 ## schema 规则
 
+格式与 hash 口径由 `lib/concerto-entry-codec.js`（EntryCodec v2）定义；公开层另有 `lib/concerto-public-kb.js` 的 `PublicWriteGate` 集中门禁。
+
 | 字段 | 约束 |
 |---|---|
-| `id` | 必填，稳定、可作文件名（`^[a-z0-9][a-z0-9._-]{1,63}$`，忽略大小写） |
+| `formatVersion` | 必填 `2` |
+| `id` | 必填，稳定、可作文件名（`^[a-z0-9][a-z0-9._-]{1,63}$`，忽略大小写），必须与文件名一致 |
 | `type` | `problem` / `fact` / `preference` / `decision`；不变量落判据，`invariant` 不发布 |
+| `level` | 公开层只收 `repo`；`workspace` / `session` / `factory` 只落私有层，发布拒 `LEVEL_NOT_PUBLIC` |
 | `status` | `draft` / `verified` / `stale`；公开层不出现 `promoted` / `retired` |
 | `title` | 必填 |
-| `fingerprint` | 可选，错误特征（字符串或 `{errorCode, errorSignature, pathClass, commandClass, gateId}`），供确定性检索 |
-| `scope` | `repos` 必须非空且包含本仓库；`roles` 必须为空；`folders` / `env` 可选 |
+| `scopeRepos` | 必须非空且包含本仓库（owner/repo）；`scopeRoles` 必须为空；`scopeFolders` / `scopeEnv` 可选 |
+| `fingerprint*` | 可选错误特征（gateId / errorCode / pathClass / commandClass / errorSignature / text），供确定性检索 |
 | `verifyRefs` | `status: "verified"` 时必填；写入（发布）时每个 id 必须对应本机 `.Concerto/memory/audit/verify-records.jsonl` 中**执行器**生成的 `VerifyRecord`；仓库文件读回按 canonical 口径只要求非空（换 clone 仍有效）。只追加成功记录 |
-| `adrRefs` | `[{ "id": "ADR-001", "hash": "<16 位内容 hash>" }]`，只存引用 |
-| `shareable` | 默认 `false`；跨项目发布须 `true` 且用户显式确认（`writePublicEntry(..., { confirm: true })`） |
+| `adrRefs` | `"ADR-<id>@<16位内容hash>"`，只存引用，不贴 ADR 全文 |
+| `shareable` | 默认 `false`；跨项目发布（`scopeRepos` 多于一个）须 `true` 且用户显式确认（`writePublicEntry(..., { confirm: true })`） |
 
-闭集校验：出现 `verify` 字段直接拒（`UNTRUSTED_VERIFY`）；含 token、私钥、内网地址、个人主目录路径等敏感样本直接拒（`SENSITIVE_CONTENT`）。`verified` 但没有执行器记录会被拒（`VERIFY_RECORD_MISSING`）。只有 repo 级（或未声明 `level` 的存量条目）可发布；`workspace`/`session` 私有记忆与 `factory` 出厂知识拒 `LEVEL_NOT_PUBLIC`。
+闭集校验：frontmatter 只允许 35 个人类键；出现机器侧车字段（`hits` / `lastUsedAt` / `feedback` / `conflict` / `lastVerifiedAt` / `syncedVersion` 等 `MACHINE_FIELDS`）或未知键直接拒；`verify` 字段拒 `UNTRUSTED_VERIFY`；含 token、私钥、内网地址、个人主目录路径等敏感样本直接拒 `SENSITIVE_CONTENT`。`verified` 但没有执行器记录会被拒 `VERIFY_RECORD_MISSING`。
+
+### hash 版本
+
+- v2 语义 hash 带前缀：`v2:<16hex>`，由 EntryCodec v2 的 `entryHashV2` 计算，覆盖规范化人类 frontmatter 与正文、**不覆盖** `formatVersion` / `updatedAt` / `PR` / `commits`。YAML 字段顺序变化不改变 hash（H7）。
+- v1 旧 hash 无前缀（16hex），只作只读迁移基线保留；不补 `v2:` 前缀，也不与 v2 hash 交叉比较（投影里的旧值按 `hashVersionOf` 分派）。跨版本升级只重建投影并告警 `HASH_VERSION_MISMATCH`。
 
 ## 发布路径
 
@@ -64,10 +92,10 @@
 2. 用唯一验证执行器跑真实命令/测试，写入不可覆盖的 `VerifyRecord`：
    - 编程入口：`lib/concerto-verify-runner.js` 的 `runVerify(root, { testId })` 或 `verifyKnowledge(root, { id, testId | command })`。
    - 成功回写条目 `status=verified` 与 `verifyRefs`；失败标 `stale` 并累计 `feedback.failures`。
-3. 在 worktree 里发布：`buildPublicEntry(item, { repo, confirm, crossProject, root })` → `writePublicEntry(root, entry, { repo, confirm })`，写 `docs/knowledge/<id>.md`；跨项目条目缺 `confirm:true` 或 `shareable:true` 直接拒；非 repo 级拒 `LEVEL_NOT_PUBLIC`；发布路径会用本地条目当前内容（`verifyTargetHash`）复核 `verifyRefs`，内容或环境（`env`/`problem.env`/`scope.env`）改过即拒 `TARGET_CHANGED`。
-4. 走现有 `code_op` 审校、PR、合并链进入 main。合并后**校验通过**的仓库文件成为 canonical，本地同 id 投影在 `reconcilePublicKB(root)` 时刷新；校验失败的公开文件不参与投影/去重/降级；冲突时以仓库为准并标 stale。
-5. 退役/修改公开条目只经 PR 改仓库文件（删除或改 `stale` 并写理由），不直接改本机缓存。
+3. 在 issue worktree 的副本里发布：`buildPublicEntry(item, { repo, confirm, crossProject, root })` → `writePublicEntry(root, entry, { repo, confirm, baseHash })`，由 EntryCodec v2 确定性序列化成 `docs/knowledge/<id>.md`。跨项目条目缺 `confirm:true` 或 `shareable:true` 直接拒；非 repo 级拒 `LEVEL_NOT_PUBLIC`；非 issue worktree 拒 `PUBLISH_REQUIRES_WORKTREE`；发布路径会用本地条目当前内容（`verifyTargetHash`）复核 `verifyRefs`，内容或环境（`env`/`problem.env`/`scope.env`）改过即拒 `TARGET_CHANGED`；带 `baseHash` 且当前公开文件 hash 不一致拒 `BASE_HASH_MISMATCH`（并发改写保护，写入持锁原子替换）。
+4. 走现有 `code_op` 审校、测试、判据闸、PR 合并链进入 main。合并后**校验通过**的仓库文件成为 canonical（按合并提交快照读），本地同 id 投影在 `reconcilePublicKB(root)`（只能主工作区执行）时刷新；校验失败的公开文件（`valid=false`）不参与投影/去重/降级，同 id 本地条目保持原样；冲突时以仓库为准并标 stale。
+5. 退役/修改公开条目只经 PR 改仓库文件（删除或改 `stale` 并写理由），不直接改主工作树的缓存或未合并副本。
 
 ## 检索规则
 
-统一检索入口是 `lib/concerto-knowledge-loop.js` 的 `retrieveKnowledge(root, { query, tags, repos, limit, includeDraft })`，顺序固定：未过期负结果 → 仓库公开 verified 条 → 仓库 canonical（ADR/判据/rules） → 本地私有 verified 与记忆。`draft` 默认过滤，只由 `includeDraft: true` 显式查看；`stale` 与 ADR 失效条目只带 warning 展示。
+统一检索入口是 `lib/concerto-knowledge-loop.js` 的 `retrieveKnowledge(root, { query, tags, repos, limit, includeDraft })`，顺序固定：未过期负结果 → 仓库公开 verified 条目 → 仓库 canonical（ADR/判据/rules） → 本地私有 verified 与记忆。`draft` 默认过滤，只由 `includeDraft: true` 显式查看；`stale` 与 ADR 失效条目只带 warning 展示。

@@ -3,7 +3,9 @@
  * 视图跟人走（root = 调用方会话工作区），回执不报落点，两个工作区就会对「规则层现状」各说各话。
  */
 import assert from 'node:assert/strict';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
@@ -141,10 +143,23 @@ test('坏数据：scope.kind=roles 却没有 roles（tags 也不是数组）时�
 test('反证：回执里没有 file 字段时，第 1 条的「点名目标文件」断言必红（闸不是空转）', async () => {
   const tmp = mkws();
   const dir = mkws();
+  const repoModules = (() => {
+    let cur = dirname(fileURLToPath(import.meta.url));
+    for (;;) {
+      const candidate = join(cur, 'node_modules');
+      if (existsSync(candidate)) return candidate;
+      const parent = dirname(cur);
+      if (parent === cur) throw new Error('找不到仓库 node_modules');
+      cur = parent;
+    }
+  })();
+  const modulesLink = join(tmp, 'node_modules');
   try {
     // 整份 lib 拷到临时目录再打补丁：工具层真实回执由这份副本产生，不在测试里手拼字符串。
     const libSrc = join(dirname(fileURLToPath(import.meta.url)), '..', 'lib');
     cpSync(libSrc, join(tmp, 'lib'), { recursive: true });
+    // 临时目录没有 node_modules；链到仓库的，否则 lib 里 import 'yaml' 等依赖解析失败。
+    symlinkSync(repoModules, modulesLink, process.platform === 'win32' ? 'junction' : 'dir');
     const patchedFile = join(tmp, 'lib', 'concerto-rules.js');
     const before = readFileSync(patchedFile, 'utf8');
     const after = before.replace(/^[ \t]*file,\r?\n/m, '');
@@ -157,6 +172,14 @@ test('反证：回执里没有 file 字段时，第 1 条的「点名目标文�
     const res = await runRule(concerto, { action: 'rule', ruleOp: 'add', text: '没有 file 字段的回执', scope: 'all', answers: { blocks: '测试', without: '测试', machine: '测试' } });
     assert.throws(() => assertNamesTargetFile(res.report, dir), /必须点名目标文件/, `缺 file 字段时断言必须红：${res.report}`);
   } finally {
+    try {
+      if (lstatSync(modulesLink).isSymbolicLink()) {
+        if (process.platform === 'win32') rmdirSync(modulesLink);
+        else unlinkSync(modulesLink);
+      }
+    } catch (err) {
+      if (err?.code !== 'ENOENT') throw err;
+    }
     rmSync(tmp, { recursive: true, force: true });
     rmSync(dir, { recursive: true, force: true });
   }

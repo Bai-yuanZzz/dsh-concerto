@@ -335,7 +335,11 @@ test('公开知识库：schema 闭集、脱敏拦截、verified 需执行器记�
     const kb = readPublicKB(root);
     assert.equal(kb.entries.length, 1);
     assert.equal(kb.entries[0].entry.id, item.id);
-    assert.equal(kb.entries[0].hash, hashPublicEntry(built.entry));
+    // v2 公开文件：hash 带版本前缀，读回按 v2 口径计算（不再回落到 v1 hashPublicEntry）。
+    assert.equal(written.hash, kb.entries[0].hash);
+    assert.match(kb.entries[0].hash, /^v2:[0-9a-f]{16}$/);
+    assert.equal(kb.entries[0].hashVersion, 'v2');
+    assert.notEqual(kb.entries[0].hash, hashPublicEntry(built.entry));
     assert.equal(kb.entries[0].valid, true);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
