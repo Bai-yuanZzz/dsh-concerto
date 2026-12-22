@@ -98,13 +98,19 @@ flowchart TB
 
 - 一个条目一个文件，UTF-8、LF；首段是 `---` 包裹的 YAML frontmatter，之后是 Markdown 正文。
 - 文件名就是稳定 `id`（`PUBLIC_ID_RE` 同口径：`^[a-z0-9][a-z0-9._-]{1,63}$`，忽略大小写），`id` 不随修改、改名或复用变化。
-- frontmatter **只允许一层扁平字段**：标量或标量/引用列表；禁止任意嵌套、禁止锚点 `&`/别名 `*`、禁止自定义 tag、禁止多文档。现有 `scope` / `fingerprint` 这类复合值在 v2 展平为固定扁平键（如 `scopeRepos`、`scopeFolders`、`scopeRoles`、`scopeEnv`、`fingerprintErrorCode`、`fingerprintGateId` 等，完整映射由实现单固化）。**键白名单** = §4.2 示例列出的全部字段（含既有发布层字段 `PR`、`commits`、`owner`）；白名单之外的未知键判校验失败。
+- frontmatter **只允许一层扁平字段**：标量或标量/引用列表；禁止任意嵌套、禁止锚点 `&`/别名 `*`、禁止自定义 tag、禁止多文档。**键白名单** = §4.2 字段总表列出的完整闭集（示例与总表键集一致）；白名单之外的未知键判校验失败。
+- 复合值的展平规则（唯一编码，不做兼容分支）：
+  - 固定形状对象按「字段前缀 + 子键首字母大写」展平为多个标量键：`scope.*` → `scopeRepos`/`scopeFolders`/`scopeRoles`；`fingerprint.gateId`/`errorCode`/`pathClass`/`commandClass`/`errorSignature` → `fingerprintGateId`/`fingerprintErrorCode`/`fingerprintPathClass`/`fingerprintCommandClass`/`fingerprintErrorSignature`；旧版字符串型 `fingerprint` → `fingerprintText` 标量（与对象型互斥，对象型存在时 `fingerprintText` 为空串）。
+  - 嵌套 `env` 对象（`normalizeEnv` 的 `os`/`runtime`/`sandbox`/`network`/`versions`）不逐子键展开，整对象存为一个 **规范 JSON 字符串标量** `scopeEnv`：键按字典序、无多余空白、单行、空环境为空串；校验先 `JSON.parse` 再按 `normalizeEnv` 闭集检查，非法 JSON 或未知子键判 `ENV_INVALID`。`scopeEnv` 的迁移来源按优先级取 `scope.env`（公开/私有同名字段）→ 私有顶层 `env` → `problem.env`；来源之间取值冲突时迁移 dry-run 报冲突、不静默丢弃。
+  - v1 私有条目的语义字段（`rule`/`detail`/`problem`/`gate`/`nongate`/`trust`/`supersedes`/`supersededBy`）归属 human frontmatter 或正文，逐项映射见 §4.2 总表；`source`/`sourceKeys`/`recurrenceLowerBound`/`sameCause`/`negative` 与其余热状态归属侧车，见 §4.4。迁移器必须对 `normalizeItem` 的每个返回字段都有明确落点（human / 正文 / 侧车），不存在「不在白名单就丢」的字段。
 - 既有公开 frontmatter 的 `PR`、`commits`、`owner` 在 v2 的归属：三者是公开条目的发布层 provenance（`PR` 为 PR 引用字符串列表、`commits` 为提交摘要字符串列表、`owner` 为字符串默认空串），**留在人类 frontmatter**（YAML 扁平列表/标量，键名原样沿用，不重命名），不进侧车；迁移器从旧 JSON frontmatter 原样搬到 YAML，不丢字段。其中 `PR`、`commits`、`updatedAt` 延续现有 `reconcilePublicKB` 口径，属发布层/时间戳例外，不参与 `entryHash` 内容相等比较（见 §4.3）。`lastVerifiedAt` 是验证派生值，只进侧车、不进人类文档。
 - `adrRefs` 在 v2 只定一种形态：扁平引用串列表 `"ADR-001@<hash>"`（id 精确匹配、hash 为 `adrHash` 口径的 16 位内容摘要）；现有 JSON 的 `[{ "id", "hash" }]` 由迁移器逐条转成该串。不引入 `adrRefIds` + `adrRefHashes` 之类的平行字段；条目内 `adrRefs` 重复 id、缺 `@`、hash 非 16 位十六进制或 id 非法一律判校验失败。`verifyRefs` 只放执行器记录 id 列表。
-- 机器字段不允许出现在 frontmatter：`hits`、`feedback`、`promotion`、`hardening`、`blame`、`blocked`、`conflict`、`lastUsedAt`、`invalidBlame`、`sourceKeys` 等一律进侧车；出现即判 `MACHINE_FIELD_IN_HUMAN_DOC`。
+- 机器字段不允许出现在 frontmatter：`hits`、`feedback`、`promotion`、`hardening`、`blame`、`invalidBlame`、`signal`、`blockedReason`/`blockedAt`/`expiresAt`、`conflict`、`stale`、`sameCause`、`negative`、`lastUsedAt`、`lastVerifiedAt`、`source`、`sourceKeys`、`recurrenceLowerBound` 等一律进侧车；出现即判 `MACHINE_FIELD_IN_HUMAN_DOC`。
 - `status` 字段可作为人类声明存在，但读取时由验证记录与事件派生；写入 `verified` 若没有对应成功 `VerifyRecord`（或 `verifyRefs` 校验失败）则降级为 `draft`/`stale`。
 
 ### 4.2 公开/私有共用示例
+
+示例列出白名单的**完整键集**（字段总表见下）；例中某些值为空串/空列表，只为展示键的形状。私有条目里 `gate` 与 `nongate` 二选一按需填值（互斥），公开层两者留空；示例取空值。
 
 ```md
 ---
@@ -116,11 +122,20 @@ status: draft
 title: 一句话结论
 symptoms:
   - "报错码或关键词"
+gate: ""
+nongate: ""
+trust: observed
 scopeRepos:
   - "owner/repo"
 scopeFolders: []
 scopeRoles: []
+scopeEnv: '{"os":"windows","runtime":"node-22"}'
+fingerprintGateId: ""
 fingerprintErrorCode: "E42"
+fingerprintPathClass: ""
+fingerprintCommandClass: ""
+fingerprintErrorSignature: ""
+fingerprintText: ""
 cause: "根因"
 solution: "解法与适用条件"
 verifyRefs:
@@ -129,6 +144,8 @@ adrRefs:
   - "ADR-001@0123456789abcdef"
 sourceIssues:
   - "123"
+supersedes: []
+supersededBy: []
 PR: []
 commits: []
 tags:
@@ -144,6 +161,50 @@ reviewAfter: ""
 
 正文说明。公开层与私有层共用这份格式；`level` 为 `workspace`/`session`/`factory` 时只落私有可见层。
 ```
+
+#### 4.2.1 字段总表（白名单唯一来源）
+
+键集与上方示例完全一致；共 35 个键，`type`/`level`/`status`/`trust` 只能取现有闭集（`KNOWLEDGE_KINDS`、`KNOWLEDGE_LEVELS`、`KNOWLEDGE_STATUSES`、`KNOWLEDGE_TRUST`）。
+
+| v2 键 | 形状 | 层 | v1 来源（`normalizeItem` / `canonicalPublicEntry`） | 说明 |
+|---|---|---|---|---|
+| `formatVersion` | 标量 `2` | 共用 | 新增 | 固定值，缺失即失败 |
+| `id` | 标量 | 共用 | `id` | 稳定不变，与文件名一致 |
+| `type` | 标量枚举 | 共用 | 公开 `type` / 私有 `kind` | 私有缺省 `kind` 迁移为 `fact` |
+| `level` | 标量枚举 | 共用 | 私有 `level` / 公开隐含 `repo` | 公开层只允许 `repo` |
+| `status` | 标量枚举 | 共用 | `status` | 人类声明；有效状态由 `VerifyRecord` 派生 |
+| `title` | 标量 | 共用 | 公开 `title` / 私有 `rule` | 标题即结论 |
+| `symptoms` | 标量列表 | 共用 | 公开 `symptoms` / 私有 `problem.symptom` + `problem.errorSignature` | 去重合并 |
+| `cause` | 标量 | 共用 | 公开 `cause` / 私有 `problem.rootCause` | |
+| `solution` | 标量 | 共用 | 公开 `solution` / 私有 `problem.solution` | 私有 `detail` 不在此列，落 Markdown 正文 |
+| `gate` | 标量 | 私有为主 | 私有 `gate` | `@gate:<id>` 规则归宿；与 `nongate` 互斥 |
+| `nongate` | 标量 | 私有为主 | 私有 `nongate` | `@nongate:<理由>`；`gate` 非空时 `nongate` 必须为空 |
+| `trust` | 标量枚举 | 私有为主 | 私有 `trust` | `KNOWLEDGE_TRUST` 闭集，空串表示未声明 |
+| `scopeRepos` | 标量列表 | 共用 | 公开 `scope.repos` / 私有 `repos` | 规范化小写 |
+| `scopeFolders` | 标量列表 | 共用 | `scope.folders` | |
+| `scopeRoles` | 标量列表 | 共用 | `scope.roles` | |
+| `scopeEnv` | 规范 JSON 字符串 | 共用 | `scope.env` / 私有 `env` / `problem.env` | 编码规则见 §4.1 |
+| `fingerprintGateId` | 标量 | 共用 | `fingerprint.gateId` | 五个子键合并为对象型 |
+| `fingerprintErrorCode` | 标量 | 共用 | `fingerprint.errorCode` | |
+| `fingerprintPathClass` | 标量 | 共用 | `fingerprint.pathClass` | |
+| `fingerprintCommandClass` | 标量 | 共用 | `fingerprint.commandClass` | |
+| `fingerprintErrorSignature` | 标量 | 共用 | `fingerprint.errorSignature` | |
+| `fingerprintText` | 标量 | 共用 | 字符串型 `fingerprint` | 与对象型五键互斥 |
+| `verifyRefs` | 标量列表 | 共用 | `verifyRefs` | 只放执行器记录 id |
+| `adrRefs` | 标量列表 | 公开为主 | `adrRefs`（对象数组） | 迁移为 `"<id>@<hash16>"` 串列表 |
+| `sourceIssues` | 标量列表 | 共用 | 公开 `sourceIssues` / 私有 `source[].issue` | 私有 `source` 全量仍进侧车 |
+| `supersedes` | 标量列表 | 私有为主 | 私有 `supersedes` | 取代的旧 id |
+| `supersededBy` | 标量列表 | 私有为主 | 私有 `supersededBy` | 被哪些新 id 取代 |
+| `PR` | 标量列表 | 公开 provenance | `PR` | 不参与 `entryHash` |
+| `commits` | 标量列表 | 公开 provenance | `commits` | 不参与 `entryHash` |
+| `tags` | 标量列表 | 共用 | `tags` | |
+| `owner` | 标量 | 共用 | `owner` | 参与 `entryHash` |
+| `shareable` | 布尔标量 | 共用 | `shareable` | |
+| `createdAt` | 时间戳标量 | 共用 | `createdAt` | 不参与 `entryHash` |
+| `updatedAt` | 时间戳标量 | 共用 | 公开 `updatedAt`；私有由写路径生成 | 不参与 `entryHash` |
+| `reviewAfter` | 时间戳标量 | 共用 | `reviewAfter` | 不参与 `entryHash` |
+
+正文（非 frontmatter）承载 `detail` 与公开条目的说明文字；两者合并为 Markdown 正文，不设 `detail` 键。
 
 说明：
 
@@ -168,9 +229,11 @@ reviewAfter: ""
 
 | 类别 | 字段/内容 | 归属 |
 |---|---|---|
-| 消费与反馈 | `hits`、`lastUsedAt`、`feedback.hits`/`failures`/`lastOutcomeAt`、负结果缓存 | 机器写；检索/反馈更新 |
+| 消费与反馈 | `hits`、`lastUsedAt`、`feedback.hits`/`failures`/`lastOutcomeAt`、`negative`（query/expiresAt/evidence/indexVersion/scope） | 机器写；检索/反馈更新 |
 | 升格与加固 | `promotion`（state/reason/attempts/lastAttemptAt）、`hardening`、`blocked`（如 `blockedReason: auto-budget`） | 机器写；审计/升格流程更新 |
-| 归因与状态 | `blame`（role/stage/source 等）、`invalidBlame`、`conflict`（`repo-canonical`）、`stale` 标记 | 机器写；审计/对账更新 |
+| 归因与状态 | `blame`（role/stage/source 等）、`invalidBlame`、`signal`、`conflict`（`repo-canonical`）、`stale` 标记 | 机器写；审计/对账更新 |
+| 来源与复发 | `source`（`repo`/`issue`/`role`/`at`/`key` 对象列表）、`sourceKeys`、`recurrenceLowerBound`、`sameCause` | 机器写；复发计数/跨仓合并 |
+| 升格阻断 | `blockedReason`、`blockedAt`、`expiresAt` | 机器写；自动规则预算 |
 | 验证 | `verifyRefs` 的索引（完整 `VerifyRecord` 仍在 `.Concerto/memory/audit/verify-records.jsonl`）、`lastVerifiedAt` 派生值 | `runVerify` 唯一写者；条目只引用 id |
 | 索引与并发 | 条目索引、`fileDigest`/`entryHash` 缓存、生成号 `generation`、锁/租约、watcher 水位与对账指纹 | 索引/Ingress 写；可重建 |
 | 冲突现场 | 外部编辑与 Agent 写入冲突时的双方快照/指针、待人工处理原因 | Ingress 写；不自动覆盖 |
@@ -255,13 +318,13 @@ reviewAfter: ""
 | S1 v2 格式 + 侧车 | `EntryCodec v2`、`Validator / Canonicalizer`、侧车读写与机器字段清单；`status` 由 `VerifyRecord` 派生；语义 hash 与 `fileDigest` 分离 | S0 完成；侧车目录名/布局拍板 | 旧数据只读兼容；侧车与人类文档物理分离；单测覆盖 4.2 示例 | 根源：机器字段移出人类文档并在校验层拒绝混入；语义 hash 而非原文 hash | 4.2 示例双向往返一致；YAML 重排 `entryHash` 不变；含 `hits`/`feedback` 的人类文档被拒；伪造 `status: verified` 无记录时降级（§7 H4、H6、H7） |
 | S2 私有层接入 | 私有可见目录 `MdStorePort`、`ExternalEditIngress`（监听+对账）、私有锁与冲突现场、显式重命名/删除流程 | 未决决策 1（目录名）；S1 | 无 Obsidian 与有 Obsidian 私有路径行为一致；坏事件零副作用；打开 vault 并保存私有条目后主工作树仍干净 | 根源：锁+baseHash+稳定读+对账水位；不靠 watcher 单点；忽略契约前置（§6.4） | §7 H1、H2、H4、H6、H8、H9、H11、H12 的验收用例全部通过；私有路径无 PR 但校验失败不落索引；`git status --porcelain -uall` 为空且 `mergeStatus` 不返回 `USER_DRIFT`（H12） |
 | S3 公开层接线 | 公开 `MdStorePort` + `PublicWriteGate`；公开 canonical 按合并提交快照读取；`KB_PROJECTION_REL` 只存 `{id,hash}`；`reconcilePublicKB`/`writePublicEntry` 适配 v2；保留 worktree→审校/测试/判据→PR | S1、S2；未决决策 3（是否加 Obsidian 编辑会话命令） | 任何公开写入绕不开 worktree 与 PR；主仓直改不进 canonical | 根源：门禁在入口+git 快照读取；不在合并后补救 | §7 H2、H3、H5、H7 的验收通过；主仓脏树触发 `USER_DRIFT`；公开文件校验失败不投影/不降级本地 |
-| S4 一次性迁移与切换 | 一次性迁移器（`knowledge.json` + 现有 `docs/knowledge/*.md` JSON frontmatter → v2 Markdown + 侧车）；dry-run 报告（逐条计数、冲突/丢弃原因）；切换窗口与回滚快照；旧写路径冻结（只读/拒写） | 未决决策 4、5（切换窗口、旧格式废弃时点）；S1–S3 | 迁移前后条目计数与 id 集合可对账；重跑幂等；旧路径拒绝写入；无双写代码路径 | 根源：单一写路径 + 显式迁移器；不保留「新旧双写一段时间」 | 基线样本（含取数时点 203 条旧条目，实施前重新取数）迁移后 id 全集一致、机器字段只在侧车；`PR`/`commits`/`owner` 原样留在人类 frontmatter；重复运行无新增；向旧 `knowledge.json` 写入返回拒绝；关闭迁移器后仅 v2 路径可写（§7 H4） |
+| S4 一次性迁移与切换 | 一次性迁移器（`knowledge.json` + 现有 `docs/knowledge/*.md` JSON frontmatter → v2 Markdown + 侧车）；dry-run 报告（逐条计数、逐字段落点、冲突/丢弃原因）；切换窗口与回滚快照；旧写路径冻结（只读/拒写） | 未决决策 4、5（切换窗口、旧格式废弃时点）；S1–S3 | 迁移前后条目计数与 id 集合可对账；§4.2.1/§4.4 覆盖 `normalizeItem` 每个字段且迁移产物零未知键；重跑幂等；旧路径拒绝写入；无双写代码路径 | 根源：单一写路径 + 显式迁移器；不保留「新旧双写一段时间」 | 基线样本（含取数时点 203 条旧条目，实施前重新取数）迁移后 id 全集一致、机器字段只在侧车；私有 `rule`→`title`、`detail`→正文、`problem.*`→`symptoms`/`cause`/`solution`/`scopeEnv`、`gate`/`nongate`/`trust`/`supersedes`/`supersededBy` 在 human/正文有对应值、`source`/`negative` 等在侧车；`PR`/`commits`/`owner` 原样留在人类 frontmatter；重复运行无新增；向旧 `knowledge.json` 写入返回拒绝；关闭迁移器后仅 v2 路径可写（§7 H4） |
 | S5 Obsidian 体验（可选） | 若用户拍板做编辑会话命令：打开/校验/对账/冲突提示；vault 配置文档与示例 | 未决决策 1、3 | 不引入常驻服务；不改变 S2–S4 契约 | 根源：体验层只调用 Core/Ingress 既有入口 | 命令只读校验不写库；对账结果与 Core 一致；不新增第二条写路径 |
 
 迁移边界细节：
 
 - 一次性迁移输入固定为：私有 `.Concerto/memory/knowledge.json`（按 `normalizeItem` 语义读取）与公开 `docs/knowledge/*.md` 的 JSON frontmatter（按 `readPublicKB` 语义读取）。输入只读，不原地改写；输出为 v2 Markdown + 侧车。
-- 迁移器必须保留 id 与 `verifyRefs`，`status` 由既有验证记录重新派生；机器字段（`hits`、`feedback`、`promotion`、`hardening`、`blame`、`blocked`、`conflict` 等）搬入侧车，不进入人类文档。
+- 迁移器必须保留 id 与 `verifyRefs`，`status` 由既有验证记录重新派生；按 §4.2.1 字段总表逐个 `normalizeItem` 字段定落点：`rule`→`title`、`detail`→正文、`problem.*`→`symptoms`/`cause`/`solution`/`scopeEnv`、`gate`/`nongate`/`trust`/`supersedes`/`supersededBy` 留在人类 frontmatter；`hits`/`feedback`/`promotion`/`hardening`/`blame`/`invalidBlame`/`signal`/`blockedReason`/`blockedAt`/`expiresAt`/`conflict`/`sameCause`/`negative`/`source`/`sourceKeys`/`recurrenceLowerBound`/`lastUsedAt`/`lastVerifiedAt` 搬入侧车，不进入人类文档。
 - 迁移完成并切换后：旧 `knowledge.json` 与 JSON frontmatter 从读取路径退役为只读归档（或按未决决策删除）；任何运行时代码不得同时写新旧两种格式。
 
 ## 9. 未决决策（需用户拍板，不得伪装成已定）
