@@ -23,6 +23,7 @@ import { gitDouble } from './git-double.mjs';
 import { PROTECTED_CORE, protectedCoreHits } from '../lib/concerto-core-guard.js';
 import { patchIdOf } from '../lib/concerto-worktree.js';
 import { reviewSkipIdentity } from '../lib/concerto-skip-policy.js';
+import { normalizeReview } from '../lib/concerto-review-parse.js';
 
 const LIB_DIR = fileURLToPath(new URL('../lib/', import.meta.url));
 
@@ -207,24 +208,77 @@ test('能把身份/治理参数传给写守卫的调用方全部受保护（改�
   assert.deepEqual(hits, [...callers].sort());
 });
 
-test('身份转发入口全部受保护（机器推导：扫 lib/ 的身份谓词与 agent/exec 转发）', () => {
+test('身份转发入口与身份源全部受保护（机器推导：身份谓词/agent 读取/op 桥/宿主 agent 源/治理句柄/注入来源）', () => {
   const IDENTITY_PRED = /\b(?:reviewIdentityOf|auditIdentityOf|approvalIdentityOf|skipIdentityOf|skipGrantIdentityOf)\b/;
   const AGENT_FORWARD = /\b(?:exec|context|opts)\s*\??\.\s*agent\b/;
   const OP_BRIDGE = /opRegistry\.run\(/;
-  const hits = [];
-  for (const name of readdirSync(LIB_DIR)) {
-    if (!/\.(?:js|mjs)$/.test(name) || /-demo/.test(name)) continue;
-    const src = readFileSync(join(LIB_DIR, name), 'utf8')
-      .replace(/\/\*[\s\S]*?\*\//g, '')
-      .replace(/^\s*\/\/.*$/gm, '');
-    if (IDENTITY_PRED.test(src) || AGENT_FORWARD.test(src) || OP_BRIDGE.test(src)) hits.push(`lib/${name}`);
+  // #330 复审：宿主 agent 表（ctx.get('agents')）、依赖注入式身份助手调用、治理句柄与装配层构造的 agent 参数。
+  const HOST_AGENT_SOURCE = /\.get\??\.\(\s*['"]agents['"]\s*\)/;
+  const INJECTED_AGENT_HELPER = /\b(?:liveAgent|resolveAgent)\s*\(/;
+  const GOVERNANCE_HANDLE = /\b(?:opRegistry|buildOpRegistry|cancelIssue)\b/;
+  const AGENT_LITERAL = /\bagent\s*:/;
+  const files = readdirSync(LIB_DIR)
+    .filter((name) => /\.(?:js|mjs)$/.test(name) && !/-demo/.test(name))
+    .map((name) => ({
+      path: `lib/${name}`,
+      src: readFileSync(join(LIB_DIR, name), 'utf8')
+        .replace(/\/\*[\s\S]*?\*\//g, '')
+        .replace(/^\s*\/\/.*$/gm, ''),
+    }));
+  const hits = new Set();
+  for (const f of files) {
+    if (IDENTITY_PRED.test(f.src) || AGENT_FORWARD.test(f.src) || OP_BRIDGE.test(f.src)
+      || HOST_AGENT_SOURCE.test(f.src) || INJECTED_AGENT_HELPER.test(f.src)
+      || GOVERNANCE_HANDLE.test(f.src) || AGENT_LITERAL.test(f.src)) {
+      hits.add(f.path);
+    }
   }
-  assert.ok(hits.length >= 10, `至少应扫出 10 个身份转发入口，实际 ${hits.length}`);
-  for (const p of hits) {
-    assert.ok(PROTECTED_CORE.includes(p), `${p} 是身份转发入口，漏在受保护核心清单之外`);
+  // 依赖注入式身份源：受保护模块里用来取/读 agent 的助手（如 liveAgent(sid)、readAgentMemory(...)），
+  // 声明它的模块就是身份源 —— 按受保护模块的入参来源推导，而不是写死文件名。
+  const providerNames = new Set();
+  for (const f of files) {
+    if (!PROTECTED_CORE.includes(f.path)) continue;
+    for (const m of f.src.matchAll(/\b([A-Za-z_$][\w$]*[Aa]gent[A-Za-z_$]*)\s*\(/g)) providerNames.add(m[1]);
   }
-  const diffHits = protectedCoreHits({ files: hits.map((path) => ({ path })) });
-  assert.deepEqual(diffHits, [...hits].sort(), 'protectedCoreHits 必须命中全部身份转发入口');
+  const providerSources = [];
+  for (const f of files) {
+    for (const name of providerNames) {
+      // 声明形态：function name / const name = / let name = / var name =
+      // 字符串拼接而非模板插值：RegExp 是注入判据的 sink，模板插值会被判红。
+      if (new RegExp('(?:function|const|let|var)\\s+' + name + '\\b').test(f.src)) {
+        providerSources.push({ path: f.path, name });
+        hits.add(f.path);
+        break;
+      }
+    }
+  }
+  assert.ok(providerSources.some((p) => p.path === 'lib/web-server-panel.js' && p.name === 'liveAgent'),
+    `注入来源推导应抓出 web-server-panel.js 定义 liveAgent，实际：${JSON.stringify(providerSources)}`);
+  assert.ok(hits.size >= 10, `至少应扫出 10 个身份转发入口/身份源，实际 ${hits.size}`);
+  const hitList = [...hits].sort();
+  for (const p of hitList) {
+    assert.ok(PROTECTED_CORE.includes(p), `${p} 是身份转发入口/身份源，漏在受保护核心清单之外`);
+  }
+  const diffHits = protectedCoreHits({ files: hitList.map((path) => ({ path })) });
+  assert.deepEqual(diffHits, hitList, 'protectedCoreHits 必须命中全部身份转发入口/身份源');
+});
+
+test('改身份源（web-server-panel 的 liveAgent/ctx.get(agents) 注入）→ APPROVING，台账落状态', async () => {
+  const dir = await makeRepo(
+    { 'lib/web-server-panel.js': '// panel\n', 'lib/other.js': 'x\n' },
+    (d) => writeFileSync(join(d, 'lib/web-server-panel.js'), '// panel\n// liveAgent touched\n'),
+  );
+  const issue = await upsertIssue(dir, {
+    id: '900c', title: 't', status: 'REVIEW', worktree: dir, write_scope: ['**'], review: PASS_REVIEW,
+  });
+  const res = await mergeWorkspace({
+    issue, dir, runCommand: gateFor('900c', dir), skipAudit: true, skipTest: true,
+  });
+  assert.equal(res.ok, false, JSON.stringify(res));
+  assert.equal(res.code, 'APPROVAL_REQUIRED', JSON.stringify(res));
+  const row = await getIssue(dir, '900c');
+  assert.equal(row.status, 'APPROVING');
+  assert.ok(row.approving?.risks?.some((r) => r.id === 'protected-core'), JSON.stringify(row.approving));
 });
 
 test('合并闸/审校闸的直接 import 闭包全部受保护（机器推导，不靠手抄）', () => {
@@ -307,6 +361,39 @@ test('旧 skip 留痕缺审校结论身份（#326 前形状）：fail-closed，�
   assert.equal(res.ok, false, JSON.stringify(res));
   assert.equal(res.code, 'REVIEW_REQUIRED', JSON.stringify(res));
   assert.match(String(res.reason ?? ''), /失效/);
+});
+
+test('#330 缺 at 旧审校对象：同 HEAD/patch 重试沿用 skip（不因 normalizeReview 读时钟判 stale）', async () => {
+  const dir = await makeRepo(
+    { 'lib/other.js': 'x\n' },
+    (d) => writeFileSync(join(d, 'lib/other.js'), 'x\ny\n'),
+  );
+  const head = (await git(dir, 'rev-parse HEAD')).stdout.trim();
+  const pid = patchIdOf(dir);
+  assert.equal(pid.ok, true);
+  const future = new Date(Date.now() + 3600_000).toISOString();
+  // 旧记录：没有 at、没有 startedAt。留痕是上一轮按当时归一化出的审校身份写入的；
+  // 重试时再次 normalizeReview 必须得到同一身份（旧实现每次 new Date → 必判 stale）。
+  const oldReview = { verdict: 'FAIL', by: 'r1', headSha: head, report: '审校结论 FAIL' };
+  const normalizedAtSeed = normalizeReview(oldReview);
+  assert.equal(normalizedAtSeed.at, normalizeReview(oldReview).at, '缺 at 归一化必须稳定');
+  await upsertIssue(dir, {
+    id: '903at', title: 't', status: 'REVIEW', worktree: dir, write_scope: ['**'],
+    review: oldReview,
+    reviewSkip: {
+      at: new Date(Date.now() - 7200_000).toISOString(), by: 'u', reason: 'fail',
+      overrode: 'FAIL', expiresAt: future,
+      binding: { verdict: 'FAIL', headSha: head, patchId: pid.patchId, patchOk: true, ...reviewSkipIdentity(normalizedAtSeed) },
+    },
+  });
+  const retry = await mergeWorkspace({
+    issue: await getIssue(dir, '903at'), dir, runCommand: gateFor('903at', dir),
+    skipAudit: true, skipTest: true,
+  });
+  assert.equal(retry.ok, true, JSON.stringify(retry));
+  const row = await getIssue(dir, '903at');
+  assert.equal(row.reviewSkip.expiresAt, future, '继承时不得改写 expiresAt');
+  assert.equal(row.reviewSkip.expiredAt, undefined, '不得被判失效');
 });
 
 test('旧 skip 绑的 HEAD 相同但 diff 变了：patchId 不一致不继承，REVIEW_REQUIRED + skip_expire', async () => {

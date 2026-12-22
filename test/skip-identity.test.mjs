@@ -4,7 +4,8 @@ import './helpers/coordinate-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { skipIdentityOf } from '../lib/concerto-review-identity.js';
-import { skipBindingOf, sameSkipBinding, resolveSkip } from '../lib/concerto-skip-policy.js';
+import { skipBindingOf, sameSkipBinding, resolveSkip, reviewSkipIdentity } from '../lib/concerto-skip-policy.js';
+import { normalizeReview } from '../lib/concerto-review-parse.js';
 import { mergeWorkspace } from '../lib/concerto-gates-merge.js';
 import { clearMarks, markChild } from '../lib/session-roles.js';
 import { ROOT_AGENT } from './helpers/root-agent.mjs';
@@ -55,4 +56,22 @@ test('patchId 判不出（patchOk:false）标为不可沿用，与空 diff 区�
   const res = resolveSkip({ trace: { expiresAt: future, binding: unverified }, explicit: false, binding: emptyDiff });
   assert.equal(res.skip, false);
   assert.match(res.reason, /patch-id 判不出|不可验证/);
+});
+
+// #330 复审：缺 at 的旧审校记录不能再被 normalizeReview 每次补成新的当前时间 ——
+// 否则 reviewAt 每次都变，skip 留痕在重试时必然判 stale、无法继承。
+test('#330 缺 at 的旧审校对象：normalizeReview 与 skip 绑定稳定，同 HEAD/patch 重试可继承', () => {
+  const oldReview = { verdict: 'PASS', by: 'rv-old', report: '审校通过' };
+  const n1 = normalizeReview(oldReview);
+  const n2 = normalizeReview(oldReview);
+  assert.equal(n1.at, n2.at, `缺 at 时归一化结果必须稳定：${n1.at} vs ${n2.at}`);
+  const id1 = reviewSkipIdentity(n1);
+  const id2 = reviewSkipIdentity(n2);
+  assert.deepEqual(id1, id2, '审校身份必须可重复');
+  const future = new Date(Date.now() + 3600_000).toISOString();
+  const binding = skipBindingOf({ verdict: 'PASS', headSha: 'abc', patchId: 'pid1', patchOk: true, ...id1 });
+  const trace = { expiresAt: future, binding };
+  const retry = skipBindingOf({ verdict: 'PASS', headSha: 'abc', patchId: 'pid1', patchOk: true, ...id2 });
+  const res = resolveSkip({ trace, explicit: false, nowMs: Date.now(), binding: retry });
+  assert.equal(res.skip, true, `同 HEAD/patch 重试应继承 skip：${JSON.stringify(res)}`);
 });

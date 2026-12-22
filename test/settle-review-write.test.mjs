@@ -35,7 +35,7 @@ async function makeRepo() {
 }
 
 /** 起一套最小宿主环境，跑一次 reviewer 结算。@returns {{dir, settle, row, reviewerId}} */
-async function settleReviewer(issueId, { seedStart }) {
+async function settleReviewer(issueId, { seedStart, getIssue: getIssueImpl }) {
   const dir = await makeRepo();
   const prepared = await prepareIssue({ dir, issue: { id: issueId, title: 't', folders: ['src'] }, runCommand });
   assert.equal(prepared.ok, true, JSON.stringify(prepared));
@@ -65,6 +65,7 @@ async function settleReviewer(issueId, { seedStart }) {
     executorFor: () => ({ adapter: 'fake', caps: {}, start: async () => ({ childId: 'x' }), send: async () => {}, list: async () => [], isLive: () => false }),
     makeMemoryFor: () => (async () => ''),
     autoMergeAfterPass: async (...args) => { settles.push(args); },
+    ...(getIssueImpl ? { getIssue: getIssueImpl } : {}),
   });
   let settleError = null;
   const settle = handleChildEnd({
@@ -120,6 +121,26 @@ test('#187 反向：结论正常落账时结算不许误判失败', async () => 
     assert.equal(Array.isArray(row?.reviewUnverified), true, '正常落账时 reviewUnverified 仍是 sha 数组');
     assert.equal(row?.reviewWriteFailed, undefined, '没有失败就不该有留档');
     assert.equal(autoMerged, 1, 'PASS 之后仍走自动合并钩子（config.autoMerge=false 由它自己判）');
+  } finally {
+    cleanup(dir);
+  }
+});
+
+// #330 复审：审校结算读台账抛错时不能被 catch 成 null 当成「不在 REVIEW」——
+// 那会把合法审校结论只留一条「被忽略」进度就丢掉。必须走 REVIEW_WRITE_FAILED 留痕路径。
+test('#330 审校结算读台账失败 → 不当成非 REVIEW，走 REVIEW_WRITE_FAILED 并保留审校原文', async () => {
+  const boom = () => { throw new Error('ledger 瞬时读失败'); };
+  const { dir, row, settleError, reviewerId } = await settleReviewer('330r', { seedStart: true, getIssue: boom });
+  try {
+    assert.ok(settleError, '读台账失败必须让这一轮结算失败（旧实现静默忽略结论、settleError=null）');
+    assert.equal(settleError.code, 'REVIEW_WRITE_FAILED', `要带明确错误码：${settleError.code}`);
+    assert.match(settleError.message, /读取台账失败|ledger 瞬时读失败/, '错误里要写清真实拒因');
+    assert.equal(row?.reviewWriteFailed?.text, '审校完毕，全文见下。\n\nVERDICT: PASS', '审校原文必须留档');
+    assert.match(String(row?.reviewWriteFailed?.reason ?? ''), /读取台账失败/, '留档要说清为什么没写进去');
+    assert.equal(row?.review?.verdict, undefined, '没读到台账不许乱写 review 结论（既有的 startedAt 事实保留）');
+    const progress = (Array.isArray(row?.progress) ? row.progress : []).map((p) => String(p?.text ?? '')).join('\n');
+    assert.match(progress, /审校结论未落账（REVIEW_WRITE_FAILED）/, `progress 也要留痕：${progress}`);
+    assert.equal(markOf(reviewerId) ?? null, null, '会话登记必须已抹掉（清理不能被跳过）');
   } finally {
     cleanup(dir);
   }
