@@ -15,13 +15,11 @@ import {
 import { addKnowledge, normalizeKnowledgeItem, readKnowledge } from '../lib/concerto-knowledge-store.js';
 import { entryHashV2, fileDigest } from '../lib/concerto-entry-codec.js';
 import {
-  buildPublicEntry, hashPublicEntry, canonicalPublicEntry, readPublicKB, writePublicEntry, reconcilePublicKB,
+  hashPublicEntry, canonicalPublicEntry, readPublicKB, writePublicEntry, reconcilePublicKB,
 } from '../lib/concerto-public-kb.js';
 import { privateEntryPath, readPrivateEntry, applyExternalTextUnlocked, withPrivateStoreLock } from '../lib/concerto-md-store-port.js';
 import { entrySidecarPath, readEntrySidecar } from '../lib/concerto-knowledge-sidecar.js';
-import { isKnowledgeV2Active, itemToV2, v2SwitchPath } from '../lib/concerto-knowledge-v2.js';
-import { entryVerifyTargetHash } from '../lib/concerto-entry-codec.js';
-import { appendVerifyRecord, VERIFY_RUNNER_ID } from '../lib/concerto-verify-records.js';
+import { isKnowledgeV2Active, itemToV2, v2ToItem, v2SwitchPath } from '../lib/concerto-knowledge-v2.js';
 import { recordKnowledgeFeedback, addNegativeKnowledge } from '../lib/concerto-knowledge-loop.js';
 import { harvestAndStore } from '../lib/concerto-experience.js';
 
@@ -223,9 +221,15 @@ test('#339 apply：id 集合前后一致、幂等重跑、旧路径拒写、初�
     const legacyTextBefore = readFileSync(join(base, '.Concerto', 'memory', 'knowledge.json'), 'utf8');
     const added = await addKnowledge(base, { id: 'new-id', rule: 'r', detail: 'd' });
     assert.equal(added.merged, false);
+    const fbBefore = readPrivateEntry(base, 'k-fallback', { mainRoot: base });
+    assert.equal(fbBefore.ok, true);
+    assert.equal(fbBefore.sidecar.version, 1);
     const afterAdd = await readKnowledge(base);
     assert.ok(afterAdd.items.some((i) => i.id === added.item.id));
     assert.ok(existsSync(join(base, 'knowledge-private', `${added.item.id}.md`)));
+    // 无关条目（空串 solution 的 k-fallback）不应因写入新条目被重写/涨版本。
+    const fbAfter = readPrivateEntry(base, 'k-fallback', { mainRoot: base });
+    assert.equal(fbAfter.sidecar.version, 1);
     assert.equal(readFileSync(join(base, '.Concerto', 'memory', 'knowledge.json'), 'utf8'), legacyTextBefore);
 
     // 重跑幂等：无新增写入、hash 不变。
@@ -342,41 +346,48 @@ function gitRun(cwd, args) {
   });
 }
 
-test('#339 level 口径：缺失默认 repo（迁移前后可发布）、显式 repo 不降级、非法 level 阻塞', async () => {
+test('#339 level 口径：缺失默认 workspace（私有）、显式 repo 无公开 canonical 阻塞、非法 level 阻塞', async () => {
   const base = makeBase();
   try {
     const missingItem = {
       id: 'k-level-missing', rule: '缺失 level 的存量条目', detail: '',
-      status: 'verified', kind: 'problem', repos: ['org/repo'],
-      verifyRefs: ['vr-level-1'], createdAt: '2026-01-01T00:00:00.000Z',
+      status: 'active', kind: 'problem', repos: ['org/repo'],
+      createdAt: '2026-01-01T00:00:00.000Z',
       problem: { symptom: 's', rootCause: 'c', solution: 'sol' },
     };
+    const wsItem = {
+      id: 'k-level-ws', rule: '显式 workspace 条目', detail: '',
+      status: 'active', kind: 'fact', level: 'workspace', repos: ['org/repo'],
+      createdAt: '2026-01-01T00:00:00.000Z',
+    };
     const repoItem = {
-      id: 'k-level-repo', rule: '显式 repo 条目', detail: '',
+      id: 'k-level-repo', rule: '显式 repo 条目但无公开 canonical', detail: '',
       status: 'active', kind: 'fact', level: 'repo', repos: ['org/repo'],
       createdAt: '2026-01-01T00:00:00.000Z',
     };
     writeFileSync(join(base, '.Concerto', 'memory', 'knowledge.json'),
-      `${JSON.stringify({ version: 1, items: [missingItem, repoItem] }, null, 2)}\n`);
+      `${JSON.stringify({ version: 1, items: [missingItem, wsItem, repoItem] }, null, 2)}\n`);
 
-    const before = (await readKnowledge(base)).items.find((i) => i.id === 'k-level-missing');
-    assert.equal(buildPublicEntry(before, { repo: 'org/repo' }).ok, true);
-    const converted = itemToV2(normalizeKnowledgeItem(missingItem, { fromStore: true }));
-    appendVerifyRecord(base, {
-      id: 'vr-level-1', runner: VERIFY_RUNNER_ID, exitCode: 0,
-      targetId: 'k-level-missing',
-      targetHash: entryVerifyTargetHash(converted.entry, converted.body),
-      command: 'node -e "console.log(1)"', at: '2026-01-01T00:00:00.000Z',
-    });
+    const blockedPlan = planKnowledgeMigration(base);
+    assert.equal(blockedPlan.ok, false);
+    assert.ok(blockedPlan.private.conflicts.some(
+      (c) => c.id === 'k-level-repo' && c.code === 'PRIVATE_REPO_LEVEL_WITHOUT_PUBLIC_CANONICAL',
+    ), JSON.stringify(blockedPlan.private.conflicts));
+    const blockedApply = await applyKnowledgeMigration(base);
+    assert.equal(blockedApply.ok, false);
+    assert.equal(blockedApply.code, 'MIGRATION_BLOCKED');
+    assert.equal(isKnowledgeV2Active(base), false);
+    assert.equal(existsSync(join(base, 'knowledge-private')), false);
 
+    // 人工确认后把显式 repo 改为 workspace（或删掉）才可迁移；缺失 level 默认 workspace。
+    writeFileSync(join(base, '.Concerto', 'memory', 'knowledge.json'),
+      `${JSON.stringify({ version: 1, items: [missingItem, wsItem] }, null, 2)}\n`);
     const applied = await applyKnowledgeMigration(base);
     assert.equal(applied.ok, true, JSON.stringify(applied.errors ?? applied));
     const after = (await readKnowledge(base)).items;
     const missing = after.find((i) => i.id === 'k-level-missing');
-    assert.equal(missing.level, 'repo');
-    assert.equal(missing.status, 'verified');
-    assert.equal(buildPublicEntry(missing, { repo: 'org/repo' }).ok, true);
-    assert.equal(after.find((i) => i.id === 'k-level-repo').level, 'repo');
+    assert.equal(missing.level, 'workspace');
+    assert.equal(after.find((i) => i.id === 'k-level-ws').level, 'workspace');
   } finally { cleanup(base); }
 
   const bad = makeBase();
@@ -392,6 +403,60 @@ test('#339 level 口径：缺失默认 repo（迁移前后可发布）、显式 
     assert.equal(res.ok, false);
     assert.equal(res.code, 'MIGRATION_BLOCKED');
   } finally { cleanup(bad); }
+});
+
+test('#339 私有/公开同 id：公开侧车写入合并保留私有 hits/feedback/source，repo 本地条目转 stale', async () => {
+  const base = makeBase();
+  try {
+    writeFileSync(join(base, '.Concerto', 'memory', 'knowledge.json'), `${JSON.stringify({
+      version: 1,
+      items: [{
+        id: 'k-pub-1', rule: '同 id 本地条目', detail: '本地正文',
+        status: 'active', kind: 'problem', level: 'repo', repos: ['org/repo'],
+        hits: 7,
+        feedback: { hits: 4, failures: 2, lastHitAt: '2026-01-05T00:00:00.000Z' },
+        source: [{ repo: 'org/repo', issue: '#99', role: 'worker', at: '2026-01-04T00:00:00.000Z' }],
+        createdAt: '2026-01-01T00:00:00.000Z',
+      }],
+    }, null, 2)}\n`);
+    writeLegacyPublic(base, 'k-pub-1', legacyPublicMeta('k-pub-1'));
+
+    const plan = planKnowledgeMigration(base);
+    assert.equal(plan.ok, true, JSON.stringify(plan.blocked));
+    assert.ok(plan.private.conflicts.some((c) => c.code === 'PRIVATE_PUBLIC_ID_CONFLICT'));
+
+    const applied = await applyKnowledgeMigration(base);
+    assert.equal(applied.ok, true, JSON.stringify(applied.errors ?? applied));
+    const rec = readPrivateEntry(base, 'k-pub-1', { mainRoot: base });
+    assert.equal(rec.ok, true, JSON.stringify(rec.errors ?? rec));
+    assert.equal(rec.entry.status, 'stale');
+    assert.equal(rec.entry.level, 'workspace');
+    assert.equal(rec.sidecar.conflict, 'repo-canonical');
+    assert.equal(rec.sidecar.hits, 7);
+    assert.deepEqual(rec.sidecar.feedback, { hits: 4, failures: 2, lastHitAt: '2026-01-05T00:00:00.000Z' });
+    assert.equal(rec.sidecar.source[0].issue, '#99');
+    // 公开迁移写入的 lastVerifiedAt 仍在，且没有覆盖私有侧车字段。
+    assert.equal(rec.sidecar.lastVerifiedAt, '2026-01-03T00:00:00.000Z');
+    const pub = readPublicKB(base).entries.find((e) => e.entry.id === 'k-pub-1');
+    assert.equal(pub.hashVersion, 'v2');
+  } finally { cleanup(base); }
+});
+
+test('#339 solution 空串往返保持空串：不回退 detail，也不丢 problem', () => {
+  const item = normalizeKnowledgeItem({
+    id: 'k-empty-solution', rule: '空 solution', detail: 'fallback detail',
+    problem: { symptom: 's', solution: '' }, createdAt: '2026-01-01T00:00:00.000Z',
+  }, { fromStore: true });
+  assert.equal(item.problem.solution, '');
+  const converted = itemToV2(item);
+  assert.equal(converted.entry.solution, '');
+  assert.equal(converted.body, 'fallback detail');
+  const back = normalizeKnowledgeItem(
+    v2ToItem(converted.entry, converted.machine, converted.body), { fromStore: true },
+  );
+  assert.equal(back.detail, 'fallback detail');
+  assert.equal(back.problem.solution, '');
+  assert.equal(back.problem.symptom, 's');
 });
 
 test('#339 worktree 拒绝闸：真实 linked worktree 上 plan/apply/rollback 均拒，主工作区零改动', async () => {

@@ -70,7 +70,7 @@ reviewAfter: ""
 | `formatVersion` | 必填 `2` |
 | `id` | 必填，稳定、可作文件名（`^[a-z0-9][a-z0-9._-]{1,63}$`，忽略大小写），必须与文件名一致 |
 | `type` | `problem` / `fact` / `preference` / `decision`；不变量落判据，`invariant` 不发布 |
-| `level` | 公开层只收 `repo`；`workspace` / `session` / `factory` 只落私有层，发布拒 `LEVEL_NOT_PUBLIC`。私有层可持有 `repo` 级本地候选（待发布）；旧条目缺失 `level` 时按 `repo` 迁移，保持存量可发布口径 |
+| `level` | 公开层只收 `repo`；私有层只收 `workspace` / `session` / `factory`，发布 `workspace` / `session` / `factory` 拒 `LEVEL_NOT_PUBLIC`。旧条目缺失 `level` 按 `workspace` 迁移；旧私有条目显式 `repo` 且无公开 canonical 时迁移阻塞待人工确认 |
 | `status` | `draft` / `verified` / `stale`；公开层不出现 `promoted` / `retired` |
 | `title` | 必填 |
 | `scopeRepos` | 必须非空且包含本仓库（owner/repo）；`scopeRoles` 必须为空；`scopeFolders` / `scopeEnv` 可选 |
@@ -105,8 +105,8 @@ reviewAfter: ""
 迁移在 `lib/concerto-knowledge-migration.js`，CLI 是 `scripts/knowledge-migrate-v2.mjs`：
 
 - `dry-run` / `apply` / `rollback` 都只能在主工作区执行；从 linked worktree 调用直接返回 `MIGRATION_REQUIRES_MAIN_WORKTREE`（不写任何文件）。
-- `node scripts/knowledge-migrate-v2.mjs dry-run [--root <dir>] [--json]`：只读零写，逐条给出字段落点、冲突/阻塞原因，并用 v1 原算法重建公开 hash 与旧 `pub.hash` 对账；`oldHash` 与 `v1RecomputedHash` 不一致进对账冲突报告；旧条目非法 `level` 直接阻塞（`INVALID_LEVEL`），不静默降级。
+- `node scripts/knowledge-migrate-v2.mjs dry-run [--root <dir>] [--json]`：只读零写，逐条给出字段落点、冲突/阻塞原因，并用 v1 原算法重建公开 hash 与旧 `pub.hash` 对账；`oldHash` 与 `v1RecomputedHash` 不一致进对账冲突报告；旧条目非法 `level` 直接阻塞（`INVALID_LEVEL`）；旧私有条目显式 `level: repo` 且没有公开 canonical 进冲突报告阻塞（`PRIVATE_REPO_LEVEL_WITHOUT_PUBLIC_CANONICAL`），不静默降级；缺失 `level` 默认 `workspace`。
 - `apply`：要求维护窗口（`maintenanceWindow()` 为真）与主工作区执行；先写 `.Concerto/memory/knowledge-migration/snapshot/` 快照，再写 v2 私有/公开文件、侧车与投影，最后原子写切换标记 `.Concerto/memory/knowledge-v2.json`。重跑幂等（已切换直接 no-op）；重跑会对全部私有条目（含已 skip 的）补齐/刷新侧车机器字段，崩溃丢失的侧车按 id 恢复。若仓库是 git 仓且本次确实写了公开层，回执带 `publicCommitRequired:true` 与 `PUBLIC_MIGRATION_REQUIRES_COMMIT` 警告，需在同一维护窗口内提交迁移产物（`git add docs/knowledge && git commit`）后再恢复运行时，否则切换标记已生效而公开层仍读到旧 v1 提交快照。
 - `rollback`：从快照恢复旧 `knowledge.json`、公开层、侧车与投影，并清理 v2 产物与切换标记；快照用后即删。同样拒绝在 linked worktree 执行。
 
-迁移后运行时：`readKnowledge`/`writeStore`/`addKnowledge` 与 `code_memory` 的检索/verify/feedback/publish 走 v2 单一写路径（`lib/concerto-knowledge-v2.js`，读写复用 `MdStorePort`、`PublicWriteGate`、`readPublicKB`/`reconcilePublicKB`）；高层 `addKnowledge` 也路由到 v2 私有库，不再拒写；直接写旧 `knowledge.json` 的基元拒 `LEGACY_PATH_FROZEN`，旧 v1 JSON frontmatter 形状的公开写入拒 `LEGACY_PUBLIC_PATH_FROZEN`。迁移产物初始化 `syncedVersion = version`（初始 1）、`syncedDigest = fileDigest`，作为后续外部保存版本链判定的基线。
+迁移后运行时：`readKnowledge`/`writeStore`/`addKnowledge` 与 `code_memory` 的检索/verify/feedback/publish 走 v2 单一写路径（`lib/concerto-knowledge-v2.js`，读写复用 `MdStorePort`、`PublicWriteGate`、`readPublicKB`/`reconcilePublicKB`）；高层 `addKnowledge` 也路由到 v2 私有库；旧 `knowledge.json` 只作只读归档，不再有 v1 JSON 写路径；旧 v1 JSON frontmatter 形状的公开写入拒 `LEGACY_PUBLIC_PATH_FROZEN`。迁移产物初始化 `syncedVersion = version`（初始 1）、`syncedDigest = fileDigest`，作为后续外部保存版本链判定的基线。
