@@ -103,7 +103,7 @@ flowchart TB
   - 固定形状对象按「字段前缀 + 子键首字母大写」展平为多个标量键：`scope.*` → `scopeRepos`/`scopeFolders`/`scopeRoles`；`fingerprint.gateId`/`errorCode`/`pathClass`/`commandClass`/`errorSignature` → `fingerprintGateId`/`fingerprintErrorCode`/`fingerprintPathClass`/`fingerprintCommandClass`/`fingerprintErrorSignature`；旧版字符串型 `fingerprint` → `fingerprintText` 标量（与对象型互斥，对象型存在时 `fingerprintText` 为空串）。
   - 嵌套 `env` 对象（`normalizeEnv` 的 `os`/`runtime`/`sandbox`/`network`/`versions`）不逐子键展开，整对象存为一个 **规范 JSON 字符串标量** `scopeEnv`：键按字典序、无多余空白、单行、空环境为空串；校验先 `JSON.parse` 再按 `normalizeEnv` 闭集检查，非法 JSON 或未知子键判 `ENV_INVALID`。`scopeEnv` 的迁移来源按优先级取 `scope.env`（公开/私有同名字段）→ 私有顶层 `env` → `problem.env`；来源之间取值冲突时迁移 dry-run 报冲突、不静默丢弃。
   - v1 私有条目的语义字段（`rule`/`detail`/`problem`/`gate`/`nongate`/`trust`/`supersedes`/`supersededBy`）归属 human frontmatter 或正文，逐项映射见 §4.2 总表；`source`/`sourceKeys`/`recurrenceLowerBound`/`sameCause`/`negative` 与其余热状态归属侧车，见 §4.4。迁移器必须对 `normalizeItem` 的每个返回字段（嵌套对象逐子键）都有明确落点（human / 正文 / 侧车），不存在「不在白名单就丢」的字段。
-- 既有公开 frontmatter 的 `PR`、`commits`、`owner` 在 v2 的归属：三者是公开条目的发布层 provenance（`PR` 为 PR 引用字符串列表、`commits` 为提交摘要字符串列表、`owner` 为字符串默认空串），**留在人类 frontmatter**（YAML 扁平列表/标量，键名原样沿用，不重命名），不进侧车；迁移器从旧 JSON frontmatter 原样搬到 YAML，不丢字段。其中 `PR`、`commits`、`updatedAt` 延续现有 `reconcilePublicKB` 口径，属发布层/时间戳例外，不参与 `entryHash` 内容相等比较（见 §4.3）。`lastVerifiedAt` 是验证派生值，只进侧车、不进人类文档。
+- 既有公开 frontmatter 的 `PR`、`commits`、`owner` 在 v2 的归属：三者是公开条目的发布层 provenance（`PR` 为 PR 引用字符串列表、`commits` 为提交摘要字符串列表、`owner` 为字符串默认空串），**留在人类 frontmatter**（YAML 扁平列表/标量，键名原样沿用，不重命名），不进侧车；迁移器从旧 JSON frontmatter 原样搬到 YAML，不丢字段。`lastVerifiedAt` 是验证派生值，只进侧车、不进人类文档。v1 的 `hashPublicEntry`（经 `canonicalPublicEntry`）实际覆盖 `lastVerifiedAt`、`updatedAt`、`PR`、`commits` 等公开字段且不覆盖正文；`reconcilePublicKB` 的覆写/条件回填口径与 v2 `entryHash` 不同，v1/v2 算法差异与分阶段对账规则统一见 §4.3，不得把 v1 口径直接套到 v2 上。
 - `adrRefs` 在 v2 只定一种形态：扁平引用串列表 `"ADR-001@<hash>"`（id 精确匹配、hash 为 `adrHash` 口径的 16 位内容摘要）；现有 JSON 的 `[{ "id", "hash" }]` 由迁移器逐条转成该串。不引入 `adrRefIds` + `adrRefHashes` 之类的平行字段；条目内 `adrRefs` 重复 id、缺 `@`、hash 非 16 位十六进制或 id 非法一律判校验失败。`verifyRefs` 只放执行器记录 id 列表。
 - 机器字段不允许出现在 frontmatter：`hits`、`feedback`、`promotion`、`hardening`、`blame`、`invalidBlame`、`signal`、`blockedReason`/`blockedAt`/`expiresAt`、`conflict`、`stale`、`sameCause`、`negative`、`lastUsedAt`、`lastVerifiedAt`、`source`、`sourceKeys`、`recurrenceLowerBound` 等一律进侧车；出现即判 `MACHINE_FIELD_IN_HUMAN_DOC`。
 - `status` 字段可作为人类声明存在，但读取时由验证记录与事件派生；写入 `verified` 若没有对应成功 `VerifyRecord`（或 `verifyRefs` 校验失败）则降级为 `draft`/`stale`。
@@ -195,16 +195,16 @@ reviewAfter: ""
 | `sourceIssues` | 标量列表 | 共用 | 公开 `sourceIssues` / 私有 `source[].issue` | 私有 `source` 全量仍进侧车 |
 | `supersedes` | 标量列表 | 私有为主 | 私有 `supersedes` | 取代的旧 id |
 | `supersededBy` | 标量列表 | 私有为主 | 私有 `supersededBy` | 被哪些新 id 取代 |
-| `PR` | 标量列表 | 公开 provenance | `PR` | 不参与 `entryHash` |
-| `commits` | 标量列表 | 公开 provenance | `commits` | 不参与 `entryHash` |
+| `PR` | 标量列表 | 公开 provenance | `PR` | v2 `entryHash` 不参与；v1 `hashPublicEntry` 参与（对账口径见 §4.3.1） |
+| `commits` | 标量列表 | 公开 provenance | `commits` | v2 `entryHash` 不参与；v1 `hashPublicEntry` 参与（对账口径见 §4.3.1） |
 | `tags` | 标量列表 | 共用 | `tags` | |
 | `owner` | 标量 | 共用 | `owner` | 参与 `entryHash` |
 | `shareable` | 布尔标量 | 共用 | `shareable` | |
 | `createdAt` | 时间戳标量 | 共用 | `createdAt` | 参与 `entryHash`（与既有 `hashPublicEntry` 一致） |
-| `updatedAt` | 时间戳标量 | 共用 | 公开 `updatedAt`；私有由写路径生成 | 不参与 `entryHash` |
+| `updatedAt` | 时间戳标量 | 共用 | 公开 `updatedAt`；私有由写路径生成 | v2 `entryHash` 不参与；v1 `hashPublicEntry` 参与（对账口径见 §4.3.1） |
 | `reviewAfter` | 时间戳标量 | 共用 | `reviewAfter` | 参与 `entryHash`（与既有 `hashPublicEntry` 一致） |
 
-正文（非 frontmatter）承载 `detail` 与公开条目的说明文字；两者合并为 Markdown 正文，不设 `detail` 键。迁移/公开视图的 `solution` 取值统一为 `problem.solution ?? detail`（与 `lib/concerto-public-kb.js` 的 `publicEntryViewFromItem` 一致：只有 `problem.solution` 为 null/undefined 才用 `detail`，空串 `""` 不回退）：老条目没有 `problem.solution` 时 `solution` 以 `detail` 值填充，不能让公开视图的 `solution` 变空；`detail` 仍写入正文，不丢失。对已发布公开文件做 hash 对账时按同一回退规则计算 v1 基线 `solution`，使迁移后 `entryHash` 与既有 `reconcilePublicKB` 结果一致，不产生误报 `stale`/`conflict`；历史已发布文件若因此出现差异，迁移 dry-run 逐条列出并要求不丢字段地转成 v2 后重算对账。
+正文（非 frontmatter）承载 `detail` 与公开条目的说明文字；两者合并为 Markdown 正文，不设 `detail` 键。迁移/公开视图的 `solution` 取值统一为 `problem.solution ?? detail`（与 `lib/concerto-public-kb.js` 的 `publicEntryViewFromItem` 一致：只有 `problem.solution` 为 null/undefined 才用 `detail`，空串 `""` 不回退）：老条目没有 `problem.solution` 时 `solution` 以 `detail` 值填充，不能让公开视图的 `solution` 变空；`detail` 仍写入正文，不丢失。对已发布公开文件做 v1 基线对账时按同一回退规则重建 v1 视图并重算 v1 hash（见 §4.3.3），不把 v2 `entryHash` 与 v1 `pub.hash` 直接比较；历史已发布文件若出现差异，迁移 dry-run 逐条列出并要求不丢字段地转成 v2 后重算对账。
 
 说明：
 
@@ -219,9 +219,29 @@ reviewAfter: ""
 - **确定性序列化**：`EntryCodec v2` 输出固定键顺序、固定缩进（2 空格）、统一引号规则、列表换行规则，便于 diff 与稳定 hash；读取端允许等价 YAML 排版（键重排、引号风格、尾部空白），先 `Canonicalizer` 再比较。
 - **两种摘要分开**：
   - `fileDigest`：原始文件字节摘要，只用于变更检测/幂等去重；
-  - `entryHash`：语义摘要，覆盖规范化后的内容类人类字段 + 规范化正文（例如统一换行、去行尾空白）；不覆盖机器侧车字段、发布层 provenance（`PR`、`commits`）、`updatedAt` 与不参与语义的排版。豁免严格收窄为现有 `reconcilePublicKB` 的三项（`updatedAt`/`PR`/`commits`）；现有 `hashPublicEntry` 实际覆盖的 `createdAt`、`reviewAfter` 与 `owner` 仍参与 `entryHash`，迁移对账沿用同一口径，不得放宽。
-- 投影与公开/私有同 id 冲突比较用 `entryHash`（`KB_PROJECTION_REL` 仍只存 `{ id, hash }`）；`fileDigest` 变化但 `entryHash` 不变时不产生语义变更事件，不触发误报。
+  - `entryHash`：语义摘要，覆盖规范化后的内容类人类字段 + 规范化正文（例如统一换行、去行尾空白）；不覆盖机器侧车字段（含 `lastVerifiedAt`）、发布层 provenance（`PR`、`commits`）、`updatedAt`、`formatVersion` 与不参与语义的排版。`createdAt`、`reviewAfter` 与 `owner` 参与 `entryHash`。算法与 v1 的差异、版本标记及对账分派见 §4.3.1–§4.3.3。
+- **hash 版本标记**：v2 `entryHash` 的值写作 `v2:<sha256 前16位十六进制>`；v1 遗留值是无前缀的 16 位十六进制。投影条目仍只存 `{ id, hash }`（`KB_PROJECTION_REL` 的键集不变），版本标记放在 `hash` 字符串内；侧车缓存与事件记录同形。读取/投影/对账先按前缀分派算法：`v2:` 走 v2，无前缀按 v1 只读基线处理；两种算法的结果禁止直接比较，也禁止把 v1 值补写成 `v2:` 前缀。
+- 投影与公开/私有同 id 冲突比较用同版本 `entryHash`（`KB_PROJECTION_REL` 仍只存 `{ id, hash }`，版本见前缀）；`fileDigest` 变化但同版本 `entryHash` 不变时不产生语义变更事件，不触发误报。
 - `adrRefs` 的 hash 沿用 `adrHash`/`checkAdrRefs` 口径；ADR 内容变化只产生 `adrStale` 告警，不改条目正文。
+
+#### 4.3.1 v1 既有 hash 与对账口径（现状，作为迁移基线）
+
+- `hashPublicEntry(entry) = hashText(stableStringify(canonicalPublicEntry(entry)))`；`hashText` 取 sha256 前 16 位十六进制。`canonicalPublicEntry` 的字段闭集包含 `id`、`type`、`status`、`title`、`symptoms`、`fingerprint`（可选）、`scope`（`repos`/`folders`/`roles`/`env`）、`cause`、`solution`、`verifyRefs`、`sourceIssues`、`PR`、`commits`、`tags`、`owner`、`createdAt`、`updatedAt`、`lastVerifiedAt`、`reviewAfter`、`shareable`、`adrRefs`（`[{ id, hash }]`）。**v1 hash 覆盖 `lastVerifiedAt`、`updatedAt`、`PR`、`commits`，且不覆盖正文**。
+- `readPublicKB` 的 `pub.hash` 是对公开文件 frontmatter 的 `canonicalPublicEntry` 直接算 `hashPublicEntry`。
+- `reconcilePublicKB` 的比对不是「三项无条件豁免」：先取本地视图 `publicEntryViewForPublish(item, repoOf)`，把 `updatedAt` **无条件覆写**为公开条目的 `updatedAt`；`PR`、`commits` 仅在本地列表为空时**条件回填**公开条目的值（本地非空则保留本地）；`lastVerifiedAt` 取本地条目值参与 hash。然后 `hashPublicEntry(view)` 与 `pub.hash` 比较。因此实际比对口径是：`updatedAt` 取公开值；`PR`/`commits` 本地为空取公开值、非空取本地值；`lastVerifiedAt` 是本地值对公开值的真实比对项。
+- `writePublicEntry` 发布前的 `entryMatches` 是另一套口径：把 `view` 的 `updatedAt`/`PR`/`commits` 都用本地条目值覆写后再比 hash（这三项在该检查里都不比较），不能拿它当作 `reconcilePublicKB` 的豁免清单。
+
+#### 4.3.2 v2 entryHash 算法（迁移后）
+
+- v2 `entryHash` 覆盖规范化后的 v2 人类 frontmatter 内容字段（§4.2.1 的 35 键中除 `formatVersion`、`updatedAt`、`PR`、`commits` 外的其余键，含 `createdAt`、`reviewAfter`、`owner`、`scopeEnv` 等）与规范化正文（统一换行、去行尾空白、固定首尾边界，规则由 `EntryCodec v2` 固定，不得在校验后单独改写）；不覆盖机器侧车字段（含 `lastVerifiedAt`）、`PR`、`commits`、`updatedAt`、`formatVersion` 与排版；输出 `v2:<16hex>`。
+- 与 v1 的算法差异固定为三处，均进 `EntryCodec v2` 契约夹具：(1) `lastVerifiedAt` 从人类 hash 移入侧车，v2 不再覆盖它；(2) v2 hash 覆盖正文，v1 不覆盖；(3) `updatedAt`/`PR`/`commits` 在 v2 不参与（v1 参与，对账时靠覆写/条件回填消差异）。由于 (1)(2)，同一语义的 v1 `pub.hash` 与 v2 `entryHash` 数值上没有可比性，必须按版本分派而非直接比较。
+
+#### 4.3.3 迁移 dry-run 的 v1 重建与切换后的对账
+
+- **dry-run（一次性、只读）**：对每个旧公开文件，用 v2 迁移产物（人类 frontmatter + 正文 + 侧车）重建 v1 视图：字段形状按 `publicEntryViewFromItem`/`canonicalPublicEntry` 还原，`solution` 按 `problem.solution ?? detail` 回退，`adrRefs` 还原为 `[{ id, hash }]`，`PR`/`commits`/`updatedAt` 取旧文件值，`lastVerifiedAt` 取旧文件值（同时写入侧车）；再用 v1 `hashPublicEntry` 重算 `v1RecomputedHash` 与旧文件的 `pub.hash` 比较。dry-run 逐条输出 `{ id, oldHash, v1RecomputedHash, fieldDiff }`，不一致进对账冲突报告（不自动覆盖、不删旧文件、不写侧车），人工确认后修正迁移映射再重跑。
+- **切换原子步骤**：同一把锁内写 v2 Markdown、侧车、`v2:<16hex>` entryHash 与 `syncedVersion`/`syncedDigest`（临时文件 + 原子替换；崩溃重跑幂等）；写完后旧 `pub.hash` 不再参与运行时比较。
+- **切换后**：投影/对账/冲突比较只比较同版本 hash；v1 hash 仅作为只读迁移基线与 dry-run 证据保留（归档报告/侧车历史）。投影中出现 v1 与 v2 混合条目时判 `HASH_VERSION_MISMATCH` 并重建投影，绝不混算；首次生成 v2 投影时对每个公开条目用 v2 算法重算 `v2:...` 写入投影。
+- 验收断言：dry-run 对构造的 v1 样本（含非空 `lastVerifiedAt`、`PR`/`commits`、正文差异）输出 `v1RecomputedHash == oldHash`；切换后同一内容重算 `v2:...` 稳定；改侧车里的 `lastVerifiedAt` 不改变 v2 `entryHash`；v1 值与 v2 值不进入同一比较（混入 v1 投影触发 `HASH_VERSION_MISMATCH` 而非 `stale`/`conflict`）；不存在 v1/v2 共享的 hash 比较代码路径。
 
 ### 4.4 机器侧车字段清单（拟新增，私有、gitignored）
 
@@ -318,13 +338,14 @@ reviewAfter: ""
 | S1 v2 格式 + 侧车 | `EntryCodec v2`、`Validator / Canonicalizer`、侧车读写与机器字段清单；`status` 由 `VerifyRecord` 派生；语义 hash 与 `fileDigest` 分离 | S0 完成；侧车目录名/布局拍板 | 旧数据只读兼容；侧车与人类文档物理分离；单测覆盖 4.2 示例 | 根源：机器字段移出人类文档并在校验层拒绝混入；语义 hash 而非原文 hash | 4.2 示例双向往返一致；YAML 重排 `entryHash` 不变；含 `hits`/`feedback` 的人类文档被拒；伪造 `status: verified` 无记录时降级（§7 H4、H6、H7） |
 | S2 私有层接入 | 私有可见目录 `MdStorePort`、`ExternalEditIngress`（监听+对账）、版本链/同步指针与冲突现场、显式修复文件名/删除流程 | 未决决策 1（目录名）；S1 | 无 Obsidian 与有 Obsidian 私有路径行为一致；坏事件零副作用；打开 vault 并保存私有条目后主工作树仍干净 | 根源：锁+Agent `baseHash`+外部保存版本链基线判定+稳定读+对账水位；不靠 watcher 单点；忽略契约前置（§6.4） | §7 H1、H2、H4、H6、H8、H9、H11、H12 的验收用例全部通过（H2 含无 `baseHash` 的旧缓冲覆盖场景与新建/迁移同步指针初值）；私有路径无 PR 但校验失败不落索引；`git status --porcelain -uall` 为空且 `mergeStatus` 不返回 `USER_DRIFT`（H12） |
 | S3 公开层接线 | 公开 `MdStorePort` + `PublicWriteGate`；公开 canonical 按合并提交快照读取；`KB_PROJECTION_REL` 只存 `{id,hash}`；`reconcilePublicKB`/`writePublicEntry` 适配 v2；保留 worktree→审校/测试/判据→PR | S1、S2；未决决策 3（是否加 Obsidian 编辑会话命令） | 任何公开写入绕不开 worktree 与 PR；主仓直改不进 canonical | 根源：门禁在入口+git 快照读取；不在合并后补救 | §7 H2、H3、H5、H7 的验收通过；主仓脏树触发 `USER_DRIFT`；公开文件校验失败不投影/不降级本地 |
-| S4 一次性迁移与切换 | 一次性迁移器（`knowledge.json` + 现有 `docs/knowledge/*.md` JSON frontmatter → v2 Markdown + 侧车）；dry-run 报告（逐条计数、逐字段落点、冲突/丢弃原因）；切换窗口与回滚快照；旧写路径冻结（只读/拒写）；迁移在 Obsidian 关闭且 v2 文件写完的前提下初始化 `syncedVersion`/`syncedDigest`（= 当前 `version`/`fileDigest`） | 未决决策 4、5（切换窗口、旧格式废弃时点）；S1–S3 | 迁移前后条目计数与 id 集合可对账；§4.2.1/§4.4 覆盖 `normalizeItem` 每个字段及其嵌套子键（含 `feedback` 四键 `hits`/`failures`/`lastHitAt`/`lastFailedAt`）且迁移产物零未知键；重跑幂等；旧路径拒绝写入；无双写代码路径；`problem.solution` 缺失的老条目 `solution` 回退取 `detail`（空串不回退），与既有公开文件/`reconcilePublicKB` 的 hash 对账一致 | 根源：单一写路径 + 显式迁移器；不保留「新旧双写一段时间」 | 基线样本（含取数时点 203 条旧条目，实施前重新取数）迁移后 id 全集一致、机器字段只在侧车；私有 `rule`→`title`、`detail`→正文、`problem.*`→`symptoms`/`cause`/`solution`/`scopeEnv`（无 `problem.solution` 时 `solution` 取 `detail`，且 `detail` 仍进正文）、`gate`/`nongate`/`trust`/`supersedes`/`supersededBy` 在 human/正文有对应值、`source`/`negative` 等在侧车；`PR`/`commits`/`owner` 原样留在人类 frontmatter；迁移产物初始 `syncedVersion == version`、`syncedDigest == fileDigest`，Obsidian 关闭后首次外部保存被采纳为 `version+1`（§7 H2）；重复运行无新增；向旧 `knowledge.json` 写入返回拒绝；关闭迁移器后仅 v2 路径可写（§7 H4）；无 `problem.solution` 的公开样本迁移前后 `solution` 与 `entryHash` 对账一致、不误报 `stale`/`conflict` |
+| S4 一次性迁移与切换 | 一次性迁移器（`knowledge.json` + 现有 `docs/knowledge/*.md` JSON frontmatter → v2 Markdown + 侧车）；dry-run 报告（逐条计数、逐字段落点、冲突/丢弃原因、v1 视图重建的 `oldHash` vs `v1RecomputedHash`）；切换窗口与回滚快照；旧写路径冻结（只读/拒写）；迁移在 Obsidian 关闭且 v2 文件写完的前提下初始化 `syncedVersion`/`syncedDigest`（= 当前 `version`/`fileDigest`） | 未决决策 4、5（切换窗口、旧格式废弃时点）；S1–S3 | 迁移前后条目计数与 id 集合可对账；§4.2.1/§4.4 覆盖 `normalizeItem` 每个字段及其嵌套子键（含 `feedback` 四键 `hits`/`failures`/`lastHitAt`/`lastFailedAt`）且迁移产物零未知键；重跑幂等；旧路径拒绝写入；无双写代码路径；`problem.solution` 缺失的老条目 `solution` 回退取 `detail`（空串不回退）；dry-run 用 v1 原算法重建的 hash 与旧公开文件 `pub.hash` 一致（不一致进对账冲突报告，见 §4.3.3） | 根源：单一写路径 + 显式迁移器 + 按 hash 版本分派对账；不保留「新旧双写一段时间」 | 基线样本（含取数时点 203 条旧条目，实施前重新取数）迁移后 id 全集一致、机器字段只在侧车；私有 `rule`→`title`、`detail`→正文、`problem.*`→`symptoms`/`cause`/`solution`/`scopeEnv`（无 `problem.solution` 时 `solution` 取 `detail`，且 `detail` 仍进正文）、`gate`/`nongate`/`trust`/`supersedes`/`supersededBy` 在 human/正文有对应值、`source`/`negative` 等在侧车；`PR`/`commits`/`owner` 原样留在人类 frontmatter；迁移产物初始 `syncedVersion == version`、`syncedDigest == fileDigest`，Obsidian 关闭后首次外部保存被采纳为 `version+1`（§7 H2）；重复运行无新增；向旧 `knowledge.json` 写入返回拒绝；关闭迁移器后仅 v2 路径可写（§7 H4）；无 `problem.solution` 的公开样本 dry-run 的 v1 重建 hash 与旧文件一致（含非空 `lastVerifiedAt`），切换后写入 `v2:` entryHash 并按版本分派对账、不与 v1 混算、不误报 `stale`/`conflict` |
 | S5 Obsidian 体验（可选） | 若用户拍板做编辑会话命令：打开/校验/对账/冲突提示；vault 配置文档与示例 | 未决决策 1、3 | 不引入常驻服务；不改变 S2–S4 契约 | 根源：体验层只调用 Core/Ingress 既有入口 | 命令只读校验不写库；对账结果与 Core 一致；不新增第二条写路径 |
 
 迁移边界细节：
 
 - 一次性迁移输入固定为：私有 `.Concerto/memory/knowledge.json`（按 `normalizeItem` 语义读取）与公开 `docs/knowledge/*.md` 的 JSON frontmatter（按 `readPublicKB` 语义读取）。输入只读，不原地改写；输出为 v2 Markdown + 侧车。
 - 迁移器必须保留 id 与 `verifyRefs`，`status` 由既有验证记录重新派生；按 §4.2.1 字段总表逐个 `normalizeItem` 字段定落点：`rule`→`title`、`detail`→正文、`problem.*`→`symptoms`/`cause`/`solution`/`scopeEnv`（`problem.solution` 为 null/undefined 时 `solution` 以 `detail` 值回退，与 `publicEntryViewFromItem` 同口径，`detail` 仍写正文）、`gate`/`nongate`/`trust`/`supersedes`/`supersededBy` 留在人类 frontmatter；`hits`/`feedback`/`promotion`/`hardening`/`blame`/`invalidBlame`/`signal`/`blockedReason`/`blockedAt`/`expiresAt`/`conflict`/`sameCause`/`negative`/`source`/`sourceKeys`/`recurrenceLowerBound`/`lastUsedAt`/`lastVerifiedAt` 搬入侧车（`feedback` 保留 `hits`/`failures`/`lastHitAt`/`lastFailedAt` 全部四个子键），不进入人类文档；旧条目缺失/非法 `trust` 归一为空串（未声明），不写任意其它值。
+- 公开迁移的 hash 口径按 §4.3.3 执行：dry-run 用 v2 文件 + 侧车重建 v1 视图并以 v1 原算法重算 `pub.hash` 对齐旧公开文件，不匹配进对账冲突报告；切换时在同一原子步骤写入 `v2:<16hex>` entryHash 与投影，之后运行时按 hash 版本前缀分派，v1 旧值不再参与比较。
 - 迁移完成并切换后：旧 `knowledge.json` 与 JSON frontmatter 从读取路径退役为只读归档（或按未决决策删除）；任何运行时代码不得同时写新旧两种格式。
 
 ## 9. 未决决策（需用户拍板，不得伪装成已定）
