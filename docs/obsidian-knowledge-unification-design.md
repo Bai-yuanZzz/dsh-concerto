@@ -89,8 +89,8 @@ flowchart TB
 | `StoreRouter` | 按 `level` + 请求写域选择公开层或私有层，解析写根 | 不绕过 `PublicWriteGate` |
 | `PublicWriteGate` | 公开层写门禁：只允许 issue worktree、只允许 repo 级、验证记录/ADR 引用/脱敏检查、显式发布 | 不代替审校、测试、判据或合并闸 |
 | `MdStorePort` | 文件读写端口：锁内读取、稳定性检查、原子替换、按锁写临时文件再 rename | 不解析 YAML 语义，不修改机器侧车 |
-| `ExternalEditIngress` | 观察外部文件改动（监听 + 周期对账兜底），读稳定文件后交给 Core；幂等事件 | 不信任半文件，不反向覆盖用户原文 |
-| 机器侧车目录 | 存放 `hits`、`feedback`、`promotion`、`hardening`、`blame`、blocked、verify 索引、冲突、生成号等 | 不被 Obsidian 映射，不进 git |
+| `ExternalEditIngress` | 观察外部文件改动（监听 + 周期对账兜底），读稳定文件后交给 Core；按侧车的版本链与上次同步快照判定外部保存基线，无法证明基线时保留双方版本并标冲突；幂等事件 | 不信任半文件，不依赖外部编辑器提供 `baseHash`，不反向覆盖用户原文 |
+| 机器侧车目录 | 存放 `hits`、`feedback`、`promotion`、`hardening`、`blame`、blocked、verify 索引、版本链快照、冲突现场、生成号等 | 不被 Obsidian 映射，不进 git |
 
 ## 4. 统一文件格式 v2
 
@@ -164,7 +164,7 @@ reviewAfter: ""
 
 #### 4.2.1 字段总表（白名单唯一来源）
 
-键集与上方示例完全一致；共 35 个键，`type`/`level`/`status`/`trust` 只能取现有闭集（`KNOWLEDGE_KINDS`、`KNOWLEDGE_LEVELS`、`KNOWLEDGE_STATUSES`、`KNOWLEDGE_TRUST`）。
+键集与上方示例完全一致；共 35 个键。`type`/`level`/`status` 只能取现有闭集（`KNOWLEDGE_KINDS`、`KNOWLEDGE_LEVELS`、`KNOWLEDGE_STATUSES`）。`trust` 的白名单是四值：`KNOWLEDGE_TRUST` 的三值（`observed`/`derived`/`unverified`）或空串 `""`（表示「未声明」）；空串不是 `KNOWLEDGE_TRUST` 成员，只对应 `normalizeItem` 把缺失/非法 `trust` 归一为 `''` 的既有口径，正常声明值只在这三值闭集内。迁移时旧条目的缺失/非法 `trust` 落为空串（未声明），直接写任意其它字符串判 `ENUM_INVALID`。
 
 | v2 键 | 形状 | 层 | v1 来源（`normalizeItem` / `canonicalPublicEntry`） | 说明 |
 |---|---|---|---|---|
@@ -176,10 +176,10 @@ reviewAfter: ""
 | `title` | 标量 | 共用 | 公开 `title` / 私有 `rule` | 标题即结论 |
 | `symptoms` | 标量列表 | 共用 | 公开 `symptoms` / 私有 `problem.symptom` + `problem.errorSignature` | 去重合并 |
 | `cause` | 标量 | 共用 | 公开 `cause` / 私有 `problem.rootCause` | |
-| `solution` | 标量 | 共用 | 公开 `solution` / 私有 `problem.solution` | 私有 `detail` 不在此列，落 Markdown 正文 |
+| `solution` | 标量 | 共用 | 公开 `solution` / 私有 `problem.solution ?? detail`（仅 `problem.solution` 为 null/undefined 时回退 `detail`，空串不回退） | 对齐 `publicEntryViewFromItem` 的既有回退；`detail` 始终落 Markdown 正文 |
 | `gate` | 标量 | 私有为主 | 私有 `gate` | `@gate:<id>` 规则归宿；与 `nongate` 互斥 |
 | `nongate` | 标量 | 私有为主 | 私有 `nongate` | `@nongate:<理由>`；`gate` 非空时 `nongate` 必须为空 |
-| `trust` | 标量枚举 | 私有为主 | 私有 `trust` | `KNOWLEDGE_TRUST` 闭集，空串表示未声明 |
+| `trust` | 标量枚举 | 私有为主 | 私有 `trust` | 三值闭集 `KNOWLEDGE_TRUST` 或空串 `""`（未声明），详见本节开头 |
 | `scopeRepos` | 标量列表 | 共用 | 公开 `scope.repos` / 私有 `repos` | 规范化小写 |
 | `scopeFolders` | 标量列表 | 共用 | `scope.folders` | |
 | `scopeRoles` | 标量列表 | 共用 | `scope.roles` | |
@@ -204,7 +204,7 @@ reviewAfter: ""
 | `updatedAt` | 时间戳标量 | 共用 | 公开 `updatedAt`；私有由写路径生成 | 不参与 `entryHash` |
 | `reviewAfter` | 时间戳标量 | 共用 | `reviewAfter` | 不参与 `entryHash` |
 
-正文（非 frontmatter）承载 `detail` 与公开条目的说明文字；两者合并为 Markdown 正文，不设 `detail` 键。
+正文（非 frontmatter）承载 `detail` 与公开条目的说明文字；两者合并为 Markdown 正文，不设 `detail` 键。迁移/公开视图的 `solution` 取值统一为 `problem.solution ?? detail`（与 `lib/concerto-public-kb.js` 的 `publicEntryViewFromItem` 一致：只有 `problem.solution` 为 null/undefined 才用 `detail`，空串 `""` 不回退）：老条目没有 `problem.solution` 时 `solution` 以 `detail` 值填充，不能让公开视图的 `solution` 变空；`detail` 仍写入正文，不丢失。对已发布公开文件做 hash 对账时按同一回退规则计算 v1 基线 `solution`，使迁移后 `entryHash` 与既有 `reconcilePublicKB` 结果一致，不产生误报 `stale`/`conflict`；历史已发布文件若因此出现差异，迁移 dry-run 逐条列出并要求不丢字段地转成 v2 后重算对账。
 
 说明：
 
@@ -235,8 +235,8 @@ reviewAfter: ""
 | 来源与复发 | `source`（`repo`/`issue`/`role`/`at`/`key` 对象列表）、`sourceKeys`、`recurrenceLowerBound`、`sameCause` | 机器写；复发计数/跨仓合并 |
 | 升格阻断 | `blockedReason`、`blockedAt`、`expiresAt` | 机器写；自动规则预算 |
 | 验证 | `verifyRefs` 的索引（完整 `VerifyRecord` 仍在 `.Concerto/memory/audit/verify-records.jsonl`）、`lastVerifiedAt` 派生值 | `runVerify` 唯一写者；条目只引用 id |
-| 索引与并发 | 条目索引、`fileDigest`/`entryHash` 缓存、生成号 `generation`、锁/租约、watcher 水位与对账指纹 | 索引/Ingress 写；可重建 |
-| 冲突现场 | 外部编辑与 Agent 写入冲突时的双方快照/指针、待人工处理原因 | Ingress 写；不自动覆盖 |
+| 索引与并发 | 条目索引、`fileDigest`/`entryHash` 缓存、版本链（`version`、`parentVersion`、`writer`（core/agent/external）、最近快照的 `entryHash`/`fileDigest`/正文快照）、`syncedVersion`/`syncedDigest`（上次经外部保存或显式裁决接纳到磁盘的外部基线版本；程序写不推进它）、生成号 `generation`、锁/租约、watcher 水位与对账指纹 | 索引/Ingress 写；条目索引与水位可重建，版本链/同步指针是冲突判定的基线，需与条目同事务更新 |
+| 冲突现场 | 外部编辑与 Agent 写入冲突时的双方版本快照（当前 canonical 版本 + 外部保存内容）、`conflict: "external-save"` 原因、待人工处理标记 | Ingress/Core 锁内写；不自动覆盖任一版本 |
 
 侧车不进入公开层，不随 PR 合并，不写进人类 Markdown；迁移时从旧 `knowledge.json` 中抽出的机器字段只进入侧车。表中对象按 `normalizeItem` 的归一化输出逐子键列出（侧车对象保留完整子键，不缩减）；迁移零丢失门槛（§8 S4）按字段与子键逐一核对，新增归一化子键必须同步补进本表。
 
@@ -248,14 +248,14 @@ reviewAfter: ""
 |---|---|---|---|---|---|
 | 无 Obsidian × 公开 | Agent/CLI/UI → `Knowledge Core` → `StoreRouter` → `PublicWriteGate` | v2 schema 闭集；`id` 合法且与文件名一致；`level=repo`；`verifyRefs` 指向执行器记录且目标 hash 有效；`adrRefs` hash 校验；`scanSensitive` 脱敏拦截；机器字段拒绝 | 文件 `withFileLock`（按条目/写域）+ 原子替换；读-改-写全程持锁；写前比对 `baseHash`，漂移则报冲突不覆盖 | 必须在 issue worktree（`isIssueWorktree` 同口径）；走审校/测试/判据/PR；合并后 canonical 才更新 | worktree 内 `docs/knowledge/<id>.md` 或 `docs/ADR/<id>.md`；提交 → PR → 合并；只更新主仓私有 `id+hash` 投影与侧车 |
 | 无 Obsidian × 私有 | Agent/CLI/UI → `Knowledge Core` → `StoreRouter` → `MdStorePort` | 同 v2 schema / canonicalize / id 校验；私有 `level`；脱敏扫描在发布时强制，私有写入记录告警提示 | `privateRootOf` 解析主工作区写根；`withFileLock` 覆盖读-改-写与侧车更新；原子替换；`baseHash` 冲突检测 | 无 PR 闸；校验通过即落私有层并进索引；不得写副本 `.Concerto` | 私有可见目录 `<id>.md`；机器字段写侧车；索引在锁内更新 |
-| 有 Obsidian × 公开 | Obsidian 打开含公开层的 issue worktree → 保存触发 `ExternalEditIngress` → Core | 与公开路径相同；Ingress 先判文件稳定/完整（闭合 frontmatter、完整 UTF-8），再 parse/canonicalize/校验；`id` 与文件名不一致拒绝 | Ingress 与 Agent 写共用同一把锁；以 `(baseDigest, mtime, size)` 做乐观并发；冲突保留现场不覆盖 | 仍只认 issue worktree；主仓直接改公开层由 Ingress 拒绝进 canonical，并由合并闸漂移检查暴露；合并仍需审校/测试/判据/PR | 改动留在同一 worktree 文件；由实现者/用户 commit 并走 PR；索引更新为 worktree 视图 + 侧车 |
-| 有 Obsidian × 私有 | Obsidian 打开私有可见目录 → 保存 → watcher/定时扫描 → `ExternalEditIngress` → Core | 与私有路径相同；半文件/解析失败事件判无效并保留旧索引；id 与文件名一致性、机器字段混入检查 | 私有库锁覆盖读取-解析-侧车更新-索引更新；写者 `generation` 与 `baseHash` 检查；Ingress 自身写入按 hash 幂等忽略，不形成回写循环 | 无 PR；仅校验闸；私有内容不因校验失败外泄，敏感命中记录待处理 | Markdown 原文留在私有可见目录；Ingress 只更新索引/侧车，不自动改写用户原文（规范化修复需显式命令）；机器状态只写侧车 |
+| 有 Obsidian × 公开 | Obsidian 打开含公开层的 issue worktree → 保存触发 `ExternalEditIngress` → Core | 与公开路径相同；Ingress 先判文件稳定/完整（闭合 frontmatter、完整 UTF-8），再 parse/canonicalize/校验；`id` 与文件名不一致拒绝 | Ingress 与 Agent 写共用同一把锁；外部保存不携带 `baseHash`，按侧车版本链与 `syncedVersion`/`syncedDigest` 判定基线（核心版本在同步后已前进或内容等于旧快照时保留双方版本并标 `conflict: "external-save"`，不自动覆盖）；`(mtime, size)` 仅用于稳定读辅助，不作冲突判据 | 仍只认 issue worktree；主仓直接改公开层由 Ingress 拒绝进 canonical，并由合并闸漂移检查暴露；合并仍需审校/测试/判据/PR | 改动留在同一 worktree 文件；由实现者/用户 commit 并走 PR；索引更新为 worktree 视图 + 侧车 |
+| 有 Obsidian × 私有 | Obsidian 打开私有可见目录 → 保存 → watcher/定时扫描 → `ExternalEditIngress` → Core | 与私有路径相同；半文件/解析失败事件判无效并保留旧索引；id 与文件名一致性、机器字段混入检查 | 私有库锁覆盖读取-解析-侧车更新-索引更新；Agent 写者仍带 `baseHash` 乐观并发，外部保存按版本链/同步指针判定基线，无法证明基线时保留双方版本并标 `conflict: "external-save"`；Ingress 自身写入按 hash 幂等忽略，不形成回写循环 | 无 PR；仅校验闸；私有内容不因校验失败外泄，敏感命中记录待处理 | Markdown 原文留在私有可见目录；Ingress 只更新索引/侧车，不自动改写用户原文（规范化修复需显式命令）；机器状态只写侧车；冲突时当前 canonical 版本完整快照留在侧车可恢复 |
 
 路径实现约束：
 
 - `StoreRouter` 选择目标层后，公开写入必须再经 `PublicWriteGate`，私有写入直接到 `MdStorePort`；不存在「传 level=repo 却落到本地私有层」的双写。
 - 公开读取进入「canonical 视图」时使用已合并提交快照（git 对象口径），私有层读取走主工作区私有根；`reconcilePublicKB` 的冲突/投影语义沿用。
-- 所有路径写入前都做同一条 `baseHash` 比较；不一致时返回结构化冲突，不静默 last-write-wins。
+- Agent/CLI/UI 路径写入前都做同一条 `baseHash` 比较；不一致时返回结构化冲突，不静默 last-write-wins。外部编辑器保存不携带 `baseHash`，由 Ingress 按侧车版本链与同步指针做**基线判定**：只有 `currentVersion == syncedVersion`（自上次外部基线以来没有程序写推进核心版本）且新内容不等于任何旧版本快照时，才作为新版本采纳；否则保留当前 canonical 版本与外部保存的完整快照、标记冲突待裁决（机制见 §7 H2）。
 
 ## 6. 公开 / 私有边界
 
@@ -276,7 +276,7 @@ reviewAfter: ""
 
 ### 6.3 同层写入冲突处理
 
-- 同层（公开 or 私有）写冲突统一按「乐观并发 + 锁内复核」处理：写者带 `baseHash`；锁内重读当前 `entryHash`，不一致则返回冲突并把双方版本/原因记入侧车，不覆盖；公开层最终由 git/PR 解决合并冲突，私有层由用户/Agent 在冲突现场裁决。
+- 同层（公开 or 私有）写冲突统一在锁内判定：Agent/CLI/UI 写者带 `baseHash`，锁内重读当前 `entryHash`，不一致则返回冲突并把双方版本/原因记入侧车，不覆盖；外部编辑器保存不带 `baseHash`，由 Ingress 按版本链与同步指针判定基线（§7 H2），无法证明基线时同样保留双方版本、标记冲突，不自动覆盖。公开层最终由 git/PR 解决合并冲突，私有层由用户/Agent 在冲突现场裁决（取当前/取外部/显式合并）。
 - 重命名不改变 `id`；若文件名与 `id` 不一致，Ingress 与读取器都拒绝该文件成为 canonical，索引保留旧有效版本并报告 `ID_FILENAME_MISMATCH`；改名只能走显式「重命名/迁移」路径同时更新两侧。
 - 删除同样经入口：公开层删除需在同一 PR 内显式声明；私有层删除先记侧车墓碑再移除索引，防止 watcher 漏事件后旧条目复活。
 
@@ -296,7 +296,7 @@ reviewAfter: ""
 | 锚点 | 级别 | 隐患与触发条件 | 机制层收口（根源） | 表面补丁（不采用） | 可断言验收 |
 |---|---|---|---|---|---|
 | H1 | 高 | **Obsidian 自动保存时无锁，Ingress 读到半文件**：保存过程中的截断 YAML、空文件、写到一半的正文 | 根源：`ExternalEditIngress` 不把「事件到达」当内容完成。读取后做稳定性检查（连续两次 stat 的 size/mtime 不变或等价稳定窗口），再要求 frontmatter 闭合、UTF-8 完整、`EntryCodec v2` 解析成功且校验通过才提交索引；失败保留上一版有效条目并退避重试，事件不产生部分条目 | 只捕获解析异常并忽略/只 `sleep` 一次重试 | 注入被截断到 YAML 中间的半文件，Ingress 返回 `INCOMPLETE`/解析失败，索引与侧车不变；随后写入完整文件在一次对账/事件内收敛出新条目；弱网/慢写模拟下索引中永不出现半条目 |
-| H2 | 高 | **被其它程序写入覆盖**：Agent 与 Obsidian 同时改同一文件，旧缓冲区保存覆盖新内容 | 根源：所有写路径统一「锁 + `baseHash` 乐观并发」；外部保存到达时锁内重读当前 `entryHash`，发现基于旧版本则生成冲突记录（双方哈希与快照指针），不覆盖赢家之外的内容；Ingress 不反向覆盖用户原文，避免回写循环 | 依赖文件 mtime 或「最后写入者赢」 | 模拟 A 读 rev1、B 写 rev2、A 保存基于 rev1 的内容：锁内检测 `baseHash` 不一致，产生冲突记录且 rev2 不丢失；检索/对账能同时看到冲突状态；无静默丢更新 |
+| H2 | 高 | **被其它程序写入覆盖**：Agent 与 Obsidian 同时改同一文件，旧缓冲区保存覆盖新内容 | 根源：区分「带基线的程序写」与「不带基线的外部整文件落盘」。Agent/CLI/UI 写带 `baseHash`，锁内比对当前 `entryHash`，漂移即冲突。外部编辑器（Obsidian）保存不携带 `baseHash`，不能靠它做乐观并发：核心在侧车保留条目**版本链**（`version`、`parentVersion`、`writer`（core/agent/external）、最近 K 个版本的 `entryHash`/`fileDigest`/正文快照）与**外部同步指针**（`syncedVersion`/`syncedDigest`：最后一次经外部保存或显式裁决接纳为文件基线的版本；core/agent 的程序写**不推进**它，只推进 `version`）。Ingress 在锁内读稳定新文件后判定基线：① 新内容 `entryHash` == 当前版本 → 仅排版变化，不产生新版本；② 新内容 `entryHash` == 版本链中任一旧快照 → 旧缓冲重放，判冲突；③ `currentVersion != syncedVersion`（自上次外部基线以来已有程序写推进核心版本，外部编辑器可能看不到该写入）→ 基线无法证明，**一律保留双方版本**：当前版本保持 canonical 并留在索引，外部保存内容作为冲突快照写入侧车，条目标 `conflict: "external-save"`，不自动覆盖、不丢任一版本；④ 只有 `currentVersion == syncedVersion` 且新内容不等于任何旧快照时，才把外部保存作为 `version+1` 新版本采纳（`writer: external`）并推进 `syncedVersion`/`syncedDigest`。Ingress 不反向覆盖用户原文，避免回写循环；冲突只能经显式裁决（取当前/取外部/显式三方合并）解决，裁决本身作为新版本入链并推进同步指针 | 依赖文件 mtime/`(mtime,size)` 或「最后写入者赢」，或假设外部保存带 `baseHash` | 模拟 A 读 rev1 → B 用程序写 rev2（版本链记录 rev1→rev2，`writer: agent`，`syncedVersion` 仍是 rev1）→ A 保存基于 rev1 的旧缓冲：Ingress 不依赖 `baseHash`，判定 `currentVersion(rev2) != syncedVersion(rev1)`（必要时叠加旧快照命中），产生 `conflict: "external-save"`，rev2 仍是 canonical、其快照可完整恢复，A 保存内容也保存在冲突快照里不被丢弃；检索/对账能同时看到冲突状态与双方版本；无静默丢更新。补测：无程序写介入时连续外部保存被采纳为 `version+1`（`syncedVersion` 同步推进）；仅重排 YAML 的保存不改版本；显式裁决后冲突解除、版本链连续且同步指针推进 |
 | H3 | 高 | **在主仓直接改公开层，触发脏树或绕闸**：用户/Agent 直接编辑主工作区 `docs/knowledge`，不经 worktree/PR | 根源：`PublicWriteGate` 只接受 issue worktree（`isIssueWorktree` 口径）；Ingress 对非 worktree 的公开层改动拒绝进入 canonical/索引；公开 canonical 读取按 git 提交快照而非主仓工作树；合并前主工作树脏树由既有漂移检查拒绝（除非显式确认） | 仅靠提醒「请去 worktree」或合并前 `git status` 人工检查 | 在主仓工作树改 `docs/knowledge/<id>.md`：Ingress 返回 `NOT_ISSUE_WORKTREE`，canonical 查询的 hash 不变；`mergeStatus` 对该脏树返回 `USER_DRIFT`；直接把改动提交到 main 的路径被分支保护/CI 拒（实施单断言仓库配置与工作流存在） |
 | H4 | 高 | **Obsidian 缓冲覆盖 `hits`/`feedback` 等机器字段**：旧 JSON/旧缓冲区保存时带回机器字段，覆盖新计数 | 根源：机器状态物理分离到 `.Concerto/memory/knowledge-sidecar/`，人类文档不含机器字段，Obsidian 无法打开侧车；`Validator` 拒绝人类 frontmatter 中的机器字段（`MACHINE_FIELD_IN_HUMAN_DOC`）；迁移一次性抽走旧字段 | 保存后再从条目重新计算/合并字段，或靠 review 发现 | 构造含 `hits`/`feedback` 的旧缓冲区保存：校验拒绝（或迁移器在一次性迁移里剥离并迁入侧车），侧车计数不变；并发反馈自增后 Obsidian 保存人类文档，计数零丢失 |
 | H5 | 高 | **私有内容误发公开层**：workspace/session 私有条目、敏感片段、未验证内容被发布到 repo 层 | 根源：`PublicWriteGate` 默认拒绝，显式发布 + `level=repo` 必检 + `scanSensitive` 脱敏拦截 + `verifyRefs`/`adrRefs` 校验；跨项目需 `shareable` 与确认；`buildPublicEntry` 只从白名单字段构造，私有机器字段/未知字段不复制 | 发布后人工审 `git diff` 或只加提示文案 | 输入 workspace/session/factory 条目发布 → `LEVEL_NOT_PUBLIC`；含敏感模式的正文 → `SENSITIVE_*` 拒绝且不落文件；无确认跨项目发布失败；公开文件 frontmatter 只含白名单字段 |
@@ -305,7 +305,7 @@ reviewAfter: ""
 | H8 | 中 | **点目录在 Obsidian 不可见**：私有可见层放在 `.Concerto` 或 `.knowledge` 下，Obsidian 看不到/不监听 | 根源：私有可见层必须是仓库主工作区内**非点目录**（位置与忽略契约见 §6.4，目录名见 §9 决策 1），机器侧车继续藏在 `.Concerto/` 子目录；公开层 `docs/knowledge`、`docs/ADR` 本身非点目录；路径常量集中由实现单定义并断言无点段 | 让用户改 Obsidian 设置显示隐藏目录 | 断言私有可见层路径无任何以 `.` 开头的路径段且位于主工作区；侧车路径位于 `.Concerto/`；列举可见层与公开层可被普通文件遍历/编辑器打开；私有文件在 Obsidian vault 根下可达 |
 | H9 | 中 | **重命名导致 id 与文件名脱节**：在 Obsidian 里把 `<id>.md` 改名，frontmatter 的 `id` 不变或不同步 | 根源：`id` 是唯一稳定键、永久不变，文件名由 `id` 派生；读取器与 Ingress 比较二者，不一致判 `ID_FILENAME_MISMATCH` 不采信；显式重命名命令在锁内原子修改文件名与全部引用（`id` 不变）；要换 id 只能新建条目并写 supersedes/重定向记录，不能靠重命名换 id；旧索引保留到确认 | 以文件名覆盖 `id` 或自动重命名文件 | 把 `A.md` 改名为 `B.md` 且 frontmatter 仍 `id: A`：Ingress 拒绝 `ID_FILENAME_MISMATCH`，索引保留 A、不出现重复 B；走显式重命名后文件名与引用更新、`id` 仍为 A 且无孤儿索引；新建条目换 id 后重定向记录可把旧引用指到新 id |
 | H10 | 中 | **没有直接 YAML 依赖 / 供应链风险**：当前 `package.json` 无直接 YAML 依赖，仅 `package-lock.json` 经工具链（vite 等）带入 `yaml@2.9.1` 与 `js-yaml@4.3.2`；删除/升级工具链或换包管理器即失效；直接引入解析库带来攻击面 | 根源：在 `package.json` 显式声明**一个**直接依赖并锁定版本（lockfile integrity 固定）；所有 YAML 调用只经 `EntryCodec v2` 一个模块，便于替换与审计；实施单检查 CVE/许可证并记录选型依据；禁止运行时动态安装 | 依赖当前 hoist 的传递依赖、在多个文件里各自 import 解析器 | 断言 `package.json` 直接依赖包含选定库且 `package-lock.json` 锁定具体版本+integrity；全仓导入该库的模块只有 `EntryCodec v2`（grep 断言）；干净 `npm ci` 后 codec 测试通过；依赖审计记录在案 |
-| H11 | 中 | **监听/扫描漏事件导致缓存过期与并发写丢失**：编辑器保存没触发 watcher、进程重启、目录重建后索引陈旧；两个写者交错丢更新 | 根源：索引视为可再生缓存，记录水位与实体指纹（条目数/目录清单+每文件摘要）；查询/定时 reconcile 发现清单或摘要不符即重建对应条目；事件幂等按 `(path, fileDigest)` 去重；所有写操作锁内重读并带 `baseHash`/`generation`，冲突不静默覆盖 | 只依赖 fs.watch，不设对账；出问题手工清索引 | 无事件场景下增/删/改文件，下一次 reconcile/查询自动发现并刷新（索引条目数与摘要匹配目录）；kill 进程后重启收敛；两写者并发提交结果无丢更新且冲突可追溯；重复事件不产生重复条目 |
+| H11 | 中 | **监听/扫描漏事件导致缓存过期与并发写丢失**：编辑器保存没触发 watcher、进程重启、目录重建后索引陈旧；两个写者交错丢更新 | 根源：索引视为可再生缓存，记录水位与实体指纹（条目数/目录清单+每文件摘要）；查询/定时 reconcile 发现清单或摘要不符即重建对应条目；事件幂等按 `(path, fileDigest)` 去重；程序写操作锁内重读并带 `baseHash`/`generation`，外部保存按 H2 版本链基线判定，冲突不静默覆盖 | 只依赖 fs.watch，不设对账；出问题手工清索引 | 无事件场景下增/删/改文件，下一次 reconcile/查询自动发现并刷新（索引条目数与摘要匹配目录）；kill 进程后重启收敛；两写者并发提交结果无丢更新且冲突可追溯；重复事件不产生重复条目 |
 | H12 | 中 | **私有可见目录与 `.obsidian/` 元数据未被忽略导致主工作树漂移**：私有层落主工作区内非点目录、Obsidian 以主工作区根为 vault 根生成 `.obsidian/`；两者未进 `.gitignore` 时合并漂移闸判出脏行并拒为 `USER_DRIFT` | 根源：忽略契约是私有层落地的前置条件——选定的私有目录与 `.obsidian/` 必须同时写进版本库根 `.gitignore`（位置与契约见 §6.4），不扩 `MANAGED_DIRS` 白名单；S0/S2 用 `git check-ignore` 断言 | 只在文档/未决决策里提一句「记得忽略」，或把私有目录加进 `MANAGED_DIRS` | `git check-ignore -v -- <私有目录>/probe.md` 与 `git check-ignore -v -- .obsidian/app.json` 命中 `.gitignore`；在 Obsidian 中以主工作区根打开 vault 并新建/保存私有条目后（`.obsidian/` 已生成）主工作树 `git status --porcelain -uall` 为空、`mergeStatus` 不返回 `USER_DRIFT` |
 
 ## 8. 分阶段落地
@@ -316,15 +316,15 @@ reviewAfter: ""
 |---|---|---|---|---|---|
 | S0 选型与契约冻结 | 决策记录；`package.json` 直接依赖 + lockfile 锁定；`.gitignore` 增补（选定的私有可见目录 + `.obsidian/`，见 §6.4）；`EntryCodec v2` 契约测试夹具（覆盖 v1 JSON/`knowledge.json` 输入样本、v2 示例、畸形输入） | 未决决策 1（只选私有可见目录名，位置已定，见 §6.4）、2（YAML 库）及迁移窗口原则 | 用户拍板；依赖锁定；忽略契约落地且 `git check-ignore` 命中；契约夹具评审通过；不改运行时写路径 | 根源：选型集中到单模块与 lockfile；不用传递依赖；忽略契约前置而非事后手补 | `npm ls` 显示直接依赖；grep 仅 codec 导入解析库；codec round-trip/畸形夹具全通过；`git check-ignore -v -- <私有目录>/probe.md` 与 `git check-ignore -v -- .obsidian/app.json` 均命中 `.gitignore`（§7 H10、H12） |
 | S1 v2 格式 + 侧车 | `EntryCodec v2`、`Validator / Canonicalizer`、侧车读写与机器字段清单；`status` 由 `VerifyRecord` 派生；语义 hash 与 `fileDigest` 分离 | S0 完成；侧车目录名/布局拍板 | 旧数据只读兼容；侧车与人类文档物理分离；单测覆盖 4.2 示例 | 根源：机器字段移出人类文档并在校验层拒绝混入；语义 hash 而非原文 hash | 4.2 示例双向往返一致；YAML 重排 `entryHash` 不变；含 `hits`/`feedback` 的人类文档被拒；伪造 `status: verified` 无记录时降级（§7 H4、H6、H7） |
-| S2 私有层接入 | 私有可见目录 `MdStorePort`、`ExternalEditIngress`（监听+对账）、私有锁与冲突现场、显式重命名/删除流程 | 未决决策 1（目录名）；S1 | 无 Obsidian 与有 Obsidian 私有路径行为一致；坏事件零副作用；打开 vault 并保存私有条目后主工作树仍干净 | 根源：锁+baseHash+稳定读+对账水位；不靠 watcher 单点；忽略契约前置（§6.4） | §7 H1、H2、H4、H6、H8、H9、H11、H12 的验收用例全部通过；私有路径无 PR 但校验失败不落索引；`git status --porcelain -uall` 为空且 `mergeStatus` 不返回 `USER_DRIFT`（H12） |
+| S2 私有层接入 | 私有可见目录 `MdStorePort`、`ExternalEditIngress`（监听+对账）、版本链/同步指针与冲突现场、显式重命名/删除流程 | 未决决策 1（目录名）；S1 | 无 Obsidian 与有 Obsidian 私有路径行为一致；坏事件零副作用；打开 vault 并保存私有条目后主工作树仍干净 | 根源：锁+Agent `baseHash`+外部保存版本链基线判定+稳定读+对账水位；不靠 watcher 单点；忽略契约前置（§6.4） | §7 H1、H2、H4、H6、H8、H9、H11、H12 的验收用例全部通过（H2 含无 `baseHash` 的旧缓冲覆盖场景）；私有路径无 PR 但校验失败不落索引；`git status --porcelain -uall` 为空且 `mergeStatus` 不返回 `USER_DRIFT`（H12） |
 | S3 公开层接线 | 公开 `MdStorePort` + `PublicWriteGate`；公开 canonical 按合并提交快照读取；`KB_PROJECTION_REL` 只存 `{id,hash}`；`reconcilePublicKB`/`writePublicEntry` 适配 v2；保留 worktree→审校/测试/判据→PR | S1、S2；未决决策 3（是否加 Obsidian 编辑会话命令） | 任何公开写入绕不开 worktree 与 PR；主仓直改不进 canonical | 根源：门禁在入口+git 快照读取；不在合并后补救 | §7 H2、H3、H5、H7 的验收通过；主仓脏树触发 `USER_DRIFT`；公开文件校验失败不投影/不降级本地 |
-| S4 一次性迁移与切换 | 一次性迁移器（`knowledge.json` + 现有 `docs/knowledge/*.md` JSON frontmatter → v2 Markdown + 侧车）；dry-run 报告（逐条计数、逐字段落点、冲突/丢弃原因）；切换窗口与回滚快照；旧写路径冻结（只读/拒写） | 未决决策 4、5（切换窗口、旧格式废弃时点）；S1–S3 | 迁移前后条目计数与 id 集合可对账；§4.2.1/§4.4 覆盖 `normalizeItem` 每个字段及其嵌套子键（含 `feedback` 四键 `hits`/`failures`/`lastHitAt`/`lastFailedAt`）且迁移产物零未知键；重跑幂等；旧路径拒绝写入；无双写代码路径 | 根源：单一写路径 + 显式迁移器；不保留「新旧双写一段时间」 | 基线样本（含取数时点 203 条旧条目，实施前重新取数）迁移后 id 全集一致、机器字段只在侧车；私有 `rule`→`title`、`detail`→正文、`problem.*`→`symptoms`/`cause`/`solution`/`scopeEnv`、`gate`/`nongate`/`trust`/`supersedes`/`supersededBy` 在 human/正文有对应值、`source`/`negative` 等在侧车；`PR`/`commits`/`owner` 原样留在人类 frontmatter；重复运行无新增；向旧 `knowledge.json` 写入返回拒绝；关闭迁移器后仅 v2 路径可写（§7 H4） |
+| S4 一次性迁移与切换 | 一次性迁移器（`knowledge.json` + 现有 `docs/knowledge/*.md` JSON frontmatter → v2 Markdown + 侧车）；dry-run 报告（逐条计数、逐字段落点、冲突/丢弃原因）；切换窗口与回滚快照；旧写路径冻结（只读/拒写） | 未决决策 4、5（切换窗口、旧格式废弃时点）；S1–S3 | 迁移前后条目计数与 id 集合可对账；§4.2.1/§4.4 覆盖 `normalizeItem` 每个字段及其嵌套子键（含 `feedback` 四键 `hits`/`failures`/`lastHitAt`/`lastFailedAt`）且迁移产物零未知键；重跑幂等；旧路径拒绝写入；无双写代码路径；`problem.solution` 缺失的老条目 `solution` 回退取 `detail`（空串不回退），与既有公开文件/`reconcilePublicKB` 的 hash 对账一致 | 根源：单一写路径 + 显式迁移器；不保留「新旧双写一段时间」 | 基线样本（含取数时点 203 条旧条目，实施前重新取数）迁移后 id 全集一致、机器字段只在侧车；私有 `rule`→`title`、`detail`→正文、`problem.*`→`symptoms`/`cause`/`solution`/`scopeEnv`（无 `problem.solution` 时 `solution` 取 `detail`，且 `detail` 仍进正文）、`gate`/`nongate`/`trust`/`supersedes`/`supersededBy` 在 human/正文有对应值、`source`/`negative` 等在侧车；`PR`/`commits`/`owner` 原样留在人类 frontmatter；重复运行无新增；向旧 `knowledge.json` 写入返回拒绝；关闭迁移器后仅 v2 路径可写（§7 H4）；无 `problem.solution` 的公开样本迁移前后 `solution` 与 `entryHash` 对账一致、不误报 `stale`/`conflict` |
 | S5 Obsidian 体验（可选） | 若用户拍板做编辑会话命令：打开/校验/对账/冲突提示；vault 配置文档与示例 | 未决决策 1、3 | 不引入常驻服务；不改变 S2–S4 契约 | 根源：体验层只调用 Core/Ingress 既有入口 | 命令只读校验不写库；对账结果与 Core 一致；不新增第二条写路径 |
 
 迁移边界细节：
 
 - 一次性迁移输入固定为：私有 `.Concerto/memory/knowledge.json`（按 `normalizeItem` 语义读取）与公开 `docs/knowledge/*.md` 的 JSON frontmatter（按 `readPublicKB` 语义读取）。输入只读，不原地改写；输出为 v2 Markdown + 侧车。
-- 迁移器必须保留 id 与 `verifyRefs`，`status` 由既有验证记录重新派生；按 §4.2.1 字段总表逐个 `normalizeItem` 字段定落点：`rule`→`title`、`detail`→正文、`problem.*`→`symptoms`/`cause`/`solution`/`scopeEnv`、`gate`/`nongate`/`trust`/`supersedes`/`supersededBy` 留在人类 frontmatter；`hits`/`feedback`/`promotion`/`hardening`/`blame`/`invalidBlame`/`signal`/`blockedReason`/`blockedAt`/`expiresAt`/`conflict`/`sameCause`/`negative`/`source`/`sourceKeys`/`recurrenceLowerBound`/`lastUsedAt`/`lastVerifiedAt` 搬入侧车（`feedback` 保留 `hits`/`failures`/`lastHitAt`/`lastFailedAt` 全部四个子键），不进入人类文档。
+- 迁移器必须保留 id 与 `verifyRefs`，`status` 由既有验证记录重新派生；按 §4.2.1 字段总表逐个 `normalizeItem` 字段定落点：`rule`→`title`、`detail`→正文、`problem.*`→`symptoms`/`cause`/`solution`/`scopeEnv`（`problem.solution` 为 null/undefined 时 `solution` 以 `detail` 值回退，与 `publicEntryViewFromItem` 同口径，`detail` 仍写正文）、`gate`/`nongate`/`trust`/`supersedes`/`supersededBy` 留在人类 frontmatter；`hits`/`feedback`/`promotion`/`hardening`/`blame`/`invalidBlame`/`signal`/`blockedReason`/`blockedAt`/`expiresAt`/`conflict`/`sameCause`/`negative`/`source`/`sourceKeys`/`recurrenceLowerBound`/`lastUsedAt`/`lastVerifiedAt` 搬入侧车（`feedback` 保留 `hits`/`failures`/`lastHitAt`/`lastFailedAt` 全部四个子键），不进入人类文档；旧条目缺失/非法 `trust` 归一为空串（未声明），不写任意其它值。
 - 迁移完成并切换后：旧 `knowledge.json` 与 JSON frontmatter 从读取路径退役为只读归档（或按未决决策删除）；任何运行时代码不得同时写新旧两种格式。
 
 ## 9. 未决决策（需用户拍板，不得伪装成已定）
