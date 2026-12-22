@@ -3,9 +3,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import fs, { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { syncBuiltinESMExports } from 'node:module';
 
 import { entryHashV2, fileDigest, parseEntry, stringifyEntry } from '../lib/concerto-entry-codec.js';
 import { entrySidecarPath, readEntrySidecar, sidecarRoot } from '../lib/concerto-knowledge-sidecar.js';
@@ -889,6 +890,155 @@ test('#336 四审回归：坏侧车只跳过该条目，不影响其余条目对
     assert.equal(goodOutcome.ok, true, JSON.stringify(goodOutcome));
     assert.equal(readEntrySidecar(root, goodId).version, good.version + 1);
     assert.equal(readEntrySidecar(root, goodId).fileDigest, fileDigest(nextText));
+  } finally {
+    cleanup(root);
+  }
+});
+
+test('#336 五审回归：external-save 冲突双向保留敏感告警（canonical 命中不被清、external 命中进快照）', async () => {
+  const root = makeRoot();
+  try {
+    const secret = ['AKIA', 'IOSFODNN7EXAMPLE'].join('');
+
+    // 方向一：canonical 含 secret，被拒的外部保存不含 secret → canonical 告警不得被清。
+    const idA = 'kb-private-sens-a';
+    const a1 = await writePrivateEntry(root, entryOf(idA, { title: '含密' }), { body: `密钥 ${secret}` });
+    assert.equal(a1.ok, true);
+    assert.ok(readEntrySidecar(root, idA).sensitive?.kinds.length > 0);
+    const a2 = await writePrivateEntry(root, entryOf(idA, { title: '含密二' }), {
+      body: `密钥仍是 ${secret}`,
+      baseHash: a1.entryHash,
+    });
+    assert.equal(a2.ok, true);
+    const aFile = privateEntryPath(root, idA);
+    writeFileSync(aFile, entryText(idA, { title: '外部无密', body: '普通外部正文。' }));
+    const aRes = await ingestExternalFile(root, aFile);
+    assert.equal(aRes.status, 'conflict');
+    assert.equal(aRes.code, 'EXTERNAL_SAVE_CONFLICT');
+    const aSidecar = readEntrySidecar(root, idA);
+    assert.equal(aSidecar.sensitive?.flagged, true, 'canonical 的敏感告警不得因被拒外部保存而清掉');
+    assert.ok(aSidecar.sensitive.kinds.length > 0);
+    assert.equal(aSidecar.conflictSnapshots.external.sensitive, undefined);
+    assert.ok(aRes.conflictSensitive.canonical.length > 0);
+    assert.equal(aRes.conflictSensitive.external.length, 0);
+
+    // 方向二：canonical 非敏感，外部冲突保存含 secret → 命中写入冲突快照 + 并集告警。
+    const idB = 'kb-private-sens-b';
+    const b1 = await writePrivateEntry(root, entryOf(idB, { title: '普通' }), { body: '普通正文。' });
+    assert.equal(b1.ok, true);
+    const b2 = await writePrivateEntry(root, entryOf(idB, { title: '普通二' }), {
+      body: '普通二正文。',
+      baseHash: b1.entryHash,
+    });
+    assert.equal(b2.ok, true);
+    assert.equal(readEntrySidecar(root, idB).sensitive, undefined);
+    const bFile = privateEntryPath(root, idB);
+    writeFileSync(bFile, entryText(idB, { title: '外部含密', body: `外部 ${secret}` }));
+    const bRes = await ingestExternalFile(root, bFile);
+    assert.equal(bRes.status, 'conflict');
+    const bSidecar = readEntrySidecar(root, idB);
+    assert.equal(bSidecar.sensitive?.flagged, true, '冲突快照里的外部命中应并入告警');
+    assert.ok(bSidecar.sensitive.kinds.length > 0);
+    assert.ok(bSidecar.conflictSnapshots.external.sensitive?.kinds.length > 0);
+    assert.equal(bSidecar.conflictSnapshots.canonical.sensitive, undefined);
+    assert.ok(bRes.conflictSensitive.external.length > 0);
+    assert.equal(bRes.conflictSensitive.canonical.length, 0);
+  } finally {
+    cleanup(root);
+  }
+});
+
+test('#336 五审回归：墓碑拒绝程序写复活、删除推进版本，仅显式 recreate（不持旧 baseHash）可重建', async () => {
+  const root = makeRoot();
+  try {
+    const id = 'kb-private-tomb-write';
+    const v1 = await writePrivateEntry(root, entryOf(id, { title: '初版' }), { body: '初版正文。' });
+    assert.equal(v1.ok, true);
+    const removed = await deletePrivateEntry(root, id);
+    assert.equal(removed.ok, true);
+    const afterDelete = readEntrySidecar(root, id);
+    assert.equal(afterDelete.version, v1.version + 1, '删除必须推进版本');
+    assert.equal(afterDelete.tombstone.version, v1.version + 1);
+    assert.equal(afterDelete.tombstone.parentVersion, v1.version);
+
+    const stale = await writePrivateEntry(root, entryOf(id, { title: '旧基写' }), {
+      body: '旧基正文。',
+      baseHash: v1.entryHash,
+    });
+    assert.equal(stale.ok, false);
+    assert.equal(stale.code, 'TOMBSTONED');
+    const plain = await writePrivateEntry(root, entryOf(id, { title: '普通写' }), { body: '普通正文。' });
+    assert.equal(plain.ok, false);
+    assert.equal(plain.code, 'TOMBSTONED');
+    assert.equal(existsSync(privateEntryPath(root, id)), false, '被拒写不得复活文件');
+    assert.equal(readIndex(root).entries[id], undefined, '被拒写不得复活索引');
+    assert.ok(readEntrySidecar(root, id).tombstone);
+
+    const recreateWithBase = await writePrivateEntry(root, entryOf(id, { title: '强行旧基' }), {
+      body: '正文。',
+      baseHash: v1.entryHash,
+      recreate: true,
+    });
+    assert.equal(recreateWithBase.ok, false);
+    assert.equal(recreateWithBase.code, 'BASE_HASH_MISMATCH');
+    assert.equal(existsSync(privateEntryPath(root, id)), false);
+
+    const recreated = await writePrivateEntry(root, entryOf(id, { title: '重建' }), {
+      body: '重建正文。',
+      recreate: true,
+    });
+    assert.equal(recreated.ok, true);
+    assert.equal(recreated.status, 'recreated');
+    assert.equal(recreated.version, v1.version + 2);
+    assert.equal(existsSync(privateEntryPath(root, id)), true);
+    assert.equal(readEntrySidecar(root, id).tombstone, undefined);
+    assert.equal(readIndex(root).entries[id]?.entryHash, recreated.entryHash);
+  } finally {
+    cleanup(root);
+  }
+});
+
+test('#336 五审回归：reconcile 稳定读后被删/改名，锁内再核对失败返回 retryable 且不采纳旧快照', async () => {
+  const root = makeRoot();
+  try {
+    const id = 'kb-private-reconcile-race';
+    const created = await writePrivateEntry(root, entryOf(id, { title: '初版' }), { body: '初版正文。' });
+    assert.equal(created.ok, true);
+    const file = privateEntryPath(root, id);
+    writeFileSync(file, entryText(id, { title: '新版', body: '新版正文。' }));
+
+    // 稳定读的第三次 stat 成功后立刻删文件（模拟外部编辑器在 stableRead 与采纳之间删除/改名）。
+    const origStat = fs.statSync;
+    let targetStats = 0;
+    fs.statSync = function patchedStat(target, ...rest) {
+      const stat = origStat.call(this, target, ...rest);
+      if (String(target) === String(file)) {
+        targetStats += 1;
+        if (targetStats === 3) {
+          try { unlinkSync(file); } catch { /* ignore */ }
+        }
+      }
+      return stat;
+    };
+    syncBuiltinESMExports();
+    let reconciled;
+    try {
+      reconciled = await reconcilePrivateEntries(root);
+    } finally {
+      fs.statSync = origStat;
+      syncBuiltinESMExports();
+    }
+    const outcome = reconciled.results.find((r) => r.filePath === `${id}.md`);
+    assert.equal(outcome.status, 'incomplete', JSON.stringify(outcome));
+    assert.equal(outcome.code, 'FILE_MISSING');
+    assert.equal(outcome.retryable, true);
+    assert.equal(readEntrySidecar(root, id).version, created.version, '被删文件不得采纳旧快照推进版本');
+    assert.equal(readIndex(root).entries[id]?.entryHash, created.entryHash, '索引保留上一版有效条目');
+    assert.equal(existsSync(file), false);
+
+    const next = await reconcilePrivateEntries(root);
+    assert.equal(next.index.count, 0, '下一轮对账按删除落墓碑/移索引');
+    assert.ok(readEntrySidecar(root, id).tombstone);
   } finally {
     cleanup(root);
   }
