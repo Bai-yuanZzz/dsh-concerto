@@ -442,7 +442,7 @@ test('#337 审校收口：reconcile 读取失败时 fail-closed，不覆盖既�
   const modUrl = new URL('../lib/concerto-public-kb.js', import.meta.url).href;
   const script = `import { reconcilePublicKB } from ${JSON.stringify(modUrl)};
 const res = await reconcilePublicKB(process.env.TEST_ROOT);
-console.log(JSON.stringify({ ok: res.ok, failed: res.failed, codes: (res.errors || []).map((e) => e.code), projection: res.projection }));`;
+console.log(JSON.stringify({ ok: res.ok, failed: res.failed, codes: (res.errors || []).map((e) => e.code), warningCodes: (res.warnings || []).map((e) => e.code), projection: res.projection }));`;
   const env = {};
   for (const [k, v] of Object.entries(process.env)) if (k.toLowerCase() !== 'path') env[k] = v;
   env.PATH = noGit;
@@ -454,6 +454,7 @@ console.log(JSON.stringify({ ok: res.ok, failed: res.failed, codes: (res.errors 
   assert.equal(res.ok, false);
   assert.equal(res.failed, true);
   assert.ok(res.codes.includes('MAIN_WORKTREE_UNRESOLVED'), JSON.stringify(res));
+  assert.ok(res.warningCodes.includes('MAIN_WORKTREE_UNRESOLVED'), JSON.stringify(res));
   assert.deepEqual(res.projection, []);
   assert.equal(readFileSync(projFile, 'utf8'), seed);
 });
