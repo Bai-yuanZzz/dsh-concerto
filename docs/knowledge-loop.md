@@ -34,11 +34,13 @@
 - 未 `approved` → `executed:false, reason:"NOT_AUTHORIZED"`，**不调用** `fetcher`、不联网；
 - `online:false` → `OFFLINE` 降级；无 fetcher → `NO_FETCHER`；fetcher 抛错/拒绝 → `FETCH_FAILED`；
 - 返回 `requested`（次数与目标）供审计；结果一律 `trust:"unverified"`，本地用执行器复现后才可转 `verified`。
+- 工具层生产 fetcher 由 `createExternalFetcher()` 构造（#331）：默认只允许 `https:`、主机白名单默认为空（即默认拒绝所有外网目标，需显式配置才放行），带 `AbortSignal` 超时（默认 10s）、响应大小上限（默认 512KB，超限中止读取）、`redirect:'error'` 防重定向绕过。环境变量 `DSH_CONCERTO_EXTERNAL_ALLOWED_HOSTS`（逗号分隔，支持 `*.example.com`）、`DSH_CONCERTO_EXTERNAL_ALLOWED_SCHEMES`、`DSH_CONCERTO_EXTERNAL_TIMEOUT_MS`、`DSH_CONCERTO_EXTERNAL_MAX_BYTES` 可覆盖默认值；测试注入 `fetchImpl` 做离线桩，不发起真实外网请求。
 
 ## 反馈与负结果
 
 - `recordKnowledgeFeedback(root, id, { outcome: 'hit' | 'fail' })`：回写 `feedback.hits/failures` 与 `lastHitAt/lastFailedAt`，追加知识事件。
 - `addNegativeKnowledge(root, { query, scope: { repos, folders, tags }, evidence, ttlMs })`：写负结果缓存条目并带 evidence 与过期时间（默认 7 天）；检索时按声明的 repos/folders/tags 作用域匹配（没声明就不收窄）；新验证证据在 `verifyKnowledge` 成功后只作废与本次 query/条目相关（scope 对得上且词集重合）的负结果，不按仓库整体清空。
+- 负结果 query 匹配（#331）与作废口径共用词集/边界匹配 `sharedToken`（中文二元组/英文整词，长度 ≥2），不做双向子串包含；单字或跨词边界的极短 query 不会命中无关旧负缓存。
 
 ## 注入预算与公开层边界
 
@@ -47,6 +49,8 @@
 - 公开 `verified` 条目：写路径要求本机 `VerifyRecord` 支撑；仓库文件读回按 canonical 口径校验（`verifyRefs` 非空即可），换 clone 不因本机没有审计记录而失效。
 - `fingerprint` 随 `canonicalPublicEntry` / `publicEntryViewFromItem` 保留，仓库 KB 的确定性指纹检索生效。
 - `verifyRefs` 只追加成功记录（失败记录留在审计日志与 `feedback.failures`），且记录必须绑定该条目（`targetId` 一致、内容指纹未变；内容改动须重验）；发布构建/落盘同样按本地条目当前内容复核，内容改动拒 `TARGET_CHANGED`；失败后重验成功可恢复召回。
+- `addKnowledge` 合并 `status:"verified"` 的契约（#331）：以合并后的最终内容为准，校验「既有 verifyRefs ∪ 入参 verifyRefs」过滤后的有效记录（`mergedRefs`）；内容未变时调用方重提交可以省略旧 `verifyRefs`、沿用条目既有记录；内容改变则旧记录失效，必须由入参带来绑定最终内容的新有效记录，否则抛 `VERIFY_REQUIRED`；伪造/不匹配的入参 ref 会被过滤不落库。
 - 公开条目只存 `adrRefs` 引用（id 精确匹配，`ADR-1` 不匹配 `ADR-10`）；`reconcilePublicKB` 以**校验通过**（`readPublicKB` 的 `valid===true`）的仓库公开条目为 canonical：同 id 内容一致时移除本地完整条目（只留 `kb-projection.json` 的 id+hash 投影），内容冲突时本地标 `stale` + `conflict:"repo-canonical"`；schema/脱敏校验失败的公开文件与投影、删除、降级、ADR 告警都不参与，不得据此清掉本地有效条目。对账与 `buildPublicEntry` 共用 `publicEntryViewForPublish` 视图（跨项目发布的 `scope.repos` 并上目标仓库、`PR`/`commits` 本地缺失时沿用公开条目、`status` 按本地实际值比对，draft↔draft 不再被强置 verified）。每条按自身公开条目补回发布时并上的目标仓库计算本地对照视图，不拿第一条的仓库套全部。
+- 公开库读入校验（#331）：`readPublicKB` 要求 frontmatter `id` 与文件名（去掉 `.md`）完全一致，不一致给 `ID_FILENAME_MISMATCH` 并判 `valid:false`；同一 `id` 出现在多个文件给 `DUPLICATE_ID` 并将重复项全部判 `valid:false`，不让 `skipIds`/对账按 id 去重时静默遮蔽或错配。`reconcilePublicKB` 的公开库读取、本地库改写与 `kb-projection.json` 写入都在同一把 `withWriteLock` 锁内完成（#331），并发 `addKnowledge`/`verifyKnowledge` 不会和锁外投影写入交错；锁内读公开库也避免用锁外旧快照覆盖新合入条目。
 - 公开写入路径仍是 worktree → 审校 → PR → 合并，不新增管理角色；格式与校验见 `docs/knowledge/README.md`。`writePublicEntry` 硬闸：只允许在 issue worktree（路径末三段 `.Concerto/worktrees/issue-*`）内发布，主工作区/普通目录直接返回 `PUBLISH_REQUIRES_WORKTREE` 并提示走 `code_op dispatch`；`code_memory knowledgeOp:"publish"` 只把 `docs/knowledge/<id>.md` 写进该副本，之后的审校与合并沿用现有 `code_op` worktree/PR/合并链（工具不自行调用 code_op，也不直接改主干）。
   已知限制：该硬闸按路径形状判定，不是 git worktree 实证（不校验 `.git` link/分支）；在受信任的会话环境里作为防误写闸用，不能当作对抗性安全边界。
