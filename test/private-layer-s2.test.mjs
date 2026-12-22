@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -784,6 +784,112 @@ test('#336 H1 watcher 冒烟：完整文件触发入索引，close 后可回收'
     assert.equal(readIndex(root).entries[id].version, 1);
   } finally {
     watcher.close();
+    cleanup(root);
+  }
+});
+
+test('#336 四审回归：对账走稳定读，仍在写的半文件不采纳，完整稳定后收敛', async () => {
+  const root = makeRoot();
+  try {
+    const id = 'kb-private-settle';
+    const created = await writePrivateEntry(root, entryOf(id, { title: '初版' }), { body: '初版正文。' });
+    assert.equal(created.ok, true);
+    const file = privateEntryPath(root, id);
+    const full = entryText(id, { title: '新版', body: '新版完整正文。' });
+    // frontmatter 已闭合、正文只有前缀的半文件，writer 仍在续写（稳定窗口内 size 变化）。
+    const half = full.slice(0, full.indexOf('新版完整正文。') + 2);
+    writeFileSync(file, half);
+    const writer = setInterval(() => {
+      try { appendFileSync(file, 'x'); } catch { /* ignore */ }
+    }, 10);
+    let during;
+    try {
+      during = await reconcilePrivateEntries(root);
+    } finally {
+      clearInterval(writer);
+    }
+    const outcome = during.results.find((r) => r.filePath === `${id}.md`);
+    assert.equal(outcome.status, 'incomplete', JSON.stringify(outcome));
+    assert.equal(outcome.code, 'UNSTABLE_READ');
+    assert.equal(readEntrySidecar(root, id).version, created.version, '半文件不得推进版本');
+    assert.equal(readIndex(root).entries[id].version, created.version, '半文件不得进索引');
+
+    writeFileSync(file, full);
+    const after = await reconcilePrivateEntries(root);
+    const adopted = after.results.find((r) => r.filePath === `${id}.md`);
+    assert.equal(adopted.ok, true, JSON.stringify(adopted));
+    assert.equal(readEntrySidecar(root, id).version, created.version + 1);
+    assert.equal(readEntrySidecar(root, id).fileDigest, fileDigest(full));
+  } finally {
+    cleanup(root);
+  }
+});
+
+test('#336 四审回归：删除走统一落墓碑入口，改名不误删，默认 watcher 消费删除事件', async () => {
+  const root = makeRoot();
+  try {
+    const id = 'kb-private-del';
+    const created = await writePrivateEntry(root, entryOf(id, { title: '待删' }), { body: '正文。' });
+    assert.equal(created.ok, true);
+    const file = privateEntryPath(root, id);
+
+    // 改名（id 不变、文件名变）：旧路径 FILE_MISSING 不得误落墓碑。
+    const renamed = join(privateVisibleRoot(root), 'renamed-del.md');
+    renameSync(file, renamed);
+    const skipped = await ingestExternalFile(root, file);
+    assert.equal(skipped.ok, false);
+    assert.equal(skipped.status, 'skipped');
+    assert.equal(skipped.code, 'FILE_MISSING');
+    assert.equal(readEntrySidecar(root, id).tombstone, undefined, '改名不得落墓碑');
+    assert.ok(readIndex(root).entries[id], '改名不得移索引');
+    renameSync(renamed, file);
+
+    // 默认 watcher（pollMs=0）：unlink 事件即触发删除落墓碑/移索引。
+    const events = [];
+    const watcher = startPrivateWatcher(root, { debounceMs: 10, onChange: (e) => events.push(e) });
+    try {
+      await new Promise((r) => setTimeout(r, 50));
+      unlinkSync(file);
+      const deadline = Date.now() + 3000;
+      while (Date.now() < deadline && !events.some((e) => e.result?.status === 'deleted')) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      assert.ok(events.some((e) => e.result?.status === 'deleted'), JSON.stringify(events));
+      assert.ok(readEntrySidecar(root, id).tombstone, '删除事件应落墓碑');
+      assert.equal(readIndex(root).entries[id], undefined, '删除事件应移索引');
+    } finally {
+      watcher.close();
+    }
+  } finally {
+    cleanup(root);
+  }
+});
+
+test('#336 四审回归：坏侧车只跳过该条目，不影响其余条目对账', async () => {
+  const root = makeRoot();
+  try {
+    const badId = 'kb-private-bad-sidecar';
+    const goodId = 'kb-private-good-sidecar';
+    await writePrivateEntry(root, entryOf(badId, { title: '坏' }), { body: '坏正文。' });
+    const good = await writePrivateEntry(root, entryOf(goodId, { title: '好' }), { body: '好正文。' });
+    writeFileSync(entrySidecarPath(root, badId), '{ broken json');
+    const nextText = entryText(goodId, { title: '好二', body: '好二正文。' });
+    writeFileSync(privateEntryPath(root, goodId), nextText);
+
+    const reconciled = await reconcilePrivateEntries(root);
+    assert.equal(reconciled.ok, true);
+    assert.ok(
+      reconciled.errors.some((e) => e.filePath === `${badId}.md` && e.code === 'SIDECAR_CORRUPT'),
+      JSON.stringify(reconciled.errors),
+    );
+    const badOutcome = reconciled.results.find((r) => r.filePath === `${badId}.md`);
+    assert.equal(badOutcome.status, 'error');
+    assert.equal(badOutcome.code, 'SIDECAR_CORRUPT');
+    const goodOutcome = reconciled.results.find((r) => r.filePath === `${goodId}.md`);
+    assert.equal(goodOutcome.ok, true, JSON.stringify(goodOutcome));
+    assert.equal(readEntrySidecar(root, goodId).version, good.version + 1);
+    assert.equal(readEntrySidecar(root, goodId).fileDigest, fileDigest(nextText));
+  } finally {
     cleanup(root);
   }
 });
