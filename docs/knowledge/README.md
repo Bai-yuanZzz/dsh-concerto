@@ -99,3 +99,13 @@ reviewAfter: ""
 ## 检索规则
 
 统一检索入口是 `lib/concerto-knowledge-loop.js` 的 `retrieveKnowledge(root, { query, tags, repos, limit, includeDraft })`，顺序固定：未过期负结果 → 仓库公开 verified 条目 → 仓库 canonical（ADR/判据/rules） → 本地私有 verified 与记忆。`draft` 默认过滤，只由 `includeDraft: true` 显式查看；`stale` 与 ADR 失效条目只带 warning 展示。
+
+## 一次性迁移与切换（S4）
+
+迁移在 `lib/concerto-knowledge-migration.js`，CLI 是 `scripts/knowledge-migrate-v2.mjs`：
+
+- `node scripts/knowledge-migrate-v2.mjs dry-run [--root <dir>] [--json]`：只读零写，逐条给出字段落点、冲突/阻塞原因，并用 v1 原算法重建公开 hash 与旧 `pub.hash` 对账；`oldHash` 与 `v1RecomputedHash` 不一致进对账冲突报告。
+- `apply`：要求维护窗口（`maintenanceWindow()` 为真）与主工作区执行；先写 `.Concerto/memory/knowledge-migration/snapshot/` 快照，再写 v2 私有/公开文件、侧车与投影，最后原子写切换标记 `.Concerto/memory/knowledge-v2.json`。重跑幂等（已切换直接 no-op）。
+- `rollback`：从快照恢复旧 `knowledge.json`、公开层、侧车与投影，并清理 v2 产物与切换标记；快照用后即删。
+
+迁移后运行时：`readKnowledge`/`writeStore`/`addKnowledge` 与 `code_memory` 的检索/verify/feedback/publish 走 v2 单一写路径（`lib/concerto-knowledge-v2.js`，读写复用 `MdStorePort`、`PublicWriteGate`、`readPublicKB`/`reconcilePublicKB`）；`addKnowledge` 拒 `LEGACY_PATH_FROZEN`，旧 v1 JSON frontmatter 形状的公开写入拒 `LEGACY_PUBLIC_PATH_FROZEN`。迁移产物初始化 `syncedVersion = version`（初始 1）、`syncedDigest = fileDigest`，作为后续外部保存版本链判定的基线。
