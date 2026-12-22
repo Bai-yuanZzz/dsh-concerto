@@ -111,6 +111,7 @@ formatVersion: 2
 id: example-entry-id
 type: problem
 level: repo
+status: draft
 title: 一句话结论
 symptoms:
   - "报错码或关键词"
@@ -144,6 +145,7 @@ reviewAfter: ""
 
 - 同一个文件搬到另一层时只改 `level`/`scopeRepos` 与写入目标，不换编解码器。
 - 公开层额外要求 `level: repo`、`scopeRepos` 非空且包含本仓库、`type` 属于 `PUBLIC_TYPES`、`status` 属于公开集合（不出现 `promoted`/`retired`）；私有层保留完整 `type` 与 `status` 集合。
+- 示例中的 `status: draft` 只是人类声明；读取/索引用的是从验证记录派生出的有效状态（见 §4.1），写入 `verified` 必须能追到成功的 `VerifyRecord`，否则降级。
 - 正文是给人读的说明；检索字段、索引派生字段不写进正文。
 
 ### 4.3 Canonicalizer 与 hash
@@ -224,7 +226,7 @@ reviewAfter: ""
 | 高 | **YAML 解析边界**：超大 frontmatter、深嵌套、锚点/别名膨胀、自定义 tag、多文档、id/引用路径逃逸 | 根源：解析前限字节/行数/字段数，选用支持深度与别名上限的解析器并显式配置（拒绝 anchors/aliases/custom tags/多文档）；`id` 与 `adrRefs` 做白名单与 basename 精确匹配，引用解析固定相对目录，禁止 `..`/绝对路径/分隔符；解析失败零副作用 | 捕获异常后当作空条目/忽略 | 夹具覆盖 1 MiB 文件、深嵌套、billion-laughs 别名、`!!js/*` tag、`../outside` id/ADR 引用：全部被拒，耗时与内存有上限，不读取目录外文件；合法示例通过 |
 | 中 | **YAML 重排导致原文 hash 误报**：Obsidian/序列化器重排键、改引号/缩进/尾部空白，`fileDigest` 变化被当成内容变更 | 根源：区分 `fileDigest`（原始字节，仅变更检测）与 `entryHash`（`Canonicalizer` 后语义字段+正文），投影/冲突/stale 一律用 `entryHash`；写入端确定性序列化减少无意义 diff | 每次保存都触发 review/告警，或只归一化键顺序不归一化引号/空白 | 同一语义条目用不同 YAML 键顺序/引号/缩进/行尾空白保存：`entryHash` 相同，不产生 stale 或冲突；修改任一语义字段或正文则 `entryHash` 变化；轮询不误报 |
 | 中 | **点目录在 Obsidian 不可见**：私有可见层放在 `.Concerto` 或 `.knowledge` 下，Obsidian 看不到/不监听 | 根源：私有可见层必须是仓库主工作区内**非点目录**（名称见未决决策），机器侧车继续藏在 `.Concerto/` 子目录；公开层 `docs/knowledge`、`docs/ADR` 本身非点目录；路径常量集中由实现单定义并断言无点段 | 让用户改 Obsidian 设置显示隐藏目录 | 断言私有可见层路径无任何以 `.` 开头的路径段且位于主工作区；侧车路径位于 `.Concerto/`；列举可见层与公开层可被普通文件遍历/编辑器打开；私有文件在 Obsidian vault 根下可达 |
-| 中 | **重命名导致 id 与文件名脱节**：在 Obsidian 里把 `<id>.md` 改名，frontmatter 的 `id` 不变或不同步 | 根源：`id` 是唯一稳定键，文件名由 `id` 派生；读取器与 Ingress 比较二者，不一致判 `ID_FILENAME_MISMATCH` 不采信；显式重命名命令在锁内同时改文件名与（如需要）生成新的 id/重定向记录；旧索引保留到确认 | 以文件名覆盖 `id` 或自动重命名文件 | 把 `A.md` 改名为 `B.md` 且 frontmatter 仍 `id: A`：Ingress 拒绝 `ID_FILENAME_MISMATCH`，索引保留 A、不出现重复 B；走显式重命名后二者一致且无孤儿索引 |
+| 中 | **重命名导致 id 与文件名脱节**：在 Obsidian 里把 `<id>.md` 改名，frontmatter 的 `id` 不变或不同步 | 根源：`id` 是唯一稳定键、永久不变，文件名由 `id` 派生；读取器与 Ingress 比较二者，不一致判 `ID_FILENAME_MISMATCH` 不采信；显式重命名命令在锁内原子修改文件名与全部引用（`id` 不变）；要换 id 只能新建条目并写 supersedes/重定向记录，不能靠重命名换 id；旧索引保留到确认 | 以文件名覆盖 `id` 或自动重命名文件 | 把 `A.md` 改名为 `B.md` 且 frontmatter 仍 `id: A`：Ingress 拒绝 `ID_FILENAME_MISMATCH`，索引保留 A、不出现重复 B；走显式重命名后文件名与引用更新、`id` 仍为 A 且无孤儿索引；新建条目换 id 后重定向记录可把旧引用指到新 id |
 | 中 | **没有直接 YAML 依赖 / 供应链风险**：当前 `package.json` 无直接 YAML 依赖，仅 `package-lock.json` 经工具链（vite 等）带入 `yaml@2.9.1` 与 `js-yaml@4.3.2`；删除/升级工具链或换包管理器即失效；直接引入解析库带来攻击面 | 根源：在 `package.json` 显式声明**一个**直接依赖并锁定版本（lockfile integrity 固定）；所有 YAML 调用只经 `EntryCodec v2` 一个模块，便于替换与审计；实施单检查 CVE/许可证并记录选型依据；禁止运行时动态安装 | 依赖当前 hoist 的传递依赖、在多个文件里各自 import 解析器 | 断言 `package.json` 直接依赖包含选定库且 `package-lock.json` 锁定具体版本+integrity；全仓导入该库的模块只有 `EntryCodec v2`（grep 断言）；干净 `npm ci` 后 codec 测试通过；依赖审计记录在案 |
 | 中 | **监听/扫描漏事件导致缓存过期与并发写丢失**：编辑器保存没触发 watcher、进程重启、目录重建后索引陈旧；两个写者交错丢更新 | 根源：索引视为可再生缓存，记录水位与实体指纹（条目数/目录清单+每文件摘要）；查询/定时 reconcile 发现清单或摘要不符即重建对应条目；事件幂等按 `(path, fileDigest)` 去重；所有写操作锁内重读并带 `baseHash`/`generation`，冲突不静默覆盖 | 只依赖 fs.watch，不设对账；出问题手工清索引 | 无事件场景下增/删/改文件，下一次 reconcile/查询自动发现并刷新（索引条目数与摘要匹配目录）；kill 进程后重启收敛；两写者并发提交结果无丢更新且冲突可追溯；重复事件不产生重复条目 |
 
