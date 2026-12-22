@@ -27,6 +27,7 @@ import {
 import { withFileLock } from '../lib/fs-lock.js';
 import { recordKnowledgeFeedback, addNegativeKnowledge } from '../lib/concerto-knowledge-loop.js';
 import { harvestAndStore } from '../lib/concerto-experience.js';
+import { isLinkedWorktreeDir } from '../lib/concerto-ledger-root.js';
 import {
   appendVerifyRecord, validateVerifyRefs, verifyTargetHash, VERIFY_RUNNER_ID,
 } from '../lib/concerto-verify-records.js';
@@ -1157,4 +1158,127 @@ test('#339 switch 已写 pending 残留时 rollback 仍可回滚：清 switch/pe
     assert.equal(readFileSync(pubFile, 'utf8'), pubV1);
     assert.equal(readFileSync(legacyFile, 'utf8'), legacyV1);
   } finally { cleanup(main); }
+});
+
+test('#339 公开层解析错误 fail-closed：整批阻塞带路径、blocked 不计入 create、apply 零写', async () => {
+  const base = makeFixture();
+  try {
+    const corrupt = join(base, 'docs', 'knowledge', 'k-broken.md');
+    writeFileSync(corrupt, '---\nformatVersion: [unclosed\n---\n正文\n');
+    const plan = planKnowledgeMigration(base);
+    assert.equal(plan.ok, false);
+    const hit = plan.blocked.find((b) => String(b.path ?? b.file ?? '').endsWith('k-broken.md'));
+    assert.ok(hit, `blocked 需带损坏文件路径: ${JSON.stringify(plan.blocked)}`);
+    assert.ok(hit.msg, 'blocked 需带原因');
+    // blocked 单列：create 只统计可迁移的公开条目（两个合法旧条目），不再把 blocked 重复算进 create。
+    assert.equal(plan.counts.public.create, 2);
+    assert.equal(
+      plan.counts.public.blocked,
+      plan.public.blocked.length + plan.public.entries.filter((e) => e.action === 'blocked').length,
+    );
+    assert.equal(plan.totals.create, plan.counts.private.create + plan.counts.private.update + plan.counts.public.create);
+    assert.ok(!plan.public.entries.some((e) => e.id === 'k-broken'));
+
+    const before = treeDigest(base);
+    const applied = await applyKnowledgeMigration(base, { maintenanceWindow: true });
+    assert.equal(applied.ok, false);
+    assert.equal(applied.code, 'MIGRATION_BLOCKED');
+    assert.equal(isKnowledgeV2Active(base), false);
+    assert.equal(existsSync(v2SwitchPath(base)), false);
+    assert.equal(existsSync(join(base, 'knowledge-private')), false);
+    assert.equal(treeDigest(base), before, '阻塞时磁盘零变化');
+  } finally { cleanup(base); }
+});
+
+test('#339 git 检测失败 fail-closed：plan/apply 拒 MIGRATION_REQUIRES_MAIN_WORKTREE 且不写 switch', async () => {
+  const base = makeFixture();
+  const gitFail = () => {
+    const err = new Error('spawnSync git EPERM');
+    err.code = 'EPERM';
+    throw err;
+  };
+  try {
+    const plan = planKnowledgeMigration(base, { gitExec: gitFail });
+    assert.equal(plan.ok, false);
+    assert.equal(plan.code, 'MIGRATION_REQUIRES_MAIN_WORKTREE');
+    const applied = await applyKnowledgeMigration(base, { maintenanceWindow: true, gitExec: gitFail });
+    assert.equal(applied.ok, false);
+    assert.equal(applied.code, 'MIGRATION_REQUIRES_MAIN_WORKTREE');
+    assert.equal(isKnowledgeV2Active(base), false);
+    assert.equal(existsSync(v2SwitchPath(base)), false);
+    assert.equal(existsSync(join(base, 'knowledge-private')), false);
+
+    // 直接验证 helper：明确非 git → false；在仓但 git 失败 → 抛保守错误；相对路径自行 resolve。
+    const dir = mkdtempSync(join(tmpdir(), 'kb-wt-detect-'));
+    try {
+      const nonGit = () => { const e = new Error('x'); e.status = 128; e.stderr = 'fatal: not a git repository'; throw e; };
+      assert.equal(isLinkedWorktreeDir(dir, { exec: nonGit }), false);
+      assert.throws(
+        () => isLinkedWorktreeDir(dir, { exec: gitFail }),
+        (err) => err?.code === 'WORKTREE_DETECT_FAILED',
+      );
+      assert.equal(isLinkedWorktreeDir(dir, { exec: () => '.git\n.git\n' }), false);
+      assert.equal(isLinkedWorktreeDir(dir, { exec: () => '.git\n../.git\n' }), true);
+    } finally { cleanup(dir); }
+  } finally { cleanup(base); }
+});
+
+test('#339 重复 apply 不带维护窗口为纯 no-op（已切换 / pending 均同）', async () => {
+  const base = makeFixture();
+  try {
+    const first = await applyKnowledgeMigration(base, { maintenanceWindow: true });
+    assert.equal(first.ok, true, JSON.stringify(first.errors ?? first));
+    const digest = treeDigest(base);
+    const again = await applyKnowledgeMigration(base);
+    assert.equal(again.ok, true, JSON.stringify(again.errors ?? again));
+    assert.equal(again.applied, false);
+    assert.equal(again.alreadySwitched, true);
+    assert.equal(treeDigest(base), digest);
+  } finally { cleanup(base); }
+
+  const main = makeGitFixture('kb-mig-nowin-');
+  try {
+    const first = await applyKnowledgeMigration(main, { maintenanceWindow: true });
+    assert.equal(first.ok, true, JSON.stringify(first.errors ?? first));
+    assert.equal(first.pending, true);
+    const before = treeDigest(main);
+    const again = await applyKnowledgeMigration(main);
+    assert.equal(again.ok, true, JSON.stringify(again.errors ?? again));
+    assert.equal(again.pending, true);
+    assert.equal(again.alreadyPending, true);
+    assert.equal(treeDigest(main), before);
+  } finally { cleanup(main); }
+});
+
+test('#339 v2 写回快照校验前置：第 N 条冲突时磁盘零变化', async () => {
+  const base = makeBase();
+  try {
+    writeFileSync(v2SwitchPath(base), JSON.stringify({ version: 1, switchedAt: '2026-12-23T00:00:00.000Z' }));
+    const mk = (id, detail) => ({ id, rule: `条目 ${id}`, detail, createdAt: '2026-01-01T00:00:00.000Z' });
+    await writeV2PrivateStore(base, [mk('k-a', 'A 原正文'), mk('k-b', 'B 原正文'), mk('k-c', 'C 原正文')]);
+    const store = await readKnowledge(base);
+    const snap = new Map();
+    for (const id of ['k-a', 'k-b', 'k-c']) {
+      const rec = readPrivateEntry(base, id, { mainRoot: base });
+      assert.equal(rec.ok, true);
+      snap.set(id, rec.entryHash);
+    }
+    // 快照之后外部改 B，写回时 B 触发并发冲突（排序在 A 之后）。
+    const bFile = privateEntryPath(base, 'k-b', { mainRoot: base });
+    writeFileSync(bFile, `${readFileSync(bFile, 'utf8')}\n外部追加一行。\n`);
+    const before = treeDigest(base);
+    // 请求：改 A、删 C、保留 B；B 冲突应让 A 的更新与 C 的删除都不发生。
+    const items = store.items
+      .filter((i) => i.id !== 'k-c')
+      .sort((x, y) => x.id.localeCompare(y.id))
+      .map((i) => (i.id === 'k-a' ? { ...i, detail: 'A 新正文' } : i));
+    await assert.rejects(
+      writeV2PrivateStore(base, items, { snapshot: snap }),
+      (err) => err?.code === 'V2_CONCURRENT_EDIT',
+    );
+    assert.equal(treeDigest(base), before, '第 N 条冲突时前面条目不写、待删条目仍存在');
+    const aAfter = readPrivateEntry(base, 'k-a', { mainRoot: base });
+    assert.equal(aAfter.body.includes('A 新正文'), false);
+    assert.equal(readPrivateEntry(base, 'k-c', { mainRoot: base }).ok, true);
+  } finally { cleanup(base); }
 });
