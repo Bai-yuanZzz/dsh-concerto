@@ -1044,4 +1044,162 @@ test('#336 五审回归：reconcile 稳定读后被删/改名，锁内再核对�
   }
 });
 
+test('#338 低危回归：显式 mainRoot 位于 git 仓库子目录时锁与数据根同源', async () => {
+  const repo = mkdtempSync(join(tmpdir(), 's338-lockroot-'));
+  try {
+    execFileSync('git', ['init', '-q'], { cwd: repo });
+    const sub = join(repo, 'sub');
+    mkdirSync(join(sub, '.Concerto', 'memory'), { recursive: true });
+    const id = 'kb-private-lockroot';
+
+    let signalLocked;
+    const locked = new Promise((resolve) => { signalLocked = resolve; });
+    let releaseLock;
+    const holdDone = new Promise((resolve) => { releaseLock = resolve; });
+    const lockPromise = withPrivateStoreLock(sub, async () => {
+      signalLocked();
+      await holdDone;
+    }, { mainRoot: sub });
+    await locked;
+    assert.equal(
+      existsSync(join(sidecarRoot(sub), 'locks', 'private-store.lock')),
+      true,
+      '锁必须落在显式数据根下',
+    );
+
+    const writePromise = writePrivateEntry(repo, entryOf(id, { title: '锁根' }), {
+      body: '锁根正文。',
+      mainRoot: sub,
+    });
+    let settled = false;
+    writePromise.then(() => { settled = true; }, () => { settled = true; });
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.equal(settled, false, '子目录数据根持锁时写必须等待同一把锁');
+    releaseLock();
+    await lockPromise;
+    const wrote = await writePromise;
+    assert.equal(wrote.ok, true, JSON.stringify(wrote));
+
+    assert.equal(existsSync(join(repo, '.Concerto')), false, '锁与数据不得漂到仓库根');
+    assert.equal(existsSync(privateEntryPath(sub, id, { mainRoot: sub })), true);
+  } finally {
+    cleanup(repo);
+  }
+});
+
+test('#338 低危回归：墓碑后外部新内容重建推进版本并保留历史链', async () => {
+  const root = makeRoot();
+  try {
+    const id = 'kb-private-tomb-rebuild';
+    const file = privateEntryPath(root, id);
+    const v1 = await writePrivateEntry(root, entryOf(id, { title: '初版' }), { body: '初版正文。' });
+    assert.equal(v1.ok, true);
+    writeFileSync(file, entryText(id, { title: '外部二版', body: '外部二版正文。' }));
+    const v2 = await ingestExternalFile(root, file);
+    assert.equal(v2.ok, true);
+    assert.equal(v2.version, 2);
+    const removed = await deletePrivateEntry(root, id);
+    assert.equal(removed.ok, true);
+    const afterDelete = readEntrySidecar(root, id);
+    assert.equal(afterDelete.version, 3);
+
+    writeFileSync(file, entryText(id, { title: '重建三', body: '重建正文。' }));
+    const rebuilt = await ingestExternalFile(root, file);
+    assert.equal(rebuilt.ok, true, JSON.stringify(rebuilt));
+    assert.equal(rebuilt.status, 'adopted');
+    assert.equal(rebuilt.version, afterDelete.version + 1);
+    const sidecar = readEntrySidecar(root, id);
+    assert.equal(sidecar.tombstone, undefined);
+    assert.equal(sidecar.version, afterDelete.version + 1);
+    assert.equal(sidecar.parentVersion, afterDelete.version);
+    assert.deepEqual(sidecar.history.map((h) => h.version), [1, 2, afterDelete.version + 1]);
+    assert.equal(sidecar.history.at(-1).parentVersion, afterDelete.version);
+    assert.equal(readIndex(root).entries[id]?.version, afterDelete.version + 1);
+  } finally {
+    cleanup(root);
+  }
+});
+
+test('#338 低危回归：仅排版变化同步历史快照 fileDigest，冲突 canonical 指向最新摘要', async () => {
+  const root = makeRoot();
+  try {
+    const id = 'kb-private-format-digest';
+    const file = privateEntryPath(root, id);
+    const v1Text = entryText(id, { title: '初版', body: '初版正文。' });
+    const v1 = await writePrivateEntry(root, parseEntry(v1Text, { filename: `${id}.md` }).entry, {
+      body: '初版正文。',
+    });
+    assert.equal(v1.ok, true);
+    const v2 = await writePrivateEntry(root, entryOf(id, { title: '二版' }), {
+      body: '二版正文。',
+      baseHash: v1.entryHash,
+    });
+    assert.equal(v2.ok, true);
+    assert.equal(v2.version, 2);
+
+    const plainV2 = entryText(id, { title: '二版', body: '二版正文。' });
+    const formattedV2 = plainV2.replace('title: 二版', 'title: "二版"');
+    assert.notEqual(fileDigest(formattedV2), fileDigest(plainV2));
+    const parsedPlain = parseEntry(plainV2, { filename: `${id}.md` });
+    const parsedFormatted = parseEntry(formattedV2, { filename: `${id}.md` });
+    assert.equal(entryHashV2(parsedFormatted.entry, parsedFormatted.body), entryHashV2(parsedPlain.entry, parsedPlain.body));
+    writeFileSync(file, formattedV2);
+    const formatOnly = await ingestExternalFile(root, file);
+    assert.equal(formatOnly.ok, true, JSON.stringify(formatOnly));
+    assert.equal(formatOnly.status, 'unchanged');
+    const formattedDigest = fileDigest(formattedV2);
+    const afterFormat = readEntrySidecar(root, id);
+    assert.equal(afterFormat.history.find((h) => h.version === 2)?.fileDigest, formattedDigest);
+
+    writeFileSync(file, v1Text);
+    const conflict = await ingestExternalFile(root, file);
+    assert.equal(conflict.status, 'conflict');
+    const sidecar = readEntrySidecar(root, id);
+    assert.equal(sidecar.conflictSnapshots.canonical.fileDigest, formattedDigest);
+    assert.equal(sidecar.conflictSnapshots.canonical.text, formattedV2);
+  } finally {
+    cleanup(root);
+  }
+});
+
+test('#338 低危回归：坏文件正文里的 id 不声明存活，不阻止消失条目落墓碑', async () => {
+  const root = makeRoot();
+  try {
+    const id = 'kb-private-badbody';
+    const created = await writePrivateEntry(root, entryOf(id, { title: '待删' }), { body: '正文。' });
+    assert.equal(created.ok, true);
+    unlinkSync(privateEntryPath(root, id));
+    writeFileSync(
+      join(privateVisibleRoot(root), 'broken.md'),
+      ['---', 'title: "坏文件"', '---', '', `id: ${id}`, ''].join('\n'),
+    );
+
+    const reconciled = await reconcilePrivateEntries(root);
+    assert.equal(reconciled.ok, true);
+    assert.ok(readEntrySidecar(root, id).tombstone, '坏文件正文里的 id 不得阻止删除');
+    assert.equal(readIndex(root).entries[id], undefined);
+  } finally {
+    cleanup(root);
+  }
+});
+
+test('#338 低危回归：合法 v2 frontmatter 声明的其他文件保护同 id 不落墓碑', async () => {
+  const root = makeRoot();
+  try {
+    const id = 'kb-private-protect';
+    const created = await writePrivateEntry(root, entryOf(id, { title: '受保护' }), { body: '正文。' });
+    assert.equal(created.ok, true);
+    const renamed = join(privateVisibleRoot(root), 'renamed-protect.md');
+    renameSync(privateEntryPath(root, id), renamed);
+
+    const reconciled = await reconcilePrivateEntries(root);
+    assert.equal(reconciled.ok, true);
+    assert.equal(readEntrySidecar(root, id).tombstone, undefined, '合法 frontmatter 声明必须保护该 id');
+    assert.equal(readIndex(root).entries[id]?.entryHash, created.entryHash);
+    assert.equal(existsSync(renamed), true);
+  } finally {
+    cleanup(root);
+  }
+});
+
 void readPrivateIndex;
