@@ -6,11 +6,12 @@
  *   node scripts/knowledge-migrate-v2.mjs dry-run [--root <dir>] [--json]
  *   node scripts/knowledge-migrate-v2.mjs apply   --maintenance-window [--root <dir>] [--json]
  *   node scripts/knowledge-migrate-v2.mjs finalize --maintenance-window [--root <dir>] [--json]
- *   node scripts/knowledge-migrate-v2.mjs rollback [--root <dir>] [--json]
+ *   node scripts/knowledge-migrate-v2.mjs rollback --maintenance-window [--root <dir>] [--json]
  *
  * dry-run 只读零写；apply 必须显式声明 --maintenance-window，先快照旧文件再写 v2 产物：
  * 非 git 仓直接原子写切换标记；git 仓写过公开层则进入 pending（运行时仍 v1），
- * 提交公开层 v2 后运行 finalize 才原子切 switch。rollback 恢复快照并清理 pending。
+ * 提交公开层 v2 后运行 finalize 才原子切 switch。rollback 同样要求显式维护窗口，
+ * 恢复快照并清理 pending，同时把当前 v2 状态另存 pre-rollback 备份。
  * --root 缺省为当前目录（解析到主工作区根）；迁移/回滚拒绝在 linked worktree 里执行。
  */
 import {
@@ -106,7 +107,7 @@ async function main() {
     return;
   }
   if (args.mode === 'rollback') {
-    const res = await rollbackKnowledgeMigration(root);
+    const res = await rollbackKnowledgeMigration(root, { maintenanceWindow: args.maintenanceWindow === true ? true : undefined });
     if (args.json) { console.log(JSON.stringify(res, null, 2)); }
     else if (!res.ok) console.error(`rollback 失败: ${res.code ?? 'UNKNOWN'}`);
     else console.log(`rollback 完成: root=${res.root}（旧 knowledge.json / 公开层 / 侧车 / 投影已恢复，v2 产物已清理）`);

@@ -15,7 +15,7 @@ import {
 import {
   addKnowledge, knowledgeStoreLockPath, normalizeKnowledgeItem, readKnowledge, writeStore,
 } from '../lib/concerto-knowledge-store.js';
-import { entryHashV2, fileDigest, parseEntry, stringifyEntry } from '../lib/concerto-entry-codec.js';
+import { entryHashV2, fileDigest, parseEntry, stringifyEntry, validateEntry } from '../lib/concerto-entry-codec.js';
 import {
   hashPublicEntry, canonicalPublicEntry, readPublicKB, writePublicEntry, reconcilePublicKB,
 } from '../lib/concerto-public-kb.js';
@@ -299,7 +299,7 @@ test('#339 rollback：恢复旧 knowledge.json/公开层/侧车/投影并清理 
     assert.equal(applied.ok, true);
     assert.equal(isKnowledgeV2Active(base), true);
 
-    const rb = await rollbackKnowledgeMigration(base);
+    const rb = await rollbackKnowledgeMigration(base, { maintenanceWindow: true });
     assert.equal(rb.ok, true);
     assert.equal(rb.restored, true);
     assert.equal(isKnowledgeV2Active(base), false);
@@ -316,7 +316,7 @@ test('#339 rollback：恢复旧 knowledge.json/公开层/侧车/投影并清理 
     const added = await addKnowledge(base, { id: 'k-after-rb', rule: '回滚后新增', detail: 'x' });
     assert.equal(added.merged, false);
     // 再次回滚：快照已清理 → SNAPSHOT_NOT_FOUND。
-    const rb2 = await rollbackKnowledgeMigration(base);
+    const rb2 = await rollbackKnowledgeMigration(base, { maintenanceWindow: true });
     assert.equal(rb2.ok, false);
     assert.equal(rb2.code, 'SNAPSHOT_NOT_FOUND');
   } finally { cleanup(base); }
@@ -352,7 +352,7 @@ test('#339 真实 CLI 子进程：dry-run / apply / rollback 走通', () => {
     const applied = run('apply', ['--maintenance-window']);
     assert.equal(applied.ok, true);
     assert.equal(isKnowledgeV2Active(base), true);
-    const rolled = run('rollback');
+    const rolled = run('rollback', ['--maintenance-window']);
     assert.equal(rolled.ok, true);
     assert.equal(isKnowledgeV2Active(base), false);
   } finally { cleanup(base); }
@@ -506,7 +506,7 @@ test('#339 worktree 拒绝闸：真实 linked worktree 上 plan/apply/rollback �
     const applied = await applyKnowledgeMigration(wt, { maintenanceWindow: true });
     assert.equal(applied.ok, false);
     assert.equal(applied.code, 'MIGRATION_REQUIRES_MAIN_WORKTREE');
-    const rolled = await rollbackKnowledgeMigration(wt);
+    const rolled = await rollbackKnowledgeMigration(wt, { maintenanceWindow: true });
     assert.equal(rolled.ok, false);
     assert.equal(rolled.code, 'MIGRATION_REQUIRES_MAIN_WORKTREE');
     assert.equal(isKnowledgeV2Active(main), false);
@@ -687,7 +687,7 @@ test('#339 rollback 保留 apply 前已有私有 v2 文件', async () => {
     assert.equal(applied.ok, true, JSON.stringify(applied.errors ?? applied));
     assert.equal(existsSync(preexisting), true);
 
-    const rb = await rollbackKnowledgeMigration(base);
+    const rb = await rollbackKnowledgeMigration(base, { maintenanceWindow: true });
     assert.equal(rb.ok, true);
     assert.equal(existsSync(preexisting), true);
     assert.equal(readFileSync(preexisting, 'utf8'), preText);
@@ -792,7 +792,7 @@ test('#339 git 仓 pending 期间 rollback：清 pending、恢复公开层 v1、
     assert.equal(existsSync(join(main, '.Concerto', 'memory', 'knowledge-migration', 'pending.json')), true);
     assert.equal(isKnowledgeV2Active(main), false);
 
-    const rb = await rollbackKnowledgeMigration(main);
+    const rb = await rollbackKnowledgeMigration(main, { maintenanceWindow: true });
     assert.equal(rb.ok, true, JSON.stringify(rb.errors ?? rb));
     assert.equal(existsSync(join(main, '.Concerto', 'memory', 'knowledge-migration', 'pending.json')), false);
     assert.equal(isKnowledgeV2Active(main), false);
@@ -934,7 +934,7 @@ test('#339 pending 期间外部改 knowledge.json：finalize 拒 LEGACY_STORE_CH
     assert.equal(isKnowledgeV2Active(main), false);
     assert.equal(existsSync(join(main, '.Concerto', 'memory', 'knowledge-migration', 'pending.json')), true);
 
-    const rb = await rollbackKnowledgeMigration(main);
+    const rb = await rollbackKnowledgeMigration(main, { maintenanceWindow: true });
     assert.equal(rb.ok, true, JSON.stringify(rb.errors ?? rb));
     assert.equal(isKnowledgeV2Active(main), false);
     assert.equal(readFileSync(legacyFile, 'utf8'), original);
@@ -1068,7 +1068,7 @@ test('#339 pending 期间旧公开 v1 写路径拒写 MIGRATION_PENDING，rollba
     assert.ok(frozen.errors.some((e) => e.code === 'MIGRATION_PENDING'), JSON.stringify(frozen.errors));
     assert.equal(existsSync(join(worktreeDir, 'docs', 'knowledge', 'k-pub-frozen.md')), false);
 
-    const rb = await rollbackKnowledgeMigration(main);
+    const rb = await rollbackKnowledgeMigration(main, { maintenanceWindow: true });
     assert.equal(rb.ok, true, JSON.stringify(rb.errors ?? rb));
     const thawed = await writePublicEntry(worktreeDir, v1, { repo: 'org/repo', body: '' });
     assert.equal(
@@ -1150,7 +1150,7 @@ test('#339 switch 已写 pending 残留时 rollback 仍可回滚：清 switch/pe
     writeFileSync(v2SwitchPath(main), `${JSON.stringify(pending.switch, null, 2)}\n`);
     assert.equal(isKnowledgeV2Active(main), true);
 
-    const rb = await rollbackKnowledgeMigration(main);
+    const rb = await rollbackKnowledgeMigration(main, { maintenanceWindow: true });
     assert.equal(rb.ok, true, JSON.stringify(rb.errors ?? rb));
     assert.equal(isKnowledgeV2Active(main), false);
     assert.equal(existsSync(pendingFile), false);
@@ -1280,5 +1280,160 @@ test('#339 v2 写回快照校验前置：第 N 条冲突时磁盘零变化', asy
     const aAfter = readPrivateEntry(base, 'k-a', { mainRoot: base });
     assert.equal(aAfter.body.includes('A 新正文'), false);
     assert.equal(readPrivateEntry(base, 'k-c', { mainRoot: base }).ok, true);
+  } finally { cleanup(base); }
+});
+
+test('#339 rollback 同门槛：缺维护窗口拒、持知识锁拒、正常恢复带 pre-rollback 回执', async () => {
+  const base = makeFixture();
+  try {
+    const applied = await applyKnowledgeMigration(base, { maintenanceWindow: true });
+    assert.equal(applied.ok, true, JSON.stringify(applied.errors ?? applied));
+    assert.equal(isKnowledgeV2Active(base), true);
+
+    const noWindow = await rollbackKnowledgeMigration(base);
+    assert.equal(noWindow.ok, false);
+    assert.equal(noWindow.code, 'MAINTENANCE_WINDOW_REQUIRED');
+    assert.equal(isKnowledgeV2Active(base), true);
+
+    // 持有运行时知识库写锁（新鲜锁文件）时拒，不得裸 fs 覆盖。
+    mkdirSync(join(base, '.Concerto', 'memory', 'locks'), { recursive: true });
+    writeFileSync(knowledgeStoreLockPath(base), 'held-by-writer');
+    const locked = await rollbackKnowledgeMigration(base, { maintenanceWindow: true });
+    assert.equal(locked.ok, false);
+    assert.equal(locked.code, 'MAINTENANCE_WINDOW_IN_FLIGHT');
+    assert.equal(isKnowledgeV2Active(base), true);
+    rmSync(knowledgeStoreLockPath(base), { force: true });
+
+    const rb = await rollbackKnowledgeMigration(base, { maintenanceWindow: true });
+    assert.equal(rb.ok, true, JSON.stringify(rb.errors ?? rb));
+    assert.equal(rb.restored, true);
+    assert.equal(isKnowledgeV2Active(base), false);
+    assert.ok(rb.preRollbackBackup);
+    assert.equal(rb.maintenanceWindow.declared, true);
+    assert.deepEqual(rb.discarded.private.added, []);
+  } finally { cleanup(base); }
+});
+
+test('#339 finalize 后新增条目：rollback 先备份并回执列出被丢弃的新数据', async () => {
+  const main = makeGitFixture('kb-mig-rbbackup-');
+  try {
+    const applied = await applyKnowledgeMigration(main, { maintenanceWindow: true });
+    assert.equal(applied.ok, true, JSON.stringify(applied.errors ?? applied));
+    gitRun(main, ['add', 'docs/knowledge']);
+    gitRun(main, ['-c', 'user.name=test', '-c', 'user.email=test@example.com', 'commit', '-m', 'migrate v2']);
+    const finalized = await finalizeKnowledgeMigration(main, { maintenanceWindow: true });
+    assert.equal(finalized.ok, true, JSON.stringify(finalized.errors ?? finalized));
+    assert.equal(isKnowledgeV2Active(main), true);
+
+    const added = await addKnowledge(main, { id: 'k-after-finalize', rule: '迁移后新增', detail: '迁移后新数据' });
+    const newId = added.item?.id;
+    assert.ok(newId, JSON.stringify(added));
+    const rb = await rollbackKnowledgeMigration(main, { maintenanceWindow: true });
+    assert.equal(rb.ok, true, JSON.stringify(rb.errors ?? rb));
+    assert.equal(isKnowledgeV2Active(main), false);
+    assert.ok(rb.discarded.private.added.includes(newId), JSON.stringify(rb.discarded));
+    assert.ok(rb.preRollbackBackup);
+    const backupFile = join(rb.preRollbackBackup, 'private', `${newId}.md`);
+    assert.equal(existsSync(backupFile), true);
+    assert.match(readFileSync(backupFile, 'utf8'), /迁移后新数据/);
+    const manifest = JSON.parse(readFileSync(join(rb.preRollbackBackup, 'manifest.json'), 'utf8'));
+    assert.ok(manifest.discarded.private.added.includes(newId));
+  } finally { cleanup(main); }
+});
+
+test('#339 v2 私有坏条目不再静默：读侧暴露 diagnostics，写路径拒写', async () => {
+  const base = makeBase();
+  try {
+    writeFileSync(v2SwitchPath(base), JSON.stringify({ version: 1, switchedAt: '2026-12-23T00:00:00.000Z' }));
+    await writeV2PrivateStore(base, [{ id: 'k-good', rule: '好条目', detail: '正文', createdAt: '2026-01-01T00:00:00.000Z' }]);
+    const privDir = join(base, 'knowledge-private');
+    mkdirSync(privDir, { recursive: true });
+    // 1) 无法解析的文件
+    writeFileSync(join(privDir, 'k-broken.md'), '这不是带 frontmatter 的条目');
+    // 2) frontmatter id 与文件名不一致
+    const other = itemToV2({ id: 'k-other', rule: '别的条目', detail: '正文', createdAt: '2026-01-01T00:00:00.000Z' });
+    writeFileSync(join(privDir, 'k-mismatch.md'), stringifyEntry(other.entry, other.body));
+
+    const store = await readKnowledge(base);
+    assert.deepEqual(store.items.map((i) => i.id), ['k-good']);
+    assert.ok(Array.isArray(store.diagnostics));
+    assert.ok(store.diagnostics.some((d) => d.file === 'k-broken.md'), JSON.stringify(store.diagnostics));
+    assert.ok(store.diagnostics.some((d) => d.code === 'ID_FILENAME_MISMATCH' && d.file === 'k-mismatch.md'), JSON.stringify(store.diagnostics));
+
+    await assert.rejects(
+      writeV2PrivateStore(base, store.items),
+      (err) => err?.code === 'V2_PRIVATE_ENTRY_INVALID',
+    );
+  } finally { cleanup(base); }
+});
+
+test('#339 v2 symptoms 超 2 条在校验阶段拒绝，2 条往返不丢字段', () => {
+  const good = itemToV2({
+    id: 'k-sym2', rule: '两条症状', detail: '正文',
+    problem: { symptom: '症状一', errorSignature: '症状二' },
+    createdAt: '2026-01-01T00:00:00.000Z',
+  });
+  assert.equal(validateEntry(good.entry).ok, true);
+  const bad = { ...good.entry, symptoms: ['症状一', '症状二', '症状三'] };
+  const v = validateEntry(bad);
+  assert.equal(v.ok, false);
+  assert.ok(v.errors.some((e) => e.code === 'SHAPE_INVALID' && e.field === 'symptoms'), JSON.stringify(v.errors));
+  const parsed = parseEntry(stringifyEntry(bad, good.body), { filename: 'k-sym2.md' });
+  assert.equal(parsed.ok, false);
+  const item = v2ToItem(good.entry, { v1Shape: good.machine.v1Shape }, good.body);
+  assert.equal(item.problem.symptom, '症状一');
+  assert.equal(item.problem.errorSignature, '症状二');
+});
+
+test('#339 apply 公开写中途失败后重跑：识别已写 v2 产物并 resume 成功', async () => {
+  // git 仓：readPublicKB 读 HEAD 的 v1 canonical，工作树里是部分写入的 v2 产物。
+  const base = makeGitFixture('kb-mig-resume-');
+  try {
+    const plan = planKnowledgeMigration(base);
+    assert.equal(plan.ok, true, JSON.stringify(plan.blocked));
+    const target = plan.public.entries.find((e) => e.action === 'convert');
+    assert.ok(target);
+    // 模拟上次 apply 写完该公开文件（v2 产物）后中途失败：无 pending/switch，其余文件仍是 v1。
+    writeFileSync(target.file, stringifyEntry(target.entry, target.body));
+    const resumedPlan = planKnowledgeMigration(base);
+    assert.equal(resumedPlan.ok, true, JSON.stringify(resumedPlan.blocked));
+    const resumedEntry = resumedPlan.public.entries.find((e) => e.id === target.id);
+    assert.equal(resumedEntry.action, 'convert');
+    assert.equal(resumedEntry.resumed, true);
+
+    const applied = await applyKnowledgeMigration(base, { maintenanceWindow: true });
+    assert.equal(applied.ok, true, JSON.stringify(applied.errors ?? applied));
+    assert.equal(applied.pending, true);
+    assert.ok(applied.written.public.some((x) => x.id === target.id));
+    // 产物与直接写出的 v2 文件一致：不再被判 PUBLIC_FILE_DIRTY。
+    assert.equal(planKnowledgeMigration(base).ok, true);
+  } finally { cleanup(base); }
+});
+
+test('#339 非法公开条目 blocked 按 (file,id) 去重，公开 warnings 汇总到顶层', () => {
+  const base = makeBase();
+  try {
+    writeFileSync(join(base, '.Concerto', 'memory', 'knowledge.json'), `${JSON.stringify({ version: 1, items: [] })}\n`);
+    // 非法条目（title 空）→ kb.errors 与 !pub.valid 各产生一条，去重后只计一次。
+    writeLegacyPublic(base, 'k-bad-pub', legacyPublicMeta('k-bad-pub', { title: '' }));
+    // 合法但含未知键 → UNKNOWN_KEY 应进顶层 plan.warnings。
+    writeLegacyPublic(base, 'k-unknown-key', legacyPublicMeta('k-unknown-key', { unknownField: 'x' }));
+    const plan = planKnowledgeMigration(base);
+    const fileKey = join(base, 'docs', 'knowledge', 'k-bad-pub.md');
+    const blockedForFile = plan.blocked.filter((b) => {
+      const f = b.file ?? b.path ?? '';
+      return f && f.endsWith('k-bad-pub.md');
+    });
+    assert.equal(blockedForFile.length, 1, JSON.stringify(plan.blocked));
+    assert.ok(blockedForFile[0].id === 'k-bad-pub');
+    assert.equal(
+      plan.counts.public.blocked,
+      plan.public.blocked.length + plan.public.entries.filter((e) => e.action === 'blocked').length,
+    );
+    assert.ok(
+      plan.warnings.some((w) => w.id === 'k-unknown-key' && w.code === 'UNKNOWN_KEY'),
+      JSON.stringify(plan.warnings),
+    );
+    assert.ok(existsSync(fileKey));
   } finally { cleanup(base); }
 });
