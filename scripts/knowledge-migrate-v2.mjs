@@ -4,29 +4,37 @@
  *
  * 用法：
  *   node scripts/knowledge-migrate-v2.mjs dry-run [--root <dir>] [--json]
- *   node scripts/knowledge-migrate-v2.mjs apply   [--root <dir>] [--json]
+ *   node scripts/knowledge-migrate-v2.mjs apply   --maintenance-window [--root <dir>] [--json]
+ *   node scripts/knowledge-migrate-v2.mjs finalize --maintenance-window [--root <dir>] [--json]
  *   node scripts/knowledge-migrate-v2.mjs rollback [--root <dir>] [--json]
  *
- * dry-run 只读零写；apply 先快照旧文件，再写 v2 产物并原子写切换标记；rollback 恢复快照。
+ * dry-run 只读零写；apply 必须显式声明 --maintenance-window，先快照旧文件再写 v2 产物：
+ * 非 git 仓直接原子写切换标记；git 仓写过公开层则进入 pending（运行时仍 v1），
+ * 提交公开层 v2 后运行 finalize 才原子切 switch。rollback 恢复快照并清理 pending。
  * --root 缺省为当前目录（解析到主工作区根）；迁移/回滚拒绝在 linked worktree 里执行。
  */
-import { applyKnowledgeMigration, planKnowledgeMigration, rollbackKnowledgeMigration } from '../lib/concerto-knowledge-migration.js';
+import {
+  applyKnowledgeMigration, finalizeKnowledgeMigration, planKnowledgeMigration, rollbackKnowledgeMigration,
+} from '../lib/concerto-knowledge-migration.js';
 
 function parseArgs(argv) {
-  const args = { mode: 'dry-run', root: '', json: false };
+  const args = { mode: 'dry-run', root: '', json: false, maintenanceWindow: false };
   const rest = [];
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--json') { args.json = true; continue; }
+    if (a === '--maintenance-window') { args.maintenanceWindow = true; continue; }
     if (a === '--root' || a === '-r') { args.root = argv[++i] ?? ''; continue; }
     if (a.startsWith('--root=')) { args.root = a.slice('--root='.length); continue; }
     if (a === '--apply' || a === 'apply') { args.mode = 'apply'; continue; }
+    if (a === '--finalize' || a === 'finalize') { args.mode = 'finalize'; continue; }
     if (a === '--rollback' || a === 'rollback') { args.mode = 'rollback'; continue; }
     if (a === '--dry-run' || a === 'dry-run' || a === 'plan') { args.mode = 'dry-run'; continue; }
     rest.push(a);
   }
   if (rest[0] === 'dry-run' || rest[0] === 'plan') args.mode = 'dry-run';
   else if (rest[0] === 'apply') args.mode = 'apply';
+  else if (rest[0] === 'finalize') args.mode = 'finalize';
   else if (rest[0] === 'rollback') args.mode = 'rollback';
   return args;
 }
@@ -60,20 +68,33 @@ async function main() {
     return;
   }
   if (args.mode === 'apply') {
-    const res = await applyKnowledgeMigration(root);
+    const res = await applyKnowledgeMigration(root, { maintenanceWindow: args.maintenanceWindow === true ? true : undefined });
     if (args.json) { console.log(JSON.stringify(res, null, 2)); }
     else if (!res.ok) {
       console.error(`apply 失败: ${res.code ?? 'UNKNOWN'}`);
       for (const e of res.errors ?? []) console.error(`  ${e}`);
       if (res.plan) printPlan(res.plan);
     } else {
-      console.log(`apply ${res.alreadySwitched ? '（已切换，no-op）' : '完成'}: root=${res.root}`);
+      console.log(`apply ${res.alreadySwitched ? '（已切换，no-op）' : res.pending ? '（pending，等待提交公开层并 finalize）' : '完成'}: root=${res.root}`);
       if (res.counts) console.log(`create=${res.counts.create} skip=${res.counts.skip} blocked=${res.counts.blocked}`);
       if (res.snapshot) console.log(`快照: ${res.snapshot}`);
       for (const w of res.warnings ?? []) console.log(`警告 ${w.code} ${w.msg}`);
       if (res.publicCommitRequired) {
         console.log('下一步（必须在恢复运行时前完成）: git add docs/knowledge && git commit -m "chore: migrate knowledge to v2"');
+        console.log('提交后执行: node scripts/knowledge-migrate-v2.mjs finalize --maintenance-window');
       }
+    }
+    if (!res.ok) process.exitCode = 1;
+    return;
+  }
+  if (args.mode === 'finalize') {
+    const res = await finalizeKnowledgeMigration(root, { maintenanceWindow: args.maintenanceWindow === true ? true : undefined });
+    if (args.json) { console.log(JSON.stringify(res, null, 2)); }
+    else if (!res.ok) {
+      console.error(`finalize 失败: ${res.code ?? 'UNKNOWN'}`);
+      for (const e of res.errors ?? []) console.error(`  ${e}`);
+    } else {
+      console.log(`finalize ${res.alreadySwitched ? '（已切换，no-op）' : '完成'}: root=${res.root}`);
     }
     if (!res.ok) process.exitCode = 1;
     return;
