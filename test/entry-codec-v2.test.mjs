@@ -15,6 +15,7 @@ import {
   canonicalizeEntry,
   canonicalBody,
   entryHashV2,
+  entryVerifyTargetHash,
   fileDigest,
   deriveEntryStatus,
 } from '../lib/concerto-entry-codec.js';
@@ -299,6 +300,8 @@ test('#335 校验：fingerprint 互斥 / adrRefs 形状与重复 id / shareable 
     '  - "ADR-001@0123456789abcdef"\n  - "ADR-001@fedcba9876543210"',
   ));
   assert.ok(codes(dupAdr).includes('ADR_REF_DUPLICATE'));
+  const dotAdr = parseExample((s) => s.replace('ADR-001@0123456789abcdef', 'ADR-1..2@0123456789abcdef'));
+  assert.ok(codes(dotAdr).includes('ADR_REF_INVALID'), 'ADR id 禁止 ..');
 
   const badShareable = parseExample((s) => s.replace('shareable: false', 'shareable: "false"'));
   assertErrorShape(badShareable);
@@ -316,29 +319,68 @@ test('#335 status 由 VerifyRecord 派生：无成功记录 verified 降级，�
   assert.equal(deriveEntryStatus(verifiedNoRefs, []), 'draft', 'verified 无 verifyRefs 降级 draft');
 
   const verifiedWithRef = { ...base.entry, status: 'verified', verifyRefs: ['vr-1'] };
+  const targetHash = entryVerifyTargetHash(verifiedWithRef);
+  const okRecord = (id, extra = {}) => ({
+    id, runner: 'concerto-verify-runner', exitCode: 0, targetId: 'example-entry-id', targetHash, ...extra,
+  });
   assert.equal(deriveEntryStatus(verifiedWithRef, []), 'stale', 'verified 有 refs 但无记录降级 stale');
   assert.equal(deriveEntryStatus(verifiedWithRef, [
-    { id: 'vr-1', runner: 'concerto-verify-runner', exitCode: 1, targetId: 'example-entry-id' },
+    okRecord('vr-1', { exitCode: 1 }),
   ]), 'stale', '失败记录不保留 verified');
   assert.equal(deriveEntryStatus(verifiedWithRef, [
-    { id: 'vr-1', runner: 'not-trusted', exitCode: 0, targetId: 'example-entry-id' },
+    okRecord('vr-1', { runner: 'not-trusted' }),
   ]), 'stale', '非唯一执行器记录不保留 verified');
   assert.equal(deriveEntryStatus(verifiedWithRef, [
-    { id: 'vr-1', runner: 'concerto-verify-runner', exitCode: 0, targetId: 'other-entry-id' },
+    okRecord('vr-1', { targetId: 'other-entry-id' }),
   ]), 'stale', 'targetId 不匹配的记录不保留 verified');
   assert.equal(deriveEntryStatus(verifiedWithRef, [
-    { id: 'vr-1', runner: 'concerto-verify-runner', exitCode: 0 },
+    { id: 'vr-1', runner: 'concerto-verify-runner', exitCode: 0, targetHash },
   ]), 'stale', '缺少 targetId 的未绑定记录不保留 verified');
   assert.equal(deriveEntryStatus(verifiedWithRef, [
-    { id: 'vr-1', runner: 'concerto-verify-runner', exitCode: 0, targetId: '' },
+    okRecord('vr-1', { targetId: '' }),
   ]), 'stale', 'targetId 为空串的记录不保留 verified');
   assert.equal(deriveEntryStatus({ ...verifiedWithRef, id: '' }, [
-    { id: 'vr-1', runner: 'concerto-verify-runner', exitCode: 0, targetId: 'other-entry-id' },
+    okRecord('vr-1', { targetId: 'other-entry-id' }),
   ]), 'stale', '条目 id 为空时不保留 verified');
   assert.equal(deriveEntryStatus(verifiedWithRef, [
-    { id: 'vr-1', runner: 'concerto-verify-runner', exitCode: 0, targetId: 'example-entry-id' },
+    okRecord('vr-1'),
   ]), 'verified', '有对应成功记录时保留 verified');
+
+  assert.equal(deriveEntryStatus(verifiedWithRef, [
+    okRecord('vr-1', { targetHash: '0000000000000000' }),
+  ]), 'stale', 'targetHash 与当前内容不匹配不保留 verified');
+  const mixed = { ...verifiedWithRef, verifyRefs: ['vr-1', 'vr-missing'] };
+  assert.equal(deriveEntryStatus(mixed, [okRecord('vr-1')]), 'stale', '任一 ref 缺记录即降级（非 some 命中）');
+  assert.equal(deriveEntryStatus(mixed, [okRecord('vr-1'), okRecord('vr-missing')]), 'verified');
+  assert.equal(deriveEntryStatus(mixed, [
+    okRecord('vr-1'), okRecord('vr-missing', { targetHash: '0000000000000000' }),
+  ]), 'stale', '任一 ref 的 targetHash 不匹配即降级');
+  assert.equal(deriveEntryStatus(
+    { ...verifiedWithRef, title: '改了标题' },
+    [okRecord('vr-1')],
+  ), 'stale', '内容改动后旧记录的 targetHash 失效');
+  assert.equal(deriveEntryStatus(
+    verifiedWithRef,
+    [okRecord('vr-1')],
+    '正文也改了。\n',
+  ), 'stale', '正文改动后旧记录的 targetHash 失效');
+  // status/verifyRefs 属于验证元数据，不参与 targetHash：同一内容换 refs/status 后指纹不变。
+  assert.equal(entryVerifyTargetHash({ ...verifiedWithRef, status: 'draft', verifyRefs: [] }), targetHash);
 
   assert.equal(deriveEntryStatus({ ...base.entry, status: 'draft' }, []), 'draft');
   assert.equal(deriveEntryStatus({ ...base.entry, status: 'active' }, []), 'active');
+});
+
+test('#335 title 首尾空白强制引号，stringify→parse→stringify 字节与 hash 稳定', () => {
+  const parsed = parseEntry(EXAMPLE);
+  assert.equal(parsed.ok, true, JSON.stringify(parsed.errors));
+  for (const title of ['trailing ', ' leading', 'both ']) {
+    const entry = { ...parsed.entry, title };
+    const text = stringifyEntry(entry, parsed.body);
+    const back = parseEntry(text);
+    assert.equal(back.ok, true, JSON.stringify(back.errors));
+    assert.equal(back.entry.title, title, `标题空白必须原样保留：${JSON.stringify(title)}`);
+    assert.equal(stringifyEntry(back.entry, back.body), text, '二次序列化字节稳定');
+    assert.equal(entryHashV2(back.entry, back.body), entryHashV2(entry, parsed.body), '往返 hash 不变');
+  }
 });
