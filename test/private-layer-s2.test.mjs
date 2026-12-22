@@ -10,6 +10,9 @@ import { join } from 'node:path';
 import { entryHashV2, fileDigest, parseEntry, stringifyEntry } from '../lib/concerto-entry-codec.js';
 import { entrySidecarPath, readEntrySidecar, sidecarRoot } from '../lib/concerto-knowledge-sidecar.js';
 import { readPrivateIndex } from '../lib/concerto-md-store-port.js';
+import { runCommand } from '../lib/runner.js';
+import { buildMergeTool } from '../lib/tools-merge.js';
+import { upsertIssue } from '../lib/concerto-store.js';
 import {
   deletePrivateEntry,
   privateEntryPath,
@@ -120,6 +123,31 @@ test('#336 H12/H4：私有路径非点目录、无 Obsidian 也可用、校验�
     assert.equal(existsSync(privateEntryPath(root, 'kb-private-bad')), false);
     assert.equal(readIndex(root).count, 1);
     assert.equal(readEntrySidecar(root, 'kb-private-bad'), null);
+  } finally {
+    cleanup(root);
+  }
+});
+
+test('#336 H4：外部保存带 hits/feedback 机器字段被拒且侧车/索引/原文零变化', async () => {
+  const root = makeRoot();
+  try {
+    const id = 'kb-private-h4';
+    const created = await writePrivateEntry(root, entryOf(id, { title: '机器字段' }), { body: '正文。' });
+    assert.equal(created.ok, true);
+    const file = privateEntryPath(root, id);
+    const sidecarBefore = readEntrySidecar(root, id);
+    const indexBefore = readIndex(root);
+    const withMachine = entryText(id, { title: '外部保存', body: '外部正文。' })
+      .replace('formatVersion: 2\n', 'formatVersion: 2\nhits: 3\nfeedback:\n  hits: 5\n');
+    writeFileSync(file, withMachine);
+    const rejected = await ingestExternalFile(root, file);
+    assert.equal(rejected.ok, false);
+    assert.equal(rejected.code, 'MACHINE_FIELD_IN_HUMAN_DOC');
+    assert.equal(rejected.retryable, false);
+    assert.deepEqual(readEntrySidecar(root, id), sidecarBefore, '侧车不得因机器字段保存而变化');
+    assert.deepEqual(readIndex(root), indexBefore, '索引不得因机器字段保存而变化');
+    assert.equal(readFileSync(file, 'utf8'), withMachine, '用户原文不被覆盖');
+    assert.equal(readEntrySidecar(root, id).hits, undefined);
   } finally {
     cleanup(root);
   }
@@ -238,6 +266,14 @@ test('#336 H1/H8：半文件零副作用、完整后收敛；对账幂等且不�
     assert.equal(readEntrySidecar(root, id).version, 2);
     const stable = again.results.find((r) => r.filePath === `${id}.md`);
     assert.equal(stable.status, 'unchanged');
+    // 同文件重复 ingest 幂等：语义不变不写侧车、不写 index。
+    const indexPath = join(sidecarRoot(root), 'index.json');
+    const indexTextBefore = readFileSync(indexPath, 'utf8');
+    const sidecarTextBefore = readFileSync(entrySidecarPath(root, id), 'utf8');
+    const repeat = await ingestExternalFile(root, privateEntryPath(root, id));
+    assert.equal(repeat.status, 'unchanged');
+    assert.equal(readFileSync(indexPath, 'utf8'), indexTextBefore, 'index 不应被重复写');
+    assert.equal(readFileSync(entrySidecarPath(root, id), 'utf8'), sidecarTextBefore, '侧车不应被重复写');
 
     // 核心写入后对账不覆盖原文、不升版本。
     const coreWrite = await writePrivateEntry(root, entryOf(id, { title: '核心三' }), { body: '核心正文三。', baseHash: again.index.entries[id].entryHash });
@@ -246,6 +282,90 @@ test('#336 H1/H8：半文件零副作用、完整后收敛；对账幂等且不�
     await reconcilePrivateEntries(root);
     assert.equal(readFileSync(privateEntryPath(root, id), 'utf8'), afterCore);
     assert.equal(readEntrySidecar(root, id).version, 3);
+  } finally {
+    cleanup(root);
+  }
+});
+
+test('#336 H2 回归：外部已保存未入索引时，旧 baseHash 写入以磁盘为准判冲突且不覆盖', async () => {
+  const root = makeRoot();
+  try {
+    const id = 'kb-private-disk-baseline';
+    const v1 = await writePrivateEntry(root, entryOf(id, { title: '原始' }), { body: '原始正文。' });
+    assert.equal(v1.ok, true);
+    const externalText = entryText(id, { title: '外部保存', body: '外部正文。' });
+    writeFileSync(privateEntryPath(root, id), externalText);
+
+    const stale = await writePrivateEntry(root, entryOf(id, { title: 'Agent写' }), {
+      body: 'Agent正文。',
+      baseHash: v1.entryHash,
+    });
+    assert.equal(stale.ok, false);
+    assert.equal(stale.code, 'BASE_HASH_MISMATCH');
+    assert.equal(readFileSync(privateEntryPath(root, id), 'utf8'), externalText, '外部原文不得被覆盖');
+    const sidecar = readEntrySidecar(root, id);
+    assert.equal(sidecar.conflict, 'base-hash');
+    assert.equal(sidecar.conflictSnapshots.canonical.text, externalText, '外部内容必须进冲突现场');
+    assert.ok(sidecar.history.some((h) => h.text === externalText), '外部内容也留在版本链');
+
+    // 以磁盘当前内容 hash 为基线重试：成功写入，外部基线仍在版本链。
+    const parsed = parseEntry(externalText, { filename: `${id}.md` });
+    assert.equal(parsed.ok, true);
+    const diskHash = entryHashV2(parsed.entry, parsed.body);
+    const written = await writePrivateEntry(root, entryOf(id, { title: 'Agent写' }), {
+      body: 'Agent正文。',
+      baseHash: diskHash,
+    });
+    assert.equal(written.ok, true);
+    assert.ok(readEntrySidecar(root, id).history.some((h) => h.text === externalText));
+  } finally {
+    cleanup(root);
+  }
+});
+
+test('#336 私有 level 闭集：外部文件与 merged 裁决中的 level:repo 一律拒绝且零副作用', async () => {
+  const root = makeRoot();
+  try {
+    const id = 'kb-private-level';
+    const created = await writePrivateEntry(root, entryOf(id, { title: '原版' }), { body: '原版正文。' });
+    assert.equal(created.ok, true);
+    const file = privateEntryPath(root, id);
+    const indexBefore = readIndex(root);
+
+    // 外部文件 level:repo → 拒收，侧车/索引/原文零变化。
+    const repoText = entryText(id, { level: 'repo', title: '外部repo', body: '外部repo正文。' });
+    writeFileSync(file, repoText);
+    const sidecarBefore = readEntrySidecar(root, id);
+    const ingested = await ingestExternalFile(root, file);
+    assert.equal(ingested.ok, false);
+    assert.equal(ingested.status, 'invalid');
+    assert.ok(ingested.errors?.some((e) => e.code === 'LEVEL_NOT_PRIVATE'), JSON.stringify(ingested));
+    assert.deepEqual(readEntrySidecar(root, id), sidecarBefore);
+    assert.deepEqual(readIndex(root), indexBefore);
+    assert.equal(readFileSync(file, 'utf8'), repoText);
+
+    // 恢复合法内容后制造冲突，merged 文本带 level:repo → 拒绝且不写盘。
+    writeFileSync(file, entryText(id, { title: '外部冲突', body: '外部冲突正文。' }));
+    const adopted = await ingestExternalFile(root, file);
+    assert.equal(adopted.ok, true);
+    const core = await writePrivateEntry(root, entryOf(id, { title: '核心改' }), {
+      body: '核心正文。',
+      baseHash: adopted.entryHash,
+    });
+    assert.equal(core.ok, true);
+    writeFileSync(file, entryText(id, { title: '外部又改', body: '外部又改正文。' }));
+    const conflicted = await ingestExternalFile(root, file);
+    assert.equal(conflicted.code, 'EXTERNAL_SAVE_CONFLICT');
+    const diskBefore = readFileSync(file, 'utf8');
+    const sidecarConflictBefore = readEntrySidecar(root, id);
+    const merged = await resolveConflict(root, id, {
+      choice: 'merged',
+      text: entryText(id, { level: 'repo', title: '合并repo', body: '合并repo正文。' }),
+    });
+    assert.equal(merged.ok, false);
+    assert.ok(merged.errors?.some((e) => e.code === 'LEVEL_NOT_PRIVATE'), JSON.stringify(merged));
+    assert.equal(readFileSync(file, 'utf8'), diskBefore);
+    assert.deepEqual(readEntrySidecar(root, id), sidecarConflictBefore);
   } finally {
     cleanup(root);
   }
@@ -430,6 +550,13 @@ test('#336 H12：打开 vault 保存私有条目后主工作树仍干净', async
 
     const status = execFileSync('git', ['status', '--porcelain', '-uall'], { cwd: root, encoding: 'utf8' });
     assert.equal(status.trim(), '');
+
+    // mergeStatus 真正跑一遍：主目录干净 → 不报 USER_DRIFT。
+    await upsertIssue(root, { id: '336', status: 'REVIEW', title: 'H12 私有层' });
+    const mergeTool = buildMergeTool({ workDir: () => root, runCommand });
+    const checked = await mergeTool.execute({ id: '336', action: 'status' }, { agent: null });
+    assert.match(checked.report, /漂移：无/, checked.report);
+    assert.ok(!checked.report.includes('USER_DRIFT'), checked.report);
   } finally {
     cleanup(root);
   }
