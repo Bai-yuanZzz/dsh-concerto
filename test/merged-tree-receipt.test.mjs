@@ -34,10 +34,12 @@ async function makeRepo(id) {
   return { repo, wt };
 }
 
-function cleanup(repo, wt) {
-  rc(`git -C "${repo}" worktree remove --force "${wt}"`, { timeoutMs: 30000 });
-  rmSync(repo, { recursive: true, force: true });
-  rmSync(wt, { recursive: true, force: true });
+async function cleanup(repo, wt) {
+  await rc(`git -C "${repo}" worktree remove --force "${wt}"`, { timeoutMs: 30000 });
+  for (const dir of [repo, wt]) {
+    // Windows 上 worktree 刚被移除时目录句柄可能尚未释放，rmSync 自带重试；清理失败不掩盖测试结论。
+    try { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* 忽略 */ }
+  }
 }
 
 test('mergeWorkspace 回执带 mergedTree：等于 mergeCommit 的 tree，mergeCommit 是主干 HEAD', async () => {
@@ -54,7 +56,7 @@ test('mergeWorkspace 回执带 mergedTree：等于 mergeCommit 的 tree，mergeC
     const tree = String((await rc(`git -C "${repo}" rev-parse "${res.mergeCommit}^{tree}"`, { timeoutMs: 30000 })).stdout ?? '').trim();
     assert.equal(res.mergedTree, tree, 'mergedTree 必须是 mergeCommit 的 tree');
   } finally {
-    cleanup(repo, wt);
+    await cleanup(repo, wt);
   }
 });
 
@@ -68,6 +70,6 @@ test('code_merge 成功文案给 tree 前缀，不回落到「（分支 …）�
     assert.doesNotMatch(out.report, /（分支 /, `不该再落到分支名兜底：${out.report}`);
     assert.match(out.report, /主干提交 [0-9a-f]{8}/, '长期可追溯的合并提交仍要出现');
   } finally {
-    cleanup(repo, wt);
+    await cleanup(repo, wt);
   }
 });
