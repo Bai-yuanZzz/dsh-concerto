@@ -10,16 +10,19 @@ import { join } from 'node:path';
 import {
   buildPublicEntry,
   canonicalPublicEntry,
+  hashText,
   hashPublicEntry,
   hashVersionOf,
   publicEntryViewForPublish,
   reconcilePublicKB,
   readKBProjection,
   readPublicKB,
+  validatePublicEntry,
   writePublicEntry,
 } from '../lib/concerto-public-kb.js';
 import { entryHashV2, parseEntry, stringifyEntry } from '../lib/concerto-entry-codec.js';
 import { addKnowledge, readKnowledge, writeStore } from '../lib/concerto-knowledge-store.js';
+import { retrieveKnowledge } from '../lib/concerto-knowledge-loop.js';
 
 const GIT_STDIO = ['ignore', 'pipe', 'pipe'];
 
@@ -242,6 +245,25 @@ test('#337 H5：gate 拦非 repo 级 / 敏感样本 / 跨项目 shareable+confir
   assert.equal(withUnknown.ok, false);
   assert.ok(errCodes(withUnknown).includes('UNKNOWN_KEY'));
   assert.equal(existsSync(join(wt, 'docs', 'knowledge', 'kb-h5-unknown.md')), false);
+
+  // v1 嵌套形状同样必须在原始对象上拦住 verify / 机器字段 / 未知键，不能先裁剪再放行。
+  const v1View = canonicalPublicEntry({
+    id: 'kb-h5-v1-shape', type: 'problem', status: 'draft', title: '旧视图',
+    scope: { repos: ['repo-a'] }, cause: '根因', solution: '解法',
+  });
+  const v1Verify = await writePublicEntry(wt, { ...v1View, verify: { exitCode: 0 } }, { repo: 'repo-a' });
+  assert.equal(v1Verify.ok, false);
+  assert.ok(errCodes(v1Verify).includes('UNTRUSTED_VERIFY'));
+  assert.equal(existsSync(join(wt, 'docs', 'knowledge', 'kb-h5-v1-shape.md')), false);
+  const v1Hits = await writePublicEntry(wt, { ...v1View, hits: 3 }, { repo: 'repo-a' });
+  assert.equal(v1Hits.ok, false);
+  assert.ok(errCodes(v1Hits).includes('MACHINE_FIELD_IN_HUMAN_DOC'));
+  const v1Unknown = await writePublicEntry(wt, { ...v1View, customField: 'x' }, { repo: 'repo-a' });
+  assert.equal(v1Unknown.ok, false);
+  assert.ok(errCodes(v1Unknown).includes('UNKNOWN_KEY'));
+  assert.equal(validatePublicEntry({ ...v1View, verify: { exitCode: 0 } }, { repo: 'repo-a' }).ok, false);
+  const badFmt = validatePublicEntry({ ...v2Entry('kb-h5-vfmt'), formatVersion: 1, verify: { exitCode: 0 } }, { repo: 'repo-a' });
+  assert.ok(errCodes(badFmt).includes('UNTRUSTED_VERIFY'));
 });
 
 test('#337 H7：YAML 字段顺序变化不改变 entryHash（v2 前缀）', () => {
@@ -324,4 +346,86 @@ test('#337 版本分派与对账：v1 只读基线不补前缀、只投影 valid
   const proj = rec2.projection.find((e) => e.id === 'kb-v1-legacy');
   assert.match(proj.hash, /^v2:[0-9a-f]{16}$/);
   assert.ok(!rec2.projection.some((e) => e.id === 'kb-bad'));
+});
+
+test('#337 审校收口：git 探测失败不回退读工作树，返回空条目与错误码', (t) => {
+  const { wt } = makeRepo(t);
+  // 干净 HEAD 之外在工作树放一份公开文件：旧逻辑在 git 失败后会回退读到它。
+  writeFileSync(join(wt, 'docs', 'knowledge', 'kb-fail-open.md'),
+    stringifyEntry(v2Entry('kb-fail-open'), '# 标题 kb-fail-open\n\n正文。\n'));
+  const noGit = mkdtempSync(join(tmpdir(), 's3-no-git-'));
+  t.after(() => { try { rmSync(noGit, { recursive: true, force: true }); } catch { /* ignore */ } });
+  const modUrl = new URL('../lib/concerto-public-kb.js', import.meta.url).href;
+  const script = `import { readPublicKB } from ${JSON.stringify(modUrl)};
+const kb = readPublicKB(process.env.TEST_ROOT);
+console.log(JSON.stringify({ entries: kb.entries.length, codes: kb.errors.map((e) => e.code) }));`;
+  const env = {};
+  for (const [k, v] of Object.entries(process.env)) if (k.toLowerCase() !== 'path') env[k] = v;
+  env.PATH = noGit; // 空 PATH：真实跨进程边界下 git 不可用
+  env.TEST_ROOT = wt;
+  const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+    encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const res = JSON.parse(out.trim());
+  assert.equal(res.entries, 0);
+  assert.ok(res.codes.includes('MAIN_WORKTREE_UNRESOLVED'), JSON.stringify(res));
+});
+
+test('#337 审校收口：v2 解析失败文件在检索中给 invalid-public-entry 告警', async (t) => {
+  const plain = mkdtempSync(join(tmpdir(), 's3-parse-'));
+  t.after(() => { try { rmSync(plain, { recursive: true, force: true }); } catch { /* ignore */ } });
+  const dir = join(plain, 'docs', 'knowledge');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'kb-parse-fail.md'),
+    '---\nformatVersion: 2\nid: kb-parse-fail\nunknownKey: x\n---\n\n解析失败正文\n');
+  const kb = readPublicKB(plain);
+  assert.equal(kb.entries.length, 0);
+  assert.ok(kb.errors.some((e) => e.path.endsWith('kb-parse-fail.md')));
+  const r = await retrieveKnowledge(plain, { query: '解析失败' });
+  assert.ok(r.warnings.some((w) => w.code === 'invalid-public-entry' && w.id === 'kb-parse-fail'),
+    JSON.stringify(r.warnings));
+});
+
+test('#337 审校收口：adrStale 与 ADR 检索读 git HEAD 快照，不随工作树脏改变化', async (t) => {
+  const { main, wt } = makeRepo(t);
+  const adrDir = join(wt, 'docs', 'ADR');
+  mkdirSync(adrDir, { recursive: true });
+  const adrText = 'ADR-0001：合并策略使用 worktree 合并\n';
+  const adrFile = join(adrDir, 'ADR-0001.md');
+  writeFileSync(adrFile, adrText);
+  const written = await writePublicEntry(wt, v2Entry('kb-adr-one', {
+    title: '合并策略条目', symptoms: ['合并策略'], adrRefs: [`ADR-0001@${hashText(adrText)}`],
+  }), { repo: 'repo-a', body: '# 合并策略条目\n\n正文合并策略。\n' });
+  assert.equal(written.ok, true, JSON.stringify(written.errors));
+  commitAll(wt, 'adr + entry');
+  mergeWt(main);
+
+  let kb = readPublicKB(wt);
+  let row = kb.entries.find((x) => x.entry.id === 'kb-adr-one');
+  assert.ok(row && row.valid && row.adrStale.length === 0, JSON.stringify(row?.errors ?? row?.adrStale));
+  assert.equal(kb.adrDocs.find((d) => d.name === 'ADR-0001.md')?.hash, hashText(adrText));
+
+  // 副本与主树同时脏改 ADR：canonical 结论仍只认 HEAD。
+  writeFileSync(adrFile, 'ADR-0001：副本脏改\n');
+  const mainAdrFile = join(main, 'docs', 'ADR', 'ADR-0001.md');
+  writeFileSync(mainAdrFile, 'ADR-0001：主树脏改\n');
+  kb = readPublicKB(wt);
+  row = kb.entries.find((x) => x.entry.id === 'kb-adr-one');
+  assert.equal(row.adrStale.length, 0);
+  assert.equal(kb.adrDocs.find((d) => d.name === 'ADR-0001.md')?.hash, hashText(adrText));
+  const r = await retrieveKnowledge(wt, { query: '合并策略', repos: ['repo-a'], includeMemory: false, includeDraft: true });
+  assert.ok(r.hits.some((h) => h.layer === 'repo-kb' && h.id === 'kb-adr-one'),
+    JSON.stringify({ hits: r.hits, warnings: r.warnings }));
+  assert.ok(!r.warnings.some((w) => w.code === 'stale' && w.id === 'kb-adr-one'));
+  const adrHit = r.hits.find((h) => h.layer === 'repo-canonical' && h.kind === 'adr');
+  assert.ok(adrHit && adrHit.preview.includes('worktree 合并'));
+  assert.ok(!adrHit.preview.includes('脏改'));
+
+  // 合并真正改动后的 ADR：HEAD 变化才让引用失配。
+  gitIn(main, 'checkout', '--', 'docs/ADR/ADR-0001.md');
+  commitAll(wt, 'change adr');
+  mergeWt(main, 'merge adr change');
+  kb = readPublicKB(main);
+  row = kb.entries.find((x) => x.entry.id === 'kb-adr-one');
+  assert.ok(row.adrStale.some((x) => x.id === 'ADR-0001' && x.reason === 'ADR_HASH_MISMATCH'));
 });

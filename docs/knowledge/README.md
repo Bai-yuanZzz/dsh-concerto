@@ -3,7 +3,7 @@
 这里是**仓库协作者可见**的知识层：随 git 版本化、经 PR 审校合并进 main 后，所有合作者和 worktree 都读**合并提交快照**（git 对象，如 `main` 最新提交的 `docs/knowledge/<id>.md`）。它和本机 `.Concerto/` 里的私有记忆是两层，不要混写。
 
 - 私有草稿/未验证采集/本地 verified/会话原文 → 留在 `.Concerto/`，不进本目录。
-- 事实与决策全文 → `docs/ADR/`；本目录只存 `adrRefs` 引用（`ADR-<id>@<16位内容hash>`），ADR 改动导致 hash 不匹配时条目判 `stale` 并告警。
+- 事实与决策全文 → `docs/ADR/`；本目录只存 `adrRefs` 引用（`ADR-<id>@<16位内容hash>`），ADR canonical 快照随条目同样读 git HEAD（不读工作树脏改），HEAD 中 ADR 改动导致 hash 不匹配时条目判 `stale` 并告警。
 - 本目录 canonical 的条目是 `docs/knowledge/<id>.md`；本地对同 id 只保留 `id+hash` 投影（`.Concerto/memory/kb-projection.json`）。同 id 内容冲突时以仓库文件为准，本地条目标 `stale` / `conflict: "repo-canonical"`。
 - **Obsidian 编辑公开层**：可以直接用 Obsidian 打开/阅读 `docs/knowledge/`，但修改必须在 **issue worktree（`.Concerto/worktrees/issue-*`）** 里进行，提交后走 `code_op` 审校、测试、判据闸与 PR 合并流程进入 main。主工作树里的 `docs/knowledge/` 直改不是 canonical（`readPublicKB` 读 git 合并快照，不是脏工作树文件），`writePublicEntry` 也会以 `PUBLISH_REQUIRES_WORKTREE` 拒绝主工作区/普通目录直接写入；不要绕过 PR 直接改 main 分支。
 
