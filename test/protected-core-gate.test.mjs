@@ -22,6 +22,7 @@ import { eventsDir } from '../lib/concerto-memory-events.js';
 import { gitDouble } from './git-double.mjs';
 import { PROTECTED_CORE, protectedCoreHits } from '../lib/concerto-core-guard.js';
 import { patchIdOf } from '../lib/concerto-worktree.js';
+import { reviewSkipIdentity } from '../lib/concerto-skip-policy.js';
 
 const LIB_DIR = fileURLToPath(new URL('../lib/', import.meta.url));
 
@@ -170,6 +171,22 @@ test('受保护核心清单覆盖判据零件与合并锁', () => {
   }
 });
 
+test('能把身份/治理参数传给写守卫的调用方全部受保护（改单张合并绕不过闸）', () => {
+  const callers = [
+    'lib/tools-concerto-set.js',
+    'lib/concerto-dispatch-land.js',
+    'lib/tools-merge.js',
+    'lib/runtime.js',
+    'lib/watcher-command.js',
+    'lib/index-child-end.js',
+  ];
+  for (const f of callers) {
+    assert.ok(PROTECTED_CORE.includes(f), `${f} 应在受保护核心清单`);
+  }
+  const hits = protectedCoreHits({ files: callers.map((path) => ({ path })) });
+  assert.deepEqual(hits, [...callers].sort());
+});
+
 test('合并闸/审校闸的直接 import 闭包全部受保护（机器推导，不靠手抄）', () => {
   const direct = new Set();
   for (const entry of ['concerto-gates-merge.js', 'concerto-review-record.js']) {
@@ -198,13 +215,15 @@ test('继承未过期的 skip：binding 对得上才沿用，保留 expiresAt，
   assert.equal(pid.ok, true);
   assert.ok(pid.patchId, '测试仓库应有非空 diff patch-id');
   const future = new Date(Date.now() + 3600_000).toISOString();
+  const reviewAt = new Date().toISOString();
+  const seededReview = { verdict: 'FAIL', by: 'r1', at: reviewAt, headSha: head };
   await upsertIssue(dir, {
     id: '903', title: 't', status: 'REVIEW', worktree: dir, write_scope: ['**'],
-    review: { verdict: 'FAIL', by: 'r1', at: new Date().toISOString(), headSha: head },
+    review: seededReview,
     reviewSkip: {
       at: new Date(Date.now() - 7200_000).toISOString(), by: 'u', reason: 'pass',
       overrode: 'PASS', expiresAt: future,
-      binding: { verdict: 'FAIL', headSha: head, patchId: pid.patchId },
+      binding: { verdict: 'FAIL', headSha: head, patchId: pid.patchId, patchOk: true, ...reviewSkipIdentity(seededReview) },
     },
   });
   const res = await mergeWorkspace({
@@ -231,13 +250,15 @@ test('旧 skip 留痕完全没有 patchId 字段（#326 前形状）：显式按
   );
   const head = (await git(dir, 'rev-parse HEAD')).stdout.trim();
   const future = new Date(Date.now() + 3600_000).toISOString();
+  const reviewAt = new Date().toISOString();
+  const seededReview = { verdict: 'FAIL', by: 'r1', at: reviewAt, headSha: head };
   await upsertIssue(dir, {
     id: '903b', title: 't', status: 'REVIEW', worktree: dir, write_scope: ['**'],
-    review: { verdict: 'FAIL', by: 'r1', at: new Date().toISOString(), headSha: head },
+    review: seededReview,
     reviewSkip: {
       at: new Date(Date.now() - 7200_000).toISOString(), by: 'u', reason: 'pass',
       overrode: 'PASS', expiresAt: future,
-      binding: { verdict: 'FAIL', headSha: head },
+      binding: { verdict: 'FAIL', headSha: head, patchOk: true, ...reviewSkipIdentity(seededReview) },
     },
   });
   const res = await mergeWorkspace({
@@ -335,4 +356,39 @@ test('旧 skip 绑的是旧 PASS：新审校 FAIL 后不继承，REVIEW_REQUIRED
   assert.equal(res.ok, false, JSON.stringify(res));
   assert.equal(res.code, 'REVIEW_REQUIRED', JSON.stringify(res));
   assert.match(res.reason ?? '', /失效|不一致/);
+});
+
+test('同 HEAD 同 patch 同 verdict，但审校换了新报告/覆盖率：旧 skip 不继承', async () => {
+  const dir = await makeRepo(
+    { 'lib/other.js': 'x\n' },
+    (d) => writeFileSync(join(d, 'lib/other.js'), 'x\ny\n'),
+  );
+  const head = (await git(dir, 'rev-parse HEAD')).stdout.trim();
+  const pid = patchIdOf(dir);
+  assert.equal(pid.ok, true);
+  const oldReview = {
+    verdict: 'FAIL', by: 'r1', at: new Date(Date.now() - 600_000).toISOString(), headSha: head,
+    report: 'VERDICT: FAIL\nTEST-COVERAGE: executed=1/9',
+  };
+  const newReview = {
+    verdict: 'FAIL', by: 'r1', at: new Date().toISOString(), headSha: head,
+    report: 'VERDICT: FAIL\nTEST-COVERAGE: executed=2/9',
+  };
+  const future = new Date(Date.now() + 3600_000).toISOString();
+  await upsertIssue(dir, {
+    id: '909', title: 't', status: 'REVIEW', worktree: dir, write_scope: ['**'],
+    review: newReview,
+    reviewSkip: {
+      at: new Date(Date.now() - 7200_000).toISOString(), by: 'u', reason: 'fail',
+      overrode: 'FAIL', expiresAt: future,
+      binding: { verdict: 'FAIL', headSha: head, patchId: pid.patchId, patchOk: true, ...reviewSkipIdentity(oldReview) },
+    },
+  });
+  const res = await mergeWorkspace({
+    issue: await getIssue(dir, '909'), dir, runCommand: gateFor('909', dir), skipAudit: true, skipTest: true,
+  });
+  assert.equal(res.ok, false, JSON.stringify(res));
+  assert.equal(res.code, 'REVIEW_REQUIRED', JSON.stringify(res));
+  const row = await getIssue(dir, '909');
+  assert.ok(row.reviewSkip?.expiredAt, '失效留痕应写回 expiredAt');
 });

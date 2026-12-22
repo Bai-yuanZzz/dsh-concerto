@@ -295,14 +295,15 @@ test('迁移/行表自洽：行 state 合法', () => {
   for (const row of STATE_ROWS) assert.ok(row.state === null || STATES.includes(row.state), `行 ${row.code} state 非法`);
 });
 
-test('冻结态出边镜像与真闸同口径：worker 带根会话头也过不去，根会话与 system:true 可放行', () => {
+test('冻结态出边镜像与真闸同口径：worker 带根会话头也过不去，system 传参不能绕过，主 Agent 可放行', () => {
   clearMarks();
   try {
     markChild('w-326-state', { role: 'worker', parentId: 'root-326-state', label: 'issue:326state' });
     const forged = { session: { header: { id: 'w-326-state', parentSession: null, origin: 'user' } } };
     assert.equal(transitionTo({ status: 'PARKED' }, 'READY', { agent: forged }).code, WRITE_REFUSALS.FROZEN);
     assert.equal(transitionTo({ status: 'TRIAGING' }, 'PARKED', { agent: forged }).code, WRITE_REFUSALS.FROZEN);
-    assert.equal(transitionTo({ status: 'TRIAGING' }, 'PARKED', { system: true }).ok, true);
+    assert.equal(transitionTo({ status: 'TRIAGING' }, 'PARKED', { system: true }).ok, false);
+    assert.equal(transitionTo({ status: 'TRIAGING' }, 'PARKED', { system: true }).code, WRITE_REFUSALS.FROZEN);
     const root = { session: { header: { id: 'root-326-state', parentSession: null, origin: 'user' } } };
     assert.equal(transitionTo({ status: 'PARKED' }, 'READY', { agent: root }).ok, true);
   } finally { clearMarks(); }

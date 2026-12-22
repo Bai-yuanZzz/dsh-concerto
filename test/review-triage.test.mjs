@@ -507,3 +507,38 @@ test('现场视图：live 把 TRIAGING/PARKED 列进等主管，心跳单独行�
   const text = buildHeartbeatText({ repo: 'r', issues, now: Date.parse('2026-06-01T00:00:00.000Z') });
   assert.match(text, /待分诊 1：#1 · 搁置 1：#2/, text);
 });
+
+for (const status of ['PARKED', 'TRIAGING', 'FAILED']) {
+  test(`迟到/重复的审校 FAIL 事件在 ${status} 单上：不改状态、不写审校、不唤醒主管`, async () => {
+    const wakes = [];
+    const { dir, row } = await finishReviewerFail('326late', {
+      status,
+      reviewRounds: 0,
+      reviewTriage: { attempts: 0, history: [] },
+      onPrompt: (p) => wakes.push(p),
+    });
+    assert.equal(row.status, status);
+    assert.equal(row.reviewRounds, 0);
+    assert.equal(row.reviewTriage?.attempts, 0);
+    assert.equal(row.review?.verdict, undefined, '迟到事件不得写审校结论');
+    assert.equal(wakes.length, 0, '迟到事件不得唤醒主管');
+    assert.match(JSON.stringify(row.progress ?? []), /被忽略/);
+    rmSync(dir, { recursive: true, force: true });
+  });
+}
+
+test('worker 在普通 opts 里塞 system:true 也绕不过冻结态（store 层）', async () => {
+  const dir = await makeRepo();
+  clearMarks();
+  try {
+    await upsertIssue(dir, { id: '326sys', title: 't', status: 'PARKED', closedReason: '' });
+    markChild('w-326sys', { role: 'worker', parentId: 'root-326sys', label: 'issue:326sys' });
+    const r1 = await upsertIssue(dir, { id: '326sys', status: 'READY' }, { agent: { session: { header: { id: 'w-326sys', parentSession: 'root-326sys', origin: 'subagent' } } }, system: true });
+    assert.equal(r1.ok, false, JSON.stringify(r1));
+    assert.equal((await getIssue(dir, '326sys')).status, 'PARKED');
+    await upsertIssue(dir, { id: '326sys', status: 'TRIAGING' }, { agent: ROOT_AGENT });
+    const r2 = await upsertIssue(dir, { id: '326sys', status: 'REVIEW' }, { agent: { session: { header: { id: 'w-326sys', parentSession: 'root-326sys', origin: 'subagent' } } }, system: true });
+    assert.equal(r2.ok, false, JSON.stringify(r2));
+    assert.equal((await getIssue(dir, '326sys')).status, 'TRIAGING');
+  } finally { clearMarks(); cleanup(dir); }
+});

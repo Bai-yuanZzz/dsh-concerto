@@ -4,6 +4,7 @@ import './helpers/coordinate-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { skipIdentityOf } from '../lib/concerto-review-identity.js';
+import { skipBindingOf, sameSkipBinding, resolveSkip } from '../lib/concerto-skip-policy.js';
 import { mergeWorkspace } from '../lib/concerto-gates-merge.js';
 import { clearMarks, markChild } from '../lib/session-roles.js';
 import { ROOT_AGENT } from './helpers/root-agent.mjs';
@@ -42,4 +43,16 @@ test('mergeWorkspace：worker/未知传 skip* 在闸前被拒，根会话可通�
     const root = await mergeWorkspace({ issue, dir: '.', runCommand: noopRun, agent: ROOT_AGENT, skipReview: true });
     assert.notEqual(root.code, 'SKIP_APPROVAL_REQUIRED', JSON.stringify(root));
   } finally { clearMarks(); }
+});
+
+test('patchId 判不出（patchOk:false）标为不可沿用，与空 diff 区分', () => {
+  const future = new Date(Date.now() + 3600_000).toISOString();
+  const emptyDiff = skipBindingOf({ headSha: 'abc', patchId: '', patchOk: true });
+  const unverified = skipBindingOf({ headSha: 'abc', patchId: '', patchOk: false });
+  assert.equal(sameSkipBinding(emptyDiff, emptyDiff), true, '可验证的空 diff 可继承');
+  assert.equal(sameSkipBinding(emptyDiff, unverified), false, '当前判不出 diff 不沿用');
+  assert.equal(sameSkipBinding(unverified, unverified), false, '判不出的留痕不沿用');
+  const res = resolveSkip({ trace: { expiresAt: future, binding: unverified }, explicit: false, binding: emptyDiff });
+  assert.equal(res.skip, false);
+  assert.match(res.reason, /patch-id 判不出|不可验证/);
 });
