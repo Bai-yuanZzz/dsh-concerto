@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 
 import {
   buildPublicEntry,
@@ -428,4 +428,66 @@ test('#337 审校收口：adrStale 与 ADR 检索读 git HEAD 快照，不随工
   kb = readPublicKB(main);
   row = kb.entries.find((x) => x.entry.id === 'kb-adr-one');
   assert.ok(row.adrStale.some((x) => x.id === 'ADR-0001' && x.reason === 'ADR_HASH_MISMATCH'));
+});
+
+test('#337 审校收口：reconcile 读取失败时 fail-closed，不覆盖既有投影', (t) => {
+  const { main } = makeRepo(t);
+  const projDir = join(main, '.Concerto', 'memory');
+  mkdirSync(projDir, { recursive: true });
+  const projFile = join(projDir, 'kb-projection.json');
+  const seed = JSON.stringify({ version: 1, entries: [{ id: 'keep', hash: 'v2:0123456789abcdef' }] });
+  writeFileSync(projFile, seed);
+  const noGit = mkdtempSync(join(tmpdir(), 's3-no-git-'));
+  t.after(() => { try { rmSync(noGit, { recursive: true, force: true }); } catch { /* ignore */ } });
+  const modUrl = new URL('../lib/concerto-public-kb.js', import.meta.url).href;
+  const script = `import { reconcilePublicKB } from ${JSON.stringify(modUrl)};
+const res = await reconcilePublicKB(process.env.TEST_ROOT);
+console.log(JSON.stringify({ ok: res.ok, failed: res.failed, codes: (res.errors || []).map((e) => e.code), projection: res.projection }));`;
+  const env = {};
+  for (const [k, v] of Object.entries(process.env)) if (k.toLowerCase() !== 'path') env[k] = v;
+  env.PATH = noGit;
+  env.TEST_ROOT = main;
+  const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+    encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const res = JSON.parse(out.trim());
+  assert.equal(res.ok, false);
+  assert.equal(res.failed, true);
+  assert.ok(res.codes.includes('MAIN_WORKTREE_UNRESOLVED'), JSON.stringify(res));
+  assert.deepEqual(res.projection, []);
+  assert.equal(readFileSync(projFile, 'utf8'), seed);
+});
+
+test('#337 审校收口：首次对账 canonical 混有 v1/v2 条目即告警 HASH_VERSION_MISMATCH', async (t) => {
+  const { main } = makeRepo(t);
+  const legacy = legacyEntry('kb-mix-v1');
+  writeFileSync(join(main, 'docs', 'knowledge', 'kb-mix-v1.md'), legacyFile(legacy, '旧正文\n'));
+  writeFileSync(join(main, 'docs', 'knowledge', 'kb-mix-v2.md'),
+    stringifyEntry(v2Entry('kb-mix-v2'), '# 标题 kb-mix-v2\n\n正文。\n'));
+  commitAll(main, 'mixed versions');
+  const rec = await reconcilePublicKB(main);
+  assert.equal(rec.ok, true, JSON.stringify(rec));
+  assert.ok(rec.warnings.some((w) => w.code === 'HASH_VERSION_MISMATCH'), JSON.stringify(rec.warnings));
+  assert.deepEqual(new Set(rec.projection.map((e) => hashVersionOf(e.hash))), new Set(['v1', 'v2']));
+});
+
+test('#337 审校收口：未传 repo 时门禁不再跳过 scopeRepos 含本仓检查', async (t) => {
+  const { main, wt } = makeRepo(t);
+  const noCtx = validatePublicEntry(v2Entry('kb-scope-none', { scopeRepos: ['other'] }), {});
+  assert.equal(noCtx.ok, false, JSON.stringify(noCtx.errors));
+  assert.ok(noCtx.errors.some((e) => e.code === 'MISSING_REPO'), JSON.stringify(noCtx.errors));
+  const mism = validatePublicEntry(v2Entry('kb-scope-mism', { scopeRepos: ['other'] }), { root: wt });
+  assert.equal(mism.ok, false, JSON.stringify(mism.errors));
+  assert.ok(mism.errors.some((e) => e.code === 'SCOPE_REPO_MISMATCH'), JSON.stringify(mism.errors));
+  const repo = basename(main);
+  const written = await writePublicEntry(wt, v2Entry('kb-scope-derived', { scopeRepos: [repo] }), {});
+  assert.equal(written.ok, true, JSON.stringify(written.errors));
+});
+
+test('#337 审校收口：writePublicEntry 不再从 entry.body 取正文', async (t) => {
+  const { wt } = makeRepo(t);
+  const res = await writePublicEntry(wt, { ...v2Entry('kb-body-key'), body: '正文' }, { repo: 'repo-a' });
+  assert.equal(res.ok, false, JSON.stringify(res.errors));
+  assert.ok(res.errors.some((e) => e.code === 'UNKNOWN_KEY'), JSON.stringify(res.errors));
+  assert.equal(existsSync(join(wt, 'docs', 'knowledge', 'kb-body-key.md')), false);
 });
