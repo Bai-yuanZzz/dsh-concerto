@@ -1,0 +1,398 @@
+// #336：S2 私有层接入（MdStorePort + ExternalEditIngress）验收用例。
+// 覆盖设计稿 §7 的 H1/H2/H4/H6/H8/H9/H11/H12，以及 S1 低危收口。
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { entryHashV2, fileDigest, parseEntry, stringifyEntry } from '../lib/concerto-entry-codec.js';
+import { entrySidecarPath, readEntrySidecar, sidecarRoot } from '../lib/concerto-knowledge-sidecar.js';
+import { readPrivateIndex } from '../lib/concerto-md-store-port.js';
+import {
+  deletePrivateEntry,
+  privateEntryPath,
+  privateVisibleRoot,
+  readPrivateIndex as readIndex,
+  readReconcileState,
+  repairPrivateFilename,
+  resolveConflict,
+  restorePrivateVersion,
+  writePrivateEntry,
+} from '../lib/concerto-md-store-port.js';
+import {
+  ingestExternalFile,
+  reconcilePrivateEntries,
+  startPrivateWatcher,
+} from '../lib/concerto-external-edit-ingress.js';
+
+function makeRoot() {
+  const root = mkdtempSync(join(tmpdir(), 's2-private-'));
+  mkdirSync(join(root, '.Concerto', 'memory'), { recursive: true });
+  return root;
+}
+
+function cleanup(root) {
+  try { rmSync(root, { recursive: true, force: true }); } catch { /* Windows 句柄延迟释放 */ }
+}
+
+function entryText(id, { level = 'workspace', title = '标题', body = '正文内容。', scopeEnv = '', updatedAt = '2026-12-22T00:00:00.000Z' } = {}) {
+  return [
+    '---',
+    'formatVersion: 2',
+    `id: ${id}`,
+    'type: problem',
+    `level: ${level}`,
+    'status: draft',
+    `title: ${title}`,
+    'symptoms:',
+    '  - "关键词"',
+    'gate: ""',
+    'nongate: ""',
+    'trust: observed',
+    'scopeRepos: []',
+    'scopeFolders: []',
+    'scopeRoles: []',
+    `scopeEnv: '${scopeEnv}'`,
+    'fingerprintGateId: ""',
+    'fingerprintErrorCode: ""',
+    'fingerprintPathClass: ""',
+    'fingerprintCommandClass: ""',
+    'fingerprintErrorSignature: ""',
+    'fingerprintText: ""',
+    'cause: "根因"',
+    'solution: "解法"',
+    'verifyRefs: []',
+    'adrRefs: []',
+    'sourceIssues: []',
+    'supersedes: []',
+    'supersededBy: []',
+    'PR: []',
+    'commits: []',
+    'tags: []',
+    'owner: ""',
+    'shareable: false',
+    'createdAt: "2026-12-22T00:00:00.000Z"',
+    `updatedAt: "${updatedAt}"`,
+    'reviewAfter: ""',
+    '---',
+    '',
+    body,
+    '',
+  ].join('\n');
+}
+
+function entryOf(id, opts) {
+  const parsed = parseEntry(entryText(id, opts), { filename: `${id}.md` });
+  assert.equal(parsed.ok, true, JSON.stringify(parsed.errors));
+  return parsed.entry;
+}
+
+test('#336 H12/H4：私有路径非点目录、无 Obsidian 也可用、校验失败零副作用', async () => {
+  const root = makeRoot();
+  try {
+    const id = 'kb-private-one';
+    const entry = entryOf(id);
+    const created = await writePrivateEntry(root, entry, { body: '正文内容。' });
+    assert.equal(created.ok, true);
+    assert.equal(created.version, 1);
+
+    const file = privateEntryPath(root, id);
+    assert.equal(file, join(root, 'knowledge-private', `${id}.md`));
+    assert.ok(!privateVisibleRoot(root).split(/[\\/]/).some((seg) => seg.startsWith('.')));
+    assert.ok(existsSync(file));
+    // 可见目录里没有任何点开头的路径段；机器字段只落在侧车。
+    const visibleText = readFileSync(file, 'utf8');
+    assert.ok(!visibleText.includes('syncedVersion'));
+    const sidecar = readEntrySidecar(root, id);
+    assert.equal(sidecar.version, 1);
+    assert.equal(sidecar.syncedVersion, 1);
+    assert.equal(sidecar.syncedDigest, sidecar.fileDigest);
+    assert.equal(sidecar.writer, 'agent');
+    assert.equal(readIndex(root).count, 1);
+
+    // 校验失败（私有层不接受 repo 级别）：不落文件、不落索引、不落侧车。
+    const bad = entryOf('kb-private-bad', { level: 'repo' });
+    const rejected = await writePrivateEntry(root, bad, { body: '不应落盘' });
+    assert.equal(rejected.ok, false);
+    assert.ok(rejected.errors.some((e) => e.code === 'LEVEL_NOT_PRIVATE'));
+    assert.equal(existsSync(privateEntryPath(root, 'kb-private-bad')), false);
+    assert.equal(readIndex(root).count, 1);
+    assert.equal(readEntrySidecar(root, 'kb-private-bad'), null);
+  } finally {
+    cleanup(root);
+  }
+});
+
+test('#336 H2：无 baseHash 外部编辑基线判定、旧缓冲/核心前进冲突、显式裁决', async () => {
+  const root = makeRoot();
+  try {
+    const id = 'kb-private-h2';
+    const v1 = await writePrivateEntry(root, entryOf(id, { title: '原始' }), { body: '原始正文。' });
+    assert.equal(v1.ok, true);
+    const v1Text = readFileSync(privateEntryPath(root, id), 'utf8');
+
+    // 外部编辑（无 baseHash）：当前版本 == 同步版本 → 采纳为 version+1 writer:external。
+    const v2Text = entryText(id, { title: '外部改', body: '外部正文。' });
+    writeFileSync(privateEntryPath(root, id), v2Text);
+    const adopted = await ingestExternalFile(root, privateEntryPath(root, id));
+    assert.equal(adopted.ok, true);
+    assert.equal(adopted.status, 'adopted');
+    assert.equal(adopted.version, 2);
+    let sidecar = readEntrySidecar(root, id);
+    assert.equal(sidecar.writer, 'external');
+    assert.equal(sidecar.version, 2);
+    assert.equal(sidecar.parentVersion, 1);
+    assert.equal(sidecar.syncedVersion, 2);
+    assert.equal(sidecar.syncedDigest, fileDigest(v2Text));
+
+    // 核心前进（带 baseHash）→ version 3，但同步指针仍停在 2。
+    const core = await writePrivateEntry(root, entryOf(id, { title: '核心改' }), { body: '核心正文。', baseHash: adopted.entryHash });
+    assert.equal(core.ok, true);
+    assert.equal(core.version, 3);
+    sidecar = readEntrySidecar(root, id);
+    assert.equal(sidecar.syncedVersion, 2);
+    const v3Text = readFileSync(privateEntryPath(root, id), 'utf8');
+
+    // 旧缓冲重放（内容等于版本链旧快照）：判冲突，canonical 不推进、原文不被覆盖。
+    writeFileSync(privateEntryPath(root, id), v1Text);
+    const oldReplay = await ingestExternalFile(root, privateEntryPath(root, id));
+    assert.equal(oldReplay.ok, false);
+    assert.equal(oldReplay.code, 'EXTERNAL_SAVE_CONFLICT');
+    assert.equal(oldReplay.conflict, 'external-save');
+    sidecar = readEntrySidecar(root, id);
+    assert.equal(sidecar.conflict, 'external-save');
+    assert.equal(sidecar.version, 3);
+    assert.equal(sidecar.conflictSnapshots.canonical.version, 3);
+    assert.equal(sidecar.conflictSnapshots.canonical.text, v3Text);
+    assert.equal(sidecar.conflictSnapshots.external.text, v1Text);
+    assert.equal(readIndex(root).entries[id].version, 3);
+
+    // 核心已前进时的全新外部保存同样判冲突（基线不可证明，不自动覆盖）。
+    const v5Text = entryText(id, { title: '另一外部改', body: '另一外部正文。' });
+    writeFileSync(privateEntryPath(root, id), v5Text);
+    const freshConflict = await ingestExternalFile(root, privateEntryPath(root, id));
+    assert.equal(freshConflict.ok, false);
+    assert.equal(freshConflict.code, 'EXTERNAL_SAVE_CONFLICT');
+    assert.equal(readEntrySidecar(root, id).conflictSnapshots.external.text, v5Text);
+
+    // 显式裁决取外部：作为新版本入链、推进同步指针、清冲突。
+    const resolved = await resolveConflict(root, id, { choice: 'external' });
+    assert.equal(resolved.ok, true);
+    assert.equal(resolved.version, 4);
+    assert.equal(readFileSync(privateEntryPath(root, id), 'utf8'), v5Text);
+    sidecar = readEntrySidecar(root, id);
+    assert.equal(sidecar.conflict, undefined);
+    assert.equal(sidecar.syncedVersion, 4);
+    assert.equal(sidecar.syncedDigest, fileDigest(v5Text));
+    assert.equal(readIndex(root).entries[id].version, 4);
+
+    // 版本链恢复：恢复到 v1 作为新版本入链。
+    const restored = await restorePrivateVersion(root, id, 1);
+    assert.equal(restored.ok, true);
+    assert.equal(restored.version, 5);
+    assert.equal(readFileSync(privateEntryPath(root, id), 'utf8'), v1Text);
+  } finally {
+    cleanup(root);
+  }
+});
+
+test('#336 H1/H8：半文件零副作用、完整后收敛；对账幂等且不改核心原文', async () => {
+  const root = makeRoot();
+  try {
+    const id = 'kb-private-h1';
+    const v1 = entryText(id, { title: '完整一', body: '完整正文一。' });
+    const created = await writePrivateEntry(root, entryOf(id, { title: '完整一' }), { body: '完整正文一。' });
+    assert.equal(created.ok, true);
+    const indexBefore = readIndex(root);
+    const sidecarBefore = readEntrySidecar(root, id);
+
+    // 半文件（frontmatter 未闭合）→ INCOMPLETE + 退避，侧车/索引零变化。
+    const half = v1.slice(0, Math.floor(v1.length / 2));
+    writeFileSync(privateEntryPath(root, id), half);
+    const incomplete = await ingestExternalFile(root, privateEntryPath(root, id));
+    assert.equal(incomplete.ok, false);
+    assert.equal(incomplete.status, 'incomplete');
+    assert.equal(incomplete.code, 'INCOMPLETE');
+    assert.equal(incomplete.retryable, true);
+    assert.ok(incomplete.backoffMs >= 1000);
+    assert.deepEqual(readIndex(root), indexBefore);
+    assert.deepEqual(readEntrySidecar(root, id), sidecarBefore);
+
+    // 完整文件 + 对账 → 收敛为 version+1。
+    const v2 = entryText(id, { title: '完整二', body: '完整正文二。' });
+    writeFileSync(privateEntryPath(root, id), v2);
+    const reconciled = await reconcilePrivateEntries(root);
+    assert.equal(reconciled.ok, true);
+    assert.equal(reconciled.index.count, 1);
+    assert.equal(readEntrySidecar(root, id).version, 2);
+    const state = readReconcileState(root);
+    assert.equal(state.entryCount, 1);
+    assert.equal(state.digests[`${id}.md`], fileDigest(v2));
+    assert.ok(state.fingerprint);
+
+    // 再次对账幂等：版本不变、不产生新版本。
+    const again = await reconcilePrivateEntries(root);
+    assert.equal(again.ok, true);
+    assert.equal(readEntrySidecar(root, id).version, 2);
+    const stable = again.results.find((r) => r.filePath === `${id}.md`);
+    assert.equal(stable.status, 'unchanged');
+
+    // 核心写入后对账不覆盖原文、不升版本。
+    const coreWrite = await writePrivateEntry(root, entryOf(id, { title: '核心三' }), { body: '核心正文三。', baseHash: again.index.entries[id].entryHash });
+    assert.equal(coreWrite.ok, true);
+    const afterCore = readFileSync(privateEntryPath(root, id), 'utf8');
+    await reconcilePrivateEntries(root);
+    assert.equal(readFileSync(privateEntryPath(root, id), 'utf8'), afterCore);
+    assert.equal(readEntrySidecar(root, id).version, 3);
+  } finally {
+    cleanup(root);
+  }
+});
+
+test('#336 H6/H9：baseHash 冲突、改名拒收保留旧索引、修复文件名', async () => {
+  const root = makeRoot();
+  try {
+    const id = 'kb-private-h6';
+    const created = await writePrivateEntry(root, entryOf(id, { title: '原标题' }), { body: '原正文。' });
+    assert.equal(created.ok, true);
+    const originalText = readFileSync(privateEntryPath(root, id), 'utf8');
+    const oldHash = created.entryHash;
+
+    // 另一写者先改 → 当前 entryHash 变了。
+    const first = await writePrivateEntry(root, entryOf(id, { title: '先改' }), { body: '先改正文。', baseHash: oldHash });
+    assert.equal(first.ok, true);
+
+    // 拿旧 baseHash 的写者：冲突，不覆盖原文，保留双方快照。
+    const stale = await writePrivateEntry(root, entryOf(id, { title: '后改' }), { body: '后改正文。', baseHash: oldHash });
+    assert.equal(stale.ok, false);
+    assert.equal(stale.code, 'BASE_HASH_MISMATCH');
+    assert.equal(stale.currentVersion, 2);
+    const afterStale = readFileSync(privateEntryPath(root, id), 'utf8');
+    assert.ok(afterStale.includes('先改'));
+    const sidecar = readEntrySidecar(root, id);
+    assert.equal(sidecar.conflict, 'base-hash');
+    assert.ok(sidecar.conflictSnapshots.canonical.text.includes('先改'));
+    assert.ok(sidecar.conflictSnapshots.external.text.includes('后改'));
+    assert.notEqual(originalText, afterStale);
+
+    // 缺 baseHash：拒绝且零副作用。
+    const noBase = await writePrivateEntry(root, entryOf(id, { title: '缺base' }), { body: '缺 base。' });
+    assert.equal(noBase.ok, false);
+    assert.equal(noBase.code, 'BASE_HASH_REQUIRED');
+
+    // 文件名改名但 id 不变 → Ingress 拒 ID_FILENAME_MISMATCH，索引保留旧 id。
+    const renamed = join(privateVisibleRoot(root), 'renamed-file.md');
+    renameSync(privateEntryPath(root, id), renamed);
+    const rejected = await ingestExternalFile(root, renamed);
+    assert.equal(rejected.ok, false);
+    assert.equal(rejected.code, 'ID_FILENAME_MISMATCH');
+    assert.ok(readIndex(root).entries[id]);
+
+    // 显式修复文件名：只能改回 `<id>.md`，id 不变。
+    const repaired = await repairPrivateFilename(root, id);
+    assert.equal(repaired.ok, true);
+    assert.equal(repaired.status, 'repaired');
+    assert.equal(repaired.to, `${id}.md`);
+    assert.equal(repaired.idUnchanged, true);
+    assert.ok(existsSync(privateEntryPath(root, id)));
+    assert.ok(!existsSync(renamed));
+    const reingest = await ingestExternalFile(root, privateEntryPath(root, id));
+    assert.equal(reingest.status, 'unchanged');
+  } finally {
+    cleanup(root);
+  }
+});
+
+test('#336 H11/H12：索引可重建（重建后自愈）、删除墓碑防复活、敏感只记类别', async () => {
+  const root = makeRoot();
+  try {
+    const id = 'kb-private-h11';
+    const text = entryText(id, { title: '索引', body: '正文。' });
+    const created = await writePrivateEntry(root, entryOf(id, { title: '索引' }), { body: '正文。' });
+    assert.equal(created.ok, true);
+
+    // 索引缓存被清空/删除 → reconcile 从侧车重建，条目实体与摘要指纹一致。
+    const indexPath = join(sidecarRoot(root), 'index.json');
+    assert.ok(existsSync(indexPath));
+    unlinkSync(indexPath);
+    const rebuilt = await reconcilePrivateEntries(root);
+    assert.equal(rebuilt.ok, true);
+    assert.equal(rebuilt.index.count, 1);
+    assert.equal(rebuilt.index.entries[id].entryHash, created.entryHash);
+    assert.equal(readIndex(root).count, 1);
+    const state = readReconcileState(root);
+    assert.equal(state.entryCount, 1);
+    assert.equal(state.fingerprint, rebuilt.index.fingerprint);
+
+    // 删除条目：侧车墓碑 + 索引移除 + 文件删除；重放旧内容不复活。
+    const removed = await deletePrivateEntry(root, id);
+    assert.equal(removed.ok, true);
+    assert.equal(removed.status, 'deleted');
+    assert.equal(existsSync(privateEntryPath(root, id)), false);
+    assert.equal(readIndex(root).count, 0);
+    const tombstone = readEntrySidecar(root, id).tombstone;
+    assert.equal(tombstone.fileDigest, created.fileDigest);
+
+    writeFileSync(privateEntryPath(root, id), text);
+    const replay = await ingestExternalFile(root, privateEntryPath(root, id));
+    assert.equal(replay.ok, false);
+    assert.equal(replay.code, 'TOMBSTONED');
+    assert.equal(readIndex(root).count, 0);
+    writeFileSync(privateEntryPath(root, id), text);
+    const reconcileReplay = await reconcilePrivateEntries(root);
+    assert.equal(reconcileReplay.index.count, 0);
+
+    // 敏感命中：只记类别，不记样本；索引不含敏感原文。
+    const secretId = 'kb-private-secret';
+    // 拆开写，避免源码被 secret-in-code 判据误命中（运行时仍是待检样本）。
+    const secret = ['AKIA', 'IOSFODNN7EXAMPLE'].join('');
+    const written = await writePrivateEntry(root, entryOf(secretId, { title: '敏感' }), {
+      body: `包含 ${secret} 的正文。`,
+    });
+    assert.equal(written.ok, true);
+    assert.ok(written.sensitive.length > 0);
+    const sensitiveField = readEntrySidecar(root, secretId).sensitive;
+    assert.equal(sensitiveField.flagged, true);
+    assert.ok(sensitiveField.kinds.length > 0);
+    assert.ok(!JSON.stringify(sensitiveField).includes(secret));
+    assert.ok(!readFileSync(indexPath, 'utf8').includes(secret));
+    assert.ok(readFileSync(privateEntryPath(root, secretId), 'utf8').includes(secret));
+  } finally {
+    cleanup(root);
+  }
+});
+
+test('#336 收口：scopeEnv 值 trim 后 hash 等价；sidecar 拒绝含 .. 的 id', () => {
+  const a = parseEntry(entryText('kb-private-env', { scopeEnv: '{"os":"windows","runtime":"node-22"}' }));
+  const b = parseEntry(entryText('kb-private-env', { scopeEnv: '{"os":"  windows ","runtime":" node-22 "}' }));
+  assert.equal(a.ok, true);
+  assert.equal(b.ok, true);
+  assert.equal(entryHashV2(a.entry, a.body), entryHashV2(b.entry, b.body));
+
+  assert.throws(() => entrySidecarPath(makeRoot(), 'a..b'), (error) => error?.code === 'INVALID_ID');
+});
+
+test('#336 H1 watcher 冒烟：完整文件触发入索引，close 后可回收', async () => {
+  const root = makeRoot();
+  const events = [];
+  const watcher = startPrivateWatcher(root, { debounceMs: 10, onChange: (e) => events.push(e) });
+  try {
+    const id = 'kb-private-watch';
+    const v1 = entryText(id, { title: '旁观', body: '旁观正文。' });
+    mkdirSync(privateVisibleRoot(root), { recursive: true });
+    writeFileSync(join(privateVisibleRoot(root), `${id}.md`), v1);
+    watcher.kick(join(privateVisibleRoot(root), `${id}.md`));
+    const deadline = Date.now() + 3000;
+    while (Date.now() < deadline && !events.some((e) => e.type === 'ingest')) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.ok(events.some((e) => e.type === 'ingest' && e.result?.ok === true), JSON.stringify(events));
+    assert.equal(readIndex(root).entries[id].version, 1);
+  } finally {
+    watcher.close();
+    cleanup(root);
+  }
+});
+
+void readPrivateIndex;
