@@ -22,6 +22,9 @@ import { entrySidecarPath, readEntrySidecar } from '../lib/concerto-knowledge-si
 import { isKnowledgeV2Active, itemToV2, v2ToItem, v2SwitchPath } from '../lib/concerto-knowledge-v2.js';
 import { recordKnowledgeFeedback, addNegativeKnowledge } from '../lib/concerto-knowledge-loop.js';
 import { harvestAndStore } from '../lib/concerto-experience.js';
+import {
+  appendVerifyRecord, validateVerifyRefs, verifyTargetHash, VERIFY_RUNNER_ID,
+} from '../lib/concerto-verify-records.js';
 
 function makeBase() {
   const base = mkdtempSync(join(tmpdir(), 'kb-mig-'));
@@ -535,7 +538,7 @@ test('#339 真 git 仓：apply 回执要求提交迁移产物；commit 后 readP
   } finally { cleanup(main); }
 });
 
-test('#339 崩溃恢复：删掉侧车并重跑 apply 按 id 补齐机器字段；高层写/负结果/反馈/采集走 v2', async () => {
+test('#339 未写 switch 前中断恢复：删掉侧车与 switch 重跑 apply 按 id 补齐机器字段；高层写/负结果/反馈/采集走 v2', async () => {
   const base = makeFixture();
   try {
     const applied = await applyKnowledgeMigration(base);
@@ -564,5 +567,86 @@ test('#339 崩溃恢复：删掉侧车并重跑 apply 按 id 补齐机器字段�
     const items = (await readKnowledge(base)).items;
     assert.ok(items.some((i) => i.rule.includes('迁移后采集仍落 v2')));
     assert.ok(items.some((i) => i.negative?.query === '迁移后负结果'));
+  } finally { cleanup(base); }
+});
+
+test('#339 已切换后 apply 为纯 no-op：删侧车不再补齐', async () => {
+  const base = makeFixture();
+  try {
+    const applied = await applyKnowledgeMigration(base);
+    assert.equal(applied.ok, true);
+    const sidecar = entrySidecarPath(base, 'k-full-1');
+    rmSync(sidecar, { force: true });
+    const again = await applyKnowledgeMigration(base);
+    assert.equal(again.ok, true);
+    assert.equal(again.applied, false);
+    assert.equal(again.alreadySwitched, true);
+    assert.equal(existsSync(sidecar), false);
+  } finally { cleanup(base); }
+});
+
+test('#339 迁移 status 派生与运行时同源：真实成功 VerifyRecord 迁移后仍 verified', async () => {
+  const base = makeBase();
+  try {
+    const legacy = {
+      id: 'k-verified-mig', rule: '已验证条目', detail: '验证正文',
+      tags: ['gate', 'lesson'], repos: ['org/repo'],
+      status: 'verified', verifyRefs: ['v-mig-verified'], createdAt: '2026-01-01T00:00:00.000Z',
+      kind: 'problem', level: 'workspace',
+      problem: { symptom: 'S', rootCause: 'C', solution: 'SOL' },
+      scope: { repos: ['org/repo'], folders: ['lib'], roles: ['worker'] },
+    };
+    const normalized = normalizeKnowledgeItem(legacy, { fromStore: true });
+    appendVerifyRecord(base, {
+      id: 'v-mig-verified', runner: VERIFY_RUNNER_ID, exitCode: 0,
+      targetId: legacy.id, targetHash: verifyTargetHash(normalized),
+      command: 'npm test', at: '2026-01-02T00:00:00.000Z',
+    });
+    writeFileSync(join(base, '.Concerto', 'memory', 'knowledge.json'),
+      `${JSON.stringify({ version: 1, items: [legacy] }, null, 2)}\n`);
+
+    const plan = planKnowledgeMigration(base);
+    assert.equal(plan.ok, true, JSON.stringify(plan.blocked));
+    const planned = plan.private.entries.find((e) => e.id === legacy.id);
+    assert.equal(planned.declaredStatus, 'verified');
+    assert.equal(planned.derivedStatus, 'verified');
+
+    const applied = await applyKnowledgeMigration(base);
+    assert.equal(applied.ok, true, JSON.stringify(applied.errors ?? applied));
+    const rec = readPrivateEntry(base, legacy.id, { mainRoot: base });
+    assert.equal(rec.ok, true);
+    assert.equal(rec.entry.status, 'verified');
+    const item = normalizeKnowledgeItem(v2ToItem(rec.entry, rec.sidecar, rec.body), { fromStore: true });
+    assert.equal(item.status, 'verified');
+    assert.equal(validateVerifyRefs(base, item.verifyRefs, {
+      id: item.id, hash: verifyTargetHash(item),
+    }).ok, true);
+    const read = (await readKnowledge(base)).items.find((i) => i.id === legacy.id);
+    assert.equal(read.status, 'verified');
+  } finally { cleanup(base); }
+});
+
+test('#339 rollback 保留 apply 前已有私有 v2 文件', async () => {
+  const base = makeFixture();
+  try {
+    const privDir = join(base, 'knowledge-private');
+    mkdirSync(privDir, { recursive: true });
+    const preexisting = join(privDir, 'k-preexisting.md');
+    const preText = '---\n{"formatVersion":1,"id":"k-preexisting","type":"fact","level":"workspace","status":"active","title":"已有私有文件"}\n---\n旧私有正文\n';
+    writeFileSync(preexisting, preText);
+
+    const applied = await applyKnowledgeMigration(base);
+    assert.equal(applied.ok, true, JSON.stringify(applied.errors ?? applied));
+    assert.equal(existsSync(preexisting), true);
+
+    const rb = await rollbackKnowledgeMigration(base);
+    assert.equal(rb.ok, true);
+    assert.equal(existsSync(preexisting), true);
+    assert.equal(readFileSync(preexisting, 'utf8'), preText);
+    // apply 新写的私有条目被清理，只留 apply 前已有的文件。
+    assert.deepEqual(
+      readdirSync(privDir).filter((n) => n.endsWith('.md')).sort(),
+      ['k-preexisting.md'],
+    );
   } finally { cleanup(base); }
 });
