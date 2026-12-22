@@ -254,9 +254,9 @@ reviewAfter: ""
 | 归因与状态 | `blame`（`role`/`stage`/`evidence`/`source`）、`invalidBlame`、`signal`（`kind`/`code`）、`conflict`（`repo-canonical`）、`stale` 标记 | 机器写；审计/对账更新 |
 | 来源与复发 | `source`（`repo`/`issue`/`role`/`at`/`key` 对象列表）、`sourceKeys`、`recurrenceLowerBound`、`sameCause` | 机器写；复发计数/跨仓合并 |
 | 升格阻断 | `blockedReason`、`blockedAt`、`expiresAt` | 机器写；自动规则预算 |
-| 验证 | `verifyRefs` 的索引（完整 `VerifyRecord` 仍在 `.Concerto/memory/audit/verify-records.jsonl`）、`lastVerifiedAt` 派生值 | `runVerify` 唯一写者；条目只引用 id |
-| 索引与并发 | 条目索引、`fileDigest`/`entryHash` 缓存、版本链（`version`、`parentVersion`、`writer`（core/agent/external）、最近快照的 `entryHash`/`fileDigest`/正文快照）、`syncedVersion`/`syncedDigest`（上次经外部保存或显式裁决接纳到磁盘的外部基线版本；程序写不推进它；新建与 S4 迁移初始化时取当前 `version`/`fileDigest`，这是唯一例外）、生成号 `generation`、锁/租约、watcher 水位与对账指纹 | 索引/Ingress 写；条目索引与水位可重建，版本链/同步指针是冲突判定的基线，需与条目同事务更新 |
-| 冲突现场 | 外部编辑与 Agent 写入冲突时的双方版本快照（当前 canonical 版本 + 外部保存内容）、`conflict: "external-save"` 原因、待人工处理标记 | Ingress/Core 锁内写；不自动覆盖任一版本 |
+| 验证 | `lastVerifiedAt` 派生值（侧车字段）；**侧车不存 `verifyRefs` 索引**：`verifyRefs` 只留人类 frontmatter，完整 `VerifyRecord` 的唯一存储是 `.Concerto/memory/audit/verify-records.jsonl`，读取时由 `validateVerifyRefs`/`deriveEntryStatus` 现查派生，不复制第二份索引 | `runVerify` 唯一写者；条目只引用 id |
+| 索引与并发 | 条目索引（侧车 `index.json`，可重建缓存）、`fileDigest`/`entryHash` 缓存、版本链（侧车 `history`：`version`、`parentVersion`、`writer`（core/agent/external）、最近快照的 `entryHash`/`fileDigest`/正文快照）、`syncedVersion`/`syncedDigest`（上次经外部保存或显式裁决接纳到磁盘的外部基线版本；程序写不推进它；新建与 S4 迁移初始化时取当前 `version`/`fileDigest`，这是唯一例外）、生成号 `generation`、锁/租约、watcher 水位与对账指纹（侧车 `reconcile.json`） | 索引/Ingress 写；条目索引与水位可重建，版本链/同步指针是冲突判定的基线，需与条目同事务更新 |
+| 冲突现场 | 外部编辑与 Agent 写入冲突时的双方版本快照（侧车 `conflictSnapshots`：当前 canonical 版本 + 外部保存内容）、`conflict: "external-save"`（或 `"base-hash"`）原因、待人工处理标记；删除墓碑 `tombstone`、敏感命中告警 `sensitive`（只记类别不记样本） | Ingress/Core 锁内写；不自动覆盖任一版本 |
 
 侧车不进入公开层，不随 PR 合并，不写进人类 Markdown；迁移时从旧 `knowledge.json` 中抽出的机器字段只进入侧车。表中对象按 `normalizeItem` 的归一化输出逐子键列出（侧车对象保留完整子键，不缩减）；迁移零丢失门槛（§8 S4）按字段与子键逐一核对，新增归一化子键必须同步补进本表。
 
