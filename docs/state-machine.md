@@ -3,7 +3,7 @@
 > 行号按 main `388cb9f34c2d91c405fbb8f5a6c69c433504db3d` 取（#310 收尾时按 main 树逐条重新 `grep -n`；`lib/concerto-state.js` 已在 main 上）—— 一份文档只按一棵树取。
 > `main` 前移后这些 `path:line` 会整体漂移，要重取得按「合并后会落地的那棵树」重新 `grep -n`，别对旧值做加减。
 
-本文件配 `lib/concerto-state.js`（纯数据 + 纯函数）与 `test/concerto-state.test.mjs`（24 个用例）。
+本文件配 `lib/concerto-state.js`（纯数据 + 纯函数）与 `test/concerto-state.test.mjs`（25 个用例）。
 **这三个东西现在都没有接线**：没有任何生产路径 import `concerto-state.js`，合并闸、dispatch、`code_op set` 的行为一行未变。下游若要用，用法是「查好的事实 → `deriveState(record, facts)` → 要拒就带 `code`」，函数在 `lib/concerto-state.js` 里。
 
 ## 1. 八个有写点的状态与它们的写点
@@ -19,7 +19,7 @@
 | `DONE` | `lib/concerto-gate-policy.js:149`（返回值）、`lib/concerto-dispatch-land.js:288`（三分支三元式）+ 归并点 `lib/index-child-end.js:311`/`:369` |
 | `FAILED` | 只有 `lib/concerto-dispatch-land.js:288` 的失败支（子会话失败经 `lib/index-child-end.js:390-392` 的 `settleIssue({ ok:false })` 汇入）；全仓没有 `status: 'FAILED'` 字面量的生产写点 |
 | `TRIAGING` | `lib/index-child-end.js`（审校 FAIL 超轮后转分诊） |
-| `PARKED` | `lib/index-child-end.js`（triage 用尽自动搁置，`opts.system:true`）、`lib/concerto-review-triage.js`（主管 split/park 四动作） |
+| `PARKED` | `lib/index-child-end.js`（triage 用尽自动搁置，走 store 私有通道 `autoParkTriageIssue`）、`lib/concerto-review-triage.js`（主管 split/park 四动作） |
 
 `lib/concerto-store.js:59` 写着 10 值：`PLANNING` 与 `AUDITING` **零生产写点**（逐值 grep 无命中），只有 `code_op set status=<X>` 这条无白名单的人工通道写得进。本单不动它们：`STATES` 只收八个有写点的值，词表本身保留（`docs/state-machine-redesign.md:99`、`:159` 已裁定「删写点不删词」）。
 

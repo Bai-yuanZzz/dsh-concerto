@@ -63,7 +63,7 @@ test('triage 四动作：continue 需 note 并重置轮次；split 1–3 子单�
   assert.equal(applyTriageAction({ action: 'park', note: 'x', resumeWhen: '条件满足', reviewTriage: { attempts: TRIAGE_MAX } }).ok, true);
 });
 
-async function finishReviewerFail(issueId, seed, { onPrompt, dirty, catchEnd } = {}) {
+async function finishReviewerFail(issueId, seed, { onPrompt, dirty, catchEnd, message = 'VERDICT: FAIL' } = {}) {
   const dir = await makeRepo();
   const prepared = await prepareIssue({ dir, issue: { id: issueId, title: 't', folders: ['src'] }, runCommand });
   assert.equal(prepared.ok, true, JSON.stringify(prepared));
@@ -93,7 +93,7 @@ async function finishReviewerFail(issueId, seed, { onPrompt, dirty, catchEnd } =
     makeMemoryFor: () => (async () => ''),
     autoMergeAfterPass: async () => {},
   });
-  const ended = handleChildEnd({ childId: REVIEWER, lastAssistantMessage: 'VERDICT: FAIL', stopReason: 'end_turn' });
+  const ended = handleChildEnd({ childId: REVIEWER, lastAssistantMessage: message, stopReason: 'end_turn' });
   if (catchEnd) await ended.catch(() => {});
   else await ended;
   const row = await getIssue(dir, issueId);
@@ -506,4 +506,64 @@ test('现场视图：live 把 TRIAGING/PARKED 列进等主管，心跳单独行�
   assert.deepEqual(live.stuck, [{ id: '3', why: '失败' }], 'PARKED 不是失败，别混进挂了');
   const text = buildHeartbeatText({ repo: 'r', issues, now: Date.parse('2026-06-01T00:00:00.000Z') });
   assert.match(text, /待分诊 1：#1 · 搁置 1：#2/, text);
+});
+
+for (const status of ['PARKED', 'TRIAGING', 'FAILED']) {
+  test(`迟到/重复的审校 FAIL 事件在 ${status} 单上：不改状态、不写审校、不唤醒主管`, async () => {
+    const wakes = [];
+    const { dir, row } = await finishReviewerFail('326late', {
+      status,
+      reviewRounds: 0,
+      reviewTriage: { attempts: 0, history: [] },
+      onPrompt: (p) => wakes.push(p),
+    });
+    assert.equal(row.status, status);
+    assert.equal(row.reviewRounds, 0);
+    assert.equal(row.reviewTriage?.attempts, 0);
+    assert.equal(row.review?.verdict, undefined, '迟到事件不得写审校结论');
+    assert.equal(wakes.length, 0, '迟到事件不得唤醒主管');
+    assert.match(JSON.stringify(row.progress ?? []), /被忽略/);
+    rmSync(dir, { recursive: true, force: true });
+  });
+}
+
+test('迟到/重复的无 verdict 审校事件在非 REVIEW 单上：不写 reviewGaps/reviewNote/progress', async () => {
+  for (const status of ['PARKED', 'TRIAGING', 'FAILED']) {
+    const { dir, row } = await finishReviewerFail('326late-nov', {
+      status,
+      reviewNote: '原有备注',
+    }, { message: '审校没有给出结论' });
+    try {
+      assert.equal(row.status, status);
+      assert.equal(row.reviewNote, '原有备注', '非 REVIEW 单不得被迟到 gap 改写 reviewNote');
+      assert.equal(row.reviewGaps, undefined, '非 REVIEW 单不得追加 reviewGaps');
+      assert.equal(row.progress?.length ?? 0, 0, '非 REVIEW 单不得追加迟到进度');
+    } finally { cleanup(dir); }
+  }
+});
+
+test('待合并区（REVIEW）的无 verdict 审校仍记录 gap/备注/进度（正例）', async () => {
+  const { dir, row } = await finishReviewerFail('326late-pos', {}, { message: '审校没有给出结论' });
+  try {
+    assert.equal(row.status, 'REVIEW');
+    assert.equal(row.reviewGaps?.length, 1, JSON.stringify(row));
+    assert.ok(String(row.reviewNote ?? '').trim(), JSON.stringify(row));
+    assert.ok(row.progress?.some((p) => /审校未完成/.test(p.text)), JSON.stringify(row.progress));
+  } finally { cleanup(dir); }
+});
+
+test('worker 在普通 opts 里塞 system:true 也绕不过冻结态（store 层）', async () => {
+  const dir = await makeRepo();
+  clearMarks();
+  try {
+    await upsertIssue(dir, { id: '326sys', title: 't', status: 'PARKED', closedReason: '' });
+    markChild('w-326sys', { role: 'worker', parentId: 'root-326sys', label: 'issue:326sys' });
+    const r1 = await upsertIssue(dir, { id: '326sys', status: 'READY' }, { agent: { session: { header: { id: 'w-326sys', parentSession: 'root-326sys', origin: 'subagent' } } }, system: true });
+    assert.equal(r1.ok, false, JSON.stringify(r1));
+    assert.equal((await getIssue(dir, '326sys')).status, 'PARKED');
+    await upsertIssue(dir, { id: '326sys', status: 'TRIAGING' }, { agent: ROOT_AGENT });
+    const r2 = await upsertIssue(dir, { id: '326sys', status: 'REVIEW' }, { agent: { session: { header: { id: 'w-326sys', parentSession: 'root-326sys', origin: 'subagent' } } }, system: true });
+    assert.equal(r2.ok, false, JSON.stringify(r2));
+    assert.equal((await getIssue(dir, '326sys')).status, 'TRIAGING');
+  } finally { clearMarks(); cleanup(dir); }
 });
