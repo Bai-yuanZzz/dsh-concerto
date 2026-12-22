@@ -13,6 +13,10 @@ node_modules/
 *.log
 unlag-reload.log
 
+# Obsidian 知识库：私有可见目录（不入库）与编辑器元数据
+knowledge-private/
+.obsidian/
+
 # 编辑器 / 系统
 .vscode/
 .idea/
