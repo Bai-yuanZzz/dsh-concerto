@@ -22,6 +22,7 @@ import {
   repairPrivateFilename,
   resolveConflict,
   restorePrivateVersion,
+  withPrivateStoreLock,
   writePrivateEntry,
 } from '../lib/concerto-md-store-port.js';
 import {
@@ -287,15 +288,17 @@ test('#336 H1/H8：半文件零副作用、完整后收敛；对账幂等且不�
   }
 });
 
-test('#336 H2 回归：外部已保存未入索引时，旧 baseHash 写入以磁盘为准判冲突且不覆盖', async () => {
+test('#336 H2 回归：外部已保存未入索引时，磁盘与侧车 canonical 不一致即拒写且不覆盖', async () => {
   const root = makeRoot();
   try {
     const id = 'kb-private-disk-baseline';
     const v1 = await writePrivateEntry(root, entryOf(id, { title: '原始' }), { body: '原始正文。' });
     assert.equal(v1.ok, true);
+    const canonicalText = readFileSync(privateEntryPath(root, id), 'utf8');
     const externalText = entryText(id, { title: '外部保存', body: '外部正文。' });
     writeFileSync(privateEntryPath(root, id), externalText);
 
+    // 旧 baseHash 与磁盘基线任一不一致都必须拒写：canonical 是侧车 v1，磁盘外部内容只进冲突现场。
     const stale = await writePrivateEntry(root, entryOf(id, { title: 'Agent写' }), {
       body: 'Agent正文。',
       baseHash: v1.entryHash,
@@ -305,19 +308,78 @@ test('#336 H2 回归：外部已保存未入索引时，旧 baseHash 写入以�
     assert.equal(readFileSync(privateEntryPath(root, id), 'utf8'), externalText, '外部原文不得被覆盖');
     const sidecar = readEntrySidecar(root, id);
     assert.equal(sidecar.conflict, 'base-hash');
-    assert.equal(sidecar.conflictSnapshots.canonical.text, externalText, '外部内容必须进冲突现场');
-    assert.ok(sidecar.history.some((h) => h.text === externalText), '外部内容也留在版本链');
+    assert.equal(sidecar.conflictSnapshots.canonical.text, canonicalText, 'canonical 仍是侧车当前版本');
+    assert.equal(sidecar.conflictSnapshots.external.text, externalText, '外部磁盘内容必须进冲突现场');
+    assert.ok(!sidecar.history.some((h) => h.text === externalText), '未采纳的外部内容不得覆盖版本链');
 
-    // 以磁盘当前内容 hash 为基线重试：成功写入，外部基线仍在版本链。
+    // 以磁盘当前内容 hash 为基线同样不行：磁盘 != 侧车 canonical。
     const parsed = parseEntry(externalText, { filename: `${id}.md` });
     assert.equal(parsed.ok, true);
     const diskHash = entryHashV2(parsed.entry, parsed.body);
-    const written = await writePrivateEntry(root, entryOf(id, { title: 'Agent写' }), {
+    const diskBaseline = await writePrivateEntry(root, entryOf(id, { title: 'Agent写' }), {
       body: 'Agent正文。',
       baseHash: diskHash,
     });
+    assert.equal(diskBaseline.ok, false);
+    assert.equal(diskBaseline.code, 'BASE_HASH_MISMATCH');
+    assert.equal(readFileSync(privateEntryPath(root, id), 'utf8'), externalText, '外部原文仍不得被覆盖');
+
+    // 先让外部保存入索引（version 2），再以 canonical hash 写入才成立，外部基线留在版本链。
+    const ingested = await ingestExternalFile(root, privateEntryPath(root, id));
+    assert.equal(ingested.ok, true);
+    assert.equal(ingested.version, 2);
+    const written = await writePrivateEntry(root, entryOf(id, { title: 'Agent写' }), {
+      body: 'Agent正文。',
+      baseHash: ingested.entryHash,
+    });
     assert.equal(written.ok, true);
     assert.ok(readEntrySidecar(root, id).history.some((h) => h.text === externalText));
+  } finally {
+    cleanup(root);
+  }
+});
+
+test('#336 H2 回归：旧缓冲写回磁盘 A 时以 A 的 hash 写 C 失败，canonical B 仍在版本链可恢复', async () => {
+  const root = makeRoot();
+  try {
+    const id = 'kb-private-old-buffer';
+    const v1 = await writePrivateEntry(root, entryOf(id, { title: '原始' }), { body: '原始正文。' });
+    assert.equal(v1.ok, true);
+    const v1Text = readFileSync(privateEntryPath(root, id), 'utf8');
+    const v2 = await writePrivateEntry(root, entryOf(id, { title: '核心B' }), {
+      body: '核心B正文。',
+      baseHash: v1.entryHash,
+    });
+    assert.equal(v2.ok, true);
+    assert.equal(v2.version, 2);
+    const bText = readFileSync(privateEntryPath(root, id), 'utf8');
+    const parsedB = parseEntry(bText, { filename: `${id}.md` });
+    const bHash = entryHashV2(parsedB.entry, parsedB.body);
+
+    // Obsidian 旧缓冲把 v1（A）写回磁盘，尚未入索引。
+    writeFileSync(privateEntryPath(root, id), v1Text);
+    const parsedA = parseEntry(v1Text, { filename: `${id}.md` });
+    const aHash = entryHashV2(parsedA.entry, parsedA.body);
+
+    // Agent 以磁盘 A 的 hash 写 C：必须失败，B 不得从 canonical/版本链消失。
+    const c = await writePrivateEntry(root, entryOf(id, { title: 'AgentC' }), {
+      body: 'AgentC正文。',
+      baseHash: aHash,
+    });
+    assert.equal(c.ok, false);
+    assert.equal(c.code, 'BASE_HASH_MISMATCH');
+    const sidecar = readEntrySidecar(root, id);
+    assert.equal(sidecar.version, 2);
+    assert.equal(sidecar.entryHash, bHash);
+    assert.ok(sidecar.history.some((h) => h.version === 2 && h.text === bText), 'B 快照仍在版本链');
+    assert.equal(sidecar.conflictSnapshots.canonical.text, bText, 'canonical 快照必须是 B');
+    assert.equal(sidecar.conflictSnapshots.external.text, v1Text, '磁盘 A 只进冲突现场');
+    assert.equal(readFileSync(privateEntryPath(root, id), 'utf8'), v1Text, '磁盘内容不得被静默覆盖');
+
+    // 恢复 canonical B：新版本写回磁盘，B 可恢复。
+    const restored = await restorePrivateVersion(root, id, 2);
+    assert.equal(restored.ok, true);
+    assert.equal(readFileSync(privateEntryPath(root, id), 'utf8'), bText);
   } finally {
     cleanup(root);
   }
@@ -522,6 +584,127 @@ test('#336 H11：索引与文件同时消失时不按侧车重建幽灵条目', 
     assert.equal(reconciled.index.count, 0);
     assert.equal(readIndex(root).entries[id], undefined);
     assert.ok(readEntrySidecar(root, id).tombstone);
+  } finally {
+    cleanup(root);
+  }
+});
+
+test('#336 H1/H11 回归：索引缺失 + 半文件（截断在 id 行前）对账不得删原文/落墓碑，文件真删才清', async () => {
+  const root = makeRoot();
+  try {
+    const id = 'kb-private-truncated';
+    const created = await writePrivateEntry(root, entryOf(id, { title: '半文件' }), { body: '半文件正文。' });
+    assert.equal(created.ok, true);
+    const file = privateEntryPath(root, id);
+    const fullText = readFileSync(file, 'utf8');
+    const truncated = fullText.slice(0, fullText.indexOf('id:'));
+    writeFileSync(file, truncated);
+    unlinkSync(join(sidecarRoot(root), 'index.json'));
+
+    const reconciled = await reconcilePrivateEntries(root);
+    assert.equal(reconciled.ok, true);
+    assert.equal(existsSync(file), true, '半文件实体不得被删除');
+    assert.equal(readFileSync(file, 'utf8'), truncated, '半文件原文不得被改写');
+    const sidecar = readEntrySidecar(root, id);
+    assert.equal(sidecar.tombstone, undefined, '解析不出 id 不得落墓碑');
+    assert.equal(sidecar.entryHash, created.entryHash, '侧车 canonical 保持不变');
+    assert.equal(readIndex(root).entries[id]?.entryHash, created.entryHash, '索引应按侧车重建恢复');
+    const outcome = reconciled.results.find((r) => r.filePath === `${id}.md`);
+    assert.equal(outcome.status, 'incomplete');
+
+    // 文件实体确实不存在了才走删除墓碑。
+    unlinkSync(file);
+    const removed = await reconcilePrivateEntries(root);
+    assert.equal(removed.ok, true);
+    assert.equal(readIndex(root).entries[id], undefined);
+    assert.ok(readEntrySidecar(root, id).tombstone, '文件真删后落墓碑');
+  } finally {
+    cleanup(root);
+  }
+});
+
+test('#336 并发回归：ingest 在锁内稳定读，持锁期间改写磁盘则采纳最终磁盘内容', async () => {
+  const root = makeRoot();
+  try {
+    const id = 'kb-private-race';
+    const created = await writePrivateEntry(root, entryOf(id, { title: '初版' }), { body: '初版正文。' });
+    assert.equal(created.ok, true);
+    const file = privateEntryPath(root, id);
+    const xText = entryText(id, { title: 'external X', body: 'X 正文。' });
+    const aText = entryText(id, { title: 'final A', body: 'A 正文。' });
+    const parsedA = parseEntry(aText, { filename: `${id}.md` });
+    const aHash = entryHashV2(parsedA.entry, parsedA.body);
+
+    let ingestPromise;
+    await withPrivateStoreLock(root, async () => {
+      writeFileSync(file, xText);
+      // ingest 先起跑但在锁外等锁；持锁期间磁盘被改写为 A，释放后必须读到 A 而不是 X。
+      ingestPromise = ingestExternalFile(root, file);
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      writeFileSync(file, aText);
+    });
+    const result = await ingestPromise;
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.equal(result.status, 'adopted');
+    assert.equal(result.entryHash, aHash);
+    const diskParsed = parseEntry(readFileSync(file, 'utf8'), { filename: `${id}.md` });
+    assert.equal(entryHashV2(diskParsed.entry, diskParsed.body), aHash);
+    assert.equal(readIndex(root).entries[id].entryHash, aHash, '索引 entryHash 必须等于磁盘最终 hash');
+  } finally {
+    cleanup(root);
+  }
+});
+
+test('#336 低危回归：parseErrorKind 对照 codec 实际错误码（超行数/超深嵌套/超大文件均 invalid 不可重试）', async () => {
+  const root = makeRoot();
+  try {
+    const id = 'kb-private-parse-kind';
+    const created = await writePrivateEntry(root, entryOf(id, { title: '原版' }), { body: '原版正文。' });
+    assert.equal(created.ok, true);
+    const file = privateEntryPath(root, id);
+    const sidecarBefore = readEntrySidecar(root, id);
+    const indexBefore = readIndex(root);
+
+    const tooManyLines = entryText(id, { title: '超行', body: Array.from({ length: 2100 }, () => '行').join('\n') });
+    writeFileSync(file, tooManyLines);
+    const linesResult = await ingestExternalFile(root, file);
+    assert.equal(linesResult.ok, false);
+    assert.equal(linesResult.status, 'invalid');
+    assert.equal(linesResult.code, 'TOO_MANY_LINES');
+    assert.equal(linesResult.retryable, false);
+
+    const tooDeep = [
+      '---',
+      'formatVersion: 2',
+      `id: ${id}`,
+      'deep:',
+      '  a:',
+      '    b:',
+      '      c:',
+      '        d:',
+      '          e: 1',
+      '---',
+      '',
+      '正文。',
+    ].join('\n');
+    writeFileSync(file, tooDeep);
+    const deepResult = await ingestExternalFile(root, file);
+    assert.equal(deepResult.ok, false);
+    assert.equal(deepResult.status, 'invalid');
+    assert.equal(deepResult.code, 'NESTING_TOO_DEEP');
+    assert.equal(deepResult.retryable, false);
+
+    const tooLarge = entryText(id, { title: '超大', body: 'x'.repeat(256 * 1024 + 1) });
+    writeFileSync(file, tooLarge);
+    const largeResult = await ingestExternalFile(root, file);
+    assert.equal(largeResult.ok, false);
+    assert.equal(largeResult.status, 'invalid');
+    assert.equal(largeResult.code, 'FILE_TOO_LARGE');
+    assert.equal(largeResult.retryable, false);
+
+    // 确定性拒绝全程零副作用（侧车/索引不变）。
+    assert.deepEqual(readEntrySidecar(root, id), sidecarBefore);
+    assert.deepEqual(readIndex(root), indexBefore);
   } finally {
     cleanup(root);
   }
