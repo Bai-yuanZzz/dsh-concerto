@@ -27,7 +27,7 @@
 - 公开层（`docs/knowledge`、`docs/ADR`）与私有层（本机可见目录）**共用同一套 Markdown 文件格式、Entry 编解码器和校验器**；差异只在存储策略、`level` 与写入门禁。
 - 把人类知识与机器热状态（`hits`、`feedback`、`promotion`、`hardening`、`blame`、blocked 状态、verify 记录、索引等）物理分离，避免 Obsidian 保存旧缓冲区时覆盖机器写入。
 - 显式定义两处真正的分叉：公开/私有的权威归属与写入门禁；文件外部编辑/服务调用的入口（`ExternalEditIngress`）。
-- 给出可拆实现单的分阶段落地计划、机制层隐患收口与可断言验收，以及已拍板的决策清单（§9）。
+- 给出可拆实现单的分阶段落地计划、机制层隐患收口与可断言验收，以及已定稿的决策清单（§9）。
 - 明确现有 `knowledge.json` 与公开层 JSON frontmatter 只做**一次性迁移输入**，迁移后只有一条写路径，不双写。
 
 ### 1.2 非目标
@@ -245,7 +245,7 @@ reviewAfter: ""
 
 ### 4.4 机器侧车字段清单（拟新增，私有、gitignored）
 
-侧车目录建议固定为 `.Concerto/memory/knowledge-sidecar/`，按条目/事件分文件，避免整库单文件热点。字段按类别：
+侧车目录已定为 `.Concerto/memory/knowledge-sidecar/`，按条目/事件分文件，避免整库单文件热点（§9 决策 7）。字段按类别：
 
 | 类别 | 字段/内容 | 归属 |
 |---|---|---|
@@ -335,7 +335,7 @@ reviewAfter: ""
 | 阶段 | 交付物 | 前置决策 | 退出门槛 | 机制层收口（根源）vs 表面补丁 | 可断言验收 |
 |---|---|---|---|---|---|
 | S0 选型与契约冻结 | 决策记录；`package.json` 直接依赖 `yaml@2.9.1`（ISC）+ lockfile 锁定 integrity；`.gitignore` 增补 `knowledge-private/` + `.obsidian/`（见 §6.4）；`EntryCodec v2` 契约测试夹具（覆盖 v1 JSON/`knowledge.json` 输入样本、v2 示例、畸形输入） | 已决决策 1（目录名 `knowledge-private/`，位置已定，见 §6.4）、2（YAML 库 `yaml@2.9.1`）及决策 4 的迁移窗口原则 | 决策已定稿（§9）；依赖锁定；忽略契约落地且 `git check-ignore` 命中；契约夹具评审通过；不改运行时写路径 | 根源：选型集中到单模块与 lockfile；不用传递依赖；忽略契约前置而非事后手补 | `npm ls` 显示直接依赖 `yaml@2.9.1`；grep 仅 codec 导入解析库；codec round-trip/畸形夹具全通过；`git check-ignore -v -- knowledge-private/probe.md` 与 `git check-ignore -v -- .obsidian/app.json` 均命中 `.gitignore`（§7 H10、H12） |
-| S1 v2 格式 + 侧车 | `EntryCodec v2`、`Validator / Canonicalizer`、侧车读写与机器字段清单；`status` 由 `VerifyRecord` 派生；语义 hash 与 `fileDigest` 分离 | S0 完成；侧车目录名/布局拍板 | 旧数据只读兼容；侧车与人类文档物理分离；单测覆盖 4.2 示例 | 根源：机器字段移出人类文档并在校验层拒绝混入；语义 hash 而非原文 hash | 4.2 示例双向往返一致；YAML 重排 `entryHash` 不变；含 `hits`/`feedback` 的人类文档被拒；伪造 `status: verified` 无记录时降级（§7 H4、H6、H7） |
+| S1 v2 格式 + 侧车 | `EntryCodec v2`、`Validator / Canonicalizer`、侧车读写与机器字段清单；`status` 由 `VerifyRecord` 派生；语义 hash 与 `fileDigest` 分离 | S0 完成；已决决策 7（侧车目录 `.Concerto/memory/knowledge-sidecar/`、按条目/事件分文件布局） | 旧数据只读兼容；侧车与人类文档物理分离；单测覆盖 4.2 示例 | 根源：机器字段移出人类文档并在校验层拒绝混入；语义 hash 而非原文 hash | 4.2 示例双向往返一致；YAML 重排 `entryHash` 不变；含 `hits`/`feedback` 的人类文档被拒；伪造 `status: verified` 无记录时降级（§7 H4、H6、H7） |
 | S2 私有层接入 | 私有可见目录 `MdStorePort`、`ExternalEditIngress`（监听+对账）、版本链/同步指针与冲突现场、显式修复文件名/删除流程 | 已决决策 1（目录名 `knowledge-private/`）；S1 | 无 Obsidian 与有 Obsidian 私有路径行为一致；坏事件零副作用；打开 vault 并保存私有条目后主工作树仍干净 | 根源：锁+Agent `baseHash`+外部保存版本链基线判定+稳定读+对账水位；不靠 watcher 单点；忽略契约前置（§6.4） | §7 H1、H2、H4、H6、H8、H9、H11、H12 的验收用例全部通过（H2 含无 `baseHash` 的旧缓冲覆盖场景与新建/迁移同步指针初值）；私有路径无 PR 但校验失败不落索引；`git status --porcelain -uall` 为空且 `mergeStatus` 不返回 `USER_DRIFT`（H12） |
 | S3 公开层接线 | 公开 `MdStorePort` + `PublicWriteGate`；公开 canonical 按合并提交快照读取；`KB_PROJECTION_REL` 只存 `{id,hash}`；`reconcilePublicKB`/`writePublicEntry` 适配 v2；创建 `docs/ADR/` 目录、模板与 README（已决决策 6）；保留 worktree→审校/测试/判据→PR | S1、S2；已决决策 3（S1–S4 不做 Obsidian 编辑会话命令）、6（本阶段创建 `docs/ADR`） | 任何公开写入绕不开 worktree 与 PR；主仓直改不进 canonical | 根源：门禁在入口+git 快照读取；不在合并后补救 | §7 H2、H3、H5、H7 的验收通过；主仓脏树触发 `USER_DRIFT`；公开文件校验失败不投影/不降级本地 |
 | S4 一次性迁移与切换 | 一次性迁移器（`knowledge.json` + 现有 `docs/knowledge/*.md` JSON frontmatter → v2 Markdown + 侧车）；dry-run 报告（逐条计数、逐字段落点、冲突/丢弃原因、v1 视图重建的 `oldHash` vs `v1RecomputedHash`）；切换窗口与回滚快照；旧写路径冻结（只读/拒写）；迁移在 Obsidian 关闭且 v2 文件写完的前提下初始化 `syncedVersion`/`syncedDigest`（= 当前 `version`/`fileDigest`） | 已决决策 4（无在飞写入的单次维护窗口，先 dry-run + 快照、原子切换，回滚快照保留到 S4 验收通过）、5（S4 切换后旧格式只读归档：至少 7 天且无回滚后运行时不读不写并移入 `.Concerto/memory/archive/v1/`，删除另行开单带审计）；S1–S3 | 迁移前后条目计数与 id 集合可对账；§4.2.1/§4.4 覆盖 `normalizeItem` 每个字段及其嵌套子键（含 `feedback` 四键 `hits`/`failures`/`lastHitAt`/`lastFailedAt`）且迁移产物零未知键；重跑幂等；旧路径拒绝写入；无双写代码路径；`problem.solution` 缺失的老条目 `solution` 回退取 `detail`（空串不回退）；dry-run 用 v1 原算法重建的 hash 与旧公开文件 `pub.hash` 一致（不一致进对账冲突报告，见 §4.3.3） | 根源：单一写路径 + 显式迁移器 + 按 hash 版本分派对账；不保留「新旧双写一段时间」 | 基线样本（含取数时点 203 条旧条目，实施前重新取数）迁移后 id 全集一致、机器字段只在侧车；私有 `rule`→`title`、`detail`→正文、`problem.*`→`symptoms`/`cause`/`solution`/`scopeEnv`（无 `problem.solution` 时 `solution` 取 `detail`，且 `detail` 仍进正文）、`gate`/`nongate`/`trust`/`supersedes`/`supersededBy` 在 human/正文有对应值、`source`/`negative` 等在侧车；`PR`/`commits`/`owner` 原样留在人类 frontmatter；迁移产物初始 `syncedVersion == version`、`syncedDigest == fileDigest`，Obsidian 关闭后首次外部保存被采纳为 `version+1`（§7 H2）；重复运行无新增；向旧 `knowledge.json` 写入返回拒绝；关闭迁移器后仅 v2 路径可写（§7 H4）；无 `problem.solution` 的公开样本 dry-run 的 v1 重建 hash 与旧文件一致（含非空 `lastVerifiedAt`），切换后写入 `v2:` entryHash 并按版本分派对账、不与 v1 混算、不误报 `stale`/`conflict` |
@@ -350,7 +350,7 @@ reviewAfter: ""
 
 ## 9. 已决决策（2026-12-22）
 
-以下 6 项已按用户授权定稿；各阶段实现单以本节为准。
+以下 7 项已按用户授权定稿；各阶段实现单以本节为准。
 
 | 编号 | 决策事项 | 定稿结论 |
 |---|---|---|
@@ -360,3 +360,4 @@ reviewAfter: ""
 | 4 | 迁移切换窗口 | 选无在飞写入（无 RUNNING/REVIEW 写入、暂停 watcher/后台任务）的单次维护窗口；先 dry-run + 快照（旧知识 JSON、公开层、侧车、索引），原子切换；回滚快照保留到 S4 验收通过 |
 | 5 | 旧格式废弃时点 | S4 切换后旧 `knowledge.json` 与 JSON frontmatter 仅只读归档；至少 7 天且无回滚后，运行时不读不写，归档移到 `.Concerto/memory/archive/v1/`；删除另行开单并带审计 |
 | 6 | `docs/ADR` 目录创建时点 | 在 S3 公开层接线阶段创建 `docs/ADR/` 目录、模板与 README；不在 S0/S1/S2 提前创建 |
+| 7 | 侧车目录与布局 | 机器侧车目录定为 `.Concerto/memory/knowledge-sidecar/`，按条目/事件分文件（§4.4），避免整库单文件热点；随 `.Concerto/` 被 gitignore，不进入公开层与人类文档 |
