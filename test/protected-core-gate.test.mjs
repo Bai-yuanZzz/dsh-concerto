@@ -8,7 +8,7 @@ import './helpers/coordinate-home.mjs';
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, renameSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, renameSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -75,6 +75,24 @@ test('改受保护核心 → APPROVING，台账落状态', async () => {
   assert.equal(res.ok, false, JSON.stringify(res));
   assert.equal(res.code, 'APPROVAL_REQUIRED', JSON.stringify(res));
   const row = await getIssue(dir, '900');
+  assert.equal(row.status, 'APPROVING');
+  assert.ok(row.approving?.risks?.some((r) => r.id === 'protected-core'), JSON.stringify(row.approving));
+});
+
+test('改身份转发入口（tools-op）→ APPROVING，台账落状态', async () => {
+  const dir = await makeRepo(
+    { 'lib/tools-op.js': '// bridge\n', 'lib/other.js': 'x\n' },
+    (d) => writeFileSync(join(d, 'lib/tools-op.js'), '// bridge\n// touched\n'),
+  );
+  const issue = await upsertIssue(dir, {
+    id: '900b', title: 't', status: 'REVIEW', worktree: dir, write_scope: ['**'], review: PASS_REVIEW,
+  });
+  const res = await mergeWorkspace({
+    issue, dir, runCommand: gateFor('900b', dir), skipAudit: true, skipTest: true,
+  });
+  assert.equal(res.ok, false, JSON.stringify(res));
+  assert.equal(res.code, 'APPROVAL_REQUIRED', JSON.stringify(res));
+  const row = await getIssue(dir, '900b');
   assert.equal(row.status, 'APPROVING');
   assert.ok(row.approving?.risks?.some((r) => r.id === 'protected-core'), JSON.stringify(row.approving));
 });
@@ -187,6 +205,26 @@ test('能把身份/治理参数传给写守卫的调用方全部受保护（改�
   }
   const hits = protectedCoreHits({ files: callers.map((path) => ({ path })) });
   assert.deepEqual(hits, [...callers].sort());
+});
+
+test('身份转发入口全部受保护（机器推导：扫 lib/ 的身份谓词与 agent/exec 转发）', () => {
+  const IDENTITY_PRED = /\b(?:reviewIdentityOf|auditIdentityOf|approvalIdentityOf|skipIdentityOf|skipGrantIdentityOf)\b/;
+  const AGENT_FORWARD = /\b(?:exec|context|opts)\s*\??\.\s*agent\b/;
+  const OP_BRIDGE = /opRegistry\.run\(/;
+  const hits = [];
+  for (const name of readdirSync(LIB_DIR)) {
+    if (!/\.(?:js|mjs)$/.test(name) || /-demo/.test(name)) continue;
+    const src = readFileSync(join(LIB_DIR, name), 'utf8')
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/^\s*\/\/.*$/gm, '');
+    if (IDENTITY_PRED.test(src) || AGENT_FORWARD.test(src) || OP_BRIDGE.test(src)) hits.push(`lib/${name}`);
+  }
+  assert.ok(hits.length >= 10, `至少应扫出 10 个身份转发入口，实际 ${hits.length}`);
+  for (const p of hits) {
+    assert.ok(PROTECTED_CORE.includes(p), `${p} 是身份转发入口，漏在受保护核心清单之外`);
+  }
+  const diffHits = protectedCoreHits({ files: hits.map((path) => ({ path })) });
+  assert.deepEqual(diffHits, [...hits].sort(), 'protectedCoreHits 必须命中全部身份转发入口');
 });
 
 test('合并闸/审校闸的直接 import 闭包全部受保护（机器推导，不靠手抄）', () => {
