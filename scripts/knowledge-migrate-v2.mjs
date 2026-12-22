@@ -11,7 +11,6 @@
  * --root 缺省为当前目录（解析到主工作区根）；迁移/回滚拒绝在 linked worktree 里执行。
  */
 import { applyKnowledgeMigration, planKnowledgeMigration, rollbackKnowledgeMigration } from '../lib/concerto-knowledge-migration.js';
-import { privateRootOf } from '../lib/concerto-private-root.js';
 
 function parseArgs(argv) {
   const args = { mode: 'dry-run', root: '', json: false };
@@ -51,7 +50,8 @@ function printPlan(plan) {
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
-  const root = args.root ? privateRootOf(args.root) : privateRootOf(process.cwd());
+  // 传原始 root：迁移器要先用它判定是否 linked worktree，再解析私有主工作树根。
+  const root = args.root || process.cwd();
   if (args.mode === 'dry-run') {
     const plan = planKnowledgeMigration(root);
     if (args.json) { console.log(JSON.stringify(plan, null, 2)); }
@@ -70,6 +70,10 @@ async function main() {
       console.log(`apply ${res.alreadySwitched ? '（已切换，no-op）' : '完成'}: root=${res.root}`);
       if (res.counts) console.log(`create=${res.counts.create} skip=${res.counts.skip} blocked=${res.counts.blocked}`);
       if (res.snapshot) console.log(`快照: ${res.snapshot}`);
+      for (const w of res.warnings ?? []) console.log(`警告 ${w.code} ${w.msg}`);
+      if (res.publicCommitRequired) {
+        console.log('下一步（必须在恢复运行时前完成）: git add docs/knowledge && git commit -m "chore: migrate knowledge to v2"');
+      }
     }
     if (!res.ok) process.exitCode = 1;
     return;

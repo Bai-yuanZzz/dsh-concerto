@@ -117,13 +117,20 @@ test('#336 H12/H4：私有路径非点目录、无 Obsidian 也可用、校验�
     assert.equal(sidecar.writer, 'agent');
     assert.equal(readIndex(root).count, 1);
 
-    // 校验失败（私有层不接受 repo 级别）：不落文件、不落索引、不落侧车。
-    const bad = entryOf('kb-private-bad', { level: 'repo' });
+    // §4.2.1：level 是共用枚举，私有层可保存 repo 级本地候选（迁移后发布候选需要）。
+    const repoEntry = entryOf('kb-private-repo', { level: 'repo' });
+    const repoAccepted = await writePrivateEntry(root, repoEntry, { body: 'repo 级本地候选。' });
+    assert.equal(repoAccepted.ok, true);
+    assert.equal(readIndex(root).count, 2);
+    assert.equal(readEntrySidecar(root, 'kb-private-repo').version, 1);
+
+    // 非法枚举：不落文件、不落索引、不落侧车。
+    const bad = { ...entryOf('kb-private-bad', { level: 'workspace' }), level: 'global' };
     const rejected = await writePrivateEntry(root, bad, { body: '不应落盘' });
     assert.equal(rejected.ok, false);
-    assert.ok(rejected.errors.some((e) => e.code === 'LEVEL_NOT_PRIVATE'));
+    assert.ok(rejected.errors.some((e) => e.code === 'LEVEL_NOT_PRIVATE' || e.code === 'ENUM_INVALID'));
     assert.equal(existsSync(privateEntryPath(root, 'kb-private-bad')), false);
-    assert.equal(readIndex(root).count, 1);
+    assert.equal(readIndex(root).count, 2);
     assert.equal(readEntrySidecar(root, 'kb-private-bad'), null);
   } finally {
     cleanup(root);
@@ -386,7 +393,7 @@ test('#336 H2 回归：旧缓冲写回磁盘 A 时以 A 的 hash 写 C 失败，
   }
 });
 
-test('#336 私有 level 闭集：外部文件与 merged 裁决中的 level:repo 一律拒绝且零副作用', async () => {
+test('#336 私有 level 闭集：外部文件与 merged 裁决中的非法 level 一律拒绝且零副作用', async () => {
   const root = makeRoot();
   try {
     const id = 'kb-private-level';
@@ -395,19 +402,19 @@ test('#336 私有 level 闭集：外部文件与 merged 裁决中的 level:repo 
     const file = privateEntryPath(root, id);
     const indexBefore = readIndex(root);
 
-    // 外部文件 level:repo → 拒收，侧车/索引/原文零变化。
-    const repoText = entryText(id, { level: 'repo', title: '外部repo', body: '外部repo正文。' });
+    // 外部文件非法 level → 拒收，侧车/索引/原文零变化。
+    const repoText = entryText(id, { level: 'global', title: '外部非法', body: '外部非法正文。' });
     writeFileSync(file, repoText);
     const sidecarBefore = readEntrySidecar(root, id);
     const ingested = await ingestExternalFile(root, file);
     assert.equal(ingested.ok, false);
     assert.equal(ingested.status, 'invalid');
-    assert.ok(ingested.errors?.some((e) => e.code === 'LEVEL_NOT_PRIVATE'), JSON.stringify(ingested));
+    assert.ok(ingested.errors?.some((e) => e.code === 'ENUM_INVALID' || e.code === 'LEVEL_NOT_PRIVATE'), JSON.stringify(ingested));
     assert.deepEqual(readEntrySidecar(root, id), sidecarBefore);
     assert.deepEqual(readIndex(root), indexBefore);
     assert.equal(readFileSync(file, 'utf8'), repoText);
 
-    // 恢复合法内容后制造冲突，merged 文本带 level:repo → 拒绝且不写盘。
+    // 恢复合法内容后制造冲突，merged 文本带非法 level → 拒绝且不写盘。
     writeFileSync(file, entryText(id, { title: '外部冲突', body: '外部冲突正文。' }));
     const adopted = await ingestExternalFile(root, file);
     assert.equal(adopted.ok, true);
@@ -423,10 +430,10 @@ test('#336 私有 level 闭集：外部文件与 merged 裁决中的 level:repo 
     const sidecarConflictBefore = readEntrySidecar(root, id);
     const merged = await resolveConflict(root, id, {
       choice: 'merged',
-      text: entryText(id, { level: 'repo', title: '合并repo', body: '合并repo正文。' }),
+      text: entryText(id, { level: 'global', title: '合并非法', body: '合并非法正文。' }),
     });
     assert.equal(merged.ok, false);
-    assert.ok(merged.errors?.some((e) => e.code === 'LEVEL_NOT_PRIVATE'), JSON.stringify(merged));
+    assert.ok(merged.errors?.some((e) => e.code === 'ENUM_INVALID' || e.code === 'LEVEL_NOT_PRIVATE'), JSON.stringify(merged));
     assert.equal(readFileSync(file, 'utf8'), diskBefore);
     assert.deepEqual(readEntrySidecar(root, id), sidecarConflictBefore);
   } finally {

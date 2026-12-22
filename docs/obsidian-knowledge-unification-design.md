@@ -159,7 +159,7 @@ reviewAfter: ""
 
 # 一句话结论
 
-正文说明。公开层与私有层共用这份格式；`level` 为 `workspace`/`session`/`factory` 时只落私有可见层。
+正文说明。公开层与私有层共用这份格式；`level` 为 `workspace`/`session`/`factory` 时只落私有可见层，私有层也可保存 `repo` 级本地候选（待发布）。
 ```
 
 #### 4.2.1 字段总表（白名单唯一来源）
@@ -171,7 +171,7 @@ reviewAfter: ""
 | `formatVersion` | 标量 `2` | 共用 | 新增 | 固定值，缺失即失败 |
 | `id` | 标量 | 共用 | `id` | 稳定不变，与文件名一致 |
 | `type` | 标量枚举 | 共用 | 公开 `type` / 私有 `kind` | 私有缺省 `kind` 迁移为 `fact` |
-| `level` | 标量枚举 | 共用 | 私有 `level` / 公开隐含 `repo` | 公开层只允许 `repo` |
+| `level` | 标量枚举 | 共用 | 私有 `level` / 公开隐含 `repo` | 公开层只允许 `repo`；私有层可保存 `repo` 级本地候选；存量缺失按 `repo` 迁移，非法值阻塞 |
 | `status` | 标量枚举 | 共用 | `status` | 人类声明；有效状态由 `VerifyRecord` 派生 |
 | `title` | 标量 | 共用 | 公开 `title` / 私有 `rule` | 标题即结论 |
 | `symptoms` | 标量列表 | 共用 | 公开 `symptoms` / 私有 `problem.symptom` + `problem.errorSignature` | 去重合并 |
@@ -283,7 +283,7 @@ reviewAfter: ""
 
 | `level` | canonical 位置 | 说明 |
 |---|---|---|
-| `repo` | 公开层 `docs/knowledge/<id>.md`（问题卡/知识）；事实与决策全文在 `docs/ADR/`，知识条目只存 `adrRefs` 引用与 hash | 只能经 issue worktree → 审校/测试/判据 → PR 合并进入仓库；本地私有层只存 `id + hash` 投影 |
+| `repo` | 公开层 `docs/knowledge/<id>.md`（问题卡/知识）；事实与决策全文在 `docs/ADR/`，知识条目只存 `adrRefs` 引用与 hash | 公开层经 issue worktree → 审校/测试/判据 → PR 合并进入仓库；私有层可保存尚未发布的 `repo` 级本地候选（发布走 `PublicWriteGate`，已发布后本地只留 `id + hash` 投影） |
 | `workspace` | 私有层（主工作区私有可见目录） | 仅本环境；不得充当公开层 canonical |
 | `session` | 私有层 | 仅本会话；不得充当公开层 canonical |
 | `factory` | 私有层/安装级私有范围 | 出厂偏好；不得发布到公开层 |

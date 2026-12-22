@@ -14,6 +14,7 @@
 | `lib/concerto-knowledge-loop.js` | 统一检索 `retrieveKnowledge`、命中/失败反馈回写、负结果缓存（TTL 默认 7 天）、外部搜索权限适配器 |
 | `lib/tools-memory.js` | `code_memory knowledge` 带 `q`（或 `retrieve:true`/`knowledgeOp:"retrieve"`）走统一检索并透传 `issue/fingerprint/path/folders/role/roles/level/env/crossProject`；`knowledgeOp` 提供闭环写侧生产入口：`verify`（verifyKnowledge/runVerify）、`feedback`（recordKnowledgeFeedback）、`negative`（addNegativeKnowledge）、`publish`（buildPublicEntry+writePublicEntry）、`reconcile`（reconcilePublicKB）、`external`（externalSearch，默认 HTTP fetcher 只在 approved:true 时调用）；不带参数保持列表视图 |
 | `lib/concerto-dispatch-decide.js` | 派单注入双口径：`verified` 必须有执行器 VerifyRecord 支撑，存量 `active` 条目（旧采集入口写的状态）保持原注入行为；`draft`/`stale`/`retired`/`promoted` 不注入。注入硬预算：最多 5 条、2048 字节；`fitKnowledge` 返回预算内保留的条目数组 |
+| `lib/concerto-knowledge-migration.js` / `lib/concerto-knowledge-v2.js` | S4 一次性迁移与 v2 切换：仅主工作区可执行 dry-run/apply/rollback（linked worktree 拒 `MIGRATION_REQUIRES_MAIN_WORKTREE`）；`level` 公开层仅 `repo`、私有层可保存 `repo` 级本地候选，存量缺失按 `repo` 迁移、非法值阻塞；apply 重跑按 id 补齐侧车，git 仓写入公开层后回执要求同窗口提交迁移产物；切换后 `readKnowledge`/`writeStore`/`addKnowledge` 与 `code_memory` 读写走 v2 单一写路径，旧 `knowledge.json` 基元拒 `LEGACY_PATH_FROZEN`，旧 v1 JSON frontmatter 公开写入拒 `LEGACY_PUBLIC_PATH_FROZEN` |
 
 ## 统一检索顺序
 
@@ -54,3 +55,11 @@
 - 公开库读入校验（#331）：`readPublicKB` 要求 frontmatter `id` 与文件名（去掉 `.md`）完全一致，不一致给 `ID_FILENAME_MISMATCH` 并判 `valid:false`；同一 `id` 出现在多个文件给 `DUPLICATE_ID` 并将重复项全部判 `valid:false`，不让 `skipIds`/对账按 id 去重时静默遮蔽或错配。`reconcilePublicKB` 的公开库读取、本地库改写与 `kb-projection.json` 写入都在同一把 `withWriteLock` 锁内完成（#331），并发 `addKnowledge`/`verifyKnowledge` 不会和锁外投影写入交错；锁内读公开库也避免用锁外旧快照覆盖新合入条目。
 - 公开写入路径仍是 worktree → 审校 → PR → 合并，不新增管理角色；格式与校验见 `docs/knowledge/README.md`。`writePublicEntry` 硬闸：只允许在 issue worktree（路径末三段 `.Concerto/worktrees/issue-*`）内发布，主工作区/普通目录直接返回 `PUBLISH_REQUIRES_WORKTREE` 并提示走 `code_op dispatch`；`code_memory knowledgeOp:"publish"` 只把 `docs/knowledge/<id>.md` 写进该副本，之后的审校与合并沿用现有 `code_op` worktree/PR/合并链（工具不自行调用 code_op，也不直接改主干）。
   已知限制：该硬闸按路径形状判定，不是 git worktree 实证（不校验 `.git` link/分支）；在受信任的会话环境里作为防误写闸用，不能当作对抗性安全边界。
+
+## 一次性迁移与切换（S4）
+
+- 命令与字段落点见 `docs/knowledge/README.md` 的「一次性迁移与切换（S4）」；迁移输入只读旧 `.Concerto/memory/knowledge.json` 与旧公开 JSON frontmatter，产物写 v2 私有条目（`knowledge-private/`）、公开层、侧车与投影，最后原子写切换标记 `.Concerto/memory/knowledge-v2.json`。
+- `dry-run`/`apply`/`rollback` 都在主工作区执行；linked worktree（`.git` 为文件）调用直接返回 `MIGRATION_REQUIRES_MAIN_WORKTREE`，不落任何文件。
+- `level` 是公开/私有共用枚举：公开层只收 `repo`（`LEVEL_NOT_PUBLIC`）；私有层可保存 `repo` 级本地候选，发布仍经 `PublicWriteGate`。旧条目缺失 `level` 按 `repo` 迁移（保留可发布性），非法值在 dry-run 阻塞 `INVALID_LEVEL`。
+- `apply` 可重跑：已切换为 no-op，但仍会按 id 补齐/刷新侧车机器字段（崩溃丢侧车可恢复）。git 仓中若本次写了公开层，回执带 `publicCommitRequired:true` 与 `PUBLIC_MIGRATION_REQUIRES_COMMIT`，须在同一维护窗口提交 `docs/knowledge` 后再恢复运行时（`readPublicKB` 读 git 提交快照，不是脏工作树）。
+- 切换后运行时单写路径：`readKnowledge`/`writeStore`/`addKnowledge` 与 `code_memory` 的检索/verify/feedback/publish 都走 v2；高层 `addKnowledge` 路由 v2，直接写旧 `knowledge.json` 的基元拒 `LEGACY_PATH_FROZEN`；旧 v1 JSON frontmatter 形状的公开写入拒 `LEGACY_PUBLIC_PATH_FROZEN`。
