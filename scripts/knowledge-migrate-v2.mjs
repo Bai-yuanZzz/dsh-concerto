@@ -40,6 +40,12 @@ function parseArgs(argv) {
 }
 
 function printPlan(plan) {
+  if (!plan?.counts || !plan?.totals) {
+    console.log(`knowledge v2 迁移 dry-run 不可用: ${plan?.code ?? 'UNKNOWN'}`);
+    if (plan?.root) console.log(`root: ${plan.root}`);
+    for (const e of plan?.errors ?? []) console.log(`  ${e.code ?? ''} ${e.msg ?? ''}`.trimEnd());
+    return;
+  }
   const { totals } = plan;
   console.log(`knowledge v2 迁移 dry-run${plan.switched ? '（已切换，无需再迁）' : ''}`);
   console.log(`root: ${plan.root}`);
