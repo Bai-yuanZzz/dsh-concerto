@@ -327,6 +327,15 @@ test('#335 status 由 VerifyRecord 派生：无成功记录 verified 降级，�
     { id: 'vr-1', runner: 'concerto-verify-runner', exitCode: 0, targetId: 'other-entry-id' },
   ]), 'stale', 'targetId 不匹配的记录不保留 verified');
   assert.equal(deriveEntryStatus(verifiedWithRef, [
+    { id: 'vr-1', runner: 'concerto-verify-runner', exitCode: 0 },
+  ]), 'stale', '缺少 targetId 的未绑定记录不保留 verified');
+  assert.equal(deriveEntryStatus(verifiedWithRef, [
+    { id: 'vr-1', runner: 'concerto-verify-runner', exitCode: 0, targetId: '' },
+  ]), 'stale', 'targetId 为空串的记录不保留 verified');
+  assert.equal(deriveEntryStatus({ ...verifiedWithRef, id: '' }, [
+    { id: 'vr-1', runner: 'concerto-verify-runner', exitCode: 0, targetId: 'other-entry-id' },
+  ]), 'stale', '条目 id 为空时不保留 verified');
+  assert.equal(deriveEntryStatus(verifiedWithRef, [
     { id: 'vr-1', runner: 'concerto-verify-runner', exitCode: 0, targetId: 'example-entry-id' },
   ]), 'verified', '有对应成功记录时保留 verified');
 

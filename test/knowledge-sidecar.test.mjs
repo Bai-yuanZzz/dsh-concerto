@@ -121,6 +121,15 @@ test('#335 侧车拒绝人类字段与越界 id', async () => {
       () => writeEntrySidecar(root, 'example-entry-id', { title: 'x', hits: 1 }),
       (error) => error.code === 'HUMAN_FIELD_IN_SIDECAR',
     );
+    await assert.rejects(
+      () => writeEntrySidecar(root, 'example-entry-id', { arbitraryKey: 1 }),
+      (error) => error.code === 'UNKNOWN_SIDECAR_FIELD',
+    );
+    assert.equal(readEntrySidecar(root, 'example-entry-id'), null, '被拒写入不得落盘');
+    await assert.rejects(
+      () => updateEntrySidecar(root, 'example-entry-id', () => ({ hits: 1, typoHit: 2 })),
+      (error) => error.code === 'UNKNOWN_SIDECAR_FIELD',
+    );
     await writeEntrySidecar(root, 'example-entry-id', { hits: 1, feedback: { hits: 1 } });
     assert.equal(readEntrySidecar(root, 'example-entry-id')?.feedback?.hits, 1);
 
