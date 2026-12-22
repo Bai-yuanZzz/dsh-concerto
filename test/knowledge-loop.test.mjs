@@ -1,7 +1,7 @@
 // #325 知识闭环：schema 白名单、验证执行器（唯一 VerifyRecord）、统一检索层序、负结果缓存、公开知识库与投影、外搜权限。
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -10,6 +10,7 @@ import {
   addKnowledge, readKnowledge, writeStore, listKnowledge,
   runVerify, verifyKnowledge, VERIFY_RUNNER_ID, readVerifyRecords, validateVerifyRefs, verifyTargetHash,
   retrieveKnowledge, recordKnowledgeFeedback, addNegativeKnowledge, externalSearch, SEARCH_LAYER_ORDER,
+  createExternalFetcher, knowledgeFilePath,
   writePublicEntry, readPublicKB, validatePublicEntry, buildPublicEntry, reconcilePublicKB, readKBProjection,
   scanSensitive, redactSensitive, previewSensitive, hashPublicEntry,
   archiveStale,
@@ -19,6 +20,7 @@ import { adrHash } from '../lib/concerto-public-kb.js';
 import { readKnowledgeEvents } from '../lib/concerto-knowledge-events.js';
 import { fitKnowledge, renderInjection, buildInjection } from '../lib/concerto-dispatch-decide.js';
 import { buildMemoryTool } from '../lib/tools-memory.js';
+import { withFileLock } from '../lib/fs-lock.js';
 
 const tmpMains = [];
 function tmpWs(prefix = 'kb-loop-') {
@@ -1576,4 +1578,196 @@ test('审校回归4：负结果 folders 作用域作废、注入候选上限、�
       /VERIFY_REQUIRED|TARGET_CHANGED/,
     );
   } finally { rmSync(mergeRoot, { recursive: true, force: true }); }
+});
+
+test('#331 外部 fetcher：默认收紧 scheme/host、超时中断、响应大小上限、不跟随重定向', async () => {
+  // 默认收紧：http 与未列入白名单的 host 都不调用 fetchImpl
+  let calls = 0;
+  const strict = createExternalFetcher({
+    fetchImpl: async () => { calls += 1; return { ok: true, headers: new Headers(), text: async () => '[]' }; },
+  });
+  const blocked = await strict({ query: 'x', targets: ['http://example.test/a', 'https://example.test/a'] });
+  assert.deepEqual(blocked, []);
+  assert.equal(calls, 0);
+
+  // 白名单 + https：正常 GET，query 落 q 参数，重定向直接报错（不跟随）
+  let seenUrl = '';
+  let seenInit = null;
+  const allowed = createExternalFetcher({
+    allowedHosts: ['example.test'],
+    fetchImpl: async (url, init) => {
+      seenUrl = String(url);
+      seenInit = init;
+      return { ok: true, headers: new Headers(), text: async () => JSON.stringify([{ title: 't', url: 'u', snippet: 's' }]) };
+    },
+  });
+  const ok = await allowed({ query: 'abc', targets: ['https://example.test/search'] });
+  assert.equal(ok.length, 1);
+  assert.ok(seenUrl.startsWith('https://example.test/search'));
+  assert.ok(seenUrl.includes('q=abc'));
+  assert.equal(seenInit.method, 'GET');
+  assert.equal(seenInit.redirect, 'error');
+  assert.ok(seenInit.signal);
+
+  // 超时：慢端点被 abort，不长期挂起
+  const slow = createExternalFetcher({
+    timeoutMs: 30, allowedHosts: ['example.test'],
+    fetchImpl: (url, init) => new Promise((_, reject) => {
+      init.signal.addEventListener('abort', () => reject(new Error('aborted')));
+    }),
+  });
+  const t0 = Date.now();
+  assert.deepEqual(await slow({ query: 'x', targets: ['https://example.test/slow'] }), []);
+  assert.ok(Date.now() - t0 < 2000);
+
+  // 响应大小上限：整体响应（text）超限被丢弃
+  const huge = createExternalFetcher({
+    maxBytes: 16, allowedHosts: ['example.test'],
+    fetchImpl: async () => ({ ok: true, headers: new Headers(), text: async () => 'x'.repeat(1000) }),
+  });
+  assert.deepEqual(await huge({ query: 'x', targets: ['https://example.test/big'] }), []);
+
+  // 流式响应：累计超限后中止读取，不把大响应整体读进内存
+  let canceled = 0;
+  const streamed = createExternalFetcher({
+    maxBytes: 32, allowedHosts: ['example.test'],
+    fetchImpl: async () => ({
+      ok: true,
+      headers: new Headers(),
+      body: {
+        getReader: () => ({
+          read: async () => ({ done: false, value: new Uint8Array(64) }),
+          cancel: async () => { canceled += 1; },
+          releaseLock: () => {},
+        }),
+      },
+    }),
+  });
+  assert.deepEqual(await streamed({ query: 'x', targets: ['https://example.test/stream'] }), []);
+  assert.equal(canceled, 1);
+
+  // 未 approved 仍不联网（权限闸先于 fetcher）
+  const ext = await externalSearch({ query: 'x', targets: ['https://example.test/search'], approved: false, fetcher: allowed });
+  assert.equal(ext.executed, false);
+  assert.equal(ext.reason, 'NOT_AUTHORIZED');
+});
+
+test('#331 负结果匹配：单字/无关子串不误命中，词集重合才排除', async () => {
+  const root = tmpWs();
+  try {
+    await addNegativeKnowledge(root, { query: '数据库迁移失败', scope: { repos: ['repo-a'] }, evidence: 'x', ttlMs: 60000 });
+    const short = await retrieveKnowledge(root, { query: '数', repos: ['repo-a'], includeMemory: false });
+    assert.equal(short.excluded, false, '单字 query 不应命中无关旧负缓存');
+    const partial = await retrieveKnowledge(root, { query: '据迁', repos: ['repo-a'], includeMemory: false });
+    assert.equal(partial.excluded, false, '跨词边界子串不应命中');
+    const hit = await retrieveKnowledge(root, { query: '数据库迁移失败 怎么办', repos: ['repo-a'], includeMemory: false });
+    assert.equal(hit.excluded, true, '词集重合应命中');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('#331 公开库读入：frontmatter id 与文件名不一致/重复 id 判无效，不参与对账', async () => {
+  const root = tmpWs();
+  try {
+    const { item } = await addKnowledge(root, {
+      rule: '公开条目文件名校验', kind: 'problem', repos: ['repo-a'], tags: ['kbfile'],
+      problem: { symptom: 's', rootCause: 'c', solution: 'sol' },
+    });
+    await verifyKnowledge(root, { id: item.id, command: OK_CMD });
+    const itemNow = (await readKnowledge(root)).items.find((x) => x.id === item.id);
+    const built = buildPublicEntry(itemNow, { repo: 'repo-a' });
+    const written = await writePublicEntry(root, built.entry, { repo: 'repo-a' });
+    assert.equal(written.ok, true);
+
+    // 文件名与 id 不一致（错名文件声明了另一个 id）
+    const dir = join(root, 'docs', 'knowledge');
+    const other = { ...built.entry, id: 'other-entry-id' };
+    writeFileSync(join(dir, 'wrong-name.md'), `---\n${JSON.stringify(other, null, 2)}\n---\n\nbody\n`);
+    let kb = readPublicKB(root);
+    const mismatch = kb.entries.find((x) => x.path.endsWith('wrong-name.md'));
+    assert.equal(mismatch.valid, false);
+    assert.ok(mismatch.errors.some((e) => e.code === 'ID_FILENAME_MISMATCH'));
+    assert.ok(kb.errors.some((e) => e.code === 'ID_FILENAME_MISMATCH'));
+    assert.equal(kb.entries.find((x) => x.entry.id === item.id).valid, true);
+    let rec = await reconcileMerged(root);
+    assert.deepEqual(rec.projection, [{ id: item.id, hash: written.hash }]);
+
+    // 重复 id（两个文件声明同一个 id）：两份都判无效，不静默遮蔽
+    rmSync(join(dir, 'wrong-name.md'));
+    const dupEntry = { ...built.entry, id: 'dup-id-x' };
+    writeFileSync(join(dir, 'dup-id-x.md'), `---\n${JSON.stringify(dupEntry, null, 2)}\n---\n\nbody\n`);
+    writeFileSync(join(dir, 'dup-id-x-copy.md'), `---\n${JSON.stringify(dupEntry, null, 2)}\n---\n\nbody\n`);
+    kb = readPublicKB(root);
+    const dups = kb.entries.filter((x) => x.entry.id === 'dup-id-x');
+    assert.equal(dups.length, 2);
+    assert.ok(dups.every((x) => x.valid === false));
+    assert.ok(dups.some((x) => x.errors.some((e) => e.code === 'DUPLICATE_ID')));
+    rec = await reconcileMerged(root);
+    assert.deepEqual(rec.projection, [{ id: item.id, hash: written.hash }]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('#331 对账投影写入在写锁内：锁外并发合入的公开条目不被旧快照覆盖', async () => {
+  const root = tmpWs();
+  try {
+    const { item } = await addKnowledge(root, {
+      rule: '对账锁内读公开库', kind: 'problem', repos: ['repo-a'], tags: ['kblock'],
+      problem: { symptom: 's', rootCause: 'c', solution: 'sol' },
+    });
+    await verifyKnowledge(root, { id: item.id, command: OK_CMD });
+    const itemNow = (await readKnowledge(root)).items.find((x) => x.id === item.id);
+    const built = buildPublicEntry(itemNow, { repo: 'repo-a' });
+    const written = await writePublicEntry(root, built.entry, { repo: 'repo-a' });
+    assert.equal(written.ok, true);
+
+    const main = mainOf(root);
+    const lockPath = `${knowledgeFilePath(main)}.lock`;
+    let release;
+    const held = withFileLock(lockPath, () => new Promise((r) => { release = r; }), { budgetMs: 5000 });
+    while (!release) await new Promise((r) => setTimeout(r, 5));
+    // 持锁期间启动对账（公开库此时为空）；随后在锁内合入公开条目
+    const pending = reconcilePublicKB(main);
+    await new Promise((r) => setTimeout(r, 30));
+    mkdirSync(join(main, 'docs', 'knowledge'), { recursive: true });
+    copyFileSync(written.path, join(main, 'docs', 'knowledge', `${item.id}.md`));
+    release();
+    await held;
+    const rec = await pending;
+    assert.deepEqual(rec.projection, [{ id: item.id, hash: written.hash }],
+      '对账必须在锁内读取公开库，不能拿锁外旧快照写投影');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('#331 addKnowledge verified 合并：未改内容省略旧 verifyRefs 仍保持 verified；改内容须重验', async () => {
+  const root = tmpWs();
+  try {
+    const base = {
+      rule: '合并 verified 契约条目', kind: 'problem', repos: ['repo-a'], tags: ['mergecontract'],
+      problem: { symptom: 's', rootCause: 'c', solution: 'sol' },
+    };
+    const { item } = await addKnowledge(root, base);
+    const v = await verifyKnowledge(root, { id: item.id, command: OK_CMD, cwd: root });
+    assert.equal(v.ok, true);
+
+    // 重提交同内容 + status verified，不回传旧 refs → 复用条目既有有效记录
+    const resubmit = await addKnowledge(root, { ...base, status: 'verified' });
+    assert.equal(resubmit.merged, true);
+    assert.equal(resubmit.item.status, 'verified');
+    assert.ok(resubmit.item.verifyRefs.includes(v.record.id));
+    const back = (await readKnowledge(root)).items.find((x) => x.id === item.id);
+    assert.equal(back.status, 'verified');
+
+    // 改内容仍须重验（旧 refs 不绑定最终内容）
+    await assert.rejects(
+      () => addKnowledge(root, {
+        ...base, status: 'verified',
+        problem: { symptom: 's2', rootCause: 'c2', solution: 'sol2' },
+      }),
+      (e) => e.code === 'VERIFY_REQUIRED',
+    );
+    // 伪造 refs 不落库：既有有效记录仍支撑未改内容，伪造项被过滤掉
+    const forgedTry = await addKnowledge(root, { ...base, status: 'verified', verifyRefs: ['v-forged'] });
+    assert.equal(forgedTry.merged, true);
+    assert.equal(forgedTry.item.verifyRefs.includes('v-forged'), false);
+    assert.ok(forgedTry.item.verifyRefs.every((id) => id === v.record.id));
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
