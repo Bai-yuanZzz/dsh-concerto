@@ -2,6 +2,7 @@
 // 覆盖设计稿 §7 的 H1/H2/H4/H6/H8/H9/H11/H12，以及 S1 低危收口。
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -289,6 +290,12 @@ test('#336 H6/H9：baseHash 冲突、改名拒收保留旧索引、修复文件�
     assert.equal(rejected.code, 'ID_FILENAME_MISMATCH');
     assert.ok(readIndex(root).entries[id]);
 
+    // 周期对账不能把改名误判为删除：不落墓碑、旧索引保留（H9）。
+    const afterRenameReconcile = await reconcilePrivateEntries(root);
+    assert.equal(afterRenameReconcile.ok, true);
+    assert.ok(readIndex(root).entries[id], '改名后对账仍保留旧索引');
+    assert.equal(readEntrySidecar(root, id).tombstone, undefined, '改名后对账不得落墓碑');
+
     // 显式修复文件名：只能改回 `<id>.md`，id 不变。
     const repaired = await repairPrivateFilename(root, id);
     assert.equal(repaired.ok, true);
@@ -299,6 +306,15 @@ test('#336 H6/H9：baseHash 冲突、改名拒收保留旧索引、修复文件�
     assert.ok(!existsSync(renamed));
     const reingest = await ingestExternalFile(root, privateEntryPath(root, id));
     assert.equal(reingest.status, 'unchanged');
+
+    // 冲突标记（base-hash）在带正确 baseHash 的成功写入后清除，旧快照不残留。
+    const currentHash = readIndex(root).entries[id].entryHash;
+    const fixed = await writePrivateEntry(root, entryOf(id, { title: '修好' }), { body: '修好正文。', baseHash: currentHash });
+    assert.equal(fixed.ok, true);
+    const fixedSidecar = readEntrySidecar(root, id);
+    assert.equal(fixedSidecar.conflict, undefined);
+    assert.equal(fixedSidecar.conflictSnapshots, undefined);
+    assert.equal(fixedSidecar.version, fixed.version);
   } finally {
     cleanup(root);
   }
@@ -371,6 +387,73 @@ test('#336 收口：scopeEnv 值 trim 后 hash 等价；sidecar 拒绝含 .. 的
   assert.equal(entryHashV2(a.entry, a.body), entryHashV2(b.entry, b.body));
 
   assert.throws(() => entrySidecarPath(makeRoot(), 'a..b'), (error) => error?.code === 'INVALID_ID');
+});
+
+test('#336 H11：索引与文件同时消失时不按侧车重建幽灵条目', async () => {
+  const root = makeRoot();
+  try {
+    const id = 'kb-private-ghost';
+    const created = await writePrivateEntry(root, entryOf(id), { body: '正文。' });
+    assert.equal(created.ok, true);
+    unlinkSync(privateEntryPath(root, id));
+    unlinkSync(join(sidecarRoot(root), 'index.json'));
+    const reconciled = await reconcilePrivateEntries(root);
+    assert.equal(reconciled.ok, true);
+    assert.equal(reconciled.index.count, 0);
+    assert.equal(readIndex(root).entries[id], undefined);
+    assert.ok(readEntrySidecar(root, id).tombstone);
+  } finally {
+    cleanup(root);
+  }
+});
+
+test('#336 H12：打开 vault 保存私有条目后主工作树仍干净', async () => {
+  const root = mkdtempSync(join(tmpdir(), 's2-git-'));
+  try {
+    execFileSync('git', ['init', '-q'], { cwd: root });
+    writeFileSync(join(root, '.gitignore'), readFileSync(new URL('../.gitignore', import.meta.url), 'utf8'));
+    execFileSync('git', ['add', '.gitignore'], { cwd: root });
+    execFileSync('git', ['-c', 'user.email=t@example.com', '-c', 'user.name=t', 'commit', '-q', '-m', 'init'], { cwd: root });
+    mkdirSync(join(root, '.Concerto', 'memory'), { recursive: true });
+    mkdirSync(join(root, '.obsidian'), { recursive: true });
+    writeFileSync(join(root, '.obsidian', 'app.json'), '{}');
+
+    const id = 'kb-private-git';
+    const created = await writePrivateEntry(root, entryOf(id, { title: '初版' }), { body: '初版正文。' });
+    assert.equal(created.ok, true);
+
+    // 模拟 Obsidian 打开 vault 并保存私有条目 → 外部编辑入索引。
+    const saved = entryText(id, { title: 'vault保存', body: 'vault 保存正文。' });
+    writeFileSync(privateEntryPath(root, id), saved);
+    const ingested = await ingestExternalFile(root, privateEntryPath(root, id));
+    assert.equal(ingested.ok, true);
+
+    const status = execFileSync('git', ['status', '--porcelain', '-uall'], { cwd: root, encoding: 'utf8' });
+    assert.equal(status.trim(), '');
+  } finally {
+    cleanup(root);
+  }
+});
+
+test('#336 H1 watcher：可见目录晚建（pollMs=0）仍能接住文件', async () => {
+  const root = makeRoot();
+  const events = [];
+  const watcher = startPrivateWatcher(root, { debounceMs: 10, onChange: (e) => events.push(e) });
+  try {
+    const id = 'kb-private-late';
+    await new Promise((r) => setTimeout(r, 50));
+    mkdirSync(privateVisibleRoot(root), { recursive: true });
+    writeFileSync(join(privateVisibleRoot(root), `${id}.md`), entryText(id, { title: '晚建', body: '晚建正文。' }));
+    const deadline = Date.now() + 3000;
+    while (Date.now() < deadline && !events.some((e) => e.type === 'ingest' && e.result?.ok === true)) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.ok(events.some((e) => e.type === 'ingest' && e.result?.ok === true), JSON.stringify(events));
+    assert.equal(readIndex(root).entries[id].version, 1);
+  } finally {
+    watcher.close();
+    cleanup(root);
+  }
 });
 
 test('#336 H1 watcher 冒烟：完整文件触发入索引，close 后可回收', async () => {
