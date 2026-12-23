@@ -5,12 +5,13 @@ import {
   appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import {
   addKnowledge, verifyKnowledge, retrieveKnowledge, buildPublicEntry, writePublicEntry, addNegativeKnowledge, readKnowledge,
 } from '../lib/concerto-knowledge.js';
 import { buildMemoryTool } from '../lib/tools-memory.js';
 import { knowledgeVectorsPathOf, syncKnowledgeVectors } from '../lib/knowledge-vector.js';
+import { writeProjection } from '../lib/memory-blocks-store.js';
 
 const tmpMains = [];
 function tmpWs(prefix = 'kb-mode-') {
@@ -574,5 +575,61 @@ test('回归：部分候选嵌入失败仍有向量时保持 semantic 且给警�
     assert.equal(r.modeUsed, 'semantic');
     assert.ok(r.hits.some((h) => h.id === a.id));
     assert.ok(r.warnings.some((w) => w.code === 'semantic-vector' && /部分候选嵌入失败/.test(w.msg)));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+function seedBlocks(main, events) {
+  const log = join(main, '.dsh', 'sessions', 's-1', 'session.v4.jsonl');
+  mkdirSync(dirname(log), { recursive: true });
+  writeFileSync(log, `${events.map((e) => JSON.stringify(e)).join('\n')}\n`, 'utf8');
+  writeProjection(main, events, { logPath: log });
+}
+
+test('回归 #342：记忆块复用查询向量只嵌入一次，块语义命中不被 preview 二次打分丢弃', async () => {
+  const root = tmpWs();
+  try {
+    seedBlocks(mainOf(root), [{
+      seq: 1, ts: '2026-12-15T10:00:01.000Z', type: 'user/message', issue: '1', sid: 's-1', terms: ['alpha'],
+      data: { message: { content: [{ type: 'text', text: '量子纠缠校准步骤的正文记录' }] } },
+    }]);
+    await addVerified(root, { rule: '无关私有条目：构建缓存', kind: 'fact', repos: ['repo-a'] });
+    const { embedder, counter } = makeFakeEmbedder([
+      ['发布流程挂了', [1, 0, 0, 0]],
+      ['量子纠缠校准', [0.99, 0.05, 0, 0]],
+    ]);
+    const r = await retrieveKnowledge(root, {
+      query: '发布流程挂了', mode: 'semantic', repos: ['repo-a'],
+      embedder, embedConfig: EMBED_CONFIG, embedEnv: {},
+    });
+    assert.equal(counter.embed, 1, '知识层与记忆块层共享同一个 query 向量（修复前嵌两次）');
+    assert.equal(r.modeUsed, 'semantic');
+    const block = r.hits.find((h) => h.layer === 'private-memory' && h.kind === 'block' && h.id === 'block:1');
+    assert.ok(block, '块层按块正文语义命中后直接并入，不被 ≤200 字 preview 的二次余弦/阈值过滤丢掉');
+    assert.equal(block.score, 1);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('回归 #342：块层降级与 warnings 透传到知识层，降级回填仍保留预选块', async () => {
+  const root = tmpWs();
+  try {
+    seedBlocks(mainOf(root), [{
+      seq: 1, ts: '2026-12-15T10:00:01.000Z', type: 'user/message', issue: '1', sid: 's-1', terms: ['alpha'],
+      data: { message: { content: [{ type: 'text', text: '表结构升级阻塞合并' }] } },
+    }]);
+    await addVerified(root, { rule: '缓存损坏清理重装', kind: 'problem', repos: ['repo-a'] });
+    const embedder = {
+      embed: async (text) => (String(text).includes('alpha') ? [1, 0, 0, 0] : [0, 0, 0, 1]),
+      embedBatch: async () => { throw new Error('批量嵌入通道挂了'); },
+    };
+    const r = await retrieveKnowledge(root, {
+      query: 'alpha', mode: 'semantic', repos: ['repo-a'],
+      embedder, embedConfig: EMBED_CONFIG, embedEnv: {},
+    });
+    assert.equal(r.modeUsed, 'lexical');
+    assert.ok(r.warnings.some((w) => w.code === 'memory-block-degraded'), '块层降级必须显式告警，不吞');
+    assert.ok(r.warnings.some((w) => w.code === 'memory-block-warning'), '块层 warnings 透传给知识层');
+    const block = r.hits.find((h) => h.id === 'block:1');
+    assert.ok(block, '知识层降级回填时预选块按原样保留');
+    assert.equal(block.score, 1);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

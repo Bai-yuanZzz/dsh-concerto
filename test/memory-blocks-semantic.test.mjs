@@ -545,3 +545,24 @@ test('⑮ 整批嵌入抛错（#341）：failed 计入全部行，降级原因�
   assert.ok((r.warnings ?? []).some((w) => w.includes(`批量嵌入失败（${n} 条）`)), `warning 条数与降级原因一致：${JSON.stringify(r.warnings)}`);
   assert.equal((r.warnings ?? []).some((w) => /部分行嵌入失败（0 条）|嵌入失败 0 条/.test(w)), false, '不应出现 0 条告警');
 }));
+
+test('⑯ queryVector 注入（#342）：有限非空向量直接复用不再嵌入；非法/缺失退回自行嵌入', async () => withTmpAsync(async (main) => {
+  seeded(main);
+  const emb = makeEmbedder();
+  const reused = await queryMemoryBlocksMulti(main, { q: '数据库迁移锁冲突', mode: 'semantic', hops: 0 }, {
+    embedder: emb, env: {}, queryVector: [1, 0, 0, 0],
+  });
+  assert.equal(emb.stats.queryCalls, 0, '注入有效 queryVector 时不再调用 embed');
+  assert.equal(reused.modeUsed, 'semantic');
+  assert.deepEqual(reused.hits.map((h) => h.seq), [1, 5, 2]);
+
+  for (const badVec of [[], 'not-a-vector', [1, Number.NaN], [1, 'x']]) {
+    const emb2 = makeEmbedder();
+    const fallback = await queryMemoryBlocksMulti(main, { q: '数据库迁移锁冲突', mode: 'semantic', hops: 0 }, {
+      embedder: emb2, env: {}, queryVector: badVec,
+    });
+    assert.equal(emb2.stats.queryCalls, 1, `非法 queryVector 退回原逻辑自行嵌入：${JSON.stringify(badVec)}`);
+    assert.equal(fallback.modeUsed, 'semantic');
+    assert.deepEqual(fallback.hits.map((h) => h.seq), [1, 5, 2]);
+  }
+}));
