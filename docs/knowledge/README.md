@@ -98,7 +98,9 @@ reviewAfter: ""
 
 ## 检索规则
 
-统一检索入口是 `lib/concerto-knowledge-loop.js` 的 `retrieveKnowledge(root, { query, tags, repos, limit, includeDraft })`，顺序固定：未过期负结果 → 仓库公开 verified 条目 → 仓库 canonical（ADR/判据/rules） → 本地私有 verified 与记忆。`draft` 默认过滤，只由 `includeDraft: true` 显式查看；`stale` 与 ADR 失效条目只带 warning 展示。
+统一检索入口是 `lib/concerto-knowledge-loop.js` 的 `retrieveKnowledge(root, { query, tags, repos, limit, includeDraft, mode })`，顺序固定：未过期负结果 → 仓库公开 verified 条目 → 仓库 canonical（ADR/判据/rules） → 本地私有 verified 与记忆。`draft` 默认过滤，只由 `includeDraft: true` 显式查看；`stale` 与 ADR 失效条目只带 warning 展示。
+
+`mode`（#342）缺省 `lexical`，行为与返回结构保持原样且零 embedding 调用；`semantic` 在同样的结构过滤与层序之后用向量余弦召回（不再因无词面重叠被 `termScore` 拦掉）；`hybrid` 合并词法与语义候选并去重融合（确定性排序：层顺序 → score 降序 → kind/id/preview）。未知值显式抛 `INVALID_MODE`。负结果短路、scope/env/status/verified、`includeDraft`、`repos`/`crossProject`、fingerprint/issue/path/tags 确定性过滤、ADR hash、`reviewAfter`、公开层压同 id 私有层、`limit` 预算都先于或独立于语义评分生效；无 `q` 的确定性查询不硬调 embedding。非 lexical 返回新增 `modeRequested`/`modeUsed`/`modeDegraded`（不覆盖 `degraded` 的覆盖度语义，仅非 lexical 时 `code_memory knowledge` 报告首行输出 requested/used/降级信息）；embedding 关闭/失败/超时/非法向量时降级 `modeUsed=lexical`，在 `modeDegraded` 与 `warnings` 写明脱敏原因（endpoint 内联凭据与 API key 不外泄）。向量缓存 sidecar 落 `.Concerto/memory/knowledge-vectors.jsonl`，只存 key/contentHash/provider/model/dim/向量（不含正文/key），按 key+contentHash+provider/model/dim 增量复用，坏行/换模型/维度不符自愈重建，纯命中不重写文件，写盘失败仍用内存向量继续检索。
 
 ## 一次性迁移与切换（S4）
 

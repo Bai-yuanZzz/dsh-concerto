@@ -11,8 +11,9 @@
 | `lib/concerto-verify-runner.js` | 唯一验证执行器：`runVerify` 真实跑 `testId`（`node --test <testId>`，路径锚定在工作目录内）或 `command`（`cwd` 必须落在工作区内，越界返回 `CWD_OUT_OF_ROOT`），落记录（命令、退出码、输出 hash、时间、环境、commit、runner、`targetId`/`targetHash`）；`verifyKnowledge` 回写 `status=verified` / 失败 `stale`+`feedback.failures`；执行期间条目内容被改则返回 `TARGET_CHANGED` 不挂记录；成功时 `trust` 升为 `observed`（外搜 `unverified` 来源经本地复现后升级）；成功后只作废与本次 query/条目相关（scope 对得上且词集重合）的未过期负结果，不按仓库整体清空 |
 | `lib/concerto-private-root.js` | X2：私有知识、验证记录、反馈、负结果的写操作解析到**主工作区**根，副本内不留第二份真相 |
 | `lib/concerto-public-kb.js` | 仓库公开知识库 `docs/knowledge/`：schema/脱敏校验、一条目一文件、`adrRefs` 只存引用+hash、repo 优先对账与 `id+hash` 投影（合入后本地完整条目移除，只留投影，不再保留第二份 verified）、preview 敏感信息 redact |
-| `lib/concerto-knowledge-loop.js` | 统一检索 `retrieveKnowledge`、命中/失败反馈回写、负结果缓存（TTL 默认 7 天）、外部搜索权限适配器 |
-| `lib/tools-memory.js` | `code_memory knowledge` 带 `q`（或 `retrieve:true`/`knowledgeOp:"retrieve"`）走统一检索并透传 `issue/fingerprint/path/folders/role/roles/level/env/crossProject`；`knowledgeOp` 提供闭环写侧生产入口：`verify`（verifyKnowledge/runVerify）、`feedback`（recordKnowledgeFeedback）、`negative`（addNegativeKnowledge）、`publish`（buildPublicEntry+writePublicEntry）、`reconcile`（reconcilePublicKB）、`external`（externalSearch，默认 HTTP fetcher 只在 approved:true 时调用）；不带参数保持列表视图 |
+| `lib/concerto-knowledge-loop.js` | 统一检索 `retrieveKnowledge`（#342 新增 `mode=lexical|semantic|hybrid`、返回 `modeRequested/modeUsed/modeDegraded`、显式降级与脱敏）、命中/失败反馈回写、负结果缓存（TTL 默认 7 天）、外部搜索权限适配器 |
+| `lib/knowledge-vector.js` | 知识层向量 sidecar `.Concerto/memory/knowledge-vectors.jsonl`：只存 key/contentHash/provider/model/dim/vec（不含正文/key），增量复用、坏行/换模型/维度不符自愈重建、纯命中不重写、写盘失败不阻断检索 |
+| `lib/tools-memory.js` | `code_memory knowledge` 带 `q`（或 `retrieve:true`/`knowledgeOp:"retrieve"`）走统一检索并透传 `mode` 与 `issue/fingerprint/path/folders/role/roles/level/env/crossProject`；`knowledgeOp` 提供闭环写侧生产入口：`verify`（verifyKnowledge/runVerify）、`feedback`（recordKnowledgeFeedback）、`negative`（addNegativeKnowledge）、`publish`（buildPublicEntry+writePublicEntry）、`reconcile`（reconcilePublicKB）、`external`（externalSearch，默认 HTTP fetcher 只在 approved:true 时调用）；不带参数保持列表视图 |
 | `lib/concerto-dispatch-decide.js` | 派单注入双口径：`verified` 必须有执行器 VerifyRecord 支撑，存量 `active` 条目（旧采集入口写的状态）保持原注入行为；`draft`/`stale`/`retired`/`promoted` 不注入。注入硬预算：最多 5 条、2048 字节；`fitKnowledge` 返回预算内保留的条目数组 |
 | `lib/concerto-knowledge-migration.js` / `lib/concerto-knowledge-v2.js` | S4 一次性迁移与 v2 切换：仅主工作区可执行 dry-run/apply/finalize/rollback（linked worktree 拒 `MIGRATION_REQUIRES_MAIN_WORKTREE`）；`level` 公开层仅 `repo`、私有层仅 `workspace`/`session`/`factory`，存量缺失按 `workspace` 迁移，旧私有显式 `repo` 且无公开 canonical 进冲突报告阻塞，非法值阻塞，`env`/`repos` 多来源不一致阻塞；apply 维护窗口 fail-closed（`--maintenance-window` + 台账在飞单/未超龄锁检查，锁扫描覆盖 `.Concerto/memory/knowledge.json.lock`、侧车 `private-store.lock` 及侧车条目锁等真实知识写锁）；已切换或 pending 后 apply 为纯 no-op，侧车恢复只在未写 switch/pending 前中断场景靠重跑按 id 补齐；git 仓写公开层后进 pending（运行时仍 v1，旧写路径拒 `MIGRATION_PENDING`），提交后 finalize 校验 HEAD 快照与旧 `knowledge.json` 摘要未变（变了拒 `LEGACY_STORE_CHANGED`）再切 switch；侧车 `v1Shape` 保真往返 hash（含 `repos`/`scope.repos` 双槽不等时的 `repoOnly` 占位）；切换后 `readKnowledge`/`writeStore`/`addKnowledge` 与 `code_memory` 读写走 v2 单一写路径，旧 `knowledge.json` 只作只读归档不再写，旧 v1 JSON frontmatter 公开写入拒 `LEGACY_PUBLIC_PATH_FROZEN` |
 
@@ -27,6 +28,14 @@
 5. **未命中**：逐层回退后仍无 verified（或 repo canonical）命中才输出 `degraded: "no-index-coverage"` + 同义词/标签建议；只有草稿/记忆块/事件命中不算覆盖；零命中不等于不存在。非法公开条目给 `invalid-public-entry`，`stale` 条目不作为有效命中。
 
 仓库归属默认取 git 主工作树目录名（副本 cwd 也解析回主仓名，不因 `issue-N` 副本目录名漂移；非 git 目录回退私有根目录名），也可用 `opts.repos` 显式指定；跨仓库读取必须显式指定仓库，不隐式联网、不隐式跨项目。`issue` 确定性匹配按 `sourceKeys` 的 `#<issue>` 尾部锚定（`issue=1` 不命中 `#12`）。
+
+## 多模式检索与向量缓存（#342）
+
+- `retrieveKnowledge(root, { ..., mode })`：`lexical`（缺省）与旧行为/返回结构逐字一致、零 embedding 调用；`semantic` 在结构门禁通过后的全部候选上做余弦相似度（`minScore` 默认 0.35，可用 `opts.semantic` 覆盖），不再因词面 `termScore=0` 被拦；`hybrid` 合并词法+语义候选（单候选只出现一次）并按 `lexicalWeight`/`semanticWeight` 融合；非 lexical 排序固定为层顺序 → score 降序 → kind/id/preview，`limit` 仍为最后预算。未知 mode 显式抛 `INVALID_MODE`。
+- 策略顺序不变：负结果缓存短路（不调用 embedding）、scope/env/status/verified、`includeDraft`、`repos`/`crossProject`、确定性过滤、ADR hash、`reviewAfter`、公开层压同 id 私有层、层顺序与 `limit` 都先于或独立于语义评分；无 `q` 的确定性查询降级 lexical，不硬调 embedding。
+- 独立降级字段：返回新增 `modeRequested`/`modeUsed`/`modeDegraded`（不覆盖 `degraded` 的覆盖度语义）；lexical 响应不新增字段。embedding 关闭/失败/超时/非法向量或 sidecar 不可用时 `modeUsed=lexical`，`modeDegraded` 与 `warnings`（`semantic-degraded`/`semantic-vector`）写明脱敏原因；`code_memory knowledge` 仅非 lexical 报告首行带 `mode requested=… used=… degraded: …`。
+- 向量 sidecar：`.Concerto/memory/knowledge-vectors.jsonl`，每条只含 `v/key/contentHash/provider/model/dim/vec`；同一查询只嵌入一次 query 向量，候选按 key+contentHash+provider/model/dim 增量复用；坏行/换模型/维度不符自愈重建；纯命中读路径不重写文件；写盘失败只记 warning 并用内存向量继续。复用 `lib/embedder.js` 的 endpoint 校验、超时、重试、按配置键熔断与密钥脱敏。
+- 离线评测：`node scripts/knowledge-retrieval-eval.mjs [--json]`（固定 fixture 查询 + 确定性假 embedder，不联网），输出 lexical/semantic/hybrid 的 recall@3 与 MRR 对比；当前 fixture 结果 lexical 0.00 / semantic 1.00 / hybrid 1.00（MRR 同）。测试见 `test/knowledge-retrieval-mode.test.mjs`。
 
 ## 外部搜索
 

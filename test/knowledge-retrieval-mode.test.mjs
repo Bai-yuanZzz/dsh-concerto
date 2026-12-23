@@ -1,0 +1,383 @@
+// #342 知识层多模式检索：lexical 兼容零 embedding、semantic/hybrid 召回与降级、向量 sidecar 缓存自愈。
+import test, { after } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, join, resolve } from 'node:path';
+import {
+  addKnowledge, verifyKnowledge, retrieveKnowledge, buildPublicEntry, writePublicEntry, addNegativeKnowledge, readKnowledge,
+} from '../lib/concerto-knowledge.js';
+import { buildMemoryTool } from '../lib/tools-memory.js';
+import { knowledgeVectorsPathOf } from '../lib/knowledge-vector.js';
+
+const tmpMains = [];
+function tmpWs(prefix = 'kb-mode-') {
+  const main = mkdtempSync(join(tmpdir(), prefix));
+  tmpMains.push(main);
+  mkdirSync(join(main, '.Concerto', 'memory'), { recursive: true });
+  const wt = join(main, '.Concerto', 'worktrees', 'issue-test');
+  mkdirSync(wt, { recursive: true });
+  return wt;
+}
+after(() => { for (const p of tmpMains) { try { rmSync(p, { recursive: true, force: true }); } catch { /* ignore */ } } });
+
+const mainOf = (root) => resolve(root, '..', '..', '..');
+const NODE = JSON.stringify(process.execPath);
+const OK_CMD = `${NODE} -e "console.log('ok')"`;
+const EMBED_CONFIG = { provider: 'ollama', endpoint: 'http://127.0.0.1:9/api/embeddings', model: 'm1' };
+
+function makeFakeEmbedder(table, counter = { embed: 0, batch: 0, batchSizes: [] }) {
+  const vecOf = (text) => {
+    const s = String(text ?? '');
+    for (const [needle, vec] of table) if (s.includes(needle)) return vec.slice();
+    return [0, 0, 0, 1];
+  };
+  return {
+    counter,
+    embedder: {
+      embed: async (text) => { counter.embed += 1; return vecOf(text); },
+      embedBatch: async (texts) => { counter.batch += 1; counter.batchSizes.push(texts.length); return texts.map(vecOf); },
+    },
+  };
+}
+
+async function addVerified(root, input) {
+  const { item } = await addKnowledge(root, input);
+  const v = await verifyKnowledge(root, { id: item.id, command: OK_CMD, cwd: root });
+  assert.equal(v.ok, true);
+  return item;
+}
+
+test('缺省 lexical：不调用 embedder、返回结构不变、报告逐字不变', async () => {
+  const root = tmpWs();
+  try {
+    const item = await addVerified(root, { rule: '构建缓存损坏时清空 node_modules', kind: 'problem', repos: ['repo-a'], tags: ['build'] });
+    let called = 0;
+    const embedder = {
+      embed: async () => { called += 1; throw new Error('should not embed'); },
+      embedBatch: async () => { called += 1; throw new Error('should not embed'); },
+    };
+    const r = await retrieveKnowledge(root, {
+      query: '缓存损坏', repos: ['repo-a'], includeMemory: false, embedder,
+      embedConfig: EMBED_CONFIG, embedEnv: {},
+    });
+    assert.equal(called, 0);
+    assert.equal('modeRequested' in r, false);
+    assert.equal('modeUsed' in r, false);
+    assert.equal('modeDegraded' in r, false);
+    assert.equal(r.degraded, '');
+    assert.ok(r.hits.some((h) => h.id === item.id && h.layer === 'private'));
+
+    const tool = buildMemoryTool({ workDir: () => root, isWsAuthorized: () => true });
+    const out = await tool.execute({ action: 'knowledge', q: '缓存损坏', repos: ['repo-a'], includeMemory: false }, {});
+    const firstLine = String(out.report).split('\n')[0];
+    assert.equal(firstLine, `## 知识统一检索 · ${basename(root)}`);
+    assert.equal(String(out.report).includes('mode requested='), false);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('非法 mode 显式报 INVALID_MODE（未传/空串仍按 lexical）', async () => {
+  const root = tmpWs();
+  try {
+    await assert.rejects(
+      () => retrieveKnowledge(root, { query: 'x', mode: 'fuzzy' }),
+      (err) => err.code === 'INVALID_MODE',
+    );
+    const ok = await retrieveKnowledge(root, { query: '', fingerprint: 'FP-NONE', mode: '', includeMemory: false });
+    assert.equal('modeRequested' in ok, false);
+
+    const tool = buildMemoryTool({ workDir: () => root, isWsAuthorized: () => true });
+    const bad = await tool.execute({ action: 'knowledge', q: 'x', mode: 'fuzzy', repos: ['repo-a'] }, {});
+    assert.match(String(bad.report), /INVALID_MODE/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('semantic：召回无词面重叠的公开/私有条目，公开同 id 压掉私有', async () => {
+  const root = tmpWs();
+  try {
+    const pub = await addVerified(root, { rule: 'CI 流水线红灯排查流程', kind: 'problem', repos: ['repo-a'], tags: ['ci'] });
+    const itemNow = (await readKnowledge(root)).items.find((x) => x.id === pub.id);
+    const built = buildPublicEntry(itemNow, { repo: 'repo-a', confirm: true });
+    assert.equal(built.ok, true);
+    const written = await writePublicEntry(root, built.entry, { repo: 'repo-a' });
+    assert.equal(written.ok, true);
+    const priv = await addVerified(root, { rule: '数据库迁移前先备份 schema', kind: 'fact', repos: ['repo-a'], tags: ['db'] });
+    const noise = await addVerified(root, { rule: '完全无关主题的条目', kind: 'fact', repos: ['repo-a'] });
+
+    const table = [
+      ['发布流程挂了', [1, 0, 0, 0]],
+      ['CI 流水线', [1, 0.05, 0, 0]],
+      ['数据库迁移', [0, 1, 0, 0]],
+      ['完全无关', [0, 0, 0, 1]],
+    ];
+    const { embedder, counter } = makeFakeEmbedder(table);
+    const r = await retrieveKnowledge(root, {
+      query: '发布流程挂了', mode: 'semantic', repos: ['repo-a'], includeMemory: false,
+      embedder, embedConfig: EMBED_CONFIG, embedEnv: {},
+    });
+    assert.equal(r.modeRequested, 'semantic');
+    assert.equal(r.modeUsed, 'semantic');
+    assert.equal(r.modeDegraded, '');
+    assert.equal(counter.embed, 1, '同一查询只嵌入一次 query 向量');
+    assert.ok(r.hits.some((h) => h.layer === 'repo-kb' && h.id === pub.id));
+    assert.equal(r.hits.some((h) => h.layer === 'private' && h.id === pub.id), false, '公开同 id 压掉私有');
+    assert.equal(r.hits.some((h) => h.id === priv.id), false, '语义不相关的条目不召回');
+    assert.equal(r.hits.some((h) => h.id === noise.id), false);
+
+    // 同一查询在 lexical 下零命中且不调用 embedder
+    let lexicalCalls = 0;
+    const failEmbedder = {
+      embed: async () => { lexicalCalls += 1; throw new Error('no'); },
+      embedBatch: async () => { lexicalCalls += 1; throw new Error('no'); },
+    };
+    const lex = await retrieveKnowledge(root, { query: '发布流程挂了', repos: ['repo-a'], includeMemory: false, embedder: failEmbedder });
+    assert.equal(lexicalCalls, 0);
+    assert.equal(lex.hits.some((h) => h.id === pub.id || h.id === priv.id), false);
+
+    // 私有条目也能被语义召回；公开层与私有层同时命中时层顺序优先于语义分数
+    const { embedder: emb2 } = makeFakeEmbedder([
+      ['两者都匹配', [1, 1, 0, 0]],
+      ['数据库迁移失败', [0, 1, 0, 0]],
+      ['CI 流水线', [1, 0, 0, 0]],
+      ['数据库迁移', [0, 1, 0, 0]],
+    ]);
+    const r2 = await retrieveKnowledge(root, {
+      query: '数据库迁移失败', mode: 'semantic', repos: ['repo-a'], includeMemory: false,
+      embedder: emb2, embedConfig: EMBED_CONFIG, embedEnv: {},
+    });
+    assert.ok(r2.hits.some((h) => h.layer === 'private' && h.id === priv.id));
+    const r3 = await retrieveKnowledge(root, {
+      query: '两者都匹配', mode: 'semantic', repos: ['repo-a'], includeMemory: false,
+      embedder: emb2, embedConfig: EMBED_CONFIG, embedEnv: {},
+    });
+    assert.equal(r3.hits[0].layer, 'repo-kb', '层顺序优先于语义分数');
+    assert.ok(r3.hits.some((h) => h.layer === 'private' && h.id === priv.id));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('hybrid：词法+语义去重融合且确定性排序', async () => {
+  const root = tmpWs();
+  try {
+    const a = await addVerified(root, { rule: '数据库迁移前先备份 schema', kind: 'fact', repos: ['repo-a'] });
+    const b = await addVerified(root, { rule: 'CI 流水线红灯排查流程', kind: 'problem', repos: ['repo-a'] });
+    const table = [
+      ['数据库迁移前先备份', [0, 1, 0, 0]],
+      ['数据库迁移前先备份 schema', [0, 1, 0, 0]],
+      ['发布流程挂了', [1, 0, 0, 0]],
+      ['CI 流水线', [0.95, 0.05, 0, 0]],
+    ];
+    const { embedder } = makeFakeEmbedder(table);
+    const opts = {
+      mode: 'hybrid', repos: ['repo-a'], includeMemory: false,
+      embedder, embedConfig: EMBED_CONFIG, embedEnv: {},
+    };
+    const r1 = await retrieveKnowledge(root, { query: '数据库迁移前先备份', ...opts });
+    assert.equal(r1.modeUsed, 'hybrid');
+    assert.equal(r1.hits.filter((h) => h.id === a.id).length, 1, 'lexical+semantic 同一候选只出现一次');
+    const r2 = await retrieveKnowledge(root, { query: '数据库迁移前先备份', ...opts });
+    assert.deepEqual(r2.hits.map((h) => h.id), r1.hits.map((h) => h.id), '排序确定性');
+
+    const rSem = await retrieveKnowledge(root, { query: '发布流程挂了', ...opts });
+    assert.ok(rSem.hits.some((h) => h.id === b.id), 'hybrid 也召回语义命中');
+    assert.equal(rSem.hits.filter((h) => h.id === b.id).length, 1);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('语义路径仍守：负结果短路、scope/env、确定性过滤、limit 预算', async () => {
+  const root = tmpWs();
+  try {
+    const a = await addVerified(root, {
+      rule: 'CI 流水线红灯排查流程', kind: 'problem', repos: ['repo-a'], fingerprint: 'FP-A', tags: ['ci'],
+    });
+    const b = await addVerified(root, {
+      rule: 'CI 流水线部署脚本检查', kind: 'fact', repos: ['repo-b'], fingerprint: 'FP-B', tags: ['ci'],
+    });
+    const envItem = await addVerified(root, {
+      rule: 'CI 流水线环境受限条目', kind: 'fact', repos: ['repo-a'], env: { os: 'plan9' },
+    });
+    await addNegativeKnowledge(root, { query: '负例语义查询', scope: { repos: ['repo-a'] }, evidence: 'x', ttlMs: 60000 });
+    const table = [
+      ['负例语义查询', [1, 0, 0, 0]],
+      ['部署流程挂了', [1, 0, 0, 0]],
+      ['CI 流水线', [1, 0, 0, 0]],
+    ];
+    const { embedder, counter } = makeFakeEmbedder(table);
+    const base = { mode: 'semantic', repos: ['repo-a'], includeMemory: false, embedder, embedConfig: EMBED_CONFIG, embedEnv: {} };
+
+    const neg = await retrieveKnowledge(root, { query: '负例语义查询', ...base });
+    assert.equal(neg.excluded, true);
+    assert.equal(counter.embed, 0, '负结果短路先于 embedding');
+
+    const envBlocked = await retrieveKnowledge(root, { query: '部署流程挂了', env: { os: process.platform }, ...base });
+    assert.equal(envBlocked.hits.some((h) => h.id === envItem.id), false);
+    assert.ok(envBlocked.warnings.some((w) => w.code === 'env-mismatch' && w.id === envItem.id));
+
+    const fp = await retrieveKnowledge(root, { query: '部署流程挂了', fingerprint: 'FP-A', ...base });
+    assert.ok(fp.hits.some((h) => h.id === a.id));
+    assert.equal(fp.hits.some((h) => h.id === b.id), false, 'fingerprint 确定性过滤仍生效');
+
+    const ltd = await retrieveKnowledge(root, { query: '部署流程挂了', limit: 1, ...base });
+    assert.equal(ltd.hits.length, 1, 'limit 预算仍生效');
+
+    // 空间作用域：条目声明 folders 后路径提示不符即不收窄
+    const scoped = await addVerified(root, {
+      rule: 'CI 流水线限定目录条目', kind: 'fact', repos: ['repo-a'], scope: { folders: ['lib'] },
+    });
+    const miss = await retrieveKnowledge(root, { query: '部署流程挂了', path: 'web/x.js', ...base });
+    assert.equal(miss.hits.some((h) => h.id === scoped.id), false);
+    const hit = await retrieveKnowledge(root, { query: '部署流程挂了', path: 'lib/x.js', ...base });
+    assert.ok(hit.hits.some((h) => h.id === scoped.id));
+
+    // 语义模式下确定性查询（无 q）照常工作且不硬调 embedding
+    const embedBeforeNoQ = counter.embed;
+    const fpNoQ = await retrieveKnowledge(root, {
+      fingerprint: 'FP-A', mode: 'semantic', repos: ['repo-a'], includeMemory: false,
+      embedder, embedConfig: EMBED_CONFIG, embedEnv: {},
+    });
+    assert.equal(counter.embed, embedBeforeNoQ, '无 q 的确定性查询不调用 embedder');
+    assert.equal(fpNoQ.modeUsed, 'lexical');
+    assert.match(fpNoQ.modeDegraded, /查询没有文本/);
+    assert.ok(fpNoQ.hits.some((h) => h.id === a.id));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('embedding 失败/关闭/非法配置：显式降级 lexical 且脱敏不泄密', async () => {
+  const root = tmpWs();
+  try {
+    const item = await addVerified(root, { rule: '缓存损坏清理重装', kind: 'problem', repos: ['repo-a'] });
+    const SECRET = ['sk', 'test', 'secret', 'leak', '9f3a'].join('-');
+    const leak = () => new Error(`boom ${SECRET}`);
+    const embedder = { embed: async () => { throw leak(); }, embedBatch: async () => { throw leak(); } };
+
+    const r = await retrieveKnowledge(root, {
+      query: '缓存损坏', mode: 'semantic', repos: ['repo-a'], includeMemory: false,
+      embedder, embedConfig: EMBED_CONFIG,
+      embedEnv: { CONCERTO_EMBED_PROVIDER: 'ollama', CONCERTO_EMBED_API_KEY: SECRET },
+    });
+    assert.equal(r.modeRequested, 'semantic');
+    assert.equal(r.modeUsed, 'lexical');
+    assert.match(r.modeDegraded, /\[redacted\]/);
+    assert.equal(r.modeDegraded.includes(SECRET), false);
+    assert.equal(JSON.stringify(r).includes(SECRET), false);
+    assert.ok(r.warnings.some((w) => w.code === 'semantic-degraded'));
+    assert.ok(r.hits.some((h) => h.id === item.id), '降级后 lexical 命中仍可用');
+
+    // endpoint 内联凭据被拒且不回显
+    const inline = await retrieveKnowledge(root, {
+      query: '缓存损坏', mode: 'semantic', repos: ['repo-a'], includeMemory: false,
+      embedder, embedConfig: { provider: 'openai-compatible', endpoint: `http://user:${SECRET}@127.0.0.1/v1` }, embedEnv: {},
+    });
+    assert.equal(inline.modeUsed, 'lexical');
+    assert.equal(JSON.stringify(inline).includes(SECRET), false);
+    assert.equal(JSON.stringify(inline).includes('user:'), false);
+
+    // provider=none：不调用 embedder，直接降级
+    let calls = 0;
+    const counting = { embed: async () => { calls += 1; throw new Error('no'); }, embedBatch: async () => { calls += 1; throw new Error('no'); } };
+    const off = await retrieveKnowledge(root, {
+      query: '缓存损坏', mode: 'semantic', repos: ['repo-a'], includeMemory: false,
+      embedder: counting, embedEnv: { CONCERTO_EMBED_PROVIDER: 'none' },
+    });
+    assert.equal(calls, 0);
+    assert.equal(off.modeUsed, 'lexical');
+    assert.match(off.modeDegraded, /provider=none/);
+    assert.ok(off.hits.some((h) => h.id === item.id));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('向量 sidecar：无正文/无密钥、增量复用、纯命中不重写、坏行与换模型自愈、写失败不阻断', async () => {
+  const root = tmpWs();
+  const main = mainOf(root);
+  try {
+    const a = await addVerified(root, { rule: 'CI 流水线红灯排查流程', kind: 'problem', repos: ['repo-a'] });
+    const b = await addVerified(root, { rule: '数据库迁移前先备份 schema', kind: 'fact', repos: ['repo-a'] });
+    const table = [
+      ['查询甲', [1, 0, 0, 0]],
+      ['查询乙', [0, 1, 0, 0]],
+      ['CI 流水线', [1, 0.05, 0, 0]],
+      ['数据库迁移', [0, 1, 0, 0]],
+    ];
+    const { embedder, counter } = makeFakeEmbedder(table);
+    const SECRET = ['sk', 'cache', 'secret'].join('-');
+    const call = (extra = {}) => retrieveKnowledge(root, {
+      query: '查询甲', mode: 'semantic', repos: ['repo-a'], includeMemory: false,
+      embedder, embedConfig: EMBED_CONFIG,
+      embedEnv: { CONCERTO_EMBED_PROVIDER: 'ollama', CONCERTO_EMBED_API_KEY: SECRET },
+      ...extra,
+    });
+    const first = await call();
+    assert.equal(first.modeUsed, 'semantic');
+    const sidecar = knowledgeVectorsPathOf(main);
+    assert.equal(existsSync(sidecar), true);
+    const raw1 = readFileSync(sidecar, 'utf8');
+    const records1 = raw1.trim().split(/\r?\n/).map((l) => JSON.parse(l));
+    assert.ok(records1.length >= 2);
+    const allowed = new Set(['v', 'key', 'contentHash', 'provider', 'model', 'dim', 'vec']);
+    for (const rec of records1) {
+      for (const k of Object.keys(rec)) assert.equal(allowed.has(k), true, `sidecar 记录字段仅允许白名单：${k}`);
+    }
+    assert.equal(raw1.includes('CI 流水线红灯排查流程'), false, 'sidecar 不含正文');
+    assert.equal(raw1.includes(SECRET), false, 'sidecar 不含 API key');
+
+    // 纯命中读路径：不重写文件、不重新嵌入候选
+    const mtime1 = statSync(sidecar).mtimeMs;
+    const batchBefore = counter.batch;
+    await new Promise((r) => setTimeout(r, 30));
+    const second = await call();
+    assert.equal(second.modeUsed, 'semantic');
+    assert.equal(counter.batch, batchBefore, '纯命中不调用 embedBatch');
+    assert.equal(statSync(sidecar).mtimeMs, mtime1, '纯命中不重写 sidecar');
+    assert.equal(readFileSync(sidecar, 'utf8'), raw1);
+
+    // 增量复用：新增候选只嵌入新增那一条
+    await addVerified(root, { rule: '权限 token 不要写日志', kind: 'fact', repos: ['repo-a'] });
+    await call();
+    assert.equal(counter.batch, batchBefore + 1);
+    assert.equal(counter.batchSizes[counter.batchSizes.length - 1], 1, '只为新增候选嵌入一次');
+    const records2 = readFileSync(sidecar, 'utf8').trim().split(/\r?\n/).map((l) => JSON.parse(l));
+    assert.equal(records2.length, records1.length + 1);
+
+    // 坏行自愈重建
+    appendFileSync(sidecar, '{not-json\n');
+    await call();
+    const healedLines = readFileSync(sidecar, 'utf8').trim().split(/\r?\n/);
+    for (const line of healedLines) assert.doesNotThrow(() => JSON.parse(line), '坏行应被重建清掉');
+
+    // 换模型自愈：旧模型记录不再复用，整文件重写为新模型
+    await call({ embedConfig: { ...EMBED_CONFIG, model: 'm2' } });
+    const recM2 = readFileSync(sidecar, 'utf8').trim().split(/\r?\n/).map((l) => JSON.parse(l));
+    assert.ok(recM2.length >= 2);
+    assert.ok(recM2.every((r) => r.model === 'm2'), '换模型后旧记录不再保留');
+
+    // 写盘失败：sidecar 路径被目录占住 → 仍用内存向量完成语义检索并给 warning
+    const root2 = tmpWs();
+    try {
+      const c = await addVerified(root2, { rule: 'CI 流水线红灯排查流程', kind: 'problem', repos: ['repo-a'] });
+      mkdirSync(knowledgeVectorsPathOf(mainOf(root2)), { recursive: true });
+      const { embedder: emb2 } = makeFakeEmbedder(table);
+      const r2 = await retrieveKnowledge(root2, {
+        query: '查询甲', mode: 'semantic', repos: ['repo-a'], includeMemory: false,
+        embedder: emb2, embedConfig: EMBED_CONFIG, embedEnv: {},
+      });
+      assert.equal(r2.modeUsed, 'semantic');
+      assert.ok(r2.hits.some((h) => h.id === c.id));
+      assert.ok(r2.warnings.some((w) => w.code === 'semantic-vector' && /写入失败/.test(w.msg)));
+    } finally { rmSync(root2, { recursive: true, force: true }); }
+
+    // 工具层：mode 透传到 retrieveKnowledge（provider=none 时首行给 requested/used/degraded）
+    const tool = buildMemoryTool({ workDir: () => root, isWsAuthorized: () => true });
+    const prev = process.env.CONCERTO_EMBED_PROVIDER;
+    process.env.CONCERTO_EMBED_PROVIDER = 'none';
+    try {
+      const out = await tool.execute({ action: 'knowledge', q: '查询甲', mode: 'semantic', repos: ['repo-a'], includeMemory: false }, {});
+      const firstLine = String(out.report).split('\n')[0];
+      assert.match(firstLine, /mode requested=semantic used=lexical/);
+      assert.match(firstLine, /degraded:.*provider=none/);
+    } finally {
+      if (prev === undefined) delete process.env.CONCERTO_EMBED_PROVIDER;
+      else process.env.CONCERTO_EMBED_PROVIDER = prev;
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
