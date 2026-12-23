@@ -13,7 +13,7 @@ import {
   queryMemoryBlocks, queryMemoryBlocksMulti, resolveSemanticConfig, SEMANTIC_DEFAULTS, loadArchive,
 } from '../lib/memory-blocks-read.js';
 import { writeProjection } from '../lib/memory-blocks-store.js';
-import { resolveArchiveRoot } from '../lib/memory-blocks.js';
+import { resolveArchiveRoot, eventPartText } from '../lib/memory-blocks.js';
 import { resetEmbedderCircuit } from '../lib/embedder.js';
 import { createTools } from '../lib/tools.js';
 
@@ -42,6 +42,7 @@ function vecOf(text) {
   if (t.includes('随后回答')) return [0.5, 0.5, 0.5, 0];
   if (t.includes('工具输出')) return [0, 0, 0, 1];
   if (t.includes('纯词法词条')) return [0, 0, 0, 0];
+  if (t.includes('收件箱注入')) return [1, 0, 0, 0];
   if (t.includes('另一个 issue')) return [0, 0, 0, 1];
   if (t.includes('被替换的迁移锁')) return [0, 0, 0, 1];
   return [0, 0, 0, 1];
@@ -378,4 +379,26 @@ test('⑨ code_memory query：schema 有 mode；lexical 报告兼容；semantic/
       else process.env[k] = v;
     }
   }
+}));
+
+test('⑩ 嵌套 content 数组：inbox/spliced 行也产向量并可被 semantic 召回', async () => withTmpAsync(async (main) => {
+  const log = path.join(main, '.dsh', 'sessions', 's-inbox', 'session.v4.jsonl');
+  mkdirSync(path.dirname(log), { recursive: true });
+  const events = [
+    { seq: 1, ts: '2026-12-15T10:00:01.000Z', type: 'user/message', issue: '341', sid: 's-inbox', surfaceOp: 'append', data: { role: 'user', content: [{ type: 'text', text: '用户提问' }] } },
+    { seq: 2, ts: '2026-12-15T10:00:02.000Z', type: 'agent/inbox/spliced', issue: '341', sid: 's-inbox', data: { target: 'next-step', start: 0, inserted: [{ role: 'user', content: [{ type: 'text', text: '收件箱注入正文' }], id: 'i1' }] } },
+  ];
+  writeFileSync(log, `${events.map((e) => JSON.stringify(e)).join('\n')}\n`, 'utf8');
+  writeProjection(main, events, { logPath: log });
+  const root = resolveArchiveRoot(main);
+  const emb = { embed: async (t) => vecOf(t), embedBatch: async (ts) => ts.map(vecOf) };
+
+  assert.equal(eventPartText({ type: 'tool/call', data: { arguments: { command: 'ls' } } }), '{"command":"ls"}', '对象型 arguments 用 JSON.stringify 兜底');
+
+  const r = await queryMemoryBlocksMulti(main, { q: '收件箱注入查询', mode: 'semantic', surface: 'log-only', hops: 0 }, { embedder: emb, env: {} });
+  const records = readFileSync(path.join(root, 'vectors', 'index.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(records.length, 2, 'user 与 inbox/spliced 两行都应产出向量记录');
+  assert.ok(r.hits.some((h) => h.seq === 2), 'inbox/spliced 的 L1 正文可被 semantic 召回');
+  const h = await queryMemoryBlocksMulti(main, { q: '收件箱注入查询', mode: 'hybrid', surface: 'log-only', hops: 0 }, { embedder: emb, env: {} });
+  assert.ok(h.hits.some((x) => x.seq === 2), 'inbox/spliced 的 L1 正文可被 hybrid 召回');
 }));

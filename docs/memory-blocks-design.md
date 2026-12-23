@@ -117,7 +117,7 @@
 
 ### 多模式检索（#341 已落地）
 
-`code_memory query` 的 `mode` 参数（CLI 同名）显式三选一，缺省 `lexical` 与旧行为/报告逐字节兼容；未知值显式报 `INVALID_MODE`，不静默回落。
+`code_memory query` 的 `mode` 参数显式三选一，缺省 `lexical` 与旧行为/报告逐字节兼容；未知值显式报 `INVALID_MODE`，不静默回落。`mode` 只经 `code_memory` 工具暴露（仓库当前没有携带 `mode` 的记忆 CLI 入口）。
 
 - **lexical**：原关键词路径不变（倒排/块内扫描 → 关系一跳 → 预算）。
 - **semantic**：自由文本谓词改为向量相似度 seed（`topK` + 相似度阈值），`issue/sid/since/until/layer/surface/expand` 等确定性过滤在打分前生效；关系扩展仍从 seed 出发、最多一跳。
@@ -125,7 +125,8 @@
 
 **向量适配层** `lib/embedder.js`：`ollama`（默认，`/api/embeddings`，`bge-m3`）/ `openai-compatible`（完整 URL，`Authorization: Bearer`，`{model,input}` → `data[0].embedding`）/ `none`；支持超时、失败重试一次、持续失败熔断。配置来自环境变量或调用参数：`CONCERTO_EMBED_PROVIDER`、`CONCERTO_EMBED_ENDPOINT`、`CONCERTO_EMBED_MODEL`、`CONCERTO_EMBED_API_KEY`（只从 env 取，脱敏不进日志/错误/缓存）、`CONCERTO_EMBED_TIMEOUT_MS`；端点仅接受 `http/https` 且拒绝内联凭据。
 
-**向量 sidecar 缓存** `archive/vectors/index.jsonl`（`lib/memory-blocks-vector.js`）：只存 key/identity/contentHash/provider/model/dim/vec，不存正文、不并入 `blocks/index.jsonl`（I1 无正文不变）；按源日志行增量补齐，源文本变化/模型切换/维度不符/坏行过期自动忽略并重建，`writeFileAtomic` 落盘。源文本按登记的 `logPath` 从源日志读取（经现有 `readSessionLogLines`，zstd/明文均可），不从块索引复制。
+**向量 sidecar 缓存** `archive/vectors/index.jsonl`（`lib/memory-blocks-vector.js`）：只存 key/identity/contentHash/provider/model/dim/vec，不存正文、不并入 `blocks/index.jsonl`（I1 无正文不变）；按源日志行增量补齐嵌入，源文本变化/模型切换/维度不符/坏行过期自动忽略并重建，`writeFileAtomic` 落盘。源文本按登记的 `logPath` 从源日志读取（经现有 `readSessionLogLines`，zstd/明文均可），不从块索引复制。
+已知性能边界：增量只省嵌入，不省源日志读取——每次 semantic/hybrid 查询仍会经 `readSessionLogLines` 重读并解析涉及的源日志来重算文本 hash；归档大时这是每次查询的固定开销。后续方向：在 sidecar 记录源日志大小/mtime/行数水位，命中水位时跳过当日志重读直接复用缓存。
 
 **降级**：embedding 关闭、端点不可达、超时、格式错误、无可用向量或维度不符时，`queryMemoryBlocksMulti` 不抛错，返回词法结果并带 `modeRequested`（请求值）、`modeUsed: "lexical"`、`degraded`（脱敏原因）；工具报告首行显示 `mode requested=… used=…`，有降级时附 `degraded: "…"`。默认词法请求不输出这两个字段，保持旧报告格式。
 
