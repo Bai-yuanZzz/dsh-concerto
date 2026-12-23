@@ -18,7 +18,7 @@ function makeFakeGit(root) {
     const src = join(root, 'gitshim.cs');
     writeFileSync(src, 'using System;using System.IO;public class P{public static int Main(){File.AppendAllText(Environment.GetEnvironmentVariable("GIT_TEST_LOG"),"call\\n");Console.Error.Write("fatal: not a git repository");return 128;}}');
     const csc = 'C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe';
-    execFileSync(existsSync(csc) ? csc : 'C:\\Windows\\Microsoft.NET\\Framework\\v4.0.30319\\csc.exe', ['/nologo', `/out:${join(binDir, 'git.exe')}`, src], { stdio: 'pipe' });
+    execFileSync(existsSync(csc) ? csc : 'C:\\Windows\\Microsoft.NET\\Framework\\v4.0.30319\\csc.exe', ['/nologo', '/out:' + join(binDir, 'git.exe'), src], { stdio: 'pipe' });
   }
   const gitSh = join(binDir, 'git');
   writeFileSync(gitSh, '#!/bin/sh\necho call >> "$GIT_TEST_LOG"\necho "fatal: not a git repository" >&2\nexit 128\n', { mode: 0o755 });
