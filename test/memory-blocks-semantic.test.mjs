@@ -1,0 +1,381 @@
+/**
+ * #341 记忆块多模式检索：semantic / hybrid / 降级 / sidecar 缓存 / 结构化过滤 / 关系扩展 / 预算截断 / 工具报告。
+ * 全部注入向量或本地 mock HTTP，不联网、不依赖本机 ollama。
+ */
+import './helpers/coordinate-home.mjs';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import http from 'node:http';
+import {
+  queryMemoryBlocks, queryMemoryBlocksMulti, resolveSemanticConfig, SEMANTIC_DEFAULTS, loadArchive,
+} from '../lib/memory-blocks-read.js';
+import { writeProjection } from '../lib/memory-blocks-store.js';
+import { resolveArchiveRoot } from '../lib/memory-blocks.js';
+import { resetEmbedderCircuit } from '../lib/embedder.js';
+import { createTools } from '../lib/tools.js';
+
+const BODY_SECRET = '机密正文_向量缓存不得落盘_341';
+const API_KEY_SECRET = ['sk', 'cache', 'secret', '341'].join('-');
+
+function fixture() {
+  return [
+    { seq: 1, ts: '2026-12-15T10:00:01.000Z', type: 'user/message', issue: '341', sid: 's-1', terms: ['alpha'], data: { message: { content: [{ type: 'text', text: '表结构升级阻塞合并' }] } } },
+    { seq: 2, ts: '2026-12-15T10:00:02.000Z', type: 'assistant/message', issue: '341', sid: 's-1', turn: 1, step: 1, callId: 'call_x', data: { message: { content: [{ type: 'text', text: '随后回答锁冲突' }] } } },
+    { seq: 3, ts: '2026-12-15T10:00:03.000Z', type: 'tool/result', issue: '341', sid: 's-1', turn: 1, step: 1, callId: 'call_x', tool: 'pwsh', len: 50, terms: ['alpha'], data: { content: '工具输出：锁等待' } },
+    { seq: 4, ts: '2026-12-15T10:00:04.000Z', type: 'user/message', issue: '342', sid: 's-2', terms: ['beta'], data: { message: { content: [{ type: 'text', text: '另一个 issue 的迁移记录' }] } } },
+    { seq: 5, ts: '2026-12-15T10:00:05.000Z', type: 'user/message', issue: '341', sid: 's-1', terms: ['gamma'], data: { message: { content: [{ type: 'text', text: '库锁迁移冲突处理' }] } } },
+    { seq: 6, ts: '2026-12-15T10:00:06.000Z', type: 'user/message', issue: '341', sid: 's-1', surface: 'shadowed', terms: ['delta'], data: { message: { content: [{ type: 'text', text: `被替换的迁移锁 ${BODY_SECRET}` }] } } },
+    { seq: 7, ts: '2026-12-15T10:00:07.000Z', type: 'user/message', issue: '341', sid: 's-1', terms: ['omega'], data: { message: { content: [{ type: 'text', text: '纯词法词条只命中词面 omega' }] } } },
+  ];
+}
+
+function vecOf(text) {
+  const t = String(text ?? '');
+  if (t === '数据库迁移锁冲突' || t === 'alpha') return [1, 0, 0, 0];
+  if (t === '迁移记录查询') return [0, 0, 0, 1];
+  if (t === '工具输出查询') return [0, 0.2, 0.9, 0];
+  if (t.includes('表结构升级')) return [0.99, 0.1, 0, 0];
+  if (t.includes('库锁迁移')) return [0.8, 0.6, 0, 0];
+  if (t.includes('随后回答')) return [0.5, 0.5, 0.5, 0];
+  if (t.includes('工具输出')) return [0, 0, 0, 1];
+  if (t.includes('纯词法词条')) return [0, 0, 0, 0];
+  if (t.includes('另一个 issue')) return [0, 0, 0, 1];
+  if (t.includes('被替换的迁移锁')) return [0, 0, 0, 1];
+  return [0, 0, 0, 1];
+}
+
+function makeEmbedder() {
+  const stats = { queryCalls: 0, batchCalls: 0, batchTexts: [] };
+  return {
+    stats,
+    embed: async (text) => { stats.queryCalls += 1; return vecOf(text); },
+    embedBatch: async (texts) => {
+      stats.batchCalls += 1;
+      stats.batchTexts.push(...texts);
+      return texts.map(vecOf);
+    },
+  };
+}
+
+async function withTmpAsync(fn) {
+  const dir = mkdtempSync(path.join(tmpdir(), 'cs-mem-semantic-'));
+  try { return await fn(dir); } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+
+function seeded(main) {
+  const log = path.join(main, '.dsh', 'sessions', 's-1', 'session.v4.jsonl');
+  mkdirSync(path.dirname(log), { recursive: true });
+  const events = fixture();
+  writeFileSync(log, `${events.map((e) => JSON.stringify(e)).join('\n')}\n`, 'utf8');
+  writeProjection(main, events, { logPath: log });
+  return { log, root: resolveArchiveRoot(main) };
+}
+
+test('① semantic：无词面重叠仍按语义命中且按相似度排序；lexical 默认不变', async () => withTmpAsync(async (main) => {
+  const { root } = seeded(main);
+  const lexical = queryMemoryBlocks(main, { q: '数据库迁移锁冲突' });
+  assert.equal(lexical.layer, 'L0', '纯词法下无词面重叠应无命中');
+  assert.equal(lexical.hits.length, 0);
+
+  const emb = makeEmbedder();
+  const r = await queryMemoryBlocksMulti(main, { q: '数据库迁移锁冲突', mode: 'semantic', hops: 0 }, { embedder: emb, env: {} });
+  assert.equal(r.modeRequested, 'semantic');
+  assert.equal(r.modeUsed, 'semantic');
+  assert.equal(r.layer, 'L1');
+  assert.deepEqual(r.hits.map((h) => h.seq), [1, 5, 2], '语义命中按相似度降序（scope 内），低相似度与 shadowed 不入');
+  assert.ok(r.hits.every((h) => h.layer === 'L1'));
+
+  // sidecar 落盘：archive/vectors/index.jsonl，只含身份/hash/provider/model/dim/向量，不含正文与 API key
+  const vecPath = path.join(root, 'vectors', 'index.jsonl');
+  const cacheText = readFileSync(vecPath, 'utf8');
+  assert.ok(cacheText.trim().length > 0);
+  assert.equal(cacheText.includes('表结构升级'), false, '缓存不得包含源正文');
+  assert.equal(cacheText.includes(BODY_SECRET), false, '缓存不得包含源正文');
+  const records = cacheText.trim().split('\n').map((l) => JSON.parse(l));
+  assert.ok(records.length >= 3);
+  for (const rec of records) {
+    assert.equal(typeof rec.key, 'string');
+    assert.equal(rec.key.length, 64);
+    assert.equal(rec.contentHash.length, 64);
+    assert.equal(rec.provider, 'ollama');
+    assert.equal(rec.model, 'bge-m3');
+    assert.equal(rec.dim, 4);
+    assert.equal(Array.isArray(rec.vec), true);
+    assert.equal(rec.vec.length, 4);
+    assert.equal(rec.text, undefined);
+  }
+  // I1：块与索引仍无正文
+  const loaded = loadArchive(main);
+  assert.equal(JSON.stringify(loaded.blocks).includes('表结构升级'), false);
+}));
+
+test('② hybrid：保留词法命中，同时并入语义命中并做融合排序', async () => withTmpAsync(async (main) => {
+  seeded(main);
+  const lex = queryMemoryBlocks(main, { q: 'alpha' });
+  const lexSeqs = lex.hits.map((h) => h.seq);
+  assert.ok(lexSeqs.includes(1), '词法命中 seq1');
+
+  const lexOnly = queryMemoryBlocks(main, { q: 'omega' });
+  assert.ok(lexOnly.hits.some((h) => h.seq === 7), 'omega 词法命中 seq7');
+  const semOnly = await queryMemoryBlocksMulti(main, { q: 'omega', mode: 'semantic', hops: 0 }, { embedder: makeEmbedder(), env: {} });
+  assert.equal(semOnly.hits.some((h) => h.seq === 7), false, '零向量行纯语义不命中');
+  assert.ok(semOnly.hits.some((h) => h.seq === 4), '语义命中 seq4');
+
+  const sem = await queryMemoryBlocksMulti(main, { q: 'alpha', mode: 'semantic' }, { embedder: makeEmbedder(), env: {} });
+  const semSeqs = sem.hits.map((h) => h.seq);
+  assert.ok(semSeqs.includes(5) && semSeqs.includes(1), '纯语义下命中 1/5/2');
+
+  const hOmega = await queryMemoryBlocksMulti(main, { q: 'omega', mode: 'hybrid', hops: 0 }, { embedder: makeEmbedder(), env: {} });
+  const omegaSeqs = hOmega.hits.map((x) => x.seq);
+  assert.ok(omegaSeqs.includes(7), 'hybrid 保留词法-only 命中 seq7');
+  assert.ok(omegaSeqs.includes(4), 'hybrid 并入语义命中 seq4');
+
+  const h = await queryMemoryBlocksMulti(main, { q: 'alpha', mode: 'hybrid' }, { embedder: makeEmbedder(), env: {} });
+  assert.equal(h.modeRequested, 'hybrid');
+  assert.equal(h.modeUsed, 'hybrid');
+  const seqs = h.hits.map((x) => x.seq);
+  for (const s of [1, 2, 5, 7]) assert.ok(seqs.includes(s), `hybrid 应同时包含词法与语义命中（缺 seq ${s}：${seqs}）`);
+  assert.equal(seqs[0], 1, '词法+语义双命中行融合分最高，排在首位');
+  assert.ok(!seqs.includes(3), '默认 L1 下 L2 行不因词法或语义命中混入');
+  assert.ok(!seqs.includes(6), 'shadowed 行不得混入 current');
+}));
+
+test('③ 结构化过滤不被语义绕过：issue/sid/since/until/layer/surface', async () => withTmpAsync(async (main) => {
+  seeded(main);
+  const opts = { embedder: makeEmbedder(), env: {}, semantic: { topK: 20, minScore: 0.35 } };
+
+  const all = await queryMemoryBlocksMulti(main, { q: '迁移记录查询', mode: 'semantic', hops: 0 }, opts);
+  assert.ok(all.hits.some((h) => h.seq === 4), '未过滤时应命中 issue 342 的迁移记录');
+  assert.ok(!all.hits.some((h) => h.seq === 6), 'current 默认排除 shadowed');
+
+  const byIssue = await queryMemoryBlocksMulti(main, { q: '迁移记录查询', mode: 'semantic', issue: '341', hops: 0 }, opts);
+  assert.equal(byIssue.hits.some((h) => h.seq === 4), false, 'issue 过滤在语义召回前生效');
+
+  const bySid = await queryMemoryBlocksMulti(main, { q: '迁移记录查询', mode: 'semantic', sid: 's-1', hops: 0 }, opts);
+  assert.equal(bySid.hits.some((h) => h.seq === 4), false, 'sid 过滤在语义召回前生效');
+
+  const bySince = await queryMemoryBlocksMulti(main, { q: '数据库迁移锁冲突', mode: 'semantic', since: '2026-12-15T10:00:04.000Z', hops: 0 }, opts);
+  assert.deepEqual(bySince.hits.map((h) => h.seq), [5], 'since 过滤掉更早事件');
+
+  const l2 = await queryMemoryBlocksMulti(main, { q: '迁移记录查询', mode: 'semantic', layer: 2, hops: 0 }, opts);
+  assert.equal(l2.layer, 'L2');
+  assert.deepEqual(l2.hits.map((h) => h.seq), [3], '层过滤：语义只返回请求的 L2 层');
+  const l1 = await queryMemoryBlocksMulti(main, { q: '迁移记录查询', mode: 'semantic', hops: 0 }, opts);
+  assert.equal(l1.hits.some((h) => h.seq === 3), false, '默认 L1 不返回 L2 命中');
+
+  const shadow = await queryMemoryBlocksMulti(main, { q: '迁移记录查询', mode: 'semantic', issue: '341', surface: 'shadowed', hops: 0 }, opts);
+  assert.deepEqual(shadow.hits.map((h) => h.seq), [6], '显式 surface=shadowed 才取 shadowed 面');
+}));
+
+test('④ 关系扩展：语义只影响 seed；hops 仍从 seed 出发、限一跳；hops:0 关闭', async () => withTmpAsync(async (main) => {
+  seeded(main);
+  const base = { embedder: makeEmbedder(), env: {}, semantic: { minScore: 0.9, topK: 20 } };
+  const noHop = await queryMemoryBlocksMulti(main, { q: '数据库迁移锁冲突', mode: 'semantic', hops: 0 }, base);
+  assert.deepEqual(noHop.hits.map((h) => h.seq), [1], 'minScore 0.9 只留 seq1；hops:0 不扩展');
+  const withHop = await queryMemoryBlocksMulti(main, { q: '数据库迁移锁冲突', mode: 'semantic' }, base);
+  assert.ok(withHop.hops === 1);
+  const seqs = withHop.hits.map((h) => h.seq);
+  assert.ok(seqs.includes(1));
+  assert.ok(seqs.includes(2), `一跳扩展应带出同 scope 的相邻行（${seqs}）`);
+  assert.ok(withHop.hits.length > noHop.hits.length);
+}));
+
+test('⑤ 预算截断：语义命中响应仍受 Budget bytes 封顶，超限 TRUNCATED + remainingSeq', async () => withTmpAsync(async (main) => {
+  seeded(main);
+  const cap = 600;
+  const r = await queryMemoryBlocksMulti(
+    main,
+    { q: '数据库迁移锁冲突', mode: 'semantic' },
+    { embedder: makeEmbedder(), env: {}, bytes: cap, rows: 100 },
+  );
+  assert.equal(r.truncated, 'TRUNCATED');
+  assert.ok(Array.isArray(r.remainingSeq) && r.remainingSeq.length > 0);
+  assert.ok(Buffer.byteLength(JSON.stringify(r), 'utf8') <= cap, `响应 ${Buffer.byteLength(JSON.stringify(r))}B ≤ ${cap}B`);
+}));
+
+test('⑥ 降级：embedding 关闭/异常/无向量 → 显式 lexical 结果 + modeRequested/modeUsed/degraded，且密钥脱敏', async () => withTmpAsync(async (main) => {
+  seeded(main);
+
+  const off = await queryMemoryBlocksMulti(
+    main,
+    { q: 'alpha', mode: 'semantic' },
+    { env: { CONCERTO_EMBED_PROVIDER: 'none' } },
+  );
+  assert.equal(off.modeRequested, 'semantic');
+  assert.equal(off.modeUsed, 'lexical');
+  assert.match(String(off.degraded), /none/);
+  assert.ok(off.hits.length > 0 && off.hits.some((h) => h.seq === 1), 'semantic 降级仍返回关键词结果而非空');
+
+  const keyedEnv = {
+    CONCERTO_EMBED_PROVIDER: 'ollama',
+    CONCERTO_EMBED_ENDPOINT: 'http://127.0.0.1:9/embeddings',
+    CONCERTO_EMBED_API_KEY: API_KEY_SECRET,
+  };
+  const throwing = {
+    embed: async () => { throw new Error(`upstream boom ${API_KEY_SECRET}`); },
+    embedBatch: async (texts) => texts.map(() => [1, 0, 0, 0]),
+  };
+  const bad = await queryMemoryBlocksMulti(main, { q: 'alpha', mode: 'semantic' }, { embedder: throwing, env: keyedEnv });
+  assert.equal(bad.modeRequested, 'semantic');
+  assert.equal(bad.modeUsed, 'lexical');
+  assert.match(String(bad.degraded), /语义向量不可用/);
+  assert.equal(String(bad.degraded).includes(API_KEY_SECRET), false, '降级原因不得泄漏 API key');
+  assert.equal(JSON.stringify(bad).includes(API_KEY_SECRET), false, '响应体不得泄漏 API key');
+  assert.ok(bad.hits.some((h) => h.seq === 1), '异常降级仍返回词法结果');
+
+  const nullBatch = {
+    embed: async () => [1, 0, 0, 0],
+    embedBatch: async (texts) => texts.map(() => null),
+  };
+  const emptyVec = await queryMemoryBlocksMulti(main, { q: 'alpha', mode: 'hybrid' }, { embedder: nullBatch, env: {} });
+  assert.equal(emptyVec.modeRequested, 'hybrid');
+  assert.equal(emptyVec.modeUsed, 'lexical');
+  assert.match(String(emptyVec.degraded), /没有可用向量/);
+  assert.ok(emptyVec.hits.some((h) => h.seq === 1));
+}));
+
+test('⑦ 向量缓存：增量复用、损坏忽略并重建、模型切换失效、缓存不含 API key', async () => withTmpAsync(async (main) => {
+  const { root } = seeded(main);
+  const vecPath = path.join(root, 'vectors', 'index.jsonl');
+  const emb = makeEmbedder();
+  const first = await queryMemoryBlocksMulti(main, { q: '数据库迁移锁冲突', mode: 'semantic' }, { embedder: emb, env: {} });
+  assert.ok(first.hits.length > 0);
+  const afterFirst = emb.stats.batchCalls;
+  assert.ok(afterFirst >= 1, '首次需生成向量');
+
+  await queryMemoryBlocksMulti(main, { q: '数据库迁移锁冲突', mode: 'semantic' }, { embedder: emb, env: {} });
+  assert.equal(emb.stats.batchCalls, afterFirst, '二次调用命中有效缓存，不重算');
+
+  writeFileSync(vecPath, '{not json\n', 'utf8');
+  const rebuilt = await queryMemoryBlocksMulti(main, { q: '数据库迁移锁冲突', mode: 'semantic' }, { embedder: emb, env: {} });
+  assert.ok(emb.stats.batchCalls > afterFirst, '坏缓存被忽略并重建');
+  assert.ok(rebuilt.hits.length > 0);
+  for (const line of readFileSync(vecPath, 'utf8').trim().split('\n')) JSON.parse(line);
+
+  const emb2 = makeEmbedder();
+  const r2 = await queryMemoryBlocksMulti(
+    main,
+    { q: '数据库迁移锁冲突', mode: 'semantic' },
+    { embedder: emb2, env: {}, embedConfig: { model: 'm2' } },
+  );
+  assert.ok(emb2.stats.batchCalls >= 1, '模型切换导致缓存整体失效并重算');
+  assert.ok(r2.hits.length > 0);
+  const lines = readFileSync(vecPath, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.ok(lines.length > 0 && lines.every((rec) => rec.model === 'm2'));
+
+  // 带 API key 配置成功路径：缓存不得写入 key
+  const keyEnv = {
+    CONCERTO_EMBED_PROVIDER: 'openai-compatible',
+    CONCERTO_EMBED_ENDPOINT: 'http://127.0.0.1:9/embeddings',
+    CONCERTO_EMBED_API_KEY: API_KEY_SECRET,
+  };
+  const r3 = await queryMemoryBlocksMulti(
+    main,
+    { q: '数据库迁移锁冲突', mode: 'semantic' },
+    { embedder: makeEmbedder(), env: keyEnv },
+  );
+  assert.ok(r3.hits.length > 0);
+  const cacheText = readFileSync(vecPath, 'utf8');
+  assert.equal(cacheText.includes(API_KEY_SECRET), false, '向量缓存不得包含 API key');
+}));
+
+test('⑧ 配置与未知模式：默认调优保守、env/参数可覆盖；未知 mode 显式 INVALID_MODE', async () => withTmpAsync(async (main) => {
+  assert.deepEqual(resolveSemanticConfig({}, {}), { ...SEMANTIC_DEFAULTS });
+  assert.deepEqual(
+    resolveSemanticConfig({}, {
+      CONCERTO_MEMORY_SEMANTIC_TOPK: '7',
+      CONCERTO_MEMORY_SEMANTIC_MIN_SCORE: '0.6',
+      CONCERTO_MEMORY_HYBRID_LEXICAL_WEIGHT: '0.3',
+      CONCERTO_MEMORY_HYBRID_SEMANTIC_WEIGHT: '0.7',
+    }),
+    { topK: 7, minScore: 0.6, lexicalWeight: 0.3, semanticWeight: 0.7 },
+  );
+  assert.equal(resolveSemanticConfig({ topK: 5, minScore: 9 }, {}).topK, 5);
+  assert.equal(resolveSemanticConfig({ minScore: 9 }, {}).minScore, 1);
+
+  seeded(main);
+  assert.throws(
+    () => queryMemoryBlocks(main, { q: 'alpha', mode: 'bogus' }),
+    (err) => err.code === 'INVALID_MODE',
+  );
+  await assert.rejects(
+    () => queryMemoryBlocksMulti(main, { q: 'alpha', mode: 'bogus' }, { embedder: makeEmbedder(), env: {} }),
+    (err) => err.code === 'INVALID_MODE',
+  );
+}));
+
+function readBody(req) {
+  return new Promise((resolve) => {
+    let raw = '';
+    req.on('data', (c) => { raw += c; });
+    req.on('end', () => resolve(raw));
+  });
+}
+
+test('⑨ code_memory query：schema 有 mode；lexical 报告兼容；semantic/hybrid 显示 requested/used；降级显示原因；未知值报错', async () => withTmpAsync(async (main) => {
+  seeded(main);
+  const tools = createTools({ workDir: () => main, isAuthorizedWorkspace: () => true });
+  const mem = tools.tools.find((x) => x.name === 'code_memory');
+  assert.deepEqual(mem.parameters.properties.mode.enum, ['lexical', 'semantic', 'hybrid']);
+  const run = async (args) => String((await mem.execute({ action: 'query', ...args }, {})).report ?? '');
+
+  const lexical = await run({ q: 'alpha' });
+  assert.match(lexical, /layer: L1/);
+  assert.doesNotMatch(lexical, /mode requested=/, '默认 lexical 报告格式保持兼容');
+
+  const bad = await run({ q: 'alpha', mode: 'bogus' });
+  assert.match(bad, /INVALID_MODE/);
+
+  const saved = {};
+  const keys = ['CONCERTO_EMBED_PROVIDER', 'CONCERTO_EMBED_ENDPOINT', 'CONCERTO_EMBED_MODEL', 'CONCERTO_EMBED_API_KEY'];
+  const setEnv = (patch) => {
+    for (const k of keys) {
+      if (!(k in saved)) saved[k] = process.env[k];
+      if (patch[k] === undefined) delete process.env[k];
+      else process.env[k] = patch[k];
+    }
+  };
+  try {
+    setEnv({ CONCERTO_EMBED_PROVIDER: 'none' });
+    const degraded = await run({ q: 'alpha', mode: 'semantic' });
+    assert.match(degraded, /mode requested=semantic used=lexical/);
+    assert.match(degraded, /degraded: "/);
+    assert.match(degraded, /seq 1/);
+    assert.ok(!degraded.includes('没有命中'), '降级仍返回关键词命中');
+
+    // 本地 mock HTTP（openai-compatible 形状）跑通成功语义路径
+    const server = http.createServer(async (req, res) => {
+      const body = JSON.parse(await readBody(req));
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ data: [{ embedding: vecOf(body.input) }] }));
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address();
+    try {
+      resetEmbedderCircuit();
+      setEnv({
+        CONCERTO_EMBED_PROVIDER: 'openai-compatible',
+        CONCERTO_EMBED_ENDPOINT: `http://127.0.0.1:${port}/v1/embeddings`,
+        CONCERTO_EMBED_MODEL: 'mock-model',
+        CONCERTO_EMBED_API_KEY: API_KEY_SECRET,
+      });
+      const semantic = await run({ q: '数据库迁移锁冲突', mode: 'semantic' });
+      assert.match(semantic, /mode requested=semantic used=semantic/);
+      assert.doesNotMatch(semantic, /degraded: "/);
+      assert.match(semantic, /seq 1/);
+      assert.equal(semantic.includes(API_KEY_SECRET), false, '报告不得泄漏 API key');
+    } finally {
+      server.closeAllConnections?.();
+      await new Promise((resolve) => server.close(resolve));
+    }
+  } finally {
+    resetEmbedderCircuit();
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+}));
