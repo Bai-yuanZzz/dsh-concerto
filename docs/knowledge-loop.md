@@ -32,9 +32,9 @@
 ## 多模式检索与向量缓存（#342）
 
 - `retrieveKnowledge(root, { ..., mode })`：`lexical`（缺省）与旧行为/返回结构逐字一致、零 embedding 调用；`semantic` 在结构门禁通过后的全部候选上做余弦相似度（`minScore` 默认 0.35，可用 `opts.semantic` 覆盖），不再因词面 `termScore=0` 被拦；`hybrid` 合并词法+语义候选（单候选只出现一次）并按 `lexicalWeight`/`semanticWeight` 融合；非 lexical 排序固定为层顺序 → score 降序 → kind/id/preview，`limit` 仍为最后预算。未知 mode 显式抛 `INVALID_MODE`。
-- 策略顺序不变：负结果缓存短路（不调用 embedding）、scope/env/status/verified、`includeDraft`、`repos`/`crossProject`、确定性过滤、ADR hash、`reviewAfter`、公开层压同 id 私有层、层顺序与 `limit` 都先于或独立于语义评分；无 `q` 的确定性查询降级 lexical，不硬调 embedding。
-- 独立降级字段：返回新增 `modeRequested`/`modeUsed`/`modeDegraded`（不覆盖 `degraded` 的覆盖度语义）；lexical 响应不新增字段。embedding 关闭/失败/超时/非法向量或 sidecar 不可用时 `modeUsed=lexical`，`modeDegraded` 与 `warnings`（`semantic-degraded`/`semantic-vector`）写明脱敏原因；`code_memory knowledge` 仅非 lexical 报告首行带 `mode requested=… used=… degraded: …`。
-- 向量 sidecar：`.Concerto/memory/knowledge-vectors.jsonl`，每条只含 `v/key/contentHash/provider/model/dim/vec`；同一查询只嵌入一次 query 向量，候选按 key+contentHash+provider/model/dim 增量复用；坏行/换模型/维度不符自愈重建；纯命中读路径不重写文件；写盘失败只记 warning 并用内存向量继续。复用 `lib/embedder.js` 的 endpoint 校验、超时、重试、按配置键熔断与密钥脱敏。
+- 策略顺序不变：负结果缓存短路（不调用 embedding，非 lexical 如实报 `modeUsed=lexical` 与 `负结果缓存命中，未生成语义向量`）、scope/env/status/verified、`includeDraft`、`repos`/`crossProject`、确定性过滤、ADR hash、`reviewAfter`、公开层压同 id 私有层、层顺序与 `limit` 都先于或独立于语义评分；历史单预算 lexical/semantic 同为 3 条；无 `q` 的确定性查询降级 lexical，不硬调 embedding。
+- 独立降级字段：返回新增 `modeRequested`/`modeUsed`/`modeDegraded`（不覆盖 `degraded` 的覆盖度语义）；lexical 响应不新增字段。embedding 关闭/失败/超时/非法向量或 sidecar 不可用时 `modeUsed=lexical`，`modeDegraded` 与 `warnings`（`semantic-degraded`/`semantic-vector`）写明脱敏原因；部分候选嵌入失败但仍有可用向量时保持 `semantic`/`hybrid` 并给部分失败 warning（无向量候选不参与语义命中，hybrid 仍可词法命中），只有 0 可用向量才降级 lexical；`code_memory knowledge` 仅非 lexical 报告首行带 `mode requested=… used=… degraded: …`。
+- 向量 sidecar：`.Concerto/memory/knowledge-vectors.jsonl`，每条只含 `v/key/contentHash/provider/model/dim/vec`；同一查询只嵌入一次 query 向量，候选按 key+contentHash+provider/model/dim 增量复用（换内容后重嵌失败不得沿用旧向量）；坏行/换模型/维度不符自愈重建；按当前候选集裁剪旧 key（内容变 hash 后的堆积清掉且不误删本次命中）；纯命中读路径不重写文件；非 ENOENT 读错误只记 warning、不写盘不覆盖盘上旧缓存、用内存向量继续；写盘失败只记 warning 并用内存向量继续。复用 `lib/embedder.js` 的 endpoint 校验、超时、重试、按配置键熔断与密钥脱敏。
 - 离线评测：`node scripts/knowledge-retrieval-eval.mjs [--json]`（固定 fixture 查询 + 确定性假 embedder，不联网），输出 lexical/semantic/hybrid 的 recall@3 与 MRR 对比；当前 fixture 结果 lexical 0.00 / semantic 1.00 / hybrid 1.00（MRR 同）。测试见 `test/knowledge-retrieval-mode.test.mjs`。
 
 ## 外部搜索

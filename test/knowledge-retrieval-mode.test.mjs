@@ -10,7 +10,7 @@ import {
   addKnowledge, verifyKnowledge, retrieveKnowledge, buildPublicEntry, writePublicEntry, addNegativeKnowledge, readKnowledge,
 } from '../lib/concerto-knowledge.js';
 import { buildMemoryTool } from '../lib/tools-memory.js';
-import { knowledgeVectorsPathOf } from '../lib/knowledge-vector.js';
+import { knowledgeVectorsPathOf, syncKnowledgeVectors } from '../lib/knowledge-vector.js';
 
 const tmpMains = [];
 function tmpWs(prefix = 'kb-mode-') {
@@ -351,7 +351,7 @@ test('向量 sidecar：无正文/无密钥、增量复用、纯命中不重写�
     assert.ok(recM2.length >= 2);
     assert.ok(recM2.every((r) => r.model === 'm2'), '换模型后旧记录不再保留');
 
-    // 写盘失败：sidecar 路径被目录占住 → 仍用内存向量完成语义检索并给 warning
+    // 读取/写盘失败：sidecar 路径被目录占住 → 仍用内存向量完成语义检索并给 warning，不覆盖盘上路径
     const root2 = tmpWs();
     try {
       const c = await addVerified(root2, { rule: 'CI 流水线红灯排查流程', kind: 'problem', repos: ['repo-a'] });
@@ -363,7 +363,7 @@ test('向量 sidecar：无正文/无密钥、增量复用、纯命中不重写�
       });
       assert.equal(r2.modeUsed, 'semantic');
       assert.ok(r2.hits.some((h) => h.id === c.id));
-      assert.ok(r2.warnings.some((w) => w.code === 'semantic-vector' && /写入失败/.test(w.msg)));
+      assert.ok(r2.warnings.some((w) => w.code === 'semantic-vector' && /读取失败/.test(w.msg)));
     } finally { rmSync(root2, { recursive: true, force: true }); }
 
     // 工具层：mode 透传到 retrieveKnowledge（provider=none 时首行给 requested/used/degraded）
@@ -379,5 +379,112 @@ test('向量 sidecar：无正文/无密钥、增量复用、纯命中不重写�
       if (prev === undefined) delete process.env.CONCERTO_EMBED_PROVIDER;
       else process.env.CONCERTO_EMBED_PROVIDER = prev;
     }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('回归：向量缓存换内容后嵌入失败不沿用旧向量；prune 清旧 key 不误删命中缓存；readError 不覆盖旧缓存', async () => {
+  const main = mkdtempSync(join(tmpdir(), 'kb-vec-'));
+  try {
+    mkdirSync(join(main, '.Concerto', 'memory'), { recursive: true });
+    const config = { provider: 'ollama', model: 'm1', dim: 2 };
+    const first = await syncKnowledgeVectors(main, [{ key: 'k1', text: 'old text' }], {
+      config, embedBatchFn: async () => [[1, 0]],
+    });
+    assert.deepEqual(first.vectors.get('k1'), [1, 0]);
+
+    // 同 key 内容已改写、这次返回 null：旧向量必须被摘掉，不能给新文本打分
+    const second = await syncKnowledgeVectors(main, [{ key: 'k1', text: 'new text' }], {
+      config, embedBatchFn: async () => [null],
+    });
+    assert.equal(second.failed, 1);
+    assert.equal(second.vectors.has('k1'), false);
+    assert.equal(second.records.some((r) => r.key === 'k1'), false);
+
+    const third = await syncKnowledgeVectors(main, [{ key: 'k1', text: 'new text' }], {
+      config, embedBatchFn: async () => { throw new Error('boom'); },
+    });
+    assert.equal(third.failed, 1);
+    assert.equal(third.vectors.has('k1'), false);
+
+    // prune：当前候选集之外的旧 key 被裁掉；仍在集内的命中缓存不被重嵌
+    let batchCalls = 0;
+    const fourth = await syncKnowledgeVectors(main, [
+      { key: 'k1', text: 'old text' }, { key: 'kold', text: 'old other text' },
+    ], {
+      config, embedBatchFn: async (texts) => { batchCalls += 1; return texts.map(() => [1, 0]); },
+    });
+    assert.equal(fourth.records.length, 2);
+    const fifth = await syncKnowledgeVectors(main, [{ key: 'k1', text: 'old text' }], {
+      config, embedBatchFn: async () => { batchCalls += 1; return [[0, 1]]; },
+    });
+    assert.equal(batchCalls, 1, '仍在候选集内的缓存命中不重嵌');
+    assert.deepEqual(fifth.vectors.get('k1'), [1, 0]);
+    assert.equal(fifth.records.some((r) => r.key === 'kold'), false, '候选集外的旧 key 被裁掉');
+
+    // readError：sidecar 路径被目录占住（非 ENOENT 读错误）→ 用内存向量、不写盘、不覆盖
+    const main2 = mkdtempSync(join(tmpdir(), 'kb-vec-err-'));
+    try {
+      mkdirSync(knowledgeVectorsPathOf(main2), { recursive: true });
+      const r = await syncKnowledgeVectors(main2, [{ key: 'kx', text: 'err text' }], {
+        config, embedBatchFn: async () => [[1, 0]],
+      });
+      assert.equal(r.written, false);
+      assert.equal(r.changed, false);
+      assert.deepEqual(r.vectors.get('kx'), [1, 0]);
+      assert.ok(r.warnings.some((w) => /读取失败/.test(w)));
+    } finally { rmSync(main2, { recursive: true, force: true }); }
+  } finally { rmSync(main, { recursive: true, force: true }); }
+});
+
+test('回归：语义路径历史单仍守 3 条预算、负结果短路如实报 modeUsed', async () => {
+  const root = tmpWs();
+  const main = mainOf(root);
+  try {
+    const issuesDir = join(main, '.Concerto', 'issues');
+    mkdirSync(issuesDir, { recursive: true });
+    for (let i = 1; i <= 8; i += 1) {
+      writeFileSync(join(issuesDir, `${i}.json`), JSON.stringify({
+        id: String(i), title: `历史单 ${i}`, report: `缓存损坏处理记录 ${i}`,
+      }));
+    }
+    const { embedder, counter } = makeFakeEmbedder([['缓存损坏', [1, 0, 0, 0]]]);
+    const r = await retrieveKnowledge(root, {
+      query: '缓存损坏', mode: 'semantic', repos: ['repo-a'],
+      embedder, embedConfig: EMBED_CONFIG, embedEnv: {},
+    });
+    const issueHits = r.hits.filter((h) => h.kind === 'issue');
+    assert.equal(issueHits.length, 3, '历史单预算 3 条在语义路径同样生效');
+    assert.equal(counter.batchSizes[counter.batchSizes.length - 1], 3, '只为 3 条历史单发起嵌入');
+    const lex = await retrieveKnowledge(root, { query: '缓存损坏', mode: 'lexical', repos: ['repo-a'] });
+    assert.equal(lex.hits.filter((h) => h.kind === 'issue').length, 3, '词法路径同为 3 条');
+
+    await addNegativeKnowledge(root, { query: '负例模式查询', scope: { repos: ['repo-a'] }, evidence: 'x', ttlMs: 60000 });
+    const neg = await retrieveKnowledge(root, {
+      query: '负例模式查询', mode: 'semantic', repos: ['repo-a'], includeMemory: false,
+      embedder, embedConfig: EMBED_CONFIG, embedEnv: {},
+    });
+    assert.equal(neg.excluded, true);
+    assert.equal(neg.modeRequested, 'semantic');
+    assert.equal(neg.modeUsed, 'lexical');
+    assert.equal(neg.modeDegraded, '负结果缓存命中，未生成语义向量');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('回归：部分候选嵌入失败仍有向量时保持 semantic 且给警告，不降级', async () => {
+  const root = tmpWs();
+  try {
+    const a = await addVerified(root, { rule: '缓存损坏清理一', kind: 'problem', repos: ['repo-a'] });
+    await addVerified(root, { rule: '缓存损坏清理二', kind: 'problem', repos: ['repo-a'] });
+    const embedder = {
+      embed: async () => [1, 0],
+      embedBatch: async (texts) => texts.map((_, i) => (i === 0 ? [1, 0] : null)),
+    };
+    const r = await retrieveKnowledge(root, {
+      query: '缓存损坏', mode: 'semantic', repos: ['repo-a'], includeMemory: false,
+      embedder, embedConfig: EMBED_CONFIG, embedEnv: {},
+    });
+    assert.equal(r.modeUsed, 'semantic');
+    assert.ok(r.hits.some((h) => h.id === a.id));
+    assert.ok(r.warnings.some((w) => w.code === 'semantic-vector' && /部分候选嵌入失败/.test(w.msg)));
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
