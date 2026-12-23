@@ -163,8 +163,9 @@ test('③ gate 规则不占自动预算；候选队列有界且过期自愈（�
     assert.ok(all.some((k) => k.rule.includes(LESSON(0)) && !k.blockedReason), '最老的候选被清标记');
 
     // 同毫秒批量写入（backfill 循环常见）：淘汰不能因跳过保留位而停在 cap+1（#322 审校）
+    // #343：12×3=36 轮即可稳定复现旧算法缺陷（按 id 排序跳过保留位，sim 500/500 命中），从 60×3 压回秒级。
     const batchNow = Date.parse('2026-06-15T00:00:00.000Z');
-    for (let trial = 0; trial < 60; trial += 1) {
+    for (let trial = 0; trial < 12; trial += 1) {
       for (let j = 0; j < 3; j += 1) {
         const r = await markAutoBudgetCandidate(mem, {
           rule: `同刻候选-${trial}-${j}`, issue: `${trial}${j}`, now: batchNow, max: 2,
