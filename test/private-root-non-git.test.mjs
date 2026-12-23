@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { privateRootOf } from '../lib/concerto-private-root.js';
@@ -57,7 +57,7 @@ test('闸 A：非 git 目录 privateRootOf 预检不调用 git exec，addKnowled
 
 test('闸 B：git 仓内行为不变，解析到主工作区根', async () => {
   await withoutGitEnv(() => {
-    const root = mkdtempSync(join(tmpdir(), 'concerto-prgit-'));
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'concerto-prgit-')));
     try {
       const repo = join(root, 'repo');
       const sub = join(repo, 'lib', 'deep');
