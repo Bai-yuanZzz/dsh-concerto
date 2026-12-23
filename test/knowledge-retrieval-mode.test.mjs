@@ -406,7 +406,7 @@ test('回归：向量缓存换内容后嵌入失败不沿用旧向量；prune �
     assert.equal(third.failed, 1);
     assert.equal(third.vectors.has('k1'), false);
 
-    // prune：当前候选集之外的旧 key 被裁掉；仍在集内的命中缓存不被重嵌
+    // 跨查询复用：候选集外的稳定键保留（不因本次查询没带上就删掉）；仍在集内的命中缓存不被重嵌
     let batchCalls = 0;
     const fourth = await syncKnowledgeVectors(main, [
       { key: 'k1', text: 'old text' }, { key: 'kold', text: 'old other text' },
@@ -419,7 +419,25 @@ test('回归：向量缓存换内容后嵌入失败不沿用旧向量；prune �
     });
     assert.equal(batchCalls, 1, '仍在候选集内的缓存命中不重嵌');
     assert.deepEqual(fifth.vectors.get('k1'), [1, 0]);
-    assert.equal(fifth.records.some((r) => r.key === 'kold'), false, '候选集外的旧 key 被裁掉');
+    assert.equal(fifth.records.some((r) => r.key === 'kold'), true, '候选集外的稳定键保留');
+
+    // 内容哈希派生的规则/判据旧键才裁掉（内容改写后旧 hash 键不会再被查询到）
+    const sixth = await syncKnowledgeVectors(main, [
+      { key: 'repo-canonical:rule:oldhash', text: 'rule text' },
+    ], {
+      config, embedBatchFn: async () => [[1, 0]],
+      prunePrefixes: ['repo-canonical:rule:'],
+    });
+    assert.ok(sixth.records.some((r) => r.key === 'repo-canonical:rule:oldhash'));
+    const seventh = await syncKnowledgeVectors(main, [
+      { key: 'repo-canonical:rule:newhash', text: 'rule text v2' },
+    ], {
+      config, embedBatchFn: async () => [[0, 1]],
+      prunePrefixes: ['repo-canonical:rule:'],
+    });
+    assert.equal(seventh.records.some((r) => r.key === 'repo-canonical:rule:oldhash'), false, '失效的内容 hash 旧键被裁');
+    assert.ok(seventh.records.some((r) => r.key === 'repo-canonical:rule:newhash'));
+    assert.ok(seventh.records.some((r) => r.key === 'kold'), '稳定键不受裁剪影响');
 
     // readError：sidecar 路径被目录占住（非 ENOENT 读错误）→ 用内存向量、不写盘、不覆盖
     const main2 = mkdtempSync(join(tmpdir(), 'kb-vec-err-'));
@@ -454,7 +472,7 @@ test('回归：语义路径历史单仍守 3 条预算、负结果短路如实�
     });
     const issueHits = r.hits.filter((h) => h.kind === 'issue');
     assert.equal(issueHits.length, 3, '历史单预算 3 条在语义路径同样生效');
-    assert.equal(counter.batchSizes[counter.batchSizes.length - 1], 3, '只为 3 条历史单发起嵌入');
+    assert.equal(counter.batchSizes[counter.batchSizes.length - 1], 8, '语义路径全量收集历史单候选后按分数取 3 条');
     const lex = await retrieveKnowledge(root, { query: '缓存损坏', mode: 'lexical', repos: ['repo-a'] });
     assert.equal(lex.hits.filter((h) => h.kind === 'issue').length, 3, '词法路径同为 3 条');
 
@@ -467,6 +485,76 @@ test('回归：语义路径历史单仍守 3 条预算、负结果短路如实�
     assert.equal(neg.modeRequested, 'semantic');
     assert.equal(neg.modeUsed, 'lexical');
     assert.equal(neg.modeDegraded, '负结果缓存命中，未生成语义向量');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('回归：语义模式可召回无词面重叠的历史单，仍守 3 条预算', async () => {
+  const root = tmpWs();
+  const main = mainOf(root);
+  try {
+    const issuesDir = join(main, '.Concerto', 'issues');
+    mkdirSync(issuesDir, { recursive: true });
+    for (let i = 1; i <= 6; i += 1) {
+      writeFileSync(join(issuesDir, `${i}.json`), JSON.stringify({
+        id: String(i), title: `历史单 ${i}`, report: `zz yy 记录 ${i}`,
+      }));
+    }
+    const { embedder } = makeFakeEmbedder([
+      ['aa bb 查询', [1, 0, 0, 0]],
+      ['zz yy', [1, 0, 0, 0]],
+    ]);
+    const r = await retrieveKnowledge(root, {
+      query: 'aa bb 查询', mode: 'semantic', repos: ['repo-a'],
+      embedder, embedConfig: EMBED_CONFIG, embedEnv: {},
+    });
+    const issueHits = r.hits.filter((h) => h.kind === 'issue');
+    assert.equal(issueHits.length, 3, '语义命中无词面重叠的历史单，且最多 3 条');
+    const lex = await retrieveKnowledge(root, {
+      query: 'aa bb 查询', mode: 'lexical', repos: ['repo-a'],
+    });
+    assert.equal(lex.hits.filter((h) => h.kind === 'issue').length, 0, '词法路径不受影响');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('回归：semantic 也纳入确定性过滤命中；交替 repos 查询不重嵌/不重写 sidecar', async () => {
+  const root = tmpWs();
+  const main = mainOf(root);
+  try {
+    const det = await addVerified(root, {
+      rule: 'zz yy 无词面重叠条目', kind: 'fact', repos: ['repo-a'], fingerprint: 'FP-Z',
+    });
+    const other = await addVerified(root, {
+      rule: 'qq ww 另一仓库条目', kind: 'fact', repos: ['repo-b'],
+    });
+    const table = [
+      ['aa bb 无关查询', [1, 0, 0, 0]],
+      ['zz yy', [0, 1, 0, 0]],
+      ['qq ww', [0, 0, 1, 0]],
+    ];
+    const { embedder, counter } = makeFakeEmbedder(table);
+    const r = await retrieveKnowledge(root, {
+      query: 'aa bb 无关查询', fingerprint: 'FP-Z', mode: 'semantic', repos: ['repo-a'],
+      includeMemory: false, embedder, embedConfig: EMBED_CONFIG, embedEnv: {},
+    });
+    assert.equal(r.modeUsed, 'semantic');
+    assert.ok(r.hits.some((h) => h.id === det.id), 'semantic 下确定性过滤命中独立于语义分数');
+    assert.equal(r.hits.some((h) => h.id === other.id), false, 'fingerprint 过滤仍排除其它条目');
+
+    // 交替 repos 查询：两轮之后缓存里两条都已存在，后两轮纯命中不重嵌、不重写
+    const callWith = (repos) => retrieveKnowledge(root, {
+      query: 'aa bb 无关查询', mode: 'semantic', repos, includeMemory: false,
+      embedder, embedConfig: EMBED_CONFIG, embedEnv: {},
+    });
+    await callWith(['repo-b']);
+    const batchAfterWarm = counter.batch;
+    const sidecar = knowledgeVectorsPathOf(main);
+    const mtime = statSync(sidecar).mtimeMs;
+    await new Promise((res) => setTimeout(res, 30));
+    await callWith(['repo-a']);
+    await callWith(['repo-b']);
+    await callWith(['repo-a']);
+    assert.equal(counter.batch, batchAfterWarm, '交替 repos 不再为已有向量重嵌');
+    assert.equal(statSync(sidecar).mtimeMs, mtime, '交替 repos 不重写 sidecar');
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
