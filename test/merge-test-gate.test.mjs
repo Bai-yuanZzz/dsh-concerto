@@ -1145,6 +1145,10 @@ test('测试闸⑲（#343）：测试超时默认 900000ms，CONCERTO_MERGE_TEST
   }
   assert.equal(mergeTestTimeoutMs({ CONCERTO_MERGE_TEST_TIMEOUT_MS: '123456' }), 123456, '合法值生效');
   assert.equal(mergeTestTimeoutMs({ CONCERTO_MERGE_TEST_TIMEOUT_MS: ' 60000 ' }), 60000, '首尾空白可容忍');
+  assert.equal(mergeTestTimeoutMs({ CONCERTO_MERGE_TEST_TIMEOUT_MS: '2147483647' }), 2147483647, 'Node setTimeout 上限值应接受');
+  for (const over of ['2147483648', '99999999999']) {
+    assert.equal(mergeTestTimeoutMs({ CONCERTO_MERGE_TEST_TIMEOUT_MS: over }), 900000, `超过 setTimeout 上限应回落默认：${over}`);
+  }
 
   const prev = process.env.CONCERTO_MERGE_TEST_TIMEOUT_MS;
   const restoreEnv = () => {
