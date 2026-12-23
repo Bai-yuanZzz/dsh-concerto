@@ -1,6 +1,6 @@
 # 记忆块设计：怎么分、怎么编号、怎么检索召回
 
-> 行号按本单提交 `94a660a` 取
+> 行号按本单提交 `96c39b3` 取
 
 > 状态：设计稿，待用户拍板后开工。落盘 2026-12-15 11:10 +08:00，11:30 按用户澄清改正全量口径，11:55 用户定稿**三层精度索引**（L0 精简历史 / L1 叙事 / L2 探究）。回应时间线讨论 `note-f6dc0859dd9448d1`。
 > 定位：`docs/memory-architecture.md` §8 冷层升级的落地形态——底层全量记忆（**会话全部信息**）分块可召回、上层最近记忆会更新。只服务主管 `code_memory query`，不进派单 prompt。
@@ -64,7 +64,7 @@
 
 1. **索引过滤（O(块数)）**：`code_memory query` 的 `since/until/repos/issue/sid/role/text` 先落成索引行条件——时间窗、scope 键、issue/sid 集合、types 计数；候选块几十到几百行，毫秒级。
 2. **块内过滤（O(块内行数)）**：候选块按「时间近 + 条件命中数」排序，逐块读 JSONL 行做精确匹配（text 子串、kind、role、tool、issue/sid），命中行返回 `{block, line, seq, ts, sid, preview}`；会话原文按 `seq` + 索引行的 `logPath` 回取（宿主 `session_event_read`/`session_event_search`，跨工作区兜底 zstd 解压），`issues/<id>.json` 的 report 是附带指针，不把全文塞进返回。
-3. **词法倒排（可选，块建立时写）**：只对高频查询词建 `archive/terms/index.json`（单文件 `token → [{block,line,seq}]`，可删可重建；#292 实现口径），token 限于 issue 号、sid、角色名、文件路径、标签；不做全量词表，向量检索留到 §11 再接同一 blockId 定位层（先词法后向量）。块行不含的索引附加字段（`unknownTypeCount`/`hintSkipped`/`carryIn`/`carryOut`）落在块旁注 `archive/blocks/<scope>/<period>[-n].meta.json`，删 `index.jsonl` 后 `rebuild()` 仍能逐字节还原。宿主日志多帧 zstd 的坏尾帧在写侧读取时按帧丢弃（完整帧照常投影，一帧都解不出明确抛错），同批块冲突改名时 `carryIn`/`carryOut` 指针随改名映射同步到整批所有块，与盘上 meta/index 一致（#292 复审返工口径）。
+3. **词法倒排（可选，块建立时写）**：只对高频查询词建 `archive/terms/index.json`（单文件 `token → [{block,line,seq}]`，可删可重建；#292 实现口径），token 限于 issue 号、sid、角色名、文件路径、标签；不做全量词表。向量检索（#341）已接同一 blockId/seq 定位层，默认仍是词法、显式开启语义/混合（见下「多模式检索」）。块行不含的索引附加字段（`unknownTypeCount`/`hintSkipped`/`carryIn`/`carryOut`）落在块旁注 `archive/blocks/<scope>/<period>[-n].meta.json`，删 `index.jsonl` 后 `rebuild()` 仍能逐字节还原。宿主日志多帧 zstd 的坏尾帧在写侧读取时按帧丢弃（完整帧照常投影，一帧都解不出明确抛错），同批块冲突改名时 `carryIn`/`carryOut` 指针随改名映射同步到整批所有块，与盘上 meta/index 一致（#292 复审返工口径）。
 
 召回协议：
 
@@ -110,10 +110,36 @@
 1. **归一化成谓词**：输入先判类型——时间词（`since/until`，复用 `queryEvents` 现成参数）、issue 号 / sid / 角色 / 路径（索引行集合与倒排）、自由词（模糊事件，`text` 子串或 preview 词法）。一个词只生成一个谓词，不做多维组合猜测。
 2. **命中**：`archive/terms/<token>.idx` 或块内扫描得到 `{block, line, seq}` 命中集；仍走 §四检索执行三步、仍受 20 条/`MAX_RECALL_BYTES` 上限。
 3. **沿边扩展（关系本体）**：关系不用新数据库，索引项里已有边——`ts`（前后邻域/时间先后）、`turn/step`（同轮共现）、`callId` + `l2`（回答→工具调用→结果链）、`issue/sid`（同单/同会话聚合）、`layer`（跨层下钻）。扩展 = 命中行沿这些字段取 ±N 行或同组行，再按 `ts` 归并排序、按层截断。
-4. **模糊事件分两级**：先词法（token 倒排 + preview 匹配，token 限 issue 号/sid/角色/路径/标签，§四第 3 步已留）；模糊到语义级才接向量检索，仍用同一 `blockId` 定位层（§四已留口子），不引新依赖。
+4. **模糊事件分两级**：先词法（token 倒排 + preview 匹配，token 限 issue 号/sid/角色/路径/标签，§四第 3 步已留）；模糊到语义级才接向量检索，仍用同一 `blockId` 定位层（§四已留口子），不引新依赖（#341 通过本地/远程 HTTP embedding 端点实现，零新增 npm 依赖）。
 5. **例子**：输入「合并失败」→ 词法命中若干 `assistant/message` 的 `text` 子项 → 按 `(turn, step)` 取同轮 `tool/call`/`tool/result`（经 `l2` 指针）→ 默认只给 preview 与 seq，回答「当时跑了什么命令、报了什么错」要 `--expand`；输入「12-14 下午」→ 时间谓词 → 索引行过滤 → 块内按 `ts` 返回 L1 叙事 + 邻域。
 
 与「一维物理块 + N 维索引列」是同一件事的两面：列做过滤，边做关联，正文始终只有一份。
+
+### 多模式检索（#341 已落地）
+
+`code_memory query` 的 `mode` 参数显式三选一，缺省 `lexical` 与旧行为/报告逐字节兼容；未知值显式报 `INVALID_MODE`，不静默回落。`mode` 只经 `code_memory` 工具暴露（仓库当前没有携带 `mode` 的记忆 CLI 入口）。
+
+- **lexical**：原关键词路径不变（倒排/块内扫描 → 关系一跳 → 预算）。
+- **semantic**：自由文本谓词改为向量相似度 seed（`topK` + 相似度阈值），`issue/sid/since/until/layer/surface/expand` 等确定性过滤在打分与 `topK` 截断前生效，`topK` 只从目标层里取（他层高相似行不挤占目标层名额）；关系扩展仍从 seed 出发、最多一跳。
+- **hybrid**：先合并词法 seed 与语义 seed（`lexicalWeight`/`semanticWeight` 融合分排序），词法 seed 同样只在目标层内取，再走同一套关系扩展与预算。
+
+**向量适配层** `lib/embedder.js`：`ollama`（默认，`/api/embeddings`，`bge-m3`）/ `openai-compatible`（完整 URL，`Authorization: Bearer`，`{model,input}` → `data[0].embedding`）/ `none`；支持超时、失败重试一次（单条 `embed` 默认重试一次，`embedBatch` 逐条复用同一重试）、持续失败熔断；熔断按 `provider|endpoint|model` 分键，显式 `opts.endpoint` 的失败只写自己的 key，不阻断默认 ollama 端点。配置来自环境变量或调用参数：`CONCERTO_EMBED_PROVIDER`、`CONCERTO_EMBED_ENDPOINT`、`CONCERTO_EMBED_MODEL`、`CONCERTO_EMBED_API_KEY`（只从 env 取，脱敏不进日志/错误/缓存）、`CONCERTO_EMBED_TIMEOUT_MS`、`CONCERTO_EMBED_DIM`（可选期望维度）；端点仅接受 `http/https` 且拒绝内联凭据，URL 解析失败的错误只给固定说明、不回显原始 endpoint（防止内联凭据泄露）。
+
+**向量 sidecar 缓存** `archive/vectors/index.jsonl`（`lib/memory-blocks-vector.js`）：只存 key/identity/contentHash/provider/model/dim/vec，不存正文、不并入 `blocks/index.jsonl`（I1 无正文不变）；按源日志行增量补齐嵌入，源文本变化/模型切换/维度不符/坏行过期自动忽略并重建，`writeFileAtomic` 落盘。维度进入记录校验：查询侧把期望维度设为查询向量长度（或 `CONCERTO_EMBED_DIM`），`recordValid` 对 dim 不符的缓存记录判无效并重算覆盖，批次返回的错误维度向量也不落盘，下一轮返回正确维度即恢复。源文本只从 archive 索引/水位登记的绝对 `logPath` 读取（经现有 `readSessionLogLines`，zstd/明文均可）；相对路径、未登记路径或 `..` 逃逸路径一律告警跳过，不读盘也不送去嵌入，不从块索引复制。
+已知性能边界：增量只省嵌入，不省源日志读取——每次 semantic/hybrid 查询仍会经 `readSessionLogLines` 重读并解析涉及的源日志来重算文本 hash；归档大时这是每次查询的固定开销。后续方向：在 sidecar 记录源日志大小/mtime/行数水位，命中水位时跳过当日志重读直接复用缓存。
+
+**降级**：embedding 关闭、端点不可达、超时、格式错误、重算后仍无可用向量（含维度仍不符）时，`queryMemoryBlocksMulti` 不抛错，返回词法结果并带 `modeRequested`（请求值）、`modeUsed: "lexical"`、`degraded`（脱敏原因）；部分行嵌入失败但仍有可用向量时保留 semantic，并在 `warnings` 显式告警「部分行嵌入失败（N 条），semantic 结果可能不完整」，不静默返回不完整结果；整批 `embedBatch` 抛错时 `failed` 计入全部待嵌入行（`failed = need.length`），`warnings` 记「批量嵌入失败（N 条）：…」，降级原因里的失败条数与此一致；工具报告首行显示 `mode requested=… used=…`，有降级时附 `degraded: "…"`，警告行一并输出。默认词法请求不输出这两个字段，保持旧报告格式。
+
+**调优项**（保守默认）：`SEMANTIC_DEFAULTS = { topK: 20, minScore: 0.35, lexicalWeight: 0.5, semanticWeight: 0.5 }`，可由 `CONCERTO_MEMORY_SEMANTIC_TOPK`、`CONCERTO_MEMORY_SEMANTIC_MIN_SCORE`、`CONCERTO_MEMORY_HYBRID_LEXICAL_WEIGHT`、`CONCERTO_MEMORY_HYBRID_SEMANTIC_WEIGHT` 或 query 的 `semantic` 参数覆盖并夹紧。`retrieveKnowledge`（知识层）未改。
+
+**评测方法**（固定夹具 + 注入向量，可重复对照）：
+
+1. 夹具：`test/memory-blocks-semantic.test.mjs` 的 `fixture()` 7 条事件（无词面重叠、跨 issue/sid、shadowed、L1/L2），`vecOf()` 给确定性向量；`makeEmbedder()` 计 `stats.queryCalls/batchCalls`。
+2. 召回效果：同一查询分别跑 `lexical` / `semantic` / `hybrid`，比对命中 seq 集合与排序——断言语义能命中无词面重叠行、hybrid 同时保留词法命中、结构化过滤（issue/sid/since/until/layer/surface）不被绕过、关系扩展只从 seed 出发且限一跳、预算截断语义不变。调 `topK`/`minScore`/`lexicalWeight`/`semanticWeight` 时改 `opts.semantic` 或对应 `CONCERTO_MEMORY_*` 环境变量重跑同一组断言，记录命中集合/首位 seq 的变化；有标注查询集时再算 recall@k 与 MRR（top-20 内）。
+3. 缓存与成本：用 `stats.batchCalls` 校验首次生成、二次零重算、坏行/模型切换/维度不符重建、错误维度不落盘且恢复后不永久降级；用本地 mock HTTP 校验成功/超时/重试/熔断路径。
+4. 真实归档 A/B（手动可选）：在归档快照副本上固定一组真实查询，逐组参数比较 lexical 基线与 semantic/hybrid 的命中差异与延迟，只作为调参参考；单测本身不联网、不依赖本机 ollama。
+
+**校验**：`test/embedder.test.mjs`（ollama/openai-compatible 形状、Bearer key 脱敏、none 关闭、端点校验与 URL 解析失败不回显内联凭据、超时、单条与批量重试/熔断、显式 endpoint 失败不熔断默认配置、cosine 退避）；`test/memory-blocks-semantic.test.mjs`（无词面重叠语义命中、hybrid 双命中融合、结构化过滤不被绕过、layer 过滤先于评分与 topK（topK=1 不被他层高相似行挤占）、关系扩展仅从 seed、预算截断、降级/key 脱敏、部分行嵌入失败显式告警、整批嵌入抛错时 failed 与 warning/降级原因口径一致、向量同步拒绝未登记/相对 logPath、缓存增量/坏行重建/模型切换/维度自愈/不含 key、配置与未知模式（含无 archive 入口）、工具报告兼容与本地 mock HTTP 成功路径），全部注入向量或本地 mock，不联网、不依赖本机 ollama。
 
 ## 五、与现有代码的接口
 
@@ -121,7 +147,7 @@
 - 读侧（#293 已落地；#318 补原文回取）：`lib/memory-blocks.js` 是纯函数库（`classify`/`project`/`buildTerms`/`recall`/`Budget`/`resolveArchiveRoot`）；读盘侧在 `lib/memory-blocks-read.js`——`loadArchive` 读 `archive/index.jsonl` 并按行装载 `blocks/**`（`index.jsonl` 不存在返回 null；坏 JSON 行/缺块 `INDEX_CORRUPT`；块路径不在 `blocks/` 内 `BLOCK_PATH_ESCAPE`；index 声明的 `count/bytes/sha256` 与读出的块内容对不上同样 `INDEX_CORRUPT`），`queryMemoryBlocks` 建 `Budget` 后调 `recall`。`code_memory query` 在 `lib/tools-memory.js` 接线，报告显式带 `layer`/`surface`/`degraded`/`truncated`/`remainingSeq`，并输出命中上的 `refs.l2`（工具调用数 + 下钻入口）、`l2Pointers`（一跳扩展的 L2 指针）、空命中时的 `catalog` 与 `TRUNCATED` 截断提示；无 `index.jsonl` 时**回落旧线性扫并按 L0 显式输出** `layer: L0` + `degraded: "L0 only"`，不静默冒充 L1。`queryEvents` 新增 `sid` 过滤（热层 `sessions/<sid>.jsonl`、冷层 `archive/session-<sid>-<月>.jsonl` 按文件名归属，workspace 事件按自身 `sid` 字段），块路径的旧 `text` L0 摘要扫描与无索引回落都传 `sid`，跨会话结果不混入；旧 query 参数 `since/until/issue/text/limit` 映射进 `recall`，非法 `since/until` 丢弃并警告。块行不含正文（I1），所以旧 `text` 子串语义额外扫一遍 `events.jsonl`（L0 摘要事件）并在报告里单列 `L0 摘要事件命中`，不因有索引而丢失；块行也没有 repo 列，`repos` 非空时工具层显式回落旧 `queryEvents` 线性扫（保住按仓库收窄，不放大成全仓库）。截断且无命中时不再打印「没有命中」的自相矛盾提示。`lib/concerto-memory-index.js` 仍只管旧 `.md` 清单，互不混用。#318 起原文回取走 `lib/memory-blocks-read.js:190` 的 `readEventBySeq`：只认 archive 索引登记的绝对 `logPath`（`readSessionLogLines` 解 zstd/明文并返回源 JSONL 原始行，不做 time→ts/补 sid 归一化），按索引中该 seq 的 surface（current/shadowed/log-only）过滤（真实 DSH 日志没有 `surface` 字段，投影与回取都按 `surfaceOp:{op:"replace",startSeq,endSeq}` 推导面位：`lib/memory-blocks.js:326` 的 `eventSurfaces` 在 surface 顺序上原位替换并把被替换节点标 shadowed，链式替换保持；无显式 surface 时按宿主 `analyzeEventLog` 语义取缺省——surface 事件类型（system/developer/user/assistant/tool/result 消息）缺省 current，非 surface 事件（request/header、tool/call、compaction/summary、agent/inbox/spliced 等）缺省 log-only；current 查询不命中被替换行与 log-only 行，current 回取被替换或 log-only 的 seq 报 `SEQ_REPLACED`，shadowed 请求返回原文，log-only 请求返回对应原文（元数据仍按 meta 规则默认只给指针）；旧夹具显式 `ev.surface` 仍优先），未显式指定会话时按已登记索引全量判定（唯一命中带 sid，多份日志同 seq 返回 `SEQ_AMBIGUOUS` + 候选 sid，不静默取第一条，超出范围才 `SEQ_NOT_FOUND`），显式 sid/logPath 才精确收窄（q.logPath/opts.logPath 必须是索引登记过的绝对路径，未登记路径拒 `LOG_PATH_UNREGISTERED`；工具层不隐式注入当前会话），仅业务事件白名单（`user/message`、`assistant/message`、`tool/call`、`tool/result`、`agent/inbox/spliced`）直接返回记录，其余（`request/header`、`system/message`、`plugin:*`、`type:'session'` 等骨架/未知类型）正向准入为元数据：默认只给指针、显式 `meta:true` 才回取（`meta`/`full` 兼容 q 与 opts，q 优先）；原始 event 无显式 surface 时按宿主语义推导（非 surface 事件 log-only，见上；请求面与事件面不一致报 `SEQ_REPLACED`），显式 `ev.sid` 与请求 sid 不一致不返回原文（`EVENT_NOT_IN_LOG`）；旧归档里无 header 日志按目录兜底记为 `session-<sid>` 时，显式 sid 查询按该别名匹配并回显请求 sid；单次回取穿过同一个 `Budget`（默认 ≤ `MAX_INLINE_BYTES=4096`，`full:true` 仍受 `MAX_RECALL_BYTES=32768` 封顶；`full`/`meta` 兼容 q 与 opts，q 优先），超限 `TRUNCATED` + `nextOffset` + `remainingSeq` 按 `offset` 续取；seq 不存在/被替换/歧义/日志读不出各有错误码（`SEQ_NOT_FOUND`/`SEQ_REPLACED`/`SEQ_AMBIGUOUS`/`EVENT_NOT_IN_LOG`/`LOG_UNREADABLE`）与提示，不伪造内容。工具层 schema 增 `seq`/`logPath`/`meta`/`offset`（`lib/tools-memory.js:61`，回取入口 `lib/tools-memory.js:116`），普通 L1 命中行带 seq 与 sid；自检 `node lib/memory-blocks-read.js`（`lib/memory-blocks-read.js:441`）；坏索引/坏日志查询显式降级 L0 并带 warning。
 - 注入侧（#294 已落地）：`lib/preset.js` 动态段末尾调 `renderReminder('R0', { index })` 常驻注入（≤3 行，块数/时间跨度由 index 现算，无块不注入）；同一会话首次 `code_memory query` 后 `sessionWasRecalled(header.id ?? header.cwd)` 为真，再追加 `renderReminder('R1', { index })`（≤3 行），R0+R1 ≤6 行；R2 不进注入。`lib/memory-blocks-read.js` 提供进程内布尔触发表 `markSessionRecalled`/`sessionWasRecalled`（不落盘、不读自由文本），`lib/tools-memory.js` 的 `action=query` 置位；文本全部来自 `renderReminder`，`preset.js` 不拼块目录字面量；缺索引/坏索引当没有、不抛；派单 prompt 不注入。
 - 迁移：旧 `events-YYYY-MM.jsonl` 首次读时懒生成块（或一次性 `migrate`），生成后旧文件保留只读，不删。
-- 校验：写侧 `test/memory-blocks-store.test.mjs`（幂等、I1 无正文、索引/terms 重建、越界拒绝、坏索引拒覆盖）；读侧 `test/memory-blocks-read.test.mjs`（有索引走 recall 返回 layer/surface、无索引显式 L0 回落、默认 L1 只有 `layer=2`/`expand` 才出 L2、单 query 字节封顶 `TRUNCATED`+`remainingSeq`、hops 上限 1、坏索引 `INDEX_CORRUPT`/越界 `BLOCK_PATH_ESCAPE`/索引与块 count·bytes·sha256 不一致拒绝、旧参数映射、真实宿主事件形状下旧 `text` 子串仍命中 L0 摘要、报告输出 L2 指针/下钻入口、`repos` 收窄走旧线性扫、`sid` 在块路径 L0 扫描与无索引回落都过滤掉其他会话、截断无命中不报「没有命中」），改回旧实现必红。
+- 校验：写侧 `test/memory-blocks-store.test.mjs`（幂等、I1 无正文、索引/terms 重建、越界拒绝、坏索引拒覆盖）；读侧 `test/memory-blocks-read.test.mjs`（有索引走 recall 返回 layer/surface、无索引显式 L0 回落、默认 L1 只有 `layer=2`/`expand` 才出 L2、单 query 字节封顶 `TRUNCATED`+`remainingSeq`、hops 上限 1、坏索引 `INDEX_CORRUPT`/越界 `BLOCK_PATH_ESCAPE`/索引与块 count·bytes·sha256 不一致拒绝、旧参数映射、真实宿主事件形状下旧 `text` 子串仍命中 L0 摘要、报告输出 L2 指针/下钻入口、`repos` 收窄走旧线性扫、`sid` 在块路径 L0 扫描与无索引回落都过滤掉其他会话、截断无命中不报「没有命中」）；多模式检索见上「多模式检索」的 `test/embedder.test.mjs` 与 `test/memory-blocks-semantic.test.mjs`，改回旧实现必红。
 
 ## 六、全量边界释义（2026-12-15 用户澄清后改正）
 
