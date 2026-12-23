@@ -633,3 +633,63 @@ test('回归 #342：块层降级与 warnings 透传到知识层，降级回填�
     assert.equal(block.score, 1);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test('回归 #342：sidecar 有跨查询保留 key 但本次候选 0 可用向量且嵌入失败时降级 lexical 并回填词法命中', async () => {
+  const root = tmpWs();
+  try {
+    await addVerified(root, { rule: '缓存损坏清理重装', kind: 'problem', repos: ['repo-a'] });
+    await addVerified(root, { rule: 'zz yy 另一仓库条目', kind: 'fact', repos: ['repo-b'] });
+    // 先用 repo-b 把 key 写进 sidecar（跨查询保留）
+    const { embedder } = makeFakeEmbedder([
+      ['缓存损坏', [1, 0, 0, 0]],
+      ['zz yy', [0, 1, 0, 0]],
+    ]);
+    const warm = await retrieveKnowledge(root, {
+      query: 'zz yy', mode: 'semantic', repos: ['repo-b'],
+      includeMemory: false, embedder, embedConfig: EMBED_CONFIG, embedEnv: {},
+    });
+    assert.equal(warm.modeUsed, 'semantic');
+
+    // 再查 repo-a：query 向量成功、候选批量嵌入失败 → 本次候选 0 可用向量，必须降级 lexical 并返回词法命中
+    const failing = {
+      embed: async () => [1, 0, 0, 0],
+      embedBatch: async () => { throw new Error('批量嵌入挂了'); },
+    };
+    const r = await retrieveKnowledge(root, {
+      query: '缓存损坏', mode: 'semantic', repos: ['repo-a'],
+      includeMemory: false, embedder: failing, embedConfig: EMBED_CONFIG, embedEnv: {},
+    });
+    assert.equal(r.modeUsed, 'lexical');
+    assert.ok(r.modeDegraded, '降级原因必须写明');
+    assert.ok(r.hits.some((h) => h.layer === 'private' && String(h.title).includes('缓存损坏')),
+      '降级后按 lexical 口径返回命中，不是 hits=[]（sidecar 里 repo-b 的旧 key 不算本次覆盖）');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('回归 #342：query 非空但无词面 term 时 semantic 仍收集记忆块/历史单，lexical 条件不变', async () => {
+  const root = tmpWs();
+  const main = mainOf(root);
+  try {
+    seedBlocks(main, [{
+      seq: 1, ts: '2026-12-15T10:00:01.000Z', type: 'user/message', issue: '1', sid: 's-1', terms: ['alpha'],
+      data: { message: { content: [{ type: 'text', text: '量子纠缠校准步骤的正文记录' }] } },
+    }]);
+    const issuesDir = join(main, '.Concerto', 'issues');
+    mkdirSync(issuesDir, { recursive: true });
+    writeFileSync(join(issuesDir, '1.json'), JSON.stringify({ id: '1', title: '历史单 1', report: '缓存损坏处理记录' }));
+    const { embedder } = makeFakeEmbedder([
+      [',,,', [1, 0, 0, 0]],
+      ['量子纠缠', [1, 0, 0, 0]],
+      ['缓存损坏', [1, 0, 0, 0]],
+    ]);
+    const r = await retrieveKnowledge(root, {
+      query: ',,,', mode: 'semantic', repos: ['repo-a'],
+      embedder, embedConfig: EMBED_CONFIG, embedEnv: {},
+    });
+    assert.equal(r.modeUsed, 'semantic');
+    assert.ok(r.hits.some((h) => h.id === 'block:1'), '空 queryTerms 时语义模式仍收集记忆块');
+    assert.ok(r.hits.some((h) => h.kind === 'issue' && h.id === 'issue:1'), '空 queryTerms 时语义模式仍收集历史单');
+    const lex = await retrieveKnowledge(root, { query: ',,,', repos: ['repo-a'] });
+    assert.equal(lex.hits.some((h) => h.id === 'block:1' || h.kind === 'issue'), false, 'lexical 条件不变');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
