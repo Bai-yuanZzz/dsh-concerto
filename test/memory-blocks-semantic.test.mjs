@@ -297,6 +297,13 @@ test('⑧ 配置与未知模式：默认调优保守、env/参数可覆盖；未
   assert.equal(resolveSemanticConfig({ topK: 5, minScore: 9 }, {}).topK, 5);
   assert.equal(resolveSemanticConfig({ minScore: 9 }, {}).minScore, 1);
 
+  const noArchive = path.join(main, 'no-archive');
+  assert.throws(
+    () => queryMemoryBlocks(noArchive, { q: 'alpha', mode: 'bogus' }),
+    (err) => err.code === 'INVALID_MODE',
+    '没有 archive 也先校验 mode',
+  );
+
   seeded(main);
   assert.throws(
     () => queryMemoryBlocks(main, { q: 'alpha', mode: 'bogus' }),
@@ -401,4 +408,51 @@ test('⑩ 嵌套 content 数组：inbox/spliced 行也产向量并可被 semanti
   assert.ok(r.hits.some((h) => h.seq === 2), 'inbox/spliced 的 L1 正文可被 semantic 召回');
   const h = await queryMemoryBlocksMulti(main, { q: '收件箱注入查询', mode: 'hybrid', surface: 'log-only', hops: 0 }, { embedder: emb, env: {} });
   assert.ok(h.hits.some((x) => x.seq === 2), 'inbox/spliced 的 L1 正文可被 hybrid 召回');
+}));
+
+test('⑪ 维度校验缓存自愈：错误维度缓存被重建，批次错误维度不落盘，恢复后不永久降级', async () => withTmpAsync(async (main) => {
+  const { root } = seeded(main);
+  const vecPath = path.join(root, 'vectors', 'index.jsonl');
+  const readRecords = () => {
+    const t = readFileSync(vecPath, 'utf8').trim();
+    return t ? t.split('\n').map((l) => JSON.parse(l)) : [];
+  };
+
+  const emb = makeEmbedder();
+  const ok = await queryMemoryBlocksMulti(main, { q: '数据库迁移锁冲突', mode: 'semantic', hops: 0 }, { embedder: emb, env: {} });
+  assert.equal(ok.modeUsed, 'semantic');
+  assert.equal(emb.stats.batchCalls, 1);
+  assert.ok(readRecords().length > 0 && readRecords().every((r) => r.dim === 4));
+
+  // 旧维度缓存（dim=2）撞上查询向量 dim=4：缓存记录不再判有效 → 重算并覆盖
+  const stale = readRecords().map((r) => ({ ...r, dim: 2, vec: r.vec.slice(0, 2) }));
+  writeFileSync(vecPath, `${stale.map((r) => JSON.stringify(r)).join('\n')}\n`, 'utf8');
+  const healed = await queryMemoryBlocksMulti(main, { q: '数据库迁移锁冲突', mode: 'semantic', hops: 0 }, { embedder: emb, env: {} });
+  assert.equal(healed.modeUsed, 'semantic', '维度不符的旧缓存重算后恢复，不是永久降级');
+  assert.equal(emb.stats.batchCalls, 2, '错误维度缓存触发重算');
+  assert.ok(healed.hits.length > 0);
+  assert.ok(readRecords().every((r) => r.dim === 4));
+
+  // 批次返回错误维度：本次降级，错误维度记录不写进缓存；下一轮返回正确维度即恢复
+  const badDim = {
+    calls: 0,
+    embed: async (t) => vecOf(t),
+    embedBatch: async (texts) => { badDim.calls += 1; return texts.map((t) => vecOf(t).slice(0, 3)); },
+  };
+  writeFileSync(vecPath, '', 'utf8');
+  const degraded = await queryMemoryBlocksMulti(main, { q: '数据库迁移锁冲突', mode: 'semantic', hops: 0 }, { embedder: badDim, env: {} });
+  assert.equal(degraded.modeUsed, 'lexical');
+  assert.match(String(degraded.degraded), /没有可用向量/);
+  assert.equal(readRecords().some((r) => r.dim === 3), false, '错误维度向量不得落入缓存');
+
+  const goodDim = {
+    calls: 0,
+    embed: async (t) => vecOf(t),
+    embedBatch: async (texts) => { goodDim.calls += 1; return texts.map(vecOf); },
+  };
+  const recovered = await queryMemoryBlocksMulti(main, { q: '数据库迁移锁冲突', mode: 'semantic', hops: 0 }, { embedder: goodDim, env: {} });
+  assert.equal(recovered.modeUsed, 'semantic', '下一轮返回正确维度即恢复，不永久降级');
+  assert.equal(goodDim.calls, 1);
+  assert.ok(recovered.hits.length > 0);
+  assert.ok(readRecords().every((r) => r.dim === 4));
 }));

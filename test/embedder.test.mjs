@@ -185,7 +185,7 @@ test('⑦ 重试与熔断：embedBatch 首次失败重试一次成功；持续�
     const env = { CONCERTO_EMBED_PROVIDER: 'ollama', CONCERTO_EMBED_ENDPOINT: url };
     await assert.rejects(() => embed('x', { env }), (err) => err.code === 'EMBEDDER_FAILED');
     await assert.rejects(() => embed('y', { env }), (err) => err.code === 'EMBEDDER_DOWN');
-    assert.equal(hits, 1, '熔断后不再打服务端');
+    assert.equal(hits, 2, '单条 embed 失败默认重试一次；熔断后不再打服务端');
   });
 });
 
