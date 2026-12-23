@@ -123,12 +123,12 @@
 - **semantic**：自由文本谓词改为向量相似度 seed（`topK` + 相似度阈值），`issue/sid/since/until/layer/surface/expand` 等确定性过滤在打分与 `topK` 截断前生效，`topK` 只从目标层里取（他层高相似行不挤占目标层名额）；关系扩展仍从 seed 出发、最多一跳。
 - **hybrid**：先合并词法 seed 与语义 seed（`lexicalWeight`/`semanticWeight` 融合分排序），词法 seed 同样只在目标层内取，再走同一套关系扩展与预算。
 
-**向量适配层** `lib/embedder.js`：`ollama`（默认，`/api/embeddings`，`bge-m3`）/ `openai-compatible`（完整 URL，`Authorization: Bearer`，`{model,input}` → `data[0].embedding`）/ `none`；支持超时、失败重试一次（单条 `embed` 默认重试一次，`embedBatch` 逐条复用同一重试）、持续失败熔断；熔断按 `provider|endpoint|model` 分键，显式 `opts.endpoint` 的失败只写自己的 key，不阻断默认 ollama 端点。配置来自环境变量或调用参数：`CONCERTO_EMBED_PROVIDER`、`CONCERTO_EMBED_ENDPOINT`、`CONCERTO_EMBED_MODEL`、`CONCERTO_EMBED_API_KEY`（只从 env 取，脱敏不进日志/错误/缓存）、`CONCERTO_EMBED_TIMEOUT_MS`、`CONCERTO_EMBED_DIM`（可选期望维度）；端点仅接受 `http/https` 且拒绝内联凭据。
+**向量适配层** `lib/embedder.js`：`ollama`（默认，`/api/embeddings`，`bge-m3`）/ `openai-compatible`（完整 URL，`Authorization: Bearer`，`{model,input}` → `data[0].embedding`）/ `none`；支持超时、失败重试一次（单条 `embed` 默认重试一次，`embedBatch` 逐条复用同一重试）、持续失败熔断；熔断按 `provider|endpoint|model` 分键，显式 `opts.endpoint` 的失败只写自己的 key，不阻断默认 ollama 端点。配置来自环境变量或调用参数：`CONCERTO_EMBED_PROVIDER`、`CONCERTO_EMBED_ENDPOINT`、`CONCERTO_EMBED_MODEL`、`CONCERTO_EMBED_API_KEY`（只从 env 取，脱敏不进日志/错误/缓存）、`CONCERTO_EMBED_TIMEOUT_MS`、`CONCERTO_EMBED_DIM`（可选期望维度）；端点仅接受 `http/https` 且拒绝内联凭据，URL 解析失败的错误只给固定说明、不回显原始 endpoint（防止内联凭据泄露）。
 
 **向量 sidecar 缓存** `archive/vectors/index.jsonl`（`lib/memory-blocks-vector.js`）：只存 key/identity/contentHash/provider/model/dim/vec，不存正文、不并入 `blocks/index.jsonl`（I1 无正文不变）；按源日志行增量补齐嵌入，源文本变化/模型切换/维度不符/坏行过期自动忽略并重建，`writeFileAtomic` 落盘。维度进入记录校验：查询侧把期望维度设为查询向量长度（或 `CONCERTO_EMBED_DIM`），`recordValid` 对 dim 不符的缓存记录判无效并重算覆盖，批次返回的错误维度向量也不落盘，下一轮返回正确维度即恢复。源文本只从 archive 索引/水位登记的绝对 `logPath` 读取（经现有 `readSessionLogLines`，zstd/明文均可）；相对路径、未登记路径或 `..` 逃逸路径一律告警跳过，不读盘也不送去嵌入，不从块索引复制。
 已知性能边界：增量只省嵌入，不省源日志读取——每次 semantic/hybrid 查询仍会经 `readSessionLogLines` 重读并解析涉及的源日志来重算文本 hash；归档大时这是每次查询的固定开销。后续方向：在 sidecar 记录源日志大小/mtime/行数水位，命中水位时跳过当日志重读直接复用缓存。
 
-**降级**：embedding 关闭、端点不可达、超时、格式错误、重算后仍无可用向量（含维度仍不符）时，`queryMemoryBlocksMulti` 不抛错，返回词法结果并带 `modeRequested`（请求值）、`modeUsed: "lexical"`、`degraded`（脱敏原因）；部分行嵌入失败但仍有可用向量时保留 semantic，并在 `warnings` 显式告警「部分行嵌入失败（N 条），semantic 结果可能不完整」，不静默返回不完整结果；工具报告首行显示 `mode requested=… used=…`，有降级时附 `degraded: "…"`，警告行一并输出。默认词法请求不输出这两个字段，保持旧报告格式。
+**降级**：embedding 关闭、端点不可达、超时、格式错误、重算后仍无可用向量（含维度仍不符）时，`queryMemoryBlocksMulti` 不抛错，返回词法结果并带 `modeRequested`（请求值）、`modeUsed: "lexical"`、`degraded`（脱敏原因）；部分行嵌入失败但仍有可用向量时保留 semantic，并在 `warnings` 显式告警「部分行嵌入失败（N 条），semantic 结果可能不完整」，不静默返回不完整结果；整批 `embedBatch` 抛错时 `failed` 计入全部待嵌入行（`failed = need.length`），`warnings` 记「批量嵌入失败（N 条）：…」，降级原因里的失败条数与此一致；工具报告首行显示 `mode requested=… used=…`，有降级时附 `degraded: "…"`，警告行一并输出。默认词法请求不输出这两个字段，保持旧报告格式。
 
 **调优项**（保守默认）：`SEMANTIC_DEFAULTS = { topK: 20, minScore: 0.35, lexicalWeight: 0.5, semanticWeight: 0.5 }`，可由 `CONCERTO_MEMORY_SEMANTIC_TOPK`、`CONCERTO_MEMORY_SEMANTIC_MIN_SCORE`、`CONCERTO_MEMORY_HYBRID_LEXICAL_WEIGHT`、`CONCERTO_MEMORY_HYBRID_SEMANTIC_WEIGHT` 或 query 的 `semantic` 参数覆盖并夹紧。`retrieveKnowledge`（知识层）未改。
 
@@ -139,7 +139,7 @@
 3. 缓存与成本：用 `stats.batchCalls` 校验首次生成、二次零重算、坏行/模型切换/维度不符重建、错误维度不落盘且恢复后不永久降级；用本地 mock HTTP 校验成功/超时/重试/熔断路径。
 4. 真实归档 A/B（手动可选）：在归档快照副本上固定一组真实查询，逐组参数比较 lexical 基线与 semantic/hybrid 的命中差异与延迟，只作为调参参考；单测本身不联网、不依赖本机 ollama。
 
-**校验**：`test/embedder.test.mjs`（ollama/openai-compatible 形状、Bearer key 脱敏、none 关闭、端点校验、超时、单条与批量重试/熔断、显式 endpoint 失败不熔断默认配置、cosine 退避）；`test/memory-blocks-semantic.test.mjs`（无词面重叠语义命中、hybrid 双命中融合、结构化过滤不被绕过、layer 过滤先于评分与 topK（topK=1 不被他层高相似行挤占）、关系扩展仅从 seed、预算截断、降级/key 脱敏、部分行嵌入失败显式告警、向量同步拒绝未登记/相对 logPath、缓存增量/坏行重建/模型切换/维度自愈/不含 key、配置与未知模式（含无 archive 入口）、工具报告兼容与本地 mock HTTP 成功路径），全部注入向量或本地 mock，不联网、不依赖本机 ollama。
+**校验**：`test/embedder.test.mjs`（ollama/openai-compatible 形状、Bearer key 脱敏、none 关闭、端点校验与 URL 解析失败不回显内联凭据、超时、单条与批量重试/熔断、显式 endpoint 失败不熔断默认配置、cosine 退避）；`test/memory-blocks-semantic.test.mjs`（无词面重叠语义命中、hybrid 双命中融合、结构化过滤不被绕过、layer 过滤先于评分与 topK（topK=1 不被他层高相似行挤占）、关系扩展仅从 seed、预算截断、降级/key 脱敏、部分行嵌入失败显式告警、整批嵌入抛错时 failed 与 warning/降级原因口径一致、向量同步拒绝未登记/相对 logPath、缓存增量/坏行重建/模型切换/维度自愈/不含 key、配置与未知模式（含无 archive 入口）、工具报告兼容与本地 mock HTTP 成功路径），全部注入向量或本地 mock，不联网、不依赖本机 ollama。
 
 ## 五、与现有代码的接口
 

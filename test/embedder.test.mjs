@@ -103,6 +103,16 @@ test('④ provider=none 关闭：embed 抛 EMBEDDER_DISABLED，embedBatch 返回
 });
 
 test('⑤ endpoint 仅接受 http/https，且拒绝内联凭据；缺 endpoint 显式报配置错', () => {
+  const SECRET = 'topsecret-pw';
+  assert.throws(
+    () => resolveEmbedderConfig({ provider: 'openai-compatible', endpoint: `http://user:${SECRET}@[bad` }, {}),
+    (err) => {
+      assert.equal(err.code, 'EMBEDDER_ENDPOINT_INVALID');
+      assert.equal(String(err.message).includes(SECRET), false, 'URL 解析失败的错误不得回显内联凭据');
+      assert.equal(String(err.message).includes('user:'), false, 'URL 解析失败的错误不得回显原始 endpoint');
+      return true;
+    },
+  );
   assert.throws(
     () => resolveEmbedderConfig({ provider: 'openai-compatible', endpoint: 'ftp://127.0.0.1/v1' }, {}),
     (err) => err.code === 'EMBEDDER_ENDPOINT_INVALID',

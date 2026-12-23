@@ -529,3 +529,19 @@ test('⑭ 向量同步只读已登记绝对 logPath（#341）：篡改块行路�
   assert.equal(emb.stats.batchTexts.some((t) => t.includes('绝对不应被嵌入的秘密')), false, '未登记绝对路径的内容不得送去嵌入');
   assert.ok(r.hits.length > 0, '其余登记行仍可召回');
 }));
+
+test('⑮ 整批嵌入抛错（#341）：failed 计入全部行，降级原因与 warning 口径一致', async () => withTmpAsync(async (main) => {
+  seeded(main);
+  const emb = {
+    embed: async () => [0.1, 0.2, 0.3, 0.4],
+    embedBatch: async () => { throw new Error('batch boom'); },
+  };
+  const r = await queryMemoryBlocksMulti(main, { q: '表结构升级阻塞合并', mode: 'semantic', hops: 0 }, { embedder: emb, env: {} });
+  assert.equal(r.modeUsed, 'lexical');
+  const m = /嵌入失败 (\d+) 条/.exec(r.degraded ?? '');
+  assert.ok(m, `降级原因应给出嵌入失败条数：${r.degraded}`);
+  const n = Number(m[1]);
+  assert.ok(n > 0, `整批失败必须计入 failed：${r.degraded}`);
+  assert.ok((r.warnings ?? []).some((w) => w.includes(`批量嵌入失败（${n} 条）`)), `warning 条数与降级原因一致：${JSON.stringify(r.warnings)}`);
+  assert.equal((r.warnings ?? []).some((w) => /部分行嵌入失败（0 条）|嵌入失败 0 条/.test(w)), false, '不应出现 0 条告警');
+}));
