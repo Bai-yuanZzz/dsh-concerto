@@ -2660,6 +2660,43 @@ test('#327 快照更新/间隔内重复同步不消耗重试次数，超过间�
   } finally { fx.cleanup(); }
 });
 
+test('#340 间隔内同因但 git 诊断文本漂移：不刷新原因、不计次、不动 lastAttemptAt', async () => {
+  const fx = await remoteMergeFixture('promotion-stable-cause', { push: false });
+  try {
+    const { ws, mc, bare, git } = fx;
+    const id = await seedPromotion(ws, { rule: '同因诊断文本漂移不得计次', issueId: '59' });
+    const row = {
+      id: '59', title: '升格单', status: 'DONE', closedReason: 'merged', remoteMerged: true, mergeCommit: mc,
+      report: '新增判据 @gate:secret-in-code。',
+    };
+    await upsertIssue(ws, row);
+    let cur = (await readKnowledge(ws)).items.find((i) => i.id === id);
+    const firstReason = cur.promotion.reason;
+    const firstAt = cur.promotion.lastAttemptAt;
+    assert.equal(cur.promotion.attempts, 1);
+    assert.match(firstReason ?? '', /待验证：远端合并提交取回失败/);
+
+    // 同一次失败原因（取回合并提交对象失败），远端故障让 git 诊断文本变成另一种（路径/行序都会漂移）。
+    git(ws, ['remote', 'set-url', 'origin', join(fx.base, 'missing-origin.git')]);
+    assert.equal(await syncPromotionForIssue(ws, '59', row, { now: Date.parse(firstAt) + 1000 }), 0,
+      '同因诊断文本漂移不得记改动');
+    cur = (await readKnowledge(ws)).items.find((i) => i.id === id);
+    assert.equal(cur.promotion.attempts, 1, '同因诊断文本漂移不得计次');
+    assert.equal(cur.promotion.lastAttemptAt, firstAt);
+    assert.equal(cur.promotion.reason, firstReason, '同因不得改写已在册的待验证原因');
+
+    // 换一个不同的原因码（mergeCommit 变了）：间隔内只刷新原因文本，仍不消耗重试次数。
+    git(ws, ['remote', 'set-url', 'origin', bare]);
+    const otherMc = 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef';
+    assert.equal(await syncPromotionForIssue(ws, '59', { ...row, mergeCommit: otherMc }, { now: Date.parse(firstAt) + 2000 }), 1,
+      '原因码变化要刷新原因文本');
+    cur = (await readKnowledge(ws)).items.find((i) => i.id === id);
+    assert.equal(cur.promotion.attempts, 1, '间隔内换因只刷新原因，不消耗重试次数');
+    assert.equal(cur.promotion.lastAttemptAt, firstAt);
+    assert.match(cur.promotion.reason ?? '', /deadbeefdeadbeefdeadbeefdeadbeefdeadbeef/);
+  } finally { fx.cleanup(); }
+});
+
 test('#327 runGithubSync 未配置仓库（NO_REPO）早退仍重试待验证升格', async () => {
   const fx = await remoteMergeFixture('watcher-no-repo-retry', { push: false });
   try {
