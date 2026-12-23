@@ -41,7 +41,7 @@ test('① ollama 默认形状：POST {model,prompt} → {embedding}', async () =
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ embedding: [0.1, 0.2, 0.3] }));
   }, async (url) => {
-    // 显式 endpoint：不参与全局熔断（旧调用语义）
+    // 显式 endpoint：按自身 provider|endpoint|model 分键记账（#341）
     const vec = await embed('hello', { provider: 'ollama', endpoint: url, model: 'm1', env: {} });
     assert.deepEqual(vec, [0.1, 0.2, 0.3]);
     assert.equal(seen.url, '/v1/embeddings');
@@ -195,4 +195,34 @@ test('⑧ cosine 兼容：等长/非等长/全零/非法输入安全退避', () 
   assert.equal(cosine([1, 0], [1, 0, 0]), 0);
   assert.equal(cosine([0, 0], [1, 0]), 0);
   assert.equal(cosine(null, [1]), 0);
+});
+
+test('⑨ 显式 endpoint 失败只熔断自己的 key，不阻塞默认配置（#341）', async () => {
+  let goodHits = 0;
+  await withServer(async (req, res) => {
+    await readBody(req);
+    if (req.url === '/v1/bad') {
+      res.writeHead(503, { 'content-type': 'application/json' });
+      res.end('{}');
+      return;
+    }
+    goodHits += 1;
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ embedding: [0.4, 0.6] }));
+  }, async (goodUrl) => {
+    resetEmbedderCircuit();
+    const badUrl = goodUrl.replace('/v1/embeddings', '/v1/bad');
+    await assert.rejects(
+      () => embed('x', { provider: 'ollama', endpoint: badUrl, env: {}, retries: 0 }),
+      (err) => err.code === 'EMBEDDER_FAILED',
+    );
+    const env = { CONCERTO_EMBED_PROVIDER: 'ollama', CONCERTO_EMBED_ENDPOINT: goodUrl };
+    assert.deepEqual(await embed('y', { env }), [0.4, 0.6], '默认端点不应被显式 endpoint 的失败熔断');
+    assert.equal(goodHits, 1);
+    await assert.rejects(
+      () => embed('z', { provider: 'ollama', endpoint: badUrl, env: {}, retries: 0 }),
+      (err) => err.code === 'EMBEDDER_DOWN',
+      '坏 endpoint 自己的 key 仍应处于熔断',
+    );
+  });
 });

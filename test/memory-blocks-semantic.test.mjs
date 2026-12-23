@@ -6,6 +6,7 @@ import './helpers/coordinate-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
@@ -455,4 +456,76 @@ test('⑪ 维度校验缓存自愈：错误维度缓存被重建，批次错误�
   assert.equal(goodDim.calls, 1);
   assert.ok(recovered.hits.length > 0);
   assert.ok(readRecords().every((r) => r.dim === 4));
+}));
+
+test('⑫ layer 过滤先于评分与 topK（#341）：他层高相似行不挤占目标层名额', async () => withTmpAsync(async (main) => {
+  seeded(main);
+  const emb = {
+    embed: async (t) => (t === '数据库迁移锁冲突' ? [0.7, 0, 0, 0.7] : vecOf(t)),
+    embedBatch: async (ts) => ts.map(vecOf),
+  };
+  const opts = { embedder: emb, env: {}, semantic: { topK: 1, minScore: 0.35 } };
+
+  const semantic = await queryMemoryBlocksMulti(main, { q: '数据库迁移锁冲突', mode: 'semantic', issue: '341', hops: 0 }, opts);
+  assert.equal(semantic.layer, 'L1');
+  assert.deepEqual(semantic.hits.map((h) => h.seq), [1], 'L2 的 seq3 相似度更高，但 topK=1 只从 L1 取 → seq1');
+
+  const hybrid = await queryMemoryBlocksMulti(main, { q: '数据库迁移锁冲突', mode: 'hybrid', issue: '341', hops: 0 }, opts);
+  assert.equal(hybrid.layer, 'L1');
+  assert.deepEqual(hybrid.hits.map((h) => h.seq), [1], 'hybrid 同样只从目标层取 topK');
+
+  const l2 = await queryMemoryBlocksMulti(main, { q: '数据库迁移锁冲突', mode: 'semantic', issue: '341', layer: 2, hops: 0 }, opts);
+  assert.equal(l2.layer, 'L2');
+  assert.deepEqual(l2.hits.map((h) => h.seq), [3], 'layer=2 时只从 L2 取 topK');
+}));
+
+test('⑬ 部分行嵌入失败显式告警（#341），不静默返回不完整 semantic', async () => withTmpAsync(async (main) => {
+  seeded(main);
+  const emb = {
+    embed: async (t) => vecOf(t),
+    embedBatch: async (ts) => ts.map((t, i) => (i === 0 ? null : vecOf(t))),
+  };
+  const r = await queryMemoryBlocksMulti(main, { q: '数据库迁移锁冲突', mode: 'semantic', hops: 0 }, { embedder: emb, env: {} });
+  assert.equal(r.modeUsed, 'semantic', '仍有可用向量时保留 semantic');
+  assert.ok(Array.isArray(r.warnings) && r.warnings.some((w) => /部分行嵌入失败（1 条）/.test(w)), `warnings 应说明部分失败：${JSON.stringify(r.warnings)}`);
+  assert.ok(r.hits.length > 0, '其余行仍可召回');
+}));
+
+test('⑭ 向量同步只读已登记绝对 logPath（#341）：篡改块行路径被拒且不嵌入其内容', async () => withTmpAsync(async (main) => {
+  const { root } = seeded(main);
+  const secret = path.join(main, 'secret.txt');
+  writeFileSync(secret, '绝对不应被嵌入的秘密内容\n', 'utf8');
+
+  // 篡改块文件里的 refs.logPath：一条改成未登记的绝对路径，一条改成相对路径。
+  const entries = readFileSync(path.join(root, 'index.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  let absTampered = false;
+  let relTampered = false;
+  for (const entry of entries) {
+    const blockFile = path.join(root, entry.path);
+    const rows = readFileSync(blockFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    for (const row of rows) {
+      if (!absTampered) {
+        row.refs = { ...(row.refs ?? {}), logPath: secret };
+        absTampered = true;
+      } else if (!relTampered) {
+        row.refs = { ...(row.refs ?? {}), logPath: 'relative/session.v4.jsonl' };
+        relTampered = true;
+        break;
+      }
+    }
+    const nextBlock = `${rows.map((r) => JSON.stringify(r)).join('\n')}\n`;
+    writeFileSync(blockFile, nextBlock, 'utf8');
+    // 索引校验 block 字节数与 sha256；篡改内容后同步改，才能读到向量同步那一步
+    entry.bytes = Buffer.byteLength(nextBlock, 'utf8');
+    entry.sha256 = createHash('sha256').update(nextBlock, 'utf8').digest('hex');
+    if (relTampered) break;
+  }
+  writeFileSync(path.join(root, 'index.jsonl'), `${entries.map((e) => JSON.stringify(e)).join('\n')}\n`, 'utf8');
+  assert.ok(absTampered && relTampered, '夹具应至少覆盖两条块行');
+
+  const emb = makeEmbedder();
+  const r = await queryMemoryBlocksMulti(main, { q: '数据库迁移锁冲突', mode: 'semantic', hops: 0 }, { embedder: emb, env: {} });
+  assert.ok(Array.isArray(r.warnings) && r.warnings.some((w) => /未在档案索引登记或不是绝对路径/.test(w)), `应告警拒绝篡改路径：${JSON.stringify(r.warnings)}`);
+  assert.equal(emb.stats.batchTexts.some((t) => t.includes('绝对不应被嵌入的秘密')), false, '未登记绝对路径的内容不得送去嵌入');
+  assert.ok(r.hits.length > 0, '其余登记行仍可召回');
 }));
