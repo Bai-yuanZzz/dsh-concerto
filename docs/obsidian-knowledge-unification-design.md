@@ -1,7 +1,7 @@
 # Obsidian 统一知识读写架构设计（#332）
 
 > 证据基线：main `855f687`（2026-12-22 取数）；本单只落设计稿，不改运行时代码。
-> 日期：2026-12-22　状态：设计稿（未实现）
+> 日期：2026-12-22　状态：S1–S4 已实现（2026-12-23，#337/#338/#339；S5 可选未做）
 > 口径：本文引用现有实现一律写文件名、函数名、常量名，不写易漂移的行号。运行时台账数字（例如取数时点私有 `knowledge.json` 为 203 条、version 1）只是取数时点快照，实施前必须重新核对。
 
 ## 0. 现状事实与口径（已有实现 vs 拟实施方案）
@@ -171,7 +171,7 @@ reviewAfter: ""
 | `formatVersion` | 标量 `2` | 共用 | 新增 | 固定值，缺失即失败 |
 | `id` | 标量 | 共用 | `id` | 稳定不变，与文件名一致 |
 | `type` | 标量枚举 | 共用 | 公开 `type` / 私有 `kind` | 私有缺省 `kind` 迁移为 `fact` |
-| `level` | 标量枚举 | 共用 | 私有 `level` / 公开隐含 `repo` | 公开层只允许 `repo` |
+| `level` | 标量枚举 | 共用 | 私有 `level` / 公开隐含 `repo` | 公开层只允许 `repo`；私有层只接受 `workspace`/`session`/`factory`；存量缺失按 `workspace` 迁移，显式 `repo` 且无公开 canonical 阻塞人工确认，非法值阻塞 |
 | `status` | 标量枚举 | 共用 | `status` | 人类声明；有效状态由 `VerifyRecord` 派生 |
 | `title` | 标量 | 共用 | 公开 `title` / 私有 `rule` | 标题即结论 |
 | `symptoms` | 标量列表 | 共用 | 公开 `symptoms` / 私有 `problem.symptom` + `problem.errorSignature` | 去重合并 |
