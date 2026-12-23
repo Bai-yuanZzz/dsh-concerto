@@ -16,6 +16,7 @@ import { landMerge, settleAlreadyMerged } from '../lib/concerto-dispatch-land.js
 import { buildMergeTool } from '../lib/tools-merge.js';
 import { getIssue, upsertIssue } from '../lib/concerto-store.js';
 import { runCommand as rc } from '../lib/runner.js';
+import { MERGE_TEST_TIMEOUT_DEFAULT_MS, mergeTestTimeoutMs } from '../lib/concerto-gates-merge.js';
 
 /** #93：判据闸是一次性子进程（现读盘上引擎）。假闸只该替身 npm，不该替身「跑判据」——
  *  这里让 CLI 命令照走真 runner，断言仍测合并语义。 */
@@ -1133,5 +1134,69 @@ test('测试闸⑱（#208）：脏文件全属本次合并 → 正常回退，�
     assert.ok(!(res.reason ?? '').includes('未硬回退'), `这条路径不该报未硬回退：${res.reason ?? ''}`);
   } finally {
     cleanup(repo);
+  }
+});
+
+test('测试闸⑲（#343）：测试超时默认 900000ms，CONCERTO_MERGE_TEST_TIMEOUT_MS 生效，非法值回落默认', async () => {
+  assert.equal(MERGE_TEST_TIMEOUT_DEFAULT_MS, 900000, '默认超时 15 分钟');
+  for (const bad of [undefined, '', '  ', 'abc', '0', '-1', '1.5', 'Infinity', 'NaN', '10s']) {
+    const env = bad === undefined ? {} : { CONCERTO_MERGE_TEST_TIMEOUT_MS: bad };
+    assert.equal(mergeTestTimeoutMs(env), 900000, `非法值应回落默认：${String(bad)}`);
+  }
+  assert.equal(mergeTestTimeoutMs({ CONCERTO_MERGE_TEST_TIMEOUT_MS: '123456' }), 123456, '合法值生效');
+  assert.equal(mergeTestTimeoutMs({ CONCERTO_MERGE_TEST_TIMEOUT_MS: ' 60000 ' }), 60000, '首尾空白可容忍');
+
+  const prev = process.env.CONCERTO_MERGE_TEST_TIMEOUT_MS;
+  const restoreEnv = () => {
+    if (prev === undefined) delete process.env.CONCERTO_MERGE_TEST_TIMEOUT_MS;
+    else process.env.CONCERTO_MERGE_TEST_TIMEOUT_MS = prev;
+  };
+
+  // 默认值实际传给 runCommand
+  const def = await makeRepo('timeout-default');
+  try {
+    writeFileSync(join(def.wt, 'package.json'), JSON.stringify({ name: 'x', scripts: { test: 'node -e ""' } }));
+    await commitCopy(def.wt);
+    delete process.env.CONCERTO_MERGE_TEST_TIMEOUT_MS;
+    const calls = [];
+    const res = await mergeWorkspace({
+      issue: def.issue, dir: def.repo,
+      runCommand: def.gate(() => ({ code: 0, timedOut: false, stdout: 'ok\n', stderr: '' }), calls),
+    });
+    assert.equal(res.ok, true, `默认超时应照常合并：${JSON.stringify(res)}`);
+    assert.equal(calls.length, 1, 'npm test 跑一次');
+    assert.equal(calls[0].opts.timeoutMs, 900000, `默认超时应传给 runCommand：${calls[0].opts.timeoutMs}`);
+  } finally {
+    restoreEnv();
+    cleanup(def.repo);
+  }
+
+  // 环境变量值实际生效，且超时回执按实际上限生成；非法值回落默认
+  const envRepo = await makeRepo('timeout-env');
+  try {
+    writeFileSync(join(envRepo.wt, 'package.json'), JSON.stringify({ name: 'x', scripts: { test: 'sleep 999' } }));
+    await commitCopy(envRepo.wt);
+    process.env.CONCERTO_MERGE_TEST_TIMEOUT_MS = '123456';
+    const callsTimeout = [];
+    const timedOut = await mergeWorkspace({
+      issue: envRepo.issue, dir: envRepo.repo,
+      runCommand: envRepo.gate(() => ({ code: null, timedOut: true, stdout: '', stderr: '' }), callsTimeout),
+    });
+    assert.equal(timedOut.code, 'TEST_UNVERIFIED', `超时应拒：${JSON.stringify(timedOut)}`);
+    assert.equal(callsTimeout[0].opts.timeoutMs, 123456, `环境变量值应传给 runCommand：${callsTimeout[0].opts.timeoutMs}`);
+    assert.ok((timedOut.reason ?? '').includes('123456'), `超时回执应带实际上限：${timedOut.reason ?? ''}`);
+    assert.ok(!(timedOut.reason ?? '').includes('10 分钟'), `不能再写死 10 分钟：${timedOut.reason ?? ''}`);
+
+    process.env.CONCERTO_MERGE_TEST_TIMEOUT_MS = 'not-a-number';
+    const callsFallback = [];
+    const fallback = await mergeWorkspace({
+      issue: envRepo.issue, dir: envRepo.repo,
+      runCommand: envRepo.gate(() => ({ code: 0, timedOut: false, stdout: 'ok\n', stderr: '' }), callsFallback),
+    });
+    assert.equal(fallback.ok, true, `非法值回落默认后应正常合并：${JSON.stringify(fallback)}`);
+    assert.equal(callsFallback[0].opts.timeoutMs, 900000, `非法值应回落 900000：${callsFallback[0].opts.timeoutMs}`);
+  } finally {
+    restoreEnv();
+    cleanup(envRepo.repo);
   }
 });
