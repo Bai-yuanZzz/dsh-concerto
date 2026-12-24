@@ -216,7 +216,10 @@ test('身份转发入口与身份源全部受保护（机器推导：身份谓�
   const HOST_AGENT_SOURCE = /\.get\??\.\(\s*['"]agents['"]\s*\)/;
   const INJECTED_AGENT_HELPER = /\b(?:liveAgent|resolveAgent)\s*\(/;
   const GOVERNANCE_HANDLE = /\b(?:opRegistry|buildOpRegistry|cancelIssue)\b/;
-  const AGENT_LITERAL = /\bagent\s*:/;
+  // #348：`agent://` 是 A2A 会话地址的 URL 协议（hub 的 session_spawn 拼接地址），不是身份转发字段。
+  const AGENT_LITERAL = /\bagent\s*:(?!\/\/)/;
+  assert.equal(AGENT_LITERAL.test('`agent://localhost/w/1`'), false, 'agent:// 是 URL 协议，不是身份字段');
+  assert.equal(AGENT_LITERAL.test('{ agent: outcome.agent }'), true, '对象字面量的 agent 字段仍要抓');
   const files = readdirSync(LIB_DIR)
     .filter((name) => /\.(?:js|mjs)$/.test(name) && !/-demo/.test(name))
     .map((name) => ({
