@@ -2,6 +2,7 @@ import './helpers/coordinate-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import { spawn } from 'node:child_process';
 import { readThread, enqueueMessage } from '../lib/codex-bridge.js';
 import { runCommand } from '../lib/runner.js';
 
@@ -163,4 +164,39 @@ test('真实执行边界：runCommand shell:false 下含 & | 的消息逐字传�
   const result = await runCommand([process.execPath, '-e', 'process.stdout.write(process.argv[1])', M]);
   assert.equal(result.code, 0, result.stderr);
   assert.equal(result.stdout, M);
+});
+
+test('readThread UTF-8 流式解码：真实子进程把「中」字节切在两次 write 之间，中文不损坏', async () => {
+  // 模拟 app-server：把 id===2 响应中文本字节在中文字符「中」的三个字节中间拆成两次 write。
+  const script = `
+    const text = process.argv[1];
+    let input = '';
+    process.stdin.setEncoding('utf8');
+    process.stdin.on('data', (c) => { input += c; });
+    process.stdin.on('end', () => {});
+    // 等到收到 thread/read 行再回响应
+    let sent = false;
+    const timer = setInterval(() => {
+      if (!sent && input.includes('"method":"thread/read"')) {
+        sent = true;
+        clearInterval(timer);
+        const payload = Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: 2, result: { turns: [{ items: [{ type: 'userMessage', content: [{ type: 'text', text }] }] }] } }) + '\\n', 'utf8');
+        const idx = payload.indexOf(Buffer.from('中', 'utf8'));
+        if (idx < 0) { process.stdout.write(payload); process.exit(0); }
+        // 在「中」的三个字节中间切开
+        process.stdout.write(payload.subarray(0, idx + 1));
+        setTimeout(() => { process.stdout.write(payload.subarray(idx + 1)); process.exit(0); }, 20);
+      }
+    }, 5);
+  `;
+  const expected = '中'.repeat(2000);
+  const res = await readThread({
+    threadId: 'T-utf8',
+    spawnFn: (cmd, args, opts) => spawn(process.execPath, ['-e', script, expected], opts),
+    timeoutMs: 5000,
+  });
+  assert.equal(res.ok, true, res.reason);
+  assert.equal(res.messages[0].text.length, expected.length);
+  assert.equal(res.messages[0].text, expected);
+  assert.ok(!res.messages[0].text.includes('\uFFFD'), '不应出现 U+FFFD 替换字符');
 });
