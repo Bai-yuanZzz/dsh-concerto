@@ -3,10 +3,9 @@
 import './helpers/coordinate-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { COORDINATE_DIR } from './helpers/coordinate-home.mjs';
 import { messengerAction } from '../lib/tools-concerto-messenger.js';
 import { pendingLetters } from '../lib/concerto-letters.js';
 import { LETTER_WAKE_TEXT } from '../lib/letter-mailbox.js';
@@ -125,6 +124,52 @@ test('work=<项目> 分支：正文落目标项目信箱，唤醒固定且 reque
     assert.equal(inbox.letters[0].to, 'cs-345-director');
     assert.equal(sent[0].requestId, `letter:${inbox.letters[0].id}`, 'requestId 按信件 id 派生');
     assert.match(out.report, /已投给「alpha」/);
+  } finally { r.done(); }
+});
+
+test('跨工作区直投：信落收件方会话的 cwd（B 仓），不落发送方 A 仓，唤醒照发', async () => {
+  const sent = [];
+  const r = root();
+  const repoA = join(r.dir, 'A');
+  const repoB = join(r.dir, 'B');
+  try {
+    mkdirSync(join(repoA, '.git'), { recursive: true });
+    mkdirSync(join(repoB, '.git'), { recursive: true });
+    const ctx = {
+      get: (name) => (name === 'sessionController' ? {
+        resolveAgent: async (sid) => (sid === 'director-B'
+          ? { agent: { session: { header: { cwd: repoB } } } }
+          : { agent: null }),
+        async prompt(req) { sent.push({ sid: req.sessionId, text: req.content[0].text }); },
+      } : null),
+    };
+    const out = await messengerAction({
+      deps: { ctx, workDir: () => repoA },
+      exec: { agent: { session: { header: { id: 'cs-345-sender', cwd: repoA } } } },
+      args: { sessionId: 'director-B', text: BODY },
+    });
+    assert.equal(sent.length, 1, '唤醒照发');
+    assert.equal(pendingLetters(repoB, { to: 'director-B' }).letters.length, 1, out.report);
+    assert.equal(pendingLetters(repoB, { to: 'director-B' }).letters[0].body, BODY);
+    assert.equal(pendingLetters(repoA, { to: 'director-B' }).letters.length, 0, '不许落发送方 A 仓');
+    assert.ok(!/归属未知|可能读不到/.test(out.report), out.report);
+  } finally { r.done(); }
+});
+
+test('直投查不到目标工作区：退发送方根并在回执里明说落点', async () => {
+  const sent = [];
+  const r = root();
+  const repoA = join(r.dir, 'A');
+  try {
+    mkdirSync(join(repoA, '.git'), { recursive: true });
+    const out = await messengerAction({
+      deps: { ctx: fakeHost(sent), workDir: () => repoA },
+      exec: { agent: { id: 'cs-345-sender' } },
+      args: { sessionId: 'cs-345-target', text: BODY },
+    });
+    assert.equal(pendingLetters(repoA, { to: 'cs-345-target' }).letters.length, 1, out.report);
+    assert.match(out.report, /落在发送方工作区/);
+    assert.match(out.report, /可能读不到/);
   } finally { r.done(); }
 });
 
