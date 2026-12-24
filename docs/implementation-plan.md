@@ -114,7 +114,7 @@
 
 ## S6 信件层 + 信使锚点
 
-> **现状注**：工具名 `code_letter`（现行唯一名），动作 `send` / `inbox` / `reply`；落盘 `<工作区根>/.Concerto/letters/`，来信一信一文件 `inbox/<safe-from>__<at-UTC紧凑>.json`（`lib/letter-mailbox.js`），`action=inbox` 读即归档到 `archive/` 并幂等追加 `archive.md`；`from`/`by` 由插件按会话身份判、不收调用方填写，`to` 缺省 `director`（`lib/concerto-letters.js`）。`code_op messenger` 投给项目主管时：项目未绑定主管会话或传 `new=true` 时用 `ensureSession` 按需起会话，并把 `directorSessionId` 写进 `projects.json` 绑定，之后复用该会话——既不是无条件常驻，也不是用完即弃（`lib/tools-concerto-messenger.js`）。
+> **现状注**：工具名 `code_letter`（现行唯一名），动作 `send` / `inbox` / `reply`；落盘 `<工作区根>/.Concerto/letters/`，来信一信一文件 `inbox/<safe-from>__<at-UTC紧凑>.json`（`lib/letter-mailbox.js`），`action=inbox` 读即归档到 `archive/` 并幂等追加 `archive.md`；`from`/`by` 由插件按会话身份判、不收调用方填写，`to` 缺省 `director`（`lib/concerto-letters.js`）。`code_op messenger` 投给项目主管时：先把正文落进收件方信箱（`sendLetter`），再经 `sessionController.prompt` 只发固定唤醒文本 `[Concerto] 你有来信。`（`LETTER_WAKE_TEXT`，与 watcher 来信唤醒同一句，不把正文拼进 user 消息）；项目未绑定主管会话或传 `new=true` 时用 `ensureSession` 按需起会话，并把 `directorSessionId` 写进 `projects.json` 绑定，之后复用该会话——既不是无条件常驻，也不是用完即弃（`lib/tools-concerto-messenger.js`）。子 Agent 不能调 `messenger` / `code_letter send|reply`（工具闸 `SUBAGENT_CROSS_SESSION_DENIED`，只走宿主结算回执）。
 
 **做什么（历史计划，工具名按现名）**
 1. `code_letter` 工具：`send` / `inbox` / `reply`（历史计划里的 `send/recv/ack` 与把信件放 `.Concerto/messenger/{inbox/,outbox/}` 的落盘未按该形态落地；现信件落 `.Concerto/letters/`，`.Concerto/messenger/state.json` 由心跳写）；信件 envelope 按 §5 双 schema（只放摘要）。
