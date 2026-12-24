@@ -1,0 +1,100 @@
+# MCP 多 Agent 通信 · 方案（独立外部程序 hub）
+
+> 状态：**方向稿 v5（已并入三项拍板与联网/本机核实结论），待过目，未开工**。2026-12-24。v1–v4 作废。
+> 用户口径（m52539）：**最终形态是一个独立的外部应用程序**，不依赖 DSH。先做「DSH → 其他 Agent」，再考虑「其他 Agent → DSH」（下一个大阶段）。借这个外部程序打破 **Gemini 桌面端**在 A2A 跨会话上的限制。
+
+## 一、形态
+
+**concerto-hub：一个独立常驻的外部程序**（自带进程、自己的工作目录），不 import DSH 代码、不依赖 DSH 运行。
+
+- 对外：一个 MCP server 端点（stdio / 本地 HTTP，供任意 Agent 当 MCP 客户端连）+ 预留的 A2A 端点（Agent Card / SendMessage，跨机与 Gemini 桌面端对接的入口）。
+- 对内：会话目录（持久/一次性、能力、地址、resume 句柄）+ 信箱 + 「唤醒器」。
+- 适配器（adapter）是可插拔的：每个 Agent 一家，负责「起会话 / 投消息 / 判活 / resume」。
+- DSH 只是其中一家 adapter + 一个客户端，不是底座。
+
+```
+DSH（阶段1：客户端） ──MCP──▶  concerto-hub（独立外部程序）
+                                 │  会话目录 + 信箱 + 唤醒器
+                                 │  A2A 端点（预留）
+          ┌──────────────────────┼──────────────────────────┐
+   claude adapter          codex adapter            gemini-desktop adapter
+   (CLI resume)            (codex-reply / CLI)      (桌面端会话桥，打破其 A2A 限制)
+                                 │
+                    （阶段2）DSH adapter：经 DSH 插件暴露的本地 MCP 端点
+                    调 promptSession / sendMessage 唤醒 DSH 会话
+```
+
+- 阶段 1「DSH → 其他 Agent」：DSH 插件（或 DSH 里任意 Agent）把 hub 当 MCP server 连上，通过 hub 起/唤醒其他 Agent 的持久会话。
+- 阶段 2「其他 Agent → DSH」：其他 Agent 经 hub 唤 DSH 的会话。DSH 会话在宿主进程里，hub 摸不到 `subagents`，所以 DSH 侧需要插件开一个本地 MCP 端点（只监听回环）把 `promptSession` / `subagents.sendMessage` 暴露给 hub——这是阶段 2 才做的一段。
+- Gemini 桌面端：它没有给外部程序留会话接入的口子，hub 的 `gemini-desktop adapter` 负责把它「代理」成一个可寻址的持久会话（具体手段待核实，不在本文拍板），对外则用标准 A2A/MCP 接口，不再受它自身的跨会话限制。
+
+## 二、会话模型（持久为主，一次性可选）
+
+| 模式 | 谁持有会话 | 唤醒方式 |
+| --- | --- | --- |
+| `persistent` | 各家 Agent 自己的会话存储（hub 只记地址/resume 句柄） | adapter 的 `resume/send`；对外仍是同一个 address |
+| `one_shot` | 无 | adapter 起一次进程，结果落回执 |
+
+- 地址：`agent://<host>/<workspace>/<sid>`，host 本机为 localhost，跨机为域名/节点名（为 A2A 预留）。
+- 判活：adapter 自己给（进程表/句柄探测）；判不了的是 `unknown`，不唤醒只落信箱。**hub 不维护「永远在线」假象**。
+- 投递：先落信箱（幂等键去重），再唤醒；唤醒失败回执 `awakened:false` + 信箱位置。
+
+## 三、hub 的 MCP 工具（最小一组）
+
+| 工具 | 作用 |
+| --- | --- |
+| `session_list` / `session_resolve` | 列出/精确解析会话（含 mode、kind、真实判活状态） |
+| `session_spawn` | 按 `kind` 调对应 adapter 起会话；`persistent` 落登记返回 address |
+| `session_send` | 落信箱 + 按判活唤醒；带 `idempotencyKey` |
+| `session_inbox` | 读自己信箱（`to` 由 hub 按连接主体注入，不接调用方传参） |
+| `session_status` / `session_close` | 查状态 / 关会话 |
+
+## 四、阶段
+
+1. **本机 hub + 一家外部 Agent 打通**（阶段 1 起点）：独立 hub 进程 + `claude`（或 `codex`）adapter，能起持久会话、经 MCP 发消息并唤醒它拿到回复；DSH 侧通过 MCP 连它。
+2. **第二家 adapter + one_shot**：同类接口复用；一次性会话跑完落结果。
+3. **Gemini 桌面端 adapter**：先核实它能用什么入口（扩展/窗口控制/本地服务），把它变成可寻址会话；这是外部程序形态的核心目标。
+4. **A2A 端点**：对外发布 Agent Card + SendMessage，跨机/跨应用；先只跑本机回环。
+5. **阶段 2：其他 Agent → DSH**：DSH 插件开本地 MCP 端点把会话唤醒暴露给 hub。
+
+## 五、隐患反思（根源 vs 表面）
+
+| # | 隐患 | 根源收口 | 可断言验收 |
+| --- | --- | --- | --- |
+| 1 | 身份伪造（客户端自报 from/to） | 身份按连接凭证/会话头判，入参同名键拒；`session_inbox` 无 `to` 参数 | 伪造 `to:"director"` 被拒；落账记真实主体 |
+| 2 | 重复唤醒/重复投递 | `idempotencyKey` 持久去重；adapter 侧 resume 用稳定会话 id | 同 key 发两次只 1 封信、1 次唤醒 |
+| 3 | 已死会话仍 send | 唤醒前 adapter 实判；unknown 不唤醒只落信箱 | dead/unknown → `awakened:false`，adapter.send 未被调 |
+| 4 | hub 越界起进程/写目录 | 工作区白名单（路径 resolve+normalize+分隔符比较）；adapter 命令固定白名单、argv 不拼 shell | 越界路径被拒且零副作用 |
+| 5 | 回执把落信箱报成已唤醒 | 回执分 queued/pushed/failed，`awakened` 取真实调用结果 | 没 adapter 时回执 `awakened:false` 且不含「已送达」 |
+| 6 | 独立程序与 Agent 会话句柄脱钩（重启后找不到） | 登记只做索引，真相在各家会话存储；adapter 重启后按 address 重新解析 | 重启 hub 后同一 address 仍能 send 到原会话 |
+| 7 | 多客户端/Gemini 桌面端并发写同一会话 | 每个 address 单写者租约 + epoch，旧连接写入被拒 | 旧 epoch 写入 `STALE_CONNECTION` |
+| 8 | 桌面端适配器脆弱（窗口/状态变化） | 适配器把「唤起失败」当正常结果返回，不重试到死；可观测状态 | 桌面端没开时 spawn/resume 返回明确失败码，不报成功 |
+
+## 六、已拍板（m52552）
+
+1. 形态：**Node 常驻进程 + 本地 HTTP**（MCP streamable http），存储先用文件（会话目录 + 信箱 JSON），不引入 SQLite。
+2. 阶段 1 先接 **codex** adapter。
+3. Gemini 桌面端入口：先联网查，再只读核实本机安装目录。结论见下节。
+
+## 七、核实结论（2026-12-24，只读，未起任何进程）
+
+### codex（本机 `codex-cli 0.178.0-alpha.5`，`C:/Users/White/AppData/Local/OpenAI/Codex/bin/45e19b7046936a1c/codex.exe`）
+
+两条现成入口，持久会话优先用前者：
+
+- **`codex app-server`（experimental，JSON-RPC）**：长连接上 `thread/start`、`thread/resume {threadId}`、`thread/list`、`thread/read`、`turn/start {threadId, input}`、`turn/steer {threadId, expectedTurnId, input}`、`turn/interrupt`。另有 `app-server daemon start|stop|proxy|version`（本机控制 socket，`proxy` 可透传 stdio）与 `remote-control start|pair`。协议 schema 可用 `codex app-server generate-json-schema --out DIR` 现生成。**adapter 走它**：hub 起一个常驻 app-server 子进程，会话即 `threadId`，重启后 `thread/resume` 重挂，不必每次拉起 CLI。
+- **`codex exec resume <SESSION_ID> [PROMPT]`**（或 `--last`，prompt 可从 stdin 读）：一次性补发，转录落在 `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`。作为 one_shot / 兜底路径。
+- 该版本顶层已无 `mcp-server` 子命令（只有 `mcp` 管理外部 MCP server），别依赖旧文档里的 `codex-reply`。
+
+### Gemini 桌面端（本机 `Gemini 1.29.3`，`C:/Users/White/AppData/Local/Google/Gemini/app-1.29.3/`）
+
+- 形态：Electron 壳 `Gemini.exe` + 常驻 `GeminiConnector.exe`（1.8.0）。`GeminiConnector` 监听命名管道 `\\\\.\\pipe\\Google.Gemini.Connector`，日志显示它向 `robinfrontend-pa.googleapis.com:443` 注册设备，管道协议只有 `LIST_FOLDERS / MOUNT_FOLDER / DETACH_FOLDER / ATTACH_FOLDER / UNMOUNT_FOLDER / SET_ALLOW_FOLDER_SEARCH` 这类云侧「连接文件夹」操作——**云端任务的设备连接器，不是本地会话接口**。本机 OS 沙箱不可用（要求 Win11 24H2 + 2026-08 更新），日志自报本地任务执行与 connected folders 已禁用。
+- `app.asar` 检索 `mcp` 命中 0 次；`a2a` 3 次全是 TTS 配置（`beyond-a2a-recognizer`，语音识别端点），与 Agent2Agent 无关；DevTools 只藏在 dev 菜单，运行进程没有 `DevToolsActivePort`。
+- 联网对照：Gemini 消费版（`gemini.google.com` / 桌面应用）没有可安装自定义 MCP server 的官方入口，只有 Gemini Enterprise 支持自定义 MCP 连接器与托管 A2A（[Google 支持社区](https://support.google.com/gemini/thread/438486321/is-the-apps-integration-is-present-in-the-gemini-for-me-to-integrate-my-custom-mcp-on-gemini-app?hl=en#1)、[Google Developers Blog A2A](https://developers.googleblog.com/en/search/?tag=Agent2Agent%20(A2A)#1)）；社区的 `gemini-app-mcp`、`gemini-desktop-mcp` 都是外部用 Windows UI Automation 或 CDP 驱动桌面窗口（[gemini-app-mcp](https://github.com/Hansel-vlnt/gemini-app-mcp#1)、[gemini-desktop-mcp](https://github.com/pikakolendo02/gemini-desktop-mcp#1)）。
+- 结论：**Gemini 桌面端本身没给外部程序留本地会话接口**。hub 要「唤醒它的会话」只能走窗口层：
+  - A. Windows UI Automation 驱动 `Gemini.exe` 窗口（找窗口/输入框/发送键，读回复文本）：最通用，也最脆。
+  - B. CDP 附加：要它带调试端口启动，当前没有，也不替用户改启动参数。
+  - C. 连接器管道：内部协议且走云账号，不是会话通道，不做。
+  - 建议按 A 做 `gemini-desktop` adapter 最小骨架（只做 spawn/send/status 三件事，失败明确返回），套在隐患 #8「失败即 `awakened:false`」契约下。**是否按 A 走，等用户一句话。**
+
+日期：2026-12-24
