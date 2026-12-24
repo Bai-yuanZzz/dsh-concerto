@@ -26,18 +26,20 @@ function makeGate() {
 
 const WORKER = { session: { header: { id: 'w-345', parentSession: 'root-345', origin: 'subagent' } } };
 const REVIEWER = { session: { header: { id: 'r-345', parentSession: 'root-345', origin: 'subagent' } } };
+const AUDITOR = { session: { header: { id: 'a-345', parentSession: 'root-345', origin: 'subagent' } } };
 
 test('worker / reviewer 调三个发信口子全被拒（SUBAGENT_CROSS_SESSION_DENIED），读信放行', async () => {
   const run = makeGate();
   markChild('w-345', { role: 'worker' });
   markChild('r-345', { role: 'reviewer' });
+  markChild('a-345', { role: 'auditor' });
   const calls = [
     ['code_op', { op: 'messenger', text: 'hi', sessionId: 'x' }],
     ['concerto', { action: 'messenger', text: 'hi', sessionId: 'x' }],
     ['code_letter', { action: 'send', to: 'x', body: 'hi' }],
     ['code_letter', { action: 'reply', id: 'x', body: 'hi' }],
   ];
-  for (const agent of [WORKER, REVIEWER]) {
+  for (const agent of [WORKER, REVIEWER, AUDITOR]) {
     for (const [name, args] of calls) {
       const out = await run(name, args, agent);
       assert.equal(out.kind, 'deny', `${name} ${JSON.stringify(args)} 应被拒`);

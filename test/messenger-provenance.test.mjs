@@ -3,13 +3,15 @@
 import './helpers/coordinate-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { COORDINATE_DIR } from './helpers/coordinate-home.mjs';
 import { messengerAction } from '../lib/tools-concerto-messenger.js';
 import { pendingLetters } from '../lib/concerto-letters.js';
 import { LETTER_WAKE_TEXT } from '../lib/letter-mailbox.js';
 import { markChild } from '../lib/session-roles.js';
+import { upsertProject } from '../lib/concerto-projects.js';
 
 const BODY = '第三轮审校已开始，报告稍后投回。';
 
@@ -17,7 +19,7 @@ function fakeHost(sent) {
   return {
     get: (name) => (name === 'sessionController' ? {
       resolveAgent: async () => ({ agent: null }),
-      async prompt(req) { sent.push(req.content[0].text); return { mode: 'queue' }; },
+      async prompt(req) { sent.push({ text: req.content[0].text, requestId: req.requestId }); return { mode: 'queue' }; },
     } : null),
   };
 }
@@ -37,10 +39,11 @@ test('直投：正文落来信箱（逐字），唤醒文本固定且不含正�
       exec: { agent: { session: { header: { id: 'cs-345-sender' } } } },
       args: { sessionId: 'cs-345-target', text: BODY, from: 'lead', byRole: 'main' },
     });
-    assert.deepEqual(sent, [LETTER_WAKE_TEXT], '只发固定唤醒文本，不拼正文');
+    assert.deepEqual(sent.map((x) => x.text), [LETTER_WAKE_TEXT], '只发固定唤醒文本，不拼正文');
     assert.equal(LETTER_WAKE_TEXT, '[Concerto] 你有来信。');
     const inbox = pendingLetters(r.dir, { to: 'cs-345-target' });
     assert.equal(inbox.letters.length, 1, JSON.stringify(inbox));
+    assert.equal(sent[0].requestId, `letter:${inbox.letters[0].id}`, '唤醒的 requestId 由信件 id 派生（同目标多信不被去重吞）');
     assert.equal(inbox.letters[0].body, BODY, '正文逐字节保真落信箱');
     assert.equal(inbox.letters[0].to, 'cs-345-target');
     assert.equal(inbox.letters[0].from, 'cs-345-sender', 'from 取会话身份，不看 args 自称');
@@ -83,6 +86,45 @@ test('自己投给自己被拒，不落信', async () => {
     assert.match(out.report, /SELF_TARGET/);
     assert.equal(sent.length, 0);
     assert.equal(pendingLetters(r.dir, { to: 'cs-345-self' }).letters.length, 0);
+  } finally { r.done(); }
+});
+
+test('同目标连投两封（同正文）：两次唤醒 requestId 不同，未被宿主去重吞掉', async () => {
+  const sent = [];
+  const r = root();
+  try {
+    const deps = { ctx: fakeHost(sent), workDir: () => r.dir };
+    const exec = { agent: { id: 'cs-345-root' } };
+    await messengerAction({ deps, exec, args: { sessionId: 'cs-345-target', text: BODY } });
+    await messengerAction({ deps, exec, args: { sessionId: 'cs-345-target', text: BODY } });
+    assert.equal(sent.length, 2, '两封信各唤醒一次');
+    assert.notEqual(sent[0].requestId, sent[1].requestId, 'requestId 按信件 id 派生，同目标第二封不能撞键');
+    const inbox = pendingLetters(r.dir, { to: 'cs-345-target' });
+    assert.equal(inbox.letters.length, 2);
+    assert.deepEqual(inbox.letters.map((l) => l.body), [BODY, BODY]);
+  } finally { r.done(); }
+});
+
+test('work=<项目> 分支：正文落目标项目信箱，唤醒固定且 requestId 唯一', async () => {
+  const sent = [];
+  const r = root();
+  const repo = join(r.dir, 'alpha');
+  try {
+    mkdirSync(join(repo, '.git'), { recursive: true });
+    mkdirSync(join(repo, '.Concerto'), { recursive: true });
+    await upsertProject({ path: repo, name: 'alpha', directorSessionId: 'cs-345-director' });
+    const out = await messengerAction({
+      deps: { ctx: fakeHost(sent), workDir: () => r.dir },
+      exec: { agent: { id: 'cs-345-root' } },
+      args: { work: 'alpha', text: BODY },
+    });
+    assert.deepEqual(sent.map((x) => x.text), [LETTER_WAKE_TEXT], '唤醒仍是固定文本');
+    const inbox = pendingLetters(repo, { to: 'cs-345-director' });
+    assert.equal(inbox.letters.length, 1, out.report);
+    assert.equal(inbox.letters[0].body, BODY, '正文逐字落目标项目 root 信箱');
+    assert.equal(inbox.letters[0].to, 'cs-345-director');
+    assert.equal(sent[0].requestId, `letter:${inbox.letters[0].id}`, 'requestId 按信件 id 派生');
+    assert.match(out.report, /已投给「alpha」/);
   } finally { r.done(); }
 });
 
