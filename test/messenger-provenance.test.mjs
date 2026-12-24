@@ -1,40 +1,18 @@
-// #184 信使投递的来源标识：跨会话投递落地的首行必须自带 `[来源:…]`，且由插件盖章。
-// 判据是「正文里一个字都没有，落地首行仍然有」——手拼 `${from}` 的做法过不了。
+// #345 跨会话投递改走信箱：正文落 inbox 信封，user 消息只发固定唤醒文本（不含正文、不含回信指令）。
+// 判据：投递后信箱里能读到逐字正文，prompt 内容恰为 LETTER_WAKE_TEXT —— 不把正文拼进 user 消息。
 import './helpers/coordinate-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { deliveryText, messengerAction } from '../lib/tools-concerto-messenger.js';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { messengerAction } from '../lib/tools-concerto-messenger.js';
+import { pendingLetters } from '../lib/concerto-letters.js';
+import { LETTER_WAKE_TEXT } from '../lib/letter-mailbox.js';
 import { markChild } from '../lib/session-roles.js';
 
-// 故意不含「来源」「Agent」「投递」任何字样：首行若是手拼的，这题不可能过。
 const BODY = '第三轮审校已开始，报告稍后投回。';
 
-const WIRE = /^\[来源:会话Agent worker\/cs-184-sender\]\[跨会话投递 from=cs-184-sender，非用户本人输入；回信用 code_op messenger sessionId=cs-184-sender\]\n/;
-
-test('直投：首行由插件盖章成 [来源:会话Agent <role>/<sid>]', () => {
-  const out = deliveryText({ text: BODY, sender: { id: 'cs-184-sender', role: 'worker' }, direct: true });
-  assert.match(out, WIRE);
-  // 正文逐字节保真：去掉首行后与入参完全相等
-  assert.equal(out.split('\n').slice(1).join('\n'), BODY);
-});
-
-test('身份判不出：写未知来源，不编 Agent 名，也不编 Agent 段', () => {
-  const noId = deliveryText({ text: BODY, sender: { id: '', role: 'unknown' }, direct: true });
-  assert.match(noId, /^\[来源:未知（投递方没有会话身份）\]\[跨会话投递 from=未知，非用户本人输入\]\n/);
-  // 有会话 id 但没登记角色（CLI 执行器 / fork 子会话）：id 照写，但不冒充 Agent
-  const unmarked = deliveryText({ text: BODY, sender: { id: 'cs-cli-x', role: 'unknown' }, direct: true });
-  assert.match(unmarked, /^\[来源:未知（会话 cs-cli-x 未登记角色）\]/);
-  assert.ok(!unmarked.includes('会话Agent'), '判不出身份时不许出现「会话Agent」');
-});
-
-test('work= 按项目投：不加来源段（那条走回信尾注，收件人是项目主管）', () => {
-  const out = deliveryText({ text: BODY, sender: { id: 'cs-184-sender', role: 'worker' }, direct: false });
-  assert.ok(!out.includes('[来源:'));
-  assert.ok(out.startsWith(BODY));
-  assert.match(out, /回信：做完后用 `code_op \{"op":"messenger","sessionId":"cs-184-sender"/);
-});
-
-// 宿主 ctx 的最小可用形状：`promptSession` 走 safeGet(ctx,'sessionController').prompt()。
 function fakeHost(sent) {
   return {
     get: (name) => (name === 'sessionController' ? {
@@ -44,28 +22,80 @@ function fakeHost(sent) {
   };
 }
 
-test('messengerAction 直投：盖的章来自登记身份，不看 args 里的自称字段', async () => {
+function root() {
+  const dir = mkdtempSync(join(tmpdir(), 'cs-messenger-'));
+  return { dir, done: () => { try { rmSync(dir, { recursive: true, force: true }); } catch { /* Windows 占用清不掉不影响断言 */ } } };
+}
+
+test('直投：正文落来信箱（逐字），唤醒文本固定且不含正文，回执带信件 id', async () => {
   const sent = [];
-  const deps = { ctx: fakeHost(sent), workDir: () => process.cwd() };
-  const agent = { session: { header: { id: 'cs-184-sender' } } };
-  markChild('cs-184-sender', { role: 'worker', label: '184-sender' });
-  const r = await messengerAction({
-    deps, exec: { agent },
-    args: { sessionId: 'cs-184-target', text: BODY, from: 'lead', byRole: 'main' },
-  });
-  assert.equal(sent.length, 1);
-  assert.match(sent[0], WIRE);
-  assert.ok(!sent[0].includes('main'), 'args 里的 byRole 不许影响盖章');
-  assert.match(r.report, /来源标注：会话Agent worker\/cs-184-sender/);
+  const r = root();
+  try {
+    markChild('cs-345-sender', { role: 'worker', label: '345-sender' });
+    const out = await messengerAction({
+      deps: { ctx: fakeHost(sent), workDir: () => r.dir },
+      exec: { agent: { session: { header: { id: 'cs-345-sender' } } } },
+      args: { sessionId: 'cs-345-target', text: BODY, from: 'lead', byRole: 'main' },
+    });
+    assert.deepEqual(sent, [LETTER_WAKE_TEXT], '只发固定唤醒文本，不拼正文');
+    assert.equal(LETTER_WAKE_TEXT, '[Concerto] 你有来信。');
+    const inbox = pendingLetters(r.dir, { to: 'cs-345-target' });
+    assert.equal(inbox.letters.length, 1, JSON.stringify(inbox));
+    assert.equal(inbox.letters[0].body, BODY, '正文逐字节保真落信箱');
+    assert.equal(inbox.letters[0].to, 'cs-345-target');
+    assert.equal(inbox.letters[0].from, 'cs-345-sender', 'from 取会话身份，不看 args 自称');
+    assert.ok(out.report.includes(`信件 [${inbox.letters[0].id}]`), out.report);
+    assert.match(out.report, /已投给会话 cs-345-target/);
+  } finally { r.done(); }
 });
 
-test('messengerAction 身份判不出：落地是未知来源，回执当场说清「身份判不出」', async () => {
+test('唤醒失败：信仍落信箱，回执说清已落信与失败原因', async () => {
   const sent = [];
-  const deps = { ctx: fakeHost(sent), workDir: () => process.cwd() };
-  const r = await messengerAction({
-    deps, exec: { agent: { id: 'cs-unregistered' } },
-    args: { sessionId: 'cs-184-target', text: BODY },
-  });
-  assert.match(sent[0], /^\[来源:未知（会话 cs-unregistered 未登记角色）\]/);
-  assert.match(r.report, /身份判不出/);
+  const ctx = {
+    get: () => ({
+      resolveAgent: async () => ({ agent: null }),
+      async prompt() { sent.push(1); throw new Error('gone'); },
+    }),
+  };
+  const r = root();
+  try {
+    const out = await messengerAction({
+      deps: { ctx, workDir: () => r.dir },
+      exec: { agent: { id: 'cs-345-unknown' } },
+      args: { sessionId: 'cs-345-target', text: BODY },
+    });
+    assert.equal(sent.length, 1);
+    assert.equal(pendingLetters(r.dir, { to: 'cs-345-target' }).letters.length, 1, '唤醒失败不许丢信');
+    assert.match(out.report, /信已落信箱/);
+    assert.match(out.report, /唤醒会话 cs-345-target 失败/);
+  } finally { r.done(); }
+});
+
+test('自己投给自己被拒，不落信', async () => {
+  const sent = [];
+  const r = root();
+  try {
+    const out = await messengerAction({
+      deps: { ctx: fakeHost(sent), workDir: () => r.dir },
+      exec: { agent: { id: 'cs-345-self' } },
+      args: { sessionId: 'cs-345-self', text: BODY },
+    });
+    assert.match(out.report, /SELF_TARGET/);
+    assert.equal(sent.length, 0);
+    assert.equal(pendingLetters(r.dir, { to: 'cs-345-self' }).letters.length, 0);
+  } finally { r.done(); }
+});
+
+test('发给 issue:<id> 不存在的单：NO_CHILD，不投不落信', async () => {
+  const sent = [];
+  const r = root();
+  try {
+    const out = await messengerAction({
+      deps: { ctx: fakeHost(sent), workDir: () => r.dir },
+      exec: { agent: { id: 'cs-345-root' } },
+      args: { sessionId: 'issue:no-such-345', text: BODY },
+    });
+    assert.match(out.report, /NO_CHILD/);
+    assert.equal(sent.length, 0);
+  } finally { r.done(); }
 });
