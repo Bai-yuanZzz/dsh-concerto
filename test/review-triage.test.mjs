@@ -136,8 +136,8 @@ test('结算边界：转 TRIAGING 经 messenger 唤醒主管（成功路径可�
     assert.equal(row.status, 'TRIAGING', JSON.stringify(row));
     assert.equal(calls.length, 1, JSON.stringify(calls));
     assert.equal(calls[0].sessionId, 'lead-326t3');
-    assert.match(calls[0].content[0].text, /TRIAGING/);
-    assert.match(calls[0].content[0].text, /\[来源:会话Agent reviewer\//);
+    // #345：唤醒文本只报「有来信」（固定一句），分诊正文落信箱，不进 user 消息。
+    assert.equal(calls[0].content[0].text, '[Concerto] 你有来信。');
     assert.ok(row.progress?.some((p) => /已唤醒主管分诊（经 messenger）/.test(p.text)), JSON.stringify(row.progress));
   } finally { cleanup(dir); }
 });
