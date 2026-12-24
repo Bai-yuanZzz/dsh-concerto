@@ -50,6 +50,12 @@
 
 - `dispatch` 起 worker：需要 DSH 的 `subagents.startActivation` 或外部执行器（`codex exec`、`claude -p` 等）；
 - `messenger` 注入消息：需要宿主的会话投递通道或外部 CLI 投递；
+- **Codex 外部 Agent 的接入边界（2026-12-24 实测）**：
+  - Codex 桌面端 = Electron 壳 + 常驻 `codex.exe app-server` 子进程（stdio），与 CLI `codex app-server` 同一引擎、共享 `~/.codex`（`state_5.sqlite` + `sessions/**/rollout-*.jsonl`）。桌面端打开过的线程，`~/.codex/thread-writer-locks/<id>.lock` 由桌面 app-server 独占（切到「新聊天」也不释放）；此时独立起 `codex.exe exec resume <id>` 报 `active writer`。
+  - **读**：经 `codex app-server` JSON-RPC `thread/read {threadId, includeTurns:true}`（只读，不拿写锁）读桌面端输入，锁被桌面持有时照样返回 turns 里的 userMessage/agentMessage；不直读 rollout/sqlite 文件。
+  - **写**：只走 `codex queue --thread <id> --message <text>`（或等价的 queue 入口）入队，由持有线程的 app-server 按序消费；实测锁被持有时入队成功（exit 0，打印 `Queued message <uuid> for thread <id>`），落 `~/.codex/queue_1.sqlite` 的 `queued_items` 表，消费后条目删除；随后 `thread/read` 看到 turns 2→3、agent 回复 `qok`。`--thread` 接受 Session UUID 或 exact session name；`--resume` 是「入队后尝试 resume，失败只告警仍 exit 0」，默认不入队后强抢锁。
+  - **不采用**：直写 rollout/sqlite（破坏单写者假设）、在写路径上抢 `thread-writer-locks`、把 `codex exec resume` 当桌面活跃线程的写入口。
+  - **未确认**：app-server 的 experimental RPC `thread/queue/add|list|start`（需 initialize 时声明 `experimentalApi`）本次探测挂起，响应形状不作结论；等价 queue 入口落地前先以 CLI `codex queue` 为准。
 - `rebind` / `unmark` 会话身份：依赖宿主会话头或服务端 token 证明「谁是谁」；
 - `skills` / `caps`：客户端先声明自己具备的能力（可用 skills、执行器类型、沙箱能力），服务端据此做能力协商或选择执行器适配器，缺 caps 的派单直接拒（与现有 `CAPS_MISSING` 语义一致）。
 - **外部 Agent 的替代路径**：没有宿主时，外部 Agent 可以自己（或由服务代建）claim 一份 worktree，在副本里干活，然后 `submit` 回写台账；服务端只负责发号、校验与收账。
@@ -144,13 +150,21 @@
 
 - **MCP 传输选型**：per-client stdio 桥（每个客户端起桥进程连常驻 daemon）vs 常驻 streamable HTTP（客户端直接配 URL）；还是两者都支持、以谁为主。
 - **daemon 生命周期/自启**：随 DSH 启动、随系统服务、还是手动启动；崩溃拉起与升级时如何不打断进行中的 job。
-- **首批执行器**：DSH 子会话桥、`codex exec`、`claude -p` 先接哪个；是否允许用户自定义 CLI 执行器。
+- **首批执行器**：DSH 子会话桥、`codex exec`、`claude -p` 先接哪个；是否允许用户自定义 CLI 执行器。**已定先接 Codex**；写入路径按「三、操作分层」的 Codex 接入结论（读 `thread/read`、写 `codex queue`，不碰线程写锁，`codex exec` 不作桌面活跃线程的写入口）。
 - **外部 Agent 共用 worktree 还是独立 worktree**：多 agent 同 issue 协作如何分写域、冲突在哪里暴露。
 - **远端/多用户鉴权**：是否需要远端访问与多用户；token 签发/撤销/审计与工作区 ACL 的粒度。
 - **是否复用 Agent HUD**：只参考形态，还是复用其 relay/UI 组件（许可证、Windows 支持、与 Concerto 面板的关系）。
 - **面板独立还是继续挂 DSH**：独立 Web UI 进程，还是留在 DSH 插件里的 iframe。
 
-## 十三、与 docs/agent-bus.md 的关系
+## 十三、与 mcp-a2a-design.md (v5) 的口径差异
+
+v5 设计（PR #39，**尚未合入主干**，本单不动它）把外部 Agent 的写路径定为「`codex app-server` 的 `turn/start|steer` 为主」。本单实测给出边界：
+
+- 对 **hub 自己 `thread/start` 新建的线程**成立：写锁不在别的进程手里，`turn/start|steer` 可直接驱动。
+- 对 **Codex 桌面端已打开过的线程**不成立：`thread-writer-locks/<id>.lock` 由桌面 app-server 独占持有，独立进程抢不到写锁；写只能走 `codex queue --thread <id>` 入队，由持锁的 app-server 消费。
+- 因此 v5 需要补注：`turn/start|steer` 的适用范围是「自有线程」，桌面共享线程走 queue 入队；这条补注待 v5 合入主干时落。
+
+## 十四、与 docs/agent-bus.md 的关系
 
 - [docs/agent-bus.md](<./agent-bus.md>)（2026-12-02）是早期备忘：以 `claim` / `complete` / `thread` + watchdog 为核心的共享总线设想，重点是「Agent 间互相投递任务，看门狗主动唤起」。
 - 本文（2026-12-16）在它之上补全了服务化形态：核心服务 + 多入口（DSH / MCP / 面板）、操作分层、身份与权限、并发与长任务、契约与执行面安全、隐患反思。两者方向一致（都落到同一份台账），差别在本文把 **MCP 当核心服务的入口**而非独立总线；`claim`/`complete`/`thread` 可视为操作分层里「外部 worker 认领→干活→提交」路径的早期雏形，watchdog 的主动唤起则由常驻服务持有的 job 与执行器适配器承接。
