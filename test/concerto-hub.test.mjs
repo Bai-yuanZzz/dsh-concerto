@@ -192,6 +192,63 @@ test('idempotency key is scoped to (principal, address, key): same key to anothe
   assert.equal(again.messageId, first.messageId);
 });
 
+test('concurrent sends do not lose mail: A blocked on adapter.send, B still lands', async (t) => {
+  const dir = makeTmp(t);
+  const ws = join(dir, 'workspace');
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const calls = [];
+  const adapter = makeAdapter({
+    async send({ text }) {
+      calls.push(text);
+      if (text === 'A') await gate;
+      return { ok: true };
+    },
+  });
+  const hub = createHub({ dir: join(dir, 'hub'), workspaces: [ws], adapters: { fake: adapter } });
+  const { address } = await spawnOne(hub, { workspace: ws });
+
+  const aPromise = hub.tools.session_send({ address, text: 'A', idempotencyKey: 'ka' }, 'alice');
+  // 等 A 真正进入 adapter.send（probe 是 async 的，让出若干轮）
+  for (let i = 0; i < 20 && calls.length === 0; i += 1) await new Promise((r) => setImmediate(r));
+  assert.equal(calls.length, 1, 'A 应已进入 adapter.send');
+  const bPromise = hub.tools.session_send({ address, text: 'B' }, 'alice');
+  release();
+  const [aRes, bRes] = await Promise.all([aPromise, bPromise]);
+  assert.equal(aRes.ok, true);
+  assert.equal(bRes.ok, true);
+  assert.equal(aRes.duplicate, false);
+  assert.equal(bRes.duplicate, false);
+  const inbox = await hub.tools.session_inbox({}, 'alice');
+  const texts = inbox.messages.map((m) => m.text).sort();
+  assert.deepEqual(texts, ['A', 'B'], 'A 等待期间 B 的信不能被旧快照覆盖');
+});
+
+test('concurrent same-key sends: adapter.send called once, one message', async (t) => {
+  const dir = makeTmp(t);
+  const ws = join(dir, 'workspace');
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const sends = [];
+  const adapter = makeAdapter({
+    async send() { sends.push(1); await gate; return { ok: true }; },
+  });
+  const hub = createHub({ dir: join(dir, 'hub'), workspaces: [ws], adapters: { fake: adapter } });
+  const { address } = await spawnOne(hub, { workspace: ws });
+
+  const p1 = hub.tools.session_send({ address, text: 'same', idempotencyKey: 'k' }, 'alice');
+  const p2 = hub.tools.session_send({ address, text: 'same', idempotencyKey: 'k' }, 'alice');
+  await new Promise((r) => setTimeout(r, 10));
+  release();
+  const [r1, r2] = await Promise.all([p1, p2]);
+  assert.equal(r1.ok, true);
+  assert.equal(r2.ok, true);
+  assert.equal(sends.length, 1, '同 key 并发只发一次 adapter.send');
+  assert.equal([r1.duplicate, r2.duplicate].filter(Boolean).length, 1, '恰好一个是 duplicate');
+  const inbox = await hub.tools.session_inbox({}, 'alice');
+  assert.equal(inbox.messages.length, 1);
+});
+
 test('dead/unknown sessions queue without calling adapter.send; closed is rejected with zero side effects', async (t) => {
   const dir = makeTmp(t);
   const ws = join(dir, 'workspace');
@@ -411,9 +468,9 @@ test('codexAdapter: probe maps readThread outcomes; send uses enqueueMessage arg
   const fromSpawn = (spawnFn, extra = {}) => codexAdapter({ spawnFn, ...extra });
   assert.equal(await fromSpawn(okSpawn).probe({ session }), 'idle');
   assert.equal(await fromSpawn(rpcErrSpawn).probe({ session }), 'dead');
-  // 立即退出的子进程 = 读失败 -> CODEX_READ_FAILED -> dead
+  // 立即退出的子进程 = 读失败 -> CODEX_READ_FAILED -> unknown
   const exitSpawn = fakeCodexSpawn([]);
-  assert.equal(await fromSpawn(exitSpawn).probe({ session }), 'dead');
+  assert.equal(await fromSpawn(exitSpawn).probe({ session }), 'unknown');
   // 超时 -> unknown（子进程不回复也不退出）
   const hangingSpawn = () => {
     const child = new EventEmitter();
