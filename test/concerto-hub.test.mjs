@@ -103,6 +103,19 @@ test('unknown kind and missing threadId for codex persistent', async (t) => {
   assert.equal(missing.code, 'THREAD_ID_REQUIRED');
 });
 
+test('prototype-chain kind names are rejected as ADAPTER_NOT_FOUND with zero writes', async (t) => {
+  const dir = makeTmp(t);
+  const ws = join(dir, 'workspace');
+  const store = join(dir, 'hub');
+  const hub = createHub({ dir: store, workspaces: [ws], adapters: { fake: makeAdapter() } });
+  for (const kind of ['constructor', 'toString', '__defineGetter__', 'hasOwnProperty']) {
+    const res = await hub.tools.session_spawn({ kind, mode: 'persistent', workspace: ws }, 'alice');
+    assert.equal(res.ok, false, `${kind} 应被拒`);
+    assert.equal(res.code, 'ADAPTER_NOT_FOUND', `${kind}: ${JSON.stringify(res)}`);
+  }
+  assert.equal(existsSync(join(store, 'sessions')), false, '不应落盘任何会话');
+});
+
 test('identity arguments are forbidden on every tool', async (t) => {
   const dir = makeTmp(t);
   const ws = join(dir, 'workspace');
@@ -416,6 +429,48 @@ test('HTTP: auth, initialize -> tools/list -> tools/call, token never echoed', a
   for (const text of [init.text, listed.text, spawned.text, sent.text, inbox.text, forged.text, unknown.text]) {
     assert.equal(text.includes(token), false);
   }
+});
+
+test('HTTP: prototype tool names return TOOL_NOT_FOUND, not 500', async (t) => {
+  const dir = makeTmp(t);
+  const ws = join(dir, 'workspace');
+  const token = ['hub', 'tok', '4'].join('-');
+  const hub = createHub({ dir: join(dir, 'hub'), workspaces: [ws], adapters: { fake: makeAdapter() } });
+  const http = createHubHttp({ hub, clients: { [token]: 'alice' } });
+  const url = await http.listen();
+  t.after(() => http.close());
+  const headers = { authorization: `Bearer ${token}`, 'content-type': 'application/json' };
+  for (const name of ['constructor', 'toString', '__defineGetter__', 'no_such_tool']) {
+    const res = await fetch(`${url}/mcp`, {
+      method: 'POST', headers,
+      body: JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name, arguments: {} } }),
+    });
+    assert.equal(res.status, 200, `${name} 不应 500`);
+    const body = await res.json();
+    assert.equal(body.result.isError, true, `${name} 应标 isError`);
+    const out = JSON.parse(body.result.content[0].text);
+    assert.equal(out.code, 'TOOL_NOT_FOUND', `${name}: ${JSON.stringify(out)}`);
+  }
+  // server 仍活着
+  const alive = await fetch(`${url}/mcp`, { method: 'POST', headers, body: JSON.stringify({ jsonrpc: '2.0', id: 8, method: 'ping' }) });
+  assert.equal(alive.status, 200);
+});
+
+test('HTTP: body over 1MB gets 413 and server stays up', async (t) => {
+  const dir = makeTmp(t);
+  const ws = join(dir, 'workspace');
+  const token = ['hub', 'tok', '5'].join('-');
+  const hub = createHub({ dir: join(dir, 'hub'), workspaces: [ws], adapters: { fake: makeAdapter() } });
+  const http = createHubHttp({ hub, clients: { [token]: 'alice' } });
+  const url = await http.listen();
+  t.after(() => http.close());
+  const headers = { authorization: `Bearer ${token}`, 'content-type': 'application/json' };
+  const big = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping', pad: 'x'.repeat(1100000) });
+  const res = await fetch(`${url}/mcp`, { method: 'POST', headers, body: big });
+  assert.equal(res.status, 413);
+  // 连接仍可用
+  const alive = await fetch(`${url}/mcp`, { method: 'POST', headers, body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'ping' }) });
+  assert.equal(alive.status, 200);
 });
 
 test('HTTP: malformed JSON -> 400 parse error and server stays up', async (t) => {
