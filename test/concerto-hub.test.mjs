@@ -75,6 +75,20 @@ test('workspace whitelist rejects .. and prefix-similar dirs with zero side effe
   assert.equal(existsSync(join(dir, 'hub', 'sessions')), false, '越界被拒时不应落任何会话文件');
 });
 
+test('one_shot mode is rejected with zero side effects', async (t) => {
+  const dir = makeTmp(t);
+  const ws = join(dir, 'workspace');
+  const adapter = makeAdapter();
+  const hub = createHub({ dir: join(dir, 'hub'), workspaces: [ws], adapters: { fake: adapter } });
+  for (const mode of ['one_shot', 'nonsense']) {
+    const res = await hub.tools.session_spawn({ kind: 'fake', mode, workspace: ws, threadId: 't' }, 'alice');
+    assert.equal(res.ok, false);
+    assert.equal(res.code, 'MODE_NOT_SUPPORTED');
+  }
+  assert.equal(existsSync(join(dir, 'hub', 'sessions')), false, 'one_shot 被拒时不应落任何会话文件');
+  assert.equal(adapter.calls.probe.length, 0);
+});
+
 test('unknown kind and missing threadId for codex persistent', async (t) => {
   const dir = makeTmp(t);
   const ws = join(dir, 'workspace');
@@ -139,6 +153,43 @@ test('send is idempotent per principal+key and wakes only once', async (t) => {
   const other = await hub.tools.session_send({ address, text: 'hello', idempotencyKey: 'k1' }, 'bob');
   assert.equal(other.duplicate, false);
   assert.equal(adapter.calls.send.length, 2);
+});
+
+test('mail goes to the session owner inbox; sender sees nothing in own inbox', async (t) => {
+  const dir = makeTmp(t);
+  const ws = join(dir, 'workspace');
+  const adapter = makeAdapter();
+  const hub = createHub({ dir: join(dir, 'hub'), workspaces: [ws], adapters: { fake: adapter } });
+  const { address } = await spawnOne(hub, { workspace: ws }); // spawned by alice
+  const sent = await hub.tools.session_send({ address, text: 'from bob' }, 'bob');
+  assert.equal(sent.ok, true);
+  assert.equal(sent.mailbox.principal, 'alice');
+
+  const aliceInbox = await hub.tools.session_inbox({}, 'alice');
+  assert.equal(aliceInbox.messages.length, 1);
+  assert.equal(aliceInbox.messages[0].from, 'bob');
+  assert.equal(aliceInbox.messages[0].to, address);
+  const bobInbox = await hub.tools.session_inbox({}, 'bob');
+  assert.equal(bobInbox.messages.length, 0);
+});
+
+test('idempotency key is scoped to (principal, address, key): same key to another session is not swallowed', async (t) => {
+  const dir = makeTmp(t);
+  const ws = join(dir, 'workspace');
+  const hub = createHub({ dir: join(dir, 'hub'), workspaces: [ws], adapters: { fake: makeAdapter() } });
+  const a = await spawnOne(hub, { workspace: ws });
+  const b = await spawnOne(hub, { workspace: ws });
+  const first = await hub.tools.session_send({ address: a.address, text: 'x', idempotencyKey: 'same' }, 'alice');
+  const second = await hub.tools.session_send({ address: b.address, text: 'x', idempotencyKey: 'same' }, 'alice');
+  assert.equal(first.duplicate, false);
+  assert.equal(second.duplicate, false);
+  assert.notEqual(first.messageId, second.messageId);
+  const inbox = await hub.tools.session_inbox({}, 'alice');
+  assert.equal(inbox.messages.length, 2, '同 key 发给两个会话，两封都要落');
+  // 同 address 同 key 才判 duplicate
+  const again = await hub.tools.session_send({ address: a.address, text: 'x', idempotencyKey: 'same' }, 'alice');
+  assert.equal(again.duplicate, true);
+  assert.equal(again.messageId, first.messageId);
 });
 
 test('dead/unknown sessions queue without calling adapter.send; closed is rejected with zero side effects', async (t) => {
@@ -249,7 +300,16 @@ test('HTTP: auth, initialize -> tools/list -> tools/call, token never echoed', a
 
   const init = await call('initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 't', version: '0' } });
   assert.equal(init.res.status, 200);
-  assert.ok(init.res.headers.get('mcp-session-id'), 'initialize 应带 Mcp-Session-Id');
+  const firstSid = init.res.headers.get('mcp-session-id');
+  assert.ok(firstSid, 'initialize 应带 Mcp-Session-Id');
+  // 大小写不敏感的 Bearer（RFC 7235）
+  const lower = await fetch(endpoint, {
+    method: 'POST',
+    headers: { authorization: `bearer ${token}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 99, method: 'ping' }),
+  });
+  assert.equal(lower.status, 200);
+  assert.equal(lower.headers.get('mcp-session-id'), firstSid, '所有 POST 响应头共用同一个 Mcp-Session-Id');
   const initBody = JSON.parse(init.text);
   assert.equal(initBody.result.serverInfo.name, 'concerto-hub');
   assert.ok(initBody.result.capabilities.tools);
@@ -346,16 +406,26 @@ test('codexAdapter: probe maps readThread outcomes; send uses enqueueMessage arg
   const rpcErrSpawn = fakeCodexSpawn([
     JSON.stringify({ jsonrpc: '2.0', id: 2, error: { code: -1, message: 'no such thread' } }),
   ]);
-  const timeoutSpawn = fakeCodexSpawn([]); // 不回复，触发超时
   const session = { threadId: 'th-1' };
 
-  const fromSpawn = (spawnFn, command = 'codex') => codexAdapter({ spawnFn, command });
+  const fromSpawn = (spawnFn, extra = {}) => codexAdapter({ spawnFn, ...extra });
   assert.equal(await fromSpawn(okSpawn).probe({ session }), 'idle');
   assert.equal(await fromSpawn(rpcErrSpawn).probe({ session }), 'dead');
-  // 超时通过注入极短 timeout 不可行（readThread 默认 30s），这里用立即退出的子进程模拟读失败
+  // 立即退出的子进程 = 读失败 -> CODEX_READ_FAILED -> dead
   const exitSpawn = fakeCodexSpawn([]);
-  assert.equal(await fromSpawn(exitSpawn).probe({ session }), 'unknown');
-  void timeoutSpawn;
+  assert.equal(await fromSpawn(exitSpawn).probe({ session }), 'dead');
+  // 超时 -> unknown（子进程不回复也不退出）
+  const hangingSpawn = () => {
+    const child = new EventEmitter();
+    child.stdin = { write() {}, on() {} };
+    child.stdout = new EventEmitter();
+    child.stdout.setEncoding = () => {};
+    child.stderr = new EventEmitter();
+    child.stderr.setEncoding = () => {};
+    child.kill = () => {};
+    return child;
+  };
+  assert.equal(await fromSpawn(hangingSpawn, { timeoutMs: 20 }).probe({ session }), 'unknown');
 
   const seen = [];
   const adapter = codexAdapter({
