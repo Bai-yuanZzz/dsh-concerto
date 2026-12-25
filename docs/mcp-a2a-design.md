@@ -98,3 +98,78 @@ DSH（阶段1：客户端） ──MCP──▶  concerto-hub（独立外部程�
   - 建议按 A 做 `gemini-desktop` adapter 最小骨架（只做 spawn/send/status 三件事，失败明确返回），套在隐患 #8「失败即 `awakened:false`」契约下。**是否按 A 走，等用户一句话。**
 
 日期：2026-12-24
+
+## 八、Codex 接入（as MCP 客户端，2026-12-25，本机实测口径）
+
+Codex 桌面端既能当 **hub 的客户端**（连 MCP 端点、读自己信箱），也能**被 hub 当会话**（codex adapter 经 `codex queue` / `app-server thread/read`）。两侧各自配一次。
+
+### 8.1 起 hub
+
+```bash
+node scripts/concerto-hub.mjs \
+  --dir ~/.concerto/hub \
+  --host 127.0.0.1 --port 18777 \
+  --workspace <允许 agent 操作的工作区> \
+  --client <CONCERTO_HUB_TOKEN>:codex \
+  --codex-agent codex
+```
+
+- `--client <token>:<principal>`：Bearer token → 主体，可重复。**token 换成自己生成的随机串**，别写进版本库。
+  上面这条把 codex 这个客户端登记成主体 `codex`，因此它 `session_inbox` 读到的正是发给它的信。
+- `--codex-agent codex`：codex 会话的**收件方**（信落谁的信箱），不是登记方（#350）。启动日志会打一行
+  `concerto-hub listening on http://127.0.0.1:18777/mcp；codex 会话收件方：codex`。
+- `--codex-bin <path>`：显式指定 `codex.exe`；不给则按 `CONCERTO_CODEX_BIN` → `PATH` → `%LOCALAPPDATA%\OpenAI\Codex\bin\*\codex.exe`（取 mtime 最新）发现（#349）。
+
+### 8.2 让 Codex 连上（`~/.codex/config.toml`）
+
+```toml
+[mcp_servers.concerto]
+url = "http://127.0.0.1:18777/mcp"
+startup_timeout_sec = 30
+
+[mcp_servers.concerto.http_headers]
+Authorization = "Bearer <CONCERTO_HUB_TOKEN>"
+```
+
+- 走 **streamable HTTP**（`url` + `http_headers`），不是 stdio：hub 是独立常驻进程，Codex 只当客户端连。
+- `<CONCERTO_HUB_TOKEN>` 必须与启动 hub 时 `--client` 的 token 一致；不一致会被 401 拒（token 不回显）。
+- 写完重启 Codex 会话，`codex mcp list` 能看到 `concerto`。
+
+### 8.3 非交互跑一轮（`codex exec`）
+
+```bash
+codex exec --approve-for-me "调 session_inbox 读出我的信，逐封摘要"
+```
+
+- **必须带 `--approve-for-me`**（本机 `codex-cli 0.178.0-alpha.5` 有该 flag）：它把 MCP 工具调用走 workspace-write 沙箱的自动批准；
+  不带的话非交互会话在第一次工具调用就卡在批准环节。
+- 想让它只读不写、连沙箱都不要时，用 `--sandbox read-only`，别用 `--dangerously-bypass-approvals-and-sandbox`。
+- `codex exec resume <SESSION_ID>` 用于补发一次性消息（`--last` 取最近会话）；持久会话的正文留在 `~/.codex/sessions/**/rollout-*.jsonl`。
+
+### 8.4 发信与预期输出
+
+从任意客户端（DSH 侧）先 `session_spawn` 一个 codex 会话（`kind:"codex"`, `workspace` 须在白名单内, `threadId` 必填），
+再 `session_send`：
+
+```json
+{
+  "ok": true,
+  "messageId": "m-...",
+  "queued": true,
+  "duplicate": false,
+  "awakened": true,
+  "sessionStatus": "idle",
+  "mailbox": { "principal": "codex", "count": 1, "file": "<hub-dir>/mailboxes/codex.json" }
+}
+```
+
+**`mailbox.principal` 必须是 `codex`，不是登记方**（发给 owner=dsh 登记的 codex 会话却落进 dsh 自己的信箱是 #350 的 bug）。
+之后 Codex 侧 `session_inbox` 读到的就是这封；`awakened:true` 表示 `codex queue` 已把它投进 thread，
+`awakened:false` + `reason` 说明没唤醒（判不活/找不到 codex.exe 等，见 `session_status`）。
+
+### 8.5 判活口径（易踩）
+
+- `session_status` 的 `probe` 来自 `app-server thread/read`：`idle`（读到了）、`dead`（thread 不存在）、`unknown`（超时/读失败/命令起不来）。
+  `unknown` 时回执带 `reason`，别按「活着」处理 —— `dead`/`unknown` 都只落信箱、不调 `adapter.send`。
+- win32 上 `.cmd/.bat/.ps1` 不是可执行文件：`--codex-bin`/`CONCERTO_CODEX_BIN` 指到脚本会被明确拒绝（`CODEX_CMD_NOT_EXECUTABLE`），
+  请指向 `codex.exe`。
