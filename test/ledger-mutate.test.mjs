@@ -211,7 +211,7 @@ test('⑤ settleIssue 第二次写失败：回执说清「已结案、标记没�
   }
 });
 
-test('⑥ 锁建不出来（只读盘/满盘/ACL）→ mkdir 非 EEXIST = 真故障，毫秒级 LEDGER_WRITE_FAILED', async () => {
+test('⑥ 锁建不出来（ACL/只读盘报 EACCES）→ 小预算重试后仍 = 真写故障，有界地 LEDGER_WRITE_FAILED', async () => {
   const repo = makeRepo('cs-lockclass157-');
   const realMkdir = fs.mkdirSync;
   let mkdirCalls = 0;
@@ -219,8 +219,10 @@ test('⑥ 锁建不出来（只读盘/满盘/ACL）→ mkdir 非 EEXIST = 真故
   const backoffs = [];
   const sleep = async (ms) => { backoffs.push(ms); };
   try {
-    // 真写故障的形态：`mkdirSync` 在锁路径上报 EACCES/EROFS/ENOSPC。它**不是** EEXIST，
-    // 所以既不是「被占」（不许重试到超时），也不是「别人刚释放」（不许立刻重抢）。
+    // 真写故障的形态：`mkdirSync` 在锁路径上报 EACCES。它**不是** EEXIST，所以既不是「被占」
+    // （不许重试到锁超时），也不是「别人刚释放」（不许立刻重抢）。
+    // #352：EACCES 同时也是 Windows 上 delete-pending/扫描器短暂占用的码，所以原语会先用**小预算**
+    // 重试几轮再判真故障 —— 判据从「一次就定性」改成「有界重试后仍定性为写故障」。
     fs.mkdirSync = (p, ...rest) => {
       if (String(p).endsWith(LEDGER_LOCK_FILE)) {
         mkdirCalls += 1;
@@ -239,8 +241,9 @@ test('⑥ 锁建不出来（只读盘/满盘/ACL）→ mkdir 非 EEXIST = 真故
         return true;
       },
     );
-    assert.equal(mkdirCalls, 1, `非 EEXIST 不许进重试循环：mkdirSync 该只调 1 次，实际 ${mkdirCalls} 次`);
-    assert.equal(backoffs.length, 0, `真写故障毫秒级定性，退避一次都不该被请求，实际请求了 [${backoffs.join('、')}]ms`);
+    assert.ok(mkdirCalls >= 5, `共享冲突要真试过几轮再判死：mkdirSync 至少 5 次，实际 ${mkdirCalls} 次`);
+    assert.ok(mkdirCalls <= 12, `重试预算必须有界（400ms/封顶 200ms）：mkdirSync 实际 ${mkdirCalls} 次`);
+    assert.equal(backoffs.length, 0, `建目录阶段还不该进等锁退避（那是另一条预算），实际请求了 [${backoffs.join('、')}]ms`);
   } finally {
     fs.mkdirSync = realMkdir;
     cleanup(repo);

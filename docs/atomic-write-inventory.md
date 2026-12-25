@@ -4,12 +4,23 @@
 
 ## 原语
 
-- `lib/fs-lock.js:410` `writeFileAtomic(file, content, { renameBudgetMs, retryMs, sleep })`（同步）
-- `lib/fs-lock.js:366` `writeFileAtomicAsync(file, content, { budgetMs, retryMs, sleep })`（异步）
+- `lib/fs-lock.js:449` `writeFileAtomic(file, content, { renameBudgetMs, retryMs, sleep })`（同步）
+- `lib/fs-lock.js:405` `writeFileAtomicAsync(file, content, { budgetMs, retryMs, sleep })`（异步）
 
 机制都是「同目录 tmp → `rename` → 读回比对」。两版都在预算内重试 rename 的共享冲突（`EPERM`/`EACCES`/`EBUSY`），但等法不同：异步版 2000ms（#352 起，原 500ms）且 `await` 让出事件循环（冲突可能是**同进程**里还没关掉的读句柄，#199）；同步版（#274 起）120ms 原地退避（至少 3 次），要解的是**别的进程**的读者，而这段时间调用方多半正持着锁 —— 等太久会把等锁的一侧推成 `MARKS_LOCK_TIMEOUT`。两版都按指数退避（5→10→20→… 封顶 200ms，±25% 抖动），只重试上面那三个码，其它 errno 立刻抛，不陪跑预算；tmp 由原语自己清。读回不一致带 `readbackMismatch`，调用方按并发冲突处理（#158）。
 
 出口按**提交点 + 错误性质**两级分流（#352）：只有「`rename` 还没成功（未提交）」且预算耗尽**仍是共享冲突**才抛 `WRITE_BUSY`（`retryable: true`、`path`、`budgetMs`、`cause` = 原始 errno），调用方按「稍后重试」处理，**不落 recovery**；非共享冲突（`ENOSPC`/`ENOENT`/读回校验不过）→ `FS_WRITE_FAILED`，台账侧才落 `*.recovery-<ts>` 留档 + `LEDGER_WRITE_FAILED`。**提交点之后**（`rename` 已成功、读回抛 `EPERM`/`EBUSY`，带 `committed`/`verifyFailed`）一律 `FS_WRITE_FAILED` 并保住标记 —— 盘上已是本次字节，重试等于重放已完成的事，不许归进可重试出口（#179 契约）。同步版撞满预算仍抛 `FS_WRITE_FAILED`：那条路的调用方正持着锁，没有「稍后重试」的语义。`sleep` 可注入，用例按退避次数/间隔断言，不按墙钟。
+
+**锁目录 `mkdir` 与 `rename` 同族**（#352 CI 实证：windows-latest 上 `mkdir` 锁目录第一次就 `EPERM`，`ledger-mutate` ① 两个真进程各写 50 次因此红）。`lib/fs-lock.js:322` `mkdirSharingRetry(dir, { budgetMs, retryMs, maxMs, recursive, sleepFn })` 只管这一件事，`tryTake`（`:142`）与 `prepare`（`:197`，锁的父目录）都走它：
+
+| 失败点 | 判据 | 出口 |
+|---|---|---|
+| 锁目录 `mkdir`（首次也撞） | 共享冲突（`EPERM`/`EACCES`/`EBUSY`）= delete-pending/扫描器瞬时占用 | 小预算 400ms、至少 4 次指数退避后重试；耗尽才判真故障 |
+| 锁目录 `mkdir` 耗尽 | 仍是共享冲突 | 原样抛原始 errno（`EPERM`/`EACCES`/`EBUSY`）+ `fsLock`，**不翻译成 `LOCK_TIMEOUT`** |
+| 锁目录 `mkdir` → `EEXIST` | 竞争判据 | **从不重试**，立刻交给 `tryTake`（超龄接管 / 等一轮） |
+| 父目录 `mkdir` | 同上 | 同上 |
+
+预算**不与当次 `withFileLock` 的等锁预算共用**：建目录跑在等锁之前，共用会把「一次瞬时占用」推成等锁侧的 `LOCK_TIMEOUT`（`#296` 刻意避开的坑）。用例：`test/fs-lock.test.mjs` ⑫（前两次 `EPERM` 能救回来）⑬（永远 `EPERM` → `code==='EPERM'`、`fsLock`、墙钟 < 1s）⑭（`EEXIST` 不耗该预算，每次抢锁只 `mkdir` 一次）。
 
 ## 走原语的写点（23 个调用点）
 

@@ -8,6 +8,8 @@
 // ⑥ 同进程两个 async 持锁者串行不死锁（异步路径必须让出事件循环）；
 // ⑨ rename 自身抛 EPERM = 没提交，不许带 verifyFailed（静默降级策略不变）；
 // ⑩⑪ writeFileAtomicAsync 的共享冲突重试：撞两次能救回来；一直不散则预算用尽后照抛、带 cause（#199）。
+// ⑫⑬⑭ 建锁目录的 mkdir 撞共享冲突（#352 CI：windows-latest 上第一次 mkdir 就 EPERM）：小预算重试能救回来、
+//   耗尽后原样抛 EPERM（不翻译成 LOCK_TIMEOUT）且有界、EEXIST 仍立刻走竞争路径不被重试吞掉。
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -138,7 +140,7 @@ test('②c 锁超龄但删不掉（句柄占用 / ACL 只读）→ 预算内抛 
   }
 });
 
-test('②d 释放窗口：撞过 EEXIST 后 mkdir 报 EPERM（Win32 delete-pending）→ 按竞争等待后成功', async () => {
+test('②d 释放窗口：撞过 EEXIST 后 mkdir 报 EPERM（Win32 delete-pending）→ 建目录小预算重试后成功', async () => {
   const dir = makeDir();
   const lock = join(dir, 'race.lock');
   const realMkdir = fs.mkdirSync;
@@ -154,7 +156,8 @@ test('②d 释放窗口：撞过 EEXIST 后 mkdir 报 EPERM（Win32 delete-pendi
     };
     let ran = false;
     await withFileLock(lock, () => { ran = true; }, { budgetMs: 500, sleep: async () => {} });
-    assert.equal(ran, true, '释放瞬间的 EPERM 应被视为竞争，下一轮抢到锁');
+    assert.equal(ran, true, '释放瞬间的 EPERM 是瞬时冲突（#352）：重试后必须拿到锁');
+    // 第一次 EEXIST 走竞争判据（不重试），第二次 EPERM 由 `mkdirSharingRetry` 就地重试、第三次成功。
     assert.equal(calls, 3, '第一次 EEXIST、第二次 EPERM、第三次真 mkdir 成功');
   } finally {
     fs.mkdirSync = realMkdir;
@@ -387,4 +390,92 @@ test('⑩ 预算双下限：等锁方被调度饿住 300ms（墙钟预算只有 
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300);
     assert.equal(await waiter, 'ok', '被饿住的等锁方必须继续等，不许把「我没被调度」判成「锁被占」');
   } finally { cleanup(dir); }
+});
+
+test('⑫ 建锁目录 mkdir 前两次 EPERM（真 delete-pending/扫描器形态）→ 小预算重试救回来，不判写故障', async () => {
+  const dir = makeDir();
+  const lock = join(dir, 'mkdir-retry.lock');
+  const realMkdir = fs.mkdirSync;
+  let hits = 0;
+  try {
+    // `import fs from 'node:fs'` 与库内是同一个模块对象，改属性即可（finally 还原）。
+    fs.mkdirSync = (target, options) => {
+      if (target === lock && hits < 2) {
+        hits += 1;
+        const error = new Error(`EPERM: operation not permitted, mkdir '${target}'`);
+        error.code = 'EPERM';
+        throw error;
+      }
+      return realMkdir(target, options);
+    };
+    const result = await withFileLock(lock, () => 'ok', { budgetMs: 2000 });
+    assert.equal(result, 'ok', '共享冲突是瞬时的：重试之后必须拿到锁');
+    assert.equal(hits, 2, '两次 EPERM 都该被重试吃掉');
+    assert.equal(fs.existsSync(lock), false, '释放后锁不该还在');
+  } finally {
+    fs.mkdirSync = realMkdir;
+    cleanup(dir);
+  }
+});
+
+test('⑬ mkdir 一直 EPERM → 原样抛 EPERM（不是 LOCK_TIMEOUT）、带 fsLock，且墙钟有界', async () => {
+  const dir = makeDir();
+  const lock = join(dir, 'mkdir-dead.lock');
+  const realMkdir = fs.mkdirSync;
+  try {
+    fs.mkdirSync = (target, options) => {
+      if (target === lock) {
+        const error = new Error(`EPERM: operation not permitted, mkdir '${target}'`);
+        error.code = 'EPERM';
+        throw error;
+      }
+      return realMkdir(target, options);
+    };
+    const started = Date.now();
+    await assert.rejects(
+      () => withFileLock(lock, () => 'never', { budgetMs: 5000 }),
+      (error) => {
+        // 真故障不能被翻译成锁超时：否则调用方会把「盘/ACL 坏了」当成「等一下再试」。
+        assert.equal(error.code, 'EPERM', `code 必须保留原始 errno，实际 ${error.code}`);
+        assert.equal(error.fsLock, true, '拿锁阶段的故障必须带 fsLock 标记');
+        return true;
+      },
+    );
+    assert.ok(Date.now() - started < 1000, `重试预算必须有界（实际 ${Date.now() - started}ms）`);
+  } finally {
+    fs.mkdirSync = realMkdir;
+    cleanup(dir);
+  }
+});
+
+test('⑭ EEXIST 仍是竞争判据：不耗建目录重试预算，每次抢锁只 mkdir 一次', async () => {
+  const dir = makeDir();
+  const lock = join(dir, 'eexist.lock');
+  const realMkdir = fs.mkdirSync;
+  let lockCalls = 0;
+  const sleeps = [];
+  try {
+    // 前两次 EEXIST 之后放行：若 EEXIST 被 mkdir 重试吞掉，lockCalls 会比退避次数多出好几倍。
+    // 第一次 EEXIST 时把锁目录真建出来（新鲜 mtime → 不超龄 → 等一轮），第三次交还真实 mkdir。
+    fs.mkdirSync = (target, options) => {
+      if (target === lock) {
+        lockCalls += 1;
+        if (lockCalls <= 2) {
+          if (lockCalls === 1) realMkdir(target);
+          const error = new Error(`EEXIST: file already exists, mkdir '${target}'`);
+          error.code = 'EEXIST';
+          throw error;
+        }
+        rmSync(target, { recursive: true, force: true });
+      }
+      return realMkdir(target, options);
+    };
+    const result = await withFileLock(lock, () => 'ok', { budgetMs: 2000, sleep: (ms) => { sleeps.push(ms); } });
+    assert.equal(result, 'ok');
+    assert.equal(lockCalls, 3, `EEXIST 每次都该只 mkdir 一次（实际 ${lockCalls} 次）`);
+    assert.equal(sleeps.length, lockCalls - 1, '每个 EEXIST 只换一轮等锁退避，不在 mkdir 里自转');
+  } finally {
+    fs.mkdirSync = realMkdir;
+    cleanup(dir);
+  }
 });
