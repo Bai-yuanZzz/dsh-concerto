@@ -1,17 +1,28 @@
 # 原子写盘点：哪些写点走原语、哪些是搬家
 
-一句话：**活文件被原地改写，一律走 `lib/fs-lock.js`；裸 `rename` 只保留在「搬家/留档」**——那里没有「把新内容换进活文件」这回事。**行号基准**：按本单提交 `7b4bd61` 取（2026-12-25 #352 改 `lib/fs-lock.js`/`lib/concerto-store.js`/`lib/concerto-dispatch-land.js`/`lib/tools-merge.js`/`lib/index.js` 后逐处重核；行号跨 commit 会漂，核现状按符号名重 grep）。2026-12-25 #352 改 `lib/fs-lock.js`/`lib/concerto-store.js`/`lib/concerto-dispatch-land.js`/`lib/tools-merge.js`/`lib/index.js` 后逐处重核；行号跨 commit 会漂，核现状按符号名重 grep）。
+一句话：**活文件被原地改写，一律走 `lib/fs-lock.js`；裸 `rename` 只保留在「搬家/留档」**——那里没有「把新内容换进活文件」这回事。**行号基准**：按本单提交 `7b4bd61` 取（2026-12-25 #352 改 `lib/fs-lock.js`/`lib/concerto-store.js`/`lib/concerto-dispatch-land.js`/`lib/tools-merge.js`/`lib/index.js` 后逐处重核；行号跨 commit 会漂，核现状按符号名重 grep；阶段分流那轮的追加修正按 `#352 审校①` 取，见下）。
 
 ## 原语
 
-- `lib/fs-lock.js:449` `writeFileAtomic(file, content, { renameBudgetMs, retryMs, sleep })`（同步）
-- `lib/fs-lock.js:405` `writeFileAtomicAsync(file, content, { budgetMs, retryMs, sleep })`（异步）
+- `lib/fs-lock.js:477` `writeFileAtomic(file, content, { renameBudgetMs, retryMs, sleep })`（同步）
+- `lib/fs-lock.js:426` `writeFileAtomicAsync(file, content, { budgetMs, retryMs, sleep })`（异步）
 
 机制都是「同目录 tmp → `rename` → 读回比对」。两版都在预算内重试 rename 的共享冲突（`EPERM`/`EACCES`/`EBUSY`），但等法不同：异步版 2000ms（#352 起，原 500ms）且 `await` 让出事件循环（冲突可能是**同进程**里还没关掉的读句柄，#199）；同步版（#274 起）120ms 原地退避（至少 3 次），要解的是**别的进程**的读者，而这段时间调用方多半正持着锁 —— 等太久会把等锁的一侧推成 `MARKS_LOCK_TIMEOUT`。两版都按指数退避（5→10→20→… 封顶 200ms，±25% 抖动），只重试上面那三个码，其它 errno 立刻抛，不陪跑预算；tmp 由原语自己清。读回不一致带 `readbackMismatch`，调用方按并发冲突处理（#158）。
 
-出口按**提交点 + 错误性质**两级分流（#352）：只有「`rename` 还没成功（未提交）」且预算耗尽**仍是共享冲突**才抛 `WRITE_BUSY`（`retryable: true`、`path`、`budgetMs`、`cause` = 原始 errno），调用方按「稍后重试」处理，**不落 recovery**；非共享冲突（`ENOSPC`/`ENOENT`/读回校验不过）→ `FS_WRITE_FAILED`，台账侧才落 `*.recovery-<ts>` 留档 + `LEDGER_WRITE_FAILED`。**提交点之后**（`rename` 已成功、读回抛 `EPERM`/`EBUSY`，带 `committed`/`verifyFailed`）一律 `FS_WRITE_FAILED` 并保住标记 —— 盘上已是本次字节，重试等于重放已完成的事，不许归进可重试出口（#179 契约）。同步版撞满预算仍抛 `FS_WRITE_FAILED`：那条路的调用方正持着锁，没有「稍后重试」的语义。`sleep` 可注入，用例按退避次数/间隔断言，不按墙钟。
+出口按**阶段 + 提交点**分流（#352 审校①）：每个 `FS_WRITE_FAILED` 带 `error.stage = 'mkdir' | 'write' | 'rename' | 'verify'`，**重试只包住 `rename` 一步**，`WRITE_BUSY` 只可能来自 `rename`（`retryable: true`、`stage: 'rename'`、`path`、`budgetMs`、`cause` = 原始 errno），调用方按「稍后重试」处理，**不落 recovery**；其余阶段失败 → `FS_WRITE_FAILED`，台账侧才落 `*.recovery-<ts>` 留档 + `LEDGER_WRITE_FAILED`。**提交点之后**（`rename` 已成功、读回抛 `EPERM`/`EBUSY`，带 `committed`/`verifyFailed`）一律 `FS_WRITE_FAILED` 并保住标记 —— 盘上已是本次字节，重试等于重放已完成的事，不许归进可重试出口（#179 契约）。同步版撞满预算仍抛 `FS_WRITE_FAILED`：那条路的调用方正持着锁，没有「稍后重试」的语义。`sleep` 可注入，用例按退避次数/间隔断言，不按墙钟。
 
-**锁目录 `mkdir` 与 `rename` 同族**（#352 CI 实证：windows-latest 上 `mkdir` 锁目录第一次就 `EPERM`，`ledger-mutate` ① 两个真进程各写 50 次因此红）。`lib/fs-lock.js:322` `mkdirSharingRetry(dir, { budgetMs, retryMs, maxMs, recursive, sleepFn })` 只管这一件事，`tryTake`（`:142`）与 `prepare`（`:197`，锁的父目录）都走它：
+**为什么绑阶段而不是加 errno 特例**：同一个 `EACCES` 在 `write` 阶段是「目录/文件权限持久拒绝」（目标文件根本没被碰），在 `rename` 阶段才可能是「目标被别的句柄占着」。原先按 errno 集合分类，写阶段被拒会被归成 `WRITE_BUSY` + `retryable`，于是既不落 recovery、也永不硬失败 —— 持久不写盘的路径反而拿不到留档。现在判定点是调用点本身（`stage` 变量随执行推进），结构上就表达「哪一步可重试」：
+
+| 阶段 | 失败含义 | 重试 | 出口 |
+|---|---|---|---|
+| `mkdir` | 建目标目录撞 delete-pending/扫描器，或权限拒绝 | 小预算 400ms（`mkdirSharingRetry`） | 耗尽 → `FS_WRITE_FAILED`（`stage:'mkdir'`） |
+| `write` | 写 `.tmp` 失败 = 权限/盘满，目标文件此时还没被碰 | **不重试** | 立刻 `FS_WRITE_FAILED`（`stage:'write'`） |
+| `rename` | 目标被别的句柄占着（共享冲突）或其它 rename 失败 | 指数退避（异步 2000ms / 同步 120ms） | 耗尽仍共享冲突 → `WRITE_BUSY`；其它 → `FS_WRITE_FAILED` |
+| `verify` | 读回字节不等 / 读不回来 | 不重试 | `FS_WRITE_FAILED`（带 `readbackMismatch` / `committed`+`verifyFailed`） |
+
+两道次数兜底（`MKDIR_MAX_RETRIES`/`SYNC_MAX_RETRIES`/`ASYNC_MAX_RETRIES`）：判据是墙钟，而 `sleep`/`sleepFn` 可注入，假睡时墙钟永不前进 —— 单靠时间会死循环。用例：`test/fs-lock.test.mjs` ⑮（写阶段 `EACCES` → `FS_WRITE_FAILED`/`stage:'write'`/不带 `retryable`/0 次退避）⑯（同步退避加总不超预算）；`test/ledger-write-recovery.test.mjs` ⑤b（同一 errno 换阶段 → 硬失败 + 有 recovery 文件，对照 ② 的 `rename` → `WRITE_BUSY` + 无 recovery）。
+
+**锁目录 `mkdir` 与 `rename` 同族**（#352 CI 实证：windows-latest 上 `mkdir` 锁目录第一次就 `EPERM`，`ledger-mutate` ① 两个真进程各写 50 次因此红）。`lib/fs-lock.js:332` `mkdirSharingRetry(dir, { budgetMs, retryMs, maxMs, recursive, sleepFn })` 只管这一件事，`tryTake`（`:146`）、`prepare`（`:201`，锁的父目录）与 `writeFileAtomic` 自己的建目录都走它：
 
 | 失败点 | 判据 | 出口 |
 |---|---|---|

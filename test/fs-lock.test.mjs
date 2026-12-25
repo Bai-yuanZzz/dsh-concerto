@@ -448,6 +448,67 @@ test('⑬ mkdir 一直 EPERM → 原样抛 EPERM（不是 LOCK_TIMEOUT）、带 
   }
 });
 
+test('⑮ 写 tmp 阶段 EACCES → 直接 FS_WRITE_FAILED（stage=write），不陪跑占用预算、不带 retryable（#352 审校①）', async () => {
+  const dir = makeDir();
+  const target = join(dir, 'stage-write.json');
+  const realWrite = fs.writeFileSync;
+  const sleeps = [];
+  try {
+    fs.writeFileSync = (file, ...rest) => {
+      if (!String(file).endsWith('.tmp')) return realWrite(file, ...rest);
+      const error = new Error('EACCES: permission denied, open');
+      error.code = 'EACCES';
+      throw error;
+    };
+    const started = Date.now();
+    const error = await writeFileAtomicAsync(target, '{"a":1}', { sleep: (ms) => { sleeps.push(ms); } }).then(
+      () => { throw new Error('应当失败，却当成成功返回了'); },
+      (e) => e,
+    );
+    assert.equal(error.code, 'FS_WRITE_FAILED', `写阶段被拒是硬失败：${error.code}`);
+    assert.equal(error.stage, 'write', '阶段标记必须说清是写 tmp 那一步');
+    assert.notEqual(error.retryable, true, '硬失败不许带可重试信号');
+    assert.equal(sleeps.length, 0, '写 tmp 阶段一次都不该退避（那是 rename 的预算）');
+    assert.ok(Date.now() - started < 500, `不许陪跑 2000ms（实际 ${Date.now() - started}ms）`);
+  } finally {
+    fs.writeFileSync = realWrite;
+    cleanup(dir);
+  }
+});
+
+test('⑯ 同步 rename 退避加总不许超预算：下一步睡完就超时不睡（#352 审校②）', () => {
+  const dir = makeDir();
+  const target = join(dir, 'budget.json');
+  const realRename = fs.renameSync;
+  const sleeps = [];
+  const budgetMs = 120;
+  try {
+    fs.renameSync = () => {
+      const error = new Error('EPERM: operation not permitted, rename');
+      error.code = 'EPERM';
+      throw error;
+    };
+    // 退避必须真耗时间：预算是按墙钟判的，假睡会让日期永远不前进而死循环（这本身也说明墙钟是判据）。
+    const realSleep = (ms) => { sleeps.push(ms); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); };
+    assert.throws(
+      () => writeFileAtomic(target, 'x', { renameBudgetMs: budgetMs, sleep: realSleep }),
+      (error) => {
+        // 同步路径照旧抛 FS_WRITE_FAILED（调用方持着锁，没有「稍后重试」的语义）。
+        assert.equal(error.code, 'FS_WRITE_FAILED');
+        assert.equal(error.stage, 'rename', '阶段标记要说是 rename 那一步');
+        return true;
+      },
+    );
+    const sum = sleeps.reduce((a, b) => a + b, 0);
+    // 允许一次抖动余量：判据是「不会再多睡一整个周期」，不是拍死墙钟。
+    assert.ok(sum <= budgetMs + 200, `退避加总 ${sum}ms 超了预算 ${budgetMs}ms（允许最后一次退避的余量）`);
+    assert.ok(sleeps.length >= 3, `同步路径至少真退避 3 次（实际 ${sleeps.length}）`);
+  } finally {
+    fs.renameSync = realRename;
+    cleanup(dir);
+  }
+});
+
 test('⑭ EEXIST 仍是竞争判据：不耗建目录重试预算，每次抢锁只 mkdir 一次', async () => {
   const dir = makeDir();
   const lock = join(dir, 'eexist.lock');

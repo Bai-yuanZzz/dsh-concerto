@@ -97,6 +97,35 @@ test('⑤ 非共享冲突（ENOSPC）→ 照旧 LEDGER_WRITE_FAILED + recovery �
   assert.equal(String(parsed.id), '11', 'recovery 里存的是待写的实体内容');
 });
 
+test('⑤b 写阶段 EACCES（同一个 errno、不同阶段）→ 硬失败 + recovery，不许当「占用」无限重试（#352 审校①）', async (t) => {
+  const root = makeRoot(t);
+  const realWrite = fs.writeFileSync;
+  let renameCalls = 0;
+  fs.writeFileSync = (file, ...rest) => {
+    if (!String(file).endsWith('.tmp')) return realWrite(file, ...rest);
+    const e = new Error('EACCES: permission denied, open');
+    e.code = 'EACCES';
+    throw e;
+  };
+  t.after(() => { fs.writeFileSync = realWrite; });
+  stubRename(t, [() => { renameCalls += 1; }]);
+  const started = Date.now();
+  const error = await upsertIssue(root, { id: '12', title: '写阶段被拒' }).then(
+    () => { throw new Error('应当失败，却当成成功返回了'); },
+    (e) => e,
+  );
+  // 分类绑阶段：写 tmp 阶段的 EACCES 是**权限持久拒绝**（目标文件根本没被碰），
+  // 与 rename 阶段的 EACCES（目标被别的句柄占着）含义相反 —— 不许进 WRITE_BUSY。
+  assert.equal(error.code, 'LEDGER_WRITE_FAILED', `写阶段权限拒绝要给硬失败：${error.code}`);
+  assert.match(String(error.reason), /EACCES/, `原因要带原始 errno：${error.reason}`);
+  assert.notEqual(error.retryable, true, '硬失败不许带可重试信号');
+  assert.equal(renameCalls, 0, '写到 tmp 就失败了，根本没走到 rename');
+  assert.ok(Date.now() - started < 1000, `不许陪跑 2000ms 的占用预算（实际 ${Date.now() - started}ms）`);
+  const recovery = recoveryFiles(root);
+  assert.equal(recovery.length >= 1, true, '写不进去要留档，别让待写内容凭空消失');
+  assert.equal(String(JSON.parse(readFileSync(recovery[0], 'utf8')).id), '12', 'recovery 里存的是待写内容');
+});
+
 test('③ 正常路径 → ok，且不留 recovery 文件', async (t) => {
   const root = makeRoot(t);
   const saved = await upsertIssue(root, { id: '9', title: '正常写' });
