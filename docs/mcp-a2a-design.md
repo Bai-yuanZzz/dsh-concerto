@@ -141,7 +141,7 @@ Authorization = "Bearer <CONCERTO_HUB_TOKEN>"
 codex exec --approve-for-me "调 session_inbox 读出我的信，逐封摘要"
 ```
 
-- **必须带 `--approve-for-me`**（本机 `codex-cli 0.178.0-alpha.5` 有该 flag）：它把 MCP 工具调用走 workspace-write 沙箱的自动批准；
+- **必须带 `--approve-for-me`**（本机 `codex exec --help` 实测有该 flag，不随小版本变）：它把 MCP 工具调用走 workspace-write 沙箱的自动批准；
   不带的话非交互会话在第一次工具调用就卡在批准环节。
 - 想让它只读不写、连沙箱都不要时，用 `--sandbox read-only`，别用 `--dangerously-bypass-approvals-and-sandbox`。
 - `codex exec resume <SESSION_ID>` 用于补发一次性消息（`--last` 取最近会话）；持久会话的正文留在 `~/.codex/sessions/**/rollout-*.jsonl`。
@@ -164,9 +164,16 @@ codex exec --approve-for-me "调 session_inbox 读出我的信，逐封摘要"
 ```
 
 **`mailbox.principal` 必须是 `codex`，不是登记方**（发给 owner=dsh 登记的 codex 会话却落进 dsh 自己的信箱是 #350 的 bug）。
-之后 Codex 侧 `session_inbox` 读到的就是这封；`awakened:true` 表示 `codex queue` 已把它投进 thread，
-`awakened:false` + `reason` 说明没唤醒（判不活/找不到 codex.exe 等，见 `session_status`）。
+之后 Codex 侧 `session_inbox` 读到的就是这封；`awakened:true` 表示 `codex queue` 已把它投进 thread。
 
+`awakened:false` 时回执**条件带** `code`/`reason`（有诊断时再带 `hint`）：
+
+```json
+{ "awakened": false, "code": "CODEX_CMD_NOT_EXECUTABLE", "reason": "...", "hint": "找不到 codex 可执行文件…", "sessionStatus": "unknown" }
+```
+
+也就是说：先看回执里的 `code`/`reason`/`hint`，再看 `sessionStatus`；`session_status` 的 `reason` 是同一诊断的另一出口。
+成功回执不带这三个键（不污染正常路径）。
 ### 8.5 判活口径（易踩）
 
 - `session_status` 的 `probe` 来自 `app-server thread/read`：`idle`（读到了）、`dead`（thread 不存在）、`unknown`（超时/读失败/命令起不来）。

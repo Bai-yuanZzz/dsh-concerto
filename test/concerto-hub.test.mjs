@@ -773,6 +773,8 @@ test('codexAdapter: 用解析出的命令且 ENOENT 文案带查过路径与 CON
   assert.match(res.reason, /ENOENT/);
   assert.ok(res.hint.includes(resolvedBin), res.hint);
   assert.match(res.hint, /CONCERTO_CODEX_BIN/);
+  // 最常见的那种 ENOENT（PATH 里只有 npm 的 codex.cmd）也要在文案里被点名
+  assert.match(res.hint, /\.cmd/, '诊断必须提 shell 包装不被 spawn(shell:false) 接受');
 });
 
 test('changelog fragment exists with list line', () => {
@@ -821,6 +823,42 @@ test('#351 probe 失败回 {alive:false, reason}，session_status 透出 reason'
   const probed = await codex.probe({ session: { threadId: 'th-1' } });
   assert.equal(probed.alive, false, JSON.stringify(probed));
   assert.match(probed.reason, /CONCERTO_CODEX_BIN/);
+});
+
+test('#351 唤醒失败的回执带 code/reason/hint，成功路径不带（不污染正常回执）', async (t) => {
+  const dir = makeTmp(t);
+  const ws = join(dir, 'workspace');
+  const adapter = makeAdapter({
+    async send() {
+      return { ok: false, code: 'CODEX_CMD_NOT_EXECUTABLE', reason: 'codex.cmd 不是可执行文件', hint: '改用 codex.exe 或 --codex-bin' };
+    },
+  });
+  const hub = createHub({ dir: join(dir, 'hub'), workspaces: [ws], adapters: { fake: adapter } });
+  const { address } = await spawnOne(hub, { workspace: ws });
+  const res = await hub.tools.session_send({ address, text: 'hi' }, 'alice');
+  assert.equal(res.ok, true, '信已落信箱：投递本身成功，失败的是唤醒');
+  assert.equal(res.awakened, false);
+  assert.equal(res.code, 'CODEX_CMD_NOT_EXECUTABLE');
+  assert.equal(res.reason, 'codex.cmd 不是可执行文件');
+  assert.equal(res.hint, '改用 codex.exe 或 --codex-bin');
+
+  // 适配器抛异常也要带 reason，不吞成裸 awakened:false
+  const thrower = makeAdapter({ async send() { throw new Error('queue 进程被杀'); } });
+  const hub2 = createHub({ dir: join(dir, 'hub2'), workspaces: [ws], adapters: { fake: thrower } });
+  const { address: addr2 } = await spawnOne(hub2, { workspace: ws });
+  const res2 = await hub2.tools.session_send({ address: addr2, text: 'hi' }, 'alice');
+  assert.equal(res2.awakened, false);
+  assert.equal(res2.code, 'AWAKEN_FAILED');
+  assert.equal(res2.reason, 'queue 进程被杀');
+
+  // 成功路径不污染回执
+  const hub3 = createHub({ dir: join(dir, 'hub3'), workspaces: [ws], adapters: { fake: makeAdapter() } });
+  const { address: addr3 } = await spawnOne(hub3, { workspace: ws });
+  const ok = await hub3.tools.session_send({ address: addr3, text: 'hi' }, 'alice');
+  assert.equal(ok.awakened, true);
+  for (const k of ['code', 'reason', 'hint']) {
+    assert.equal(k in ok, false, `${k} 不该出现在成功回执：${JSON.stringify(ok)}`);
+  }
 });
 
 test('#351 agent 校验先于优先级：声明了 principal 的适配器也拒非法 agent', async (t) => {
@@ -913,4 +951,6 @@ test('#351 docs: Codex 接入一节含 config.toml、--approve-for-me、--codex-
   assert.match(doc, /--codex-agent/);
   assert.match(doc, /CONCERTO_CODEX_BIN/);
   assert.match(doc, /"principal": "codex"/);
+  // 回执出口文档化（#351）：awakened:false 时直接看回执的 code/reason/hint
+  assert.match(doc, /`awakened:false` 时回执\*\*条件带\*\* `code`\/`reason`/);
 });
