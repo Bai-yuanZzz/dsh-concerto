@@ -1,6 +1,6 @@
 # 原子写盘点：哪些写点走原语、哪些是搬家
 
-一句话：**活文件被原地改写，一律走 `lib/fs-lock.js`；裸 `rename` 只保留在「搬家/留档」**——那里没有「把新内容换进活文件」这回事。**行号基准**：按本单提交 `ef33aed` 取（2026-12-25 #352 改 `lib/fs-lock.js`/`lib/concerto-store.js`/`lib/concerto-dispatch-land.js` 后逐处重核；行号跨 commit 会漂，核现状按符号名重 grep）。
+一句话：**活文件被原地改写，一律走 `lib/fs-lock.js`；裸 `rename` 只保留在「搬家/留档」**——那里没有「把新内容换进活文件」这回事。**行号基准**：按本单提交 `665fb67` 取（2026-12-25 #352 改 `lib/fs-lock.js`/`lib/concerto-store.js`/`lib/concerto-dispatch-land.js`/`lib/tools-merge.js`/`lib/index.js` 后逐处重核；行号跨 commit 会漂，核现状按符号名重 grep）。
 
 ## 原语
 
