@@ -20,6 +20,7 @@
 // ⑰ 合并中（`merge --no-commit`）banner 写「按本单提交 <sha> 取」→ 放行：待合提交只在 MERGE_HEAD 上（#355）
 // ⑱ 反证：同一合并现场，banner 写一条谁都不含的旁支提交 → 仍命中（有 MERGE_HEAD 不等于谁都放）
 // ⑲ 反证：合并撤掉后同一条 banner 立刻命中 —— MERGE_HEAD 只在合并中算一棵树
+// ⑳ 合并现场探测只留一份：判据模块里没有第二份 `rev-parse -q --verify MERGE_HEAD`，且归因闸与判据侧读到同一个 sha
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -30,8 +31,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { BUILTIN } from '../lib/constraint-defs.js';
 import { checkDiff } from '../lib/constraint-engine.js';
-import { GIT_STDIO } from '../lib/constraint-util.js';
+import { GIT_STDIO, mergeHeadOf } from '../lib/constraint-util.js';
 import { checkDocLineRefBasis } from '../lib/constraint-doc-line-ref.js';
+import { tableSource } from '../lib/constraint-defs-blame.js';
 
 const ID = 'doc-line-ref-basis';
 const SRC = fileURLToPath(new URL('../lib/constraint-doc-line-ref.js', import.meta.url));
@@ -236,11 +238,12 @@ test('⑭ 反证：sha 尾段不容忍反引号后，① 的用例必须变红',
  * 待合的提交只挂在 MERGE_HEAD 上 —— 这正是合并闸跑判据闸的那一刻（#189/#355）。
  * 返回 `{dir, feature, side}`：feature 是 MERGE_HEAD、side 是一条谁都不含的旁支。
  */
-function makeMergeRepo(t) {
+function makeMergeRepo(t, extraFiles = {}) {
   const dir = makeRepo(t);
   const base = sh(dir, 'rev-parse', 'HEAD').trim();
   sh(dir, 'checkout', '-q', '-b', 'feature');
   put(dir, 'lib/thing.js', 'export const one = 1;\n');
+  for (const [path, text] of Object.entries(extraFiles)) put(dir, path, text);
   sh(dir, 'add', '-A');
   sh(dir, 'commit', '-q', '-m', 'feature work');
   const feature = sh(dir, 'rev-parse', 'HEAD').trim();
@@ -278,4 +281,25 @@ test('⑲ 反证：合并撤掉后同一条 banner 立刻命中 —— MERGE_HEA
   assert.deepEqual(basisHits(dir), [], '前提：合并中放行');
   sh(dir, 'merge', '--abort');
   assert.equal(basisHits(dir).length, 1, '合并撤掉后 feature 不再是任何候选树的祖先，必须命中');
+});
+
+test('⑳ 合并现场探测只留一份：判据模块里查不到第二份 rev-parse MERGE_HEAD', () => {
+  const libDir = fileURLToPath(new URL('../lib/', import.meta.url));
+  // 只认「把 MERGE_HEAD 当参数交给 rev-parse」的数组形态；注释与判据文案里引用这条命令是叙述，不算第二份探测。
+  const probe = /\[\s*'rev-parse'\s*,\s*'-q'\s*,\s*'--verify'\s*,\s*'MERGE_HEAD'\s*\]/;
+  const files = readdirSync(libDir).filter((f) => /^constraint-.*\.js$/.test(f));
+  assert.ok(files.includes('constraint-util.js'), `白名单文件必须在扫描面里：${files.length} 个 constraint-*.js`);
+  const owners = files.filter((f) => probe.test(readFileSync(join(libDir, f), 'utf8')));
+  assert.deepEqual(owners, ['constraint-util.js'],
+    `判据侧只许有一份 MERGE_HEAD 探测（合并闸自己的现场判定在 concerto-gates-merge.js，不在本扫描面）：${owners.join(', ')}`);
+});
+
+test('⑳ 合并现场：归因闸（tableSource）与判据侧读到同一个 MERGE_HEAD', (t) => {
+  // 归因闸要能解析出两张表才走到「合并中读索引」那一支：把本仓真实的表文件放进待合提交。
+  const table = readFileSync(fileURLToPath(new URL('../lib/concerto-knowledge-blame.js', import.meta.url)), 'utf8');
+  const { dir, feature } = makeMergeRepo(t, { 'lib/concerto-knowledge-blame.js': table });
+  assert.equal(mergeHeadOf(dir), feature, '判据侧探测读到的必须是待合提交');
+  const source = tableSource(dir);
+  assert.equal(source.source, 'merge', `归因闸必须在合并中改读索引：${JSON.stringify(source).slice(0, 200)}`);
+  assert.equal(source.mergeHead, feature, '两处读到的必须是同一个 sha —— 各自复制一份探测就会在这里分叉');
 });
