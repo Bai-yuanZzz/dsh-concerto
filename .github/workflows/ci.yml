@@ -10,10 +10,74 @@ permissions:
 jobs:
   test:
     runs-on: windows-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      # Defender 实时扫描会让 test spawn 的成片子进程拿到 EPERM 假红。
+      # 排除 TEMP 与 workspace 后把实际生效的 ExclusionPath 打出来自证；
+      # 自证只认「目标本身是真目录 且 出现在 ExclusionPath 里」，两串文本相等不算数。
+      # 旧 runner 上 Defender 可能被关，排除失败不许把 CI 弄红（步骤恒 exit 0）。
+      # 踩过的坑（审校 #354 第一轮）：catch 里的 $_ 已被重绑成 ErrorRecord，不是 ForEach-Object
+      # 的当前项；直接 catch { $_ } 会把 "Cannot find path ..." 当成目标路径，而比对两侧用同一
+      # 归一化 → 同一串错误文本被判「已存在」→ 假报 VERIFIED。故先把候选存进变量 $p。
+      # 下面 run 块刻意只用 ASCII：脚本被宿主写盘时的编码不归本 workflow 管，注释里的中文在
+      # 非 UTF-8 解码的宿主上会把换行吃进注释、连带吃掉下一条语句（本地 PS 5.1 实测）。
+      - name: Exclude TEMP and workspace from Defender real-time scan
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          function Normalize-Path([string] $p) {
+            if (-not $p) { return $null }
+            ($p.Trim().TrimEnd('\', '/')).ToLowerInvariant()
+          }
+
+          $targets = @()
+          $notADir = @()
+          foreach ($candidate in @($env:RUNNER_TEMP, $env:TEMP, $env:GITHUB_WORKSPACE)) {
+            if (-not $candidate) { continue }
+            $p = $candidate
+            try { $p = (Resolve-Path -LiteralPath $candidate -ErrorAction Stop).Path } catch { $p = $candidate }
+            if (Test-Path -LiteralPath $p -PathType Container) { $targets += $p } else { $notADir += $p }
+          }
+          $targets = @($targets | Sort-Object -Unique)
+
+          Write-Host "targets to exclude (existing dirs only):"
+          if ($targets.Count -eq 0) { Write-Host "  <none>" } else { $targets | ForEach-Object { Write-Host "  $_" } }
+          if ($notADir.Count -gt 0) {
+            Write-Host "not-a-dir (refused, never excluded):"
+            $notADir | ForEach-Object { Write-Host "  $_" }
+          }
+
+          foreach ($p in $targets) {
+            try {
+              Add-MpPreference -ExclusionPath $p -ErrorAction Stop
+              Write-Host "Add-MpPreference OK: $p"
+            } catch {
+              Write-Host "Add-MpPreference FAILED: $p -> $($_.Exception.Message)"
+            }
+          }
+
+          $excluded = @()
+          try { $excluded = @((Get-MpPreference -ErrorAction Stop).ExclusionPath) | Where-Object { $_ } }
+          catch { Write-Host "Get-MpPreference FAILED: $($_.Exception.Message)" }
+
+          Write-Host "--- (Get-MpPreference).ExclusionPath ---"
+          if ($excluded.Count -eq 0) { Write-Host "  <empty>" } else { $excluded | ForEach-Object { Write-Host "  $_" } }
+
+          $excludedNorm = @($excluded | ForEach-Object { Normalize-Path $_ })
+          $missing = @($targets | Where-Object { $excludedNorm -notcontains (Normalize-Path $_) })
+          if ($targets.Count -eq 0 -or $notADir.Count -gt 0) {
+            Write-Host "DEFENDER EXCLUSION: NOT VERIFIED (not-a-dir: $($notADir -join ', '); usable-targets: $($targets.Count))"
+          } elseif ($missing.Count -eq 0) {
+            Write-Host "DEFENDER EXCLUSION: VERIFIED (all targets exist and appear in ExclusionPath above)"
+          } else {
+            Write-Host "DEFENDER EXCLUSION: NOT VERIFIED (missing: $($missing -join ', '))"
+          }
+          # continue-on-error is the second safeguard, not the only one: "not verified" is
+          # evidence, never a red build.
+          exit 0
       - name: Ensure main baseline
         run: git show-ref --verify --quiet refs/heads/main || git fetch --no-tags origin +refs/heads/main:refs/heads/main
       - uses: actions/setup-node@v4
