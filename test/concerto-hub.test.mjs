@@ -1,0 +1,563 @@
+import './helpers/coordinate-home.mjs';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createHub, codexAdapter } from '../lib/concerto-hub.js';
+import { createHubHttp } from '../lib/concerto-hub-http.js';
+
+function makeTmp(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'cs-hub-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function makeAdapter(overrides = {}) {
+  const calls = { send: [], probe: [] };
+  const adapter = {
+    calls,
+    async probe({ session }) {
+      calls.probe.push(session.threadId);
+      return 'idle';
+    },
+    async send({ session, text }) {
+      calls.send.push({ threadId: session.threadId, text });
+      return { ok: true, queuedId: 'q1' };
+    },
+    ...overrides,
+  };
+  return adapter;
+}
+
+async function spawnOne(hub, { workspace, kind = 'fake', mode = 'persistent', threadId = 't-1' } = {}) {
+  const res = await hub.tools.session_spawn({ kind, mode, workspace, name: 'n', threadId }, 'alice');
+  assert.equal(res.ok, true, JSON.stringify(res));
+  return res;
+}
+
+// 假 codex 子进程：按脚本回一行 JSON 然后退出
+function fakeCodexSpawn(lines) {
+  return () => {
+    const child = new EventEmitter();
+    child.stdin = { write() {}, on() {} };
+    child.stdout = new EventEmitter();
+    child.stdout.setEncoding = () => {};
+    child.stderr = new EventEmitter();
+    child.stderr.setEncoding = () => {};
+    child.kill = () => {};
+    setImmediate(() => {
+      for (const line of lines) child.stdout.emit('data', `${line}\n`);
+      child.emit('close', 0, null);
+    });
+    return child;
+  };
+}
+
+test('workspace whitelist rejects .. and prefix-similar dirs with zero side effects', async (t) => {
+  const dir = makeTmp(t);
+  const ws = join(dir, 'workspace');
+  const evil = join(dir, 'workspace-evil');
+  const adapter = makeAdapter();
+  const hub = createHub({
+    dir: join(dir, 'hub'),
+    workspaces: [ws],
+    adapters: { fake: adapter },
+  });
+
+  for (const target of [join(ws, '..', 'workspace-evil'), evil, join(ws, '..', 'outside')]) {
+    const res = await hub.tools.session_spawn({ kind: 'fake', mode: 'persistent', workspace: target, threadId: 't' }, 'alice');
+    assert.equal(res.ok, false);
+    assert.equal(res.code, 'WORKSPACE_NOT_ALLOWED');
+  }
+  assert.equal(adapter.calls.probe.length, 0);
+  assert.equal(existsSync(join(dir, 'hub', 'sessions')), false, '越界被拒时不应落任何会话文件');
+});
+
+test('one_shot mode is rejected with zero side effects', async (t) => {
+  const dir = makeTmp(t);
+  const ws = join(dir, 'workspace');
+  const adapter = makeAdapter();
+  const hub = createHub({ dir: join(dir, 'hub'), workspaces: [ws], adapters: { fake: adapter } });
+  for (const mode of ['one_shot', 'nonsense']) {
+    const res = await hub.tools.session_spawn({ kind: 'fake', mode, workspace: ws, threadId: 't' }, 'alice');
+    assert.equal(res.ok, false);
+    assert.equal(res.code, 'MODE_NOT_SUPPORTED');
+  }
+  assert.equal(existsSync(join(dir, 'hub', 'sessions')), false, 'one_shot 被拒时不应落任何会话文件');
+  assert.equal(adapter.calls.probe.length, 0);
+});
+
+test('unknown kind and missing threadId for codex persistent', async (t) => {
+  const dir = makeTmp(t);
+  const ws = join(dir, 'workspace');
+  const hub = createHub({
+    dir: join(dir, 'hub'),
+    workspaces: [ws],
+    adapters: { codex: codexAdapter({ spawnFn: () => { throw new Error('must not spawn'); } }) },
+  });
+  const unknown = await hub.tools.session_spawn({ kind: 'nope', mode: 'persistent', workspace: ws, threadId: 't' }, 'alice');
+  assert.equal(unknown.code, 'ADAPTER_NOT_FOUND');
+  const missing = await hub.tools.session_spawn({ kind: 'codex', mode: 'persistent', workspace: ws }, 'alice');
+  assert.equal(missing.code, 'THREAD_ID_REQUIRED');
+});
+
+test('prototype-chain kind names are rejected as ADAPTER_NOT_FOUND with zero writes', async (t) => {
+  const dir = makeTmp(t);
+  const ws = join(dir, 'workspace');
+  const store = join(dir, 'hub');
+  const hub = createHub({ dir: store, workspaces: [ws], adapters: { fake: makeAdapter() } });
+  for (const kind of ['constructor', 'toString', '__defineGetter__', 'hasOwnProperty']) {
+    const res = await hub.tools.session_spawn({ kind, mode: 'persistent', workspace: ws }, 'alice');
+    assert.equal(res.ok, false, `${kind} 应被拒`);
+    assert.equal(res.code, 'ADAPTER_NOT_FOUND', `${kind}: ${JSON.stringify(res)}`);
+  }
+  assert.equal(existsSync(join(store, 'sessions')), false, '不应落盘任何会话');
+});
+
+test('identity arguments are forbidden on every tool', async (t) => {
+  const dir = makeTmp(t);
+  const ws = join(dir, 'workspace');
+  const hub = createHub({ dir: join(dir, 'hub'), workspaces: [ws], adapters: { fake: makeAdapter() } });
+  const spawned = await spawnOne(hub, { workspace: ws });
+  const addr = spawned.address;
+
+  const cases = [
+    ['session_list', { from: 'director' }],
+    ['session_resolve', { address: addr, principal: 'director' }],
+    ['session_spawn', { kind: 'fake', mode: 'persistent', workspace: ws, threadId: 't', caller: 'director' }],
+    ['session_send', { address: addr, text: 'hi', by: 'director' }],
+    ['session_inbox', { to: 'director' }],
+    ['session_status', { address: addr, sender: 'director' }],
+    ['session_close', { address: addr, from: 'director' }],
+  ];
+  for (const [name, args] of cases) {
+    const res = await hub.tools[name](args, 'alice');
+    assert.equal(res.ok, false, `${name} 应拒身份键`);
+    assert.equal(res.code, 'IDENTITY_ARG_FORBIDDEN', `${name}: ${JSON.stringify(res)}`);
+  }
+});
+
+test('send is idempotent per principal+key and wakes only once', async (t) => {
+  const dir = makeTmp(t);
+  const ws = join(dir, 'workspace');
+  const adapter = makeAdapter();
+  const hub = createHub({ dir: join(dir, 'hub'), workspaces: [ws], adapters: { fake: adapter } });
+  const { address } = await spawnOne(hub, { workspace: ws });
+
+  const first = await hub.tools.session_send({ address, text: 'hello', idempotencyKey: 'k1' }, 'alice');
+  assert.equal(first.ok, true);
+  assert.equal(first.queued, true);
+  assert.equal(first.awakened, true);
+  assert.equal(first.duplicate, false);
+
+  const second = await hub.tools.session_send({ address, text: 'hello', idempotencyKey: 'k1' }, 'alice');
+  assert.equal(second.ok, true);
+  assert.equal(second.duplicate, true);
+  assert.equal(second.messageId, first.messageId);
+  assert.equal(second.awakened, false);
+
+  assert.equal(adapter.calls.send.length, 1, '同 key 只应唤醒一次');
+  const inbox = await hub.tools.session_inbox({}, 'alice');
+  assert.equal(inbox.messages.length, 1, '同 key 只应落一封信');
+
+  // 不同 principal 的同 key 不冲突
+  const other = await hub.tools.session_send({ address, text: 'hello', idempotencyKey: 'k1' }, 'bob');
+  assert.equal(other.duplicate, false);
+  assert.equal(adapter.calls.send.length, 2);
+});
+
+test('mail goes to the session owner inbox; sender sees nothing in own inbox', async (t) => {
+  const dir = makeTmp(t);
+  const ws = join(dir, 'workspace');
+  const adapter = makeAdapter();
+  const hub = createHub({ dir: join(dir, 'hub'), workspaces: [ws], adapters: { fake: adapter } });
+  const { address } = await spawnOne(hub, { workspace: ws }); // spawned by alice
+  const sent = await hub.tools.session_send({ address, text: 'from bob' }, 'bob');
+  assert.equal(sent.ok, true);
+  assert.equal(sent.mailbox.principal, 'alice');
+
+  const aliceInbox = await hub.tools.session_inbox({}, 'alice');
+  assert.equal(aliceInbox.messages.length, 1);
+  assert.equal(aliceInbox.messages[0].from, 'bob');
+  assert.equal(aliceInbox.messages[0].to, address);
+  const bobInbox = await hub.tools.session_inbox({}, 'bob');
+  assert.equal(bobInbox.messages.length, 0);
+});
+
+test('idempotency key is scoped to (principal, address, key): same key to another session is not swallowed', async (t) => {
+  const dir = makeTmp(t);
+  const ws = join(dir, 'workspace');
+  const hub = createHub({ dir: join(dir, 'hub'), workspaces: [ws], adapters: { fake: makeAdapter() } });
+  const a = await spawnOne(hub, { workspace: ws });
+  const b = await spawnOne(hub, { workspace: ws });
+  const first = await hub.tools.session_send({ address: a.address, text: 'x', idempotencyKey: 'same' }, 'alice');
+  const second = await hub.tools.session_send({ address: b.address, text: 'x', idempotencyKey: 'same' }, 'alice');
+  assert.equal(first.duplicate, false);
+  assert.equal(second.duplicate, false);
+  assert.notEqual(first.messageId, second.messageId);
+  const inbox = await hub.tools.session_inbox({}, 'alice');
+  assert.equal(inbox.messages.length, 2, '同 key 发给两个会话，两封都要落');
+  // 同 address 同 key 才判 duplicate
+  const again = await hub.tools.session_send({ address: a.address, text: 'x', idempotencyKey: 'same' }, 'alice');
+  assert.equal(again.duplicate, true);
+  assert.equal(again.messageId, first.messageId);
+});
+
+test('concurrent sends do not lose mail: A blocked on adapter.send, B still lands', async (t) => {
+  const dir = makeTmp(t);
+  const ws = join(dir, 'workspace');
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const calls = [];
+  const adapter = makeAdapter({
+    async send({ text }) {
+      calls.push(text);
+      if (text === 'A') await gate;
+      return { ok: true };
+    },
+  });
+  const hub = createHub({ dir: join(dir, 'hub'), workspaces: [ws], adapters: { fake: adapter } });
+  const { address } = await spawnOne(hub, { workspace: ws });
+
+  const aPromise = hub.tools.session_send({ address, text: 'A', idempotencyKey: 'ka' }, 'alice');
+  // 等 A 真正进入 adapter.send（probe 是 async 的，让出若干轮）
+  for (let i = 0; i < 20 && calls.length === 0; i += 1) await new Promise((r) => setImmediate(r));
+  assert.equal(calls.length, 1, 'A 应已进入 adapter.send');
+  const bPromise = hub.tools.session_send({ address, text: 'B' }, 'alice');
+  release();
+  const [aRes, bRes] = await Promise.all([aPromise, bPromise]);
+  assert.equal(aRes.ok, true);
+  assert.equal(bRes.ok, true);
+  assert.equal(aRes.duplicate, false);
+  assert.equal(bRes.duplicate, false);
+  const inbox = await hub.tools.session_inbox({}, 'alice');
+  const texts = inbox.messages.map((m) => m.text).sort();
+  assert.deepEqual(texts, ['A', 'B'], 'A 等待期间 B 的信不能被旧快照覆盖');
+});
+
+test('concurrent same-key sends: adapter.send called once, one message', async (t) => {
+  const dir = makeTmp(t);
+  const ws = join(dir, 'workspace');
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const sends = [];
+  const adapter = makeAdapter({
+    async send() { sends.push(1); await gate; return { ok: true }; },
+  });
+  const hub = createHub({ dir: join(dir, 'hub'), workspaces: [ws], adapters: { fake: adapter } });
+  const { address } = await spawnOne(hub, { workspace: ws });
+
+  const p1 = hub.tools.session_send({ address, text: 'same', idempotencyKey: 'k' }, 'alice');
+  const p2 = hub.tools.session_send({ address, text: 'same', idempotencyKey: 'k' }, 'alice');
+  await new Promise((r) => setTimeout(r, 10));
+  release();
+  const [r1, r2] = await Promise.all([p1, p2]);
+  assert.equal(r1.ok, true);
+  assert.equal(r2.ok, true);
+  assert.equal(sends.length, 1, '同 key 并发只发一次 adapter.send');
+  assert.equal([r1.duplicate, r2.duplicate].filter(Boolean).length, 1, '恰好一个是 duplicate');
+  const inbox = await hub.tools.session_inbox({}, 'alice');
+  assert.equal(inbox.messages.length, 1);
+});
+
+test('dead/unknown sessions queue without calling adapter.send; closed is rejected with zero side effects', async (t) => {
+  const dir = makeTmp(t);
+  const ws = join(dir, 'workspace');
+  for (const state of ['dead', 'unknown']) {
+    const adapter = makeAdapter({ async probe() { return state; } });
+    const hub = createHub({ dir: join(dir, `hub-${state}`), workspaces: [ws], adapters: { fake: adapter } });
+    const { address } = await spawnOne(hub, { workspace: ws });
+    const res = await hub.tools.session_send({ address, text: 'still queued' }, 'alice');
+    assert.equal(res.ok, true);
+    assert.equal(res.awakened, false, `${state} 不应唤醒`);
+    assert.equal(res.queued, true);
+    assert.equal(adapter.calls.send.length, 0, `${state} 不应调 adapter.send`);
+    const inbox = await hub.tools.session_inbox({}, 'alice');
+    assert.equal(inbox.messages.length, 1, `${state} 时信仍在信箱`);
+  }
+
+  const adapter = makeAdapter();
+  const hub = createHub({ dir: join(dir, 'hub-closed'), workspaces: [ws], adapters: { fake: adapter } });
+  const { address } = await spawnOne(hub, { workspace: ws });
+  const closed = await hub.tools.session_close({ address });
+  assert.equal(closed.session.state, 'closed');
+  const send = await hub.tools.session_send({ address, text: 'nope' }, 'alice');
+  assert.equal(send.ok, false);
+  assert.equal(send.code, 'SESSION_CLOSED');
+  assert.equal(adapter.calls.send.length, 0);
+  const inbox = await hub.tools.session_inbox({}, 'alice');
+  assert.equal(inbox.messages.length, 0, 'closed 会话零副作用，不应落信');
+  const status = await hub.tools.session_status({ address });
+  assert.equal(status.ok, true);
+  assert.equal(status.alive, false);
+});
+
+test('status alive comes from adapter.probe', async (t) => {
+  const dir = makeTmp(t);
+  const ws = join(dir, 'workspace');
+  let state = 'idle';
+  const adapter = makeAdapter({ async probe() { return state; } });
+  const hub = createHub({ dir: join(dir, 'hub'), workspaces: [ws], adapters: { fake: adapter } });
+  const { address } = await spawnOne(hub, { workspace: ws });
+  const idle = await hub.tools.session_status({ address });
+  assert.equal(idle.alive, true);
+  state = 'dead';
+  const dead = await hub.tools.session_status({ address });
+  assert.equal(dead.alive, false);
+});
+
+test('restart hub (same dir) still resolves sessions and inbox', async (t) => {
+  const dir = makeTmp(t);
+  const ws = join(dir, 'workspace');
+  const store = join(dir, 'hub');
+  const adapter = makeAdapter();
+  const hub1 = createHub({ dir: store, workspaces: [ws], adapters: { fake: adapter } });
+  const { address } = await spawnOne(hub1, { workspace: ws });
+  await hub1.tools.session_send({ address, text: 'persist me', idempotencyKey: 'k' }, 'alice');
+
+  const hub2 = createHub({ dir: store, workspaces: [ws], adapters: { fake: makeAdapter() } });
+  const resolved = await hub2.tools.session_resolve({ address });
+  assert.equal(resolved.ok, true);
+  assert.equal(resolved.session.address, address);
+  const inbox = await hub2.tools.session_inbox({}, 'alice');
+  assert.equal(inbox.messages.length, 1);
+  assert.equal(inbox.messages[0].text, 'persist me');
+  const dup = await hub2.tools.session_send({ address, text: 'persist me', idempotencyKey: 'k' }, 'alice');
+  assert.equal(dup.duplicate, true);
+  assert.equal(dup.messageId, inbox.messages[0].id);
+});
+
+test('HTTP: auth, initialize -> tools/list -> tools/call, token never echoed', async (t) => {
+  const dir = makeTmp(t);
+  const ws = join(dir, 'workspace');
+  const store = join(dir, 'hub');
+  const token = ['hub', 'tok', '1'].join('-');
+  let toolCalls = 0;
+  const adapter = makeAdapter({
+    async probe() { toolCalls += 1; return 'idle'; },
+    async send() { return { ok: true }; },
+  });
+  const hub = createHub({ dir: store, workspaces: [ws], adapters: { fake: adapter } });
+  const http = createHubHttp({ hub, clients: { [token]: 'alice' }, host: '127.0.0.1', port: 0 });
+  const url = await http.listen();
+  t.after(() => http.close());
+  const endpoint = `${url}/mcp`;
+  assert.equal(http.url, url);
+
+  // 无 token / 错 token：401 且不调用工具
+  const noAuth = await fetch(endpoint, { method: 'POST', body: '{}' });
+  assert.equal(noAuth.status, 401);
+  const badAuth = await fetch(endpoint, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token}-wrong` },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'session_list', arguments: {} } }),
+  });
+  assert.equal(badAuth.status, 401);
+  assert.equal(toolCalls, 0);
+  const badAuthBody = await badAuth.text();
+  assert.equal(badAuthBody.includes(token), false);
+  assert.equal((await noAuth.text()).includes(token), false);
+
+  const headers = { authorization: `Bearer ${token}`, 'content-type': 'application/json' };
+  const call = async (method, params, id = 1) => {
+    const res = await fetch(endpoint, {
+      method: 'POST', headers, body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
+    });
+    return { res, text: await res.text() };
+  };
+
+  const init = await call('initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 't', version: '0' } });
+  assert.equal(init.res.status, 200);
+  const firstSid = init.res.headers.get('mcp-session-id');
+  assert.ok(firstSid, 'initialize 应带 Mcp-Session-Id');
+  // 大小写不敏感的 Bearer（RFC 7235）
+  const lower = await fetch(endpoint, {
+    method: 'POST',
+    headers: { authorization: `bearer ${token}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 99, method: 'ping' }),
+  });
+  assert.equal(lower.status, 200);
+  assert.equal(lower.headers.get('mcp-session-id'), firstSid, '所有 POST 响应头共用同一个 Mcp-Session-Id');
+  const initBody = JSON.parse(init.text);
+  assert.equal(initBody.result.serverInfo.name, 'concerto-hub');
+  assert.ok(initBody.result.capabilities.tools);
+
+  const notified = await fetch(endpoint, {
+    method: 'POST', headers, body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }),
+  });
+  assert.equal(notified.status, 202);
+  assert.equal(await notified.text(), '');
+
+  const listed = await call('tools/list', {});
+  const tools = JSON.parse(listed.text).result.tools;
+  const names = tools.map((x) => x.name);
+  for (const want of ['session_spawn', 'session_send', 'session_inbox', 'session_list', 'session_resolve', 'session_status', 'session_close']) {
+    assert.ok(names.includes(want), `tools/list 缺 ${want}`);
+  }
+
+  const spawned = await call('tools/call', { name: 'session_spawn', arguments: { kind: 'fake', mode: 'persistent', workspace: ws, threadId: 't-1' } }, 2);
+  const spawnOut = JSON.parse(JSON.parse(spawned.text).result.content[0].text);
+  assert.equal(spawnOut.ok, true);
+  assert.equal(spawnOut.address.startsWith('agent://localhost/'), true);
+
+  const sent = await call('tools/call', { name: 'session_send', arguments: { address: spawnOut.address, text: 'over http' } }, 3);
+  const sentOut = JSON.parse(JSON.parse(sent.text).result.content[0].text);
+  assert.equal(sentOut.ok, true);
+  assert.equal(sentOut.awakened, true);
+
+  const inbox = await call('tools/call', { name: 'session_inbox', arguments: {} }, 4);
+  const inboxOut = JSON.parse(JSON.parse(inbox.text).result.content[0].text);
+  assert.equal(inboxOut.ok, true);
+  assert.equal(inboxOut.messages.length, 1);
+  assert.equal(inboxOut.messages[0].text, 'over http');
+  assert.equal(inboxOut.principal, 'alice');
+
+  // 身份键伪造经 HTTP 也拒
+  const forged = await call('tools/call', { name: 'session_inbox', arguments: { to: 'director' } }, 5);
+  const forgedOut = JSON.parse(JSON.parse(forged.text).result.content[0].text);
+  assert.equal(forgedOut.code, 'IDENTITY_ARG_FORBIDDEN');
+
+  // 未知 method -> -32601；GET /mcp -> 405
+  const unknown = await call('no/such/method', {}, 6);
+  assert.equal(JSON.parse(unknown.text).error.code, -32601);
+  const getRes = await fetch(endpoint, { method: 'GET', headers });
+  assert.equal(getRes.status, 405);
+
+  // 响应体不含 token
+  for (const text of [init.text, listed.text, spawned.text, sent.text, inbox.text, forged.text, unknown.text]) {
+    assert.equal(text.includes(token), false);
+  }
+});
+
+test('HTTP: prototype tool names return TOOL_NOT_FOUND, not 500', async (t) => {
+  const dir = makeTmp(t);
+  const ws = join(dir, 'workspace');
+  const token = ['hub', 'tok', '4'].join('-');
+  const hub = createHub({ dir: join(dir, 'hub'), workspaces: [ws], adapters: { fake: makeAdapter() } });
+  const http = createHubHttp({ hub, clients: { [token]: 'alice' } });
+  const url = await http.listen();
+  t.after(() => http.close());
+  const headers = { authorization: `Bearer ${token}`, 'content-type': 'application/json' };
+  for (const name of ['constructor', 'toString', '__defineGetter__', 'no_such_tool']) {
+    const res = await fetch(`${url}/mcp`, {
+      method: 'POST', headers,
+      body: JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name, arguments: {} } }),
+    });
+    assert.equal(res.status, 200, `${name} 不应 500`);
+    const body = await res.json();
+    assert.equal(body.result.isError, true, `${name} 应标 isError`);
+    const out = JSON.parse(body.result.content[0].text);
+    assert.equal(out.code, 'TOOL_NOT_FOUND', `${name}: ${JSON.stringify(out)}`);
+  }
+  // server 仍活着
+  const alive = await fetch(`${url}/mcp`, { method: 'POST', headers, body: JSON.stringify({ jsonrpc: '2.0', id: 8, method: 'ping' }) });
+  assert.equal(alive.status, 200);
+});
+
+test('HTTP: body over 1MB gets 413 and server stays up', async (t) => {
+  const dir = makeTmp(t);
+  const ws = join(dir, 'workspace');
+  const token = ['hub', 'tok', '5'].join('-');
+  const hub = createHub({ dir: join(dir, 'hub'), workspaces: [ws], adapters: { fake: makeAdapter() } });
+  const http = createHubHttp({ hub, clients: { [token]: 'alice' } });
+  const url = await http.listen();
+  t.after(() => http.close());
+  const headers = { authorization: `Bearer ${token}`, 'content-type': 'application/json' };
+  const big = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping', pad: 'x'.repeat(1100000) });
+  const res = await fetch(`${url}/mcp`, { method: 'POST', headers, body: big });
+  assert.equal(res.status, 413);
+  // 连接仍可用
+  const alive = await fetch(`${url}/mcp`, { method: 'POST', headers, body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'ping' }) });
+  assert.equal(alive.status, 200);
+});
+
+test('HTTP: malformed JSON -> 400 parse error and server stays up', async (t) => {
+  const dir = makeTmp(t);
+  const ws = join(dir, 'workspace');
+  const token = ['hub', 'tok', '2'].join('-');
+  const hub = createHub({ dir: join(dir, 'hub'), workspaces: [ws], adapters: { fake: makeAdapter() } });
+  const http = createHubHttp({ hub, clients: { [token]: 'alice' } });
+  const url = await http.listen();
+  t.after(() => http.close());
+
+  const bad = await fetch(`${url}/mcp`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+    body: '{not json',
+  });
+  assert.equal(bad.status, 400);
+  const badBody = await bad.json();
+  assert.equal(badBody.error.code, -32700);
+
+  const alive = await fetch(`${url}/mcp`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }),
+  });
+  assert.equal(alive.status, 200);
+  assert.deepEqual((await alive.json()).result, {});
+});
+
+test('HTTP: non-loopback bind refused without allowRemote or clients', async (t) => {
+  const dir = makeTmp(t);
+  const hub = createHub({ dir: join(dir, 'hub'), workspaces: [], adapters: {} });
+  const token = ['hub', 'tok', '3'].join('-');
+  const http1 = createHubHttp({ hub, clients: { [token]: 'alice' }, host: '0.0.0.0' });
+  await assert.rejects(http1.listen(), /REMOTE_NOT_ALLOWED/);
+  const http2 = createHubHttp({ hub, clients: {}, host: '0.0.0.0', allowRemote: true });
+  await assert.rejects(http2.listen(), /REMOTE_NOT_ALLOWED/);
+});
+
+test('codexAdapter: probe maps readThread outcomes; send uses enqueueMessage argv', async () => {
+  const okSpawn = fakeCodexSpawn([
+    JSON.stringify({ jsonrpc: '2.0', id: 1, result: {} }),
+    JSON.stringify({ jsonrpc: '2.0', id: 2, result: { thread: { turns: [] } } }),
+  ]);
+  const rpcErrSpawn = fakeCodexSpawn([
+    JSON.stringify({ jsonrpc: '2.0', id: 2, error: { code: -1, message: 'no such thread' } }),
+  ]);
+  const session = { threadId: 'th-1' };
+
+  const fromSpawn = (spawnFn, extra = {}) => codexAdapter({ spawnFn, ...extra });
+  assert.equal(await fromSpawn(okSpawn).probe({ session }), 'idle');
+  assert.equal(await fromSpawn(rpcErrSpawn).probe({ session }), 'dead');
+  // 立即退出的子进程 = 读失败 -> CODEX_READ_FAILED -> unknown
+  const exitSpawn = fakeCodexSpawn([]);
+  assert.equal(await fromSpawn(exitSpawn).probe({ session }), 'unknown');
+  // 超时 -> unknown（子进程不回复也不退出）
+  const hangingSpawn = () => {
+    const child = new EventEmitter();
+    child.stdin = { write() {}, on() {} };
+    child.stdout = new EventEmitter();
+    child.stdout.setEncoding = () => {};
+    child.stderr = new EventEmitter();
+    child.stderr.setEncoding = () => {};
+    child.kill = () => {};
+    return child;
+  };
+  assert.equal(await fromSpawn(hangingSpawn, { timeoutMs: 20 }).probe({ session }), 'unknown');
+
+  const seen = [];
+  const adapter = codexAdapter({
+    command: 'codex-bin',
+    run: async (argv) => {
+      seen.push(argv);
+      return { code: 0, stdout: 'Queued message q-42 for thread th-1\n' };
+    },
+  });
+  const sent = await adapter.send({ session, text: 'hello there' });
+  assert.equal(sent.ok, true);
+  assert.equal(sent.queuedId, 'q-42');
+  assert.deepEqual(seen[0], ['codex-bin', 'queue', '--thread', 'th-1', '--message', 'hello there']);
+
+  const missing = await adapter.send({ session: { threadId: null }, text: 'x' });
+  assert.equal(missing.ok, false);
+  assert.equal(missing.code, 'THREAD_ID_REQUIRED');
+});
+
+test('changelog fragment exists with list line', () => {
+  const text = readFileSync(new URL('../changelog.d/348.md', import.meta.url), 'utf8');
+  assert.ok(text.split('\n').some((line) => line.startsWith('- ')));
+});
