@@ -465,3 +465,46 @@ test('⑰ 对照：预算 0 时共享冲突照旧上抛（只有 Windows 有牙�
     } finally { fs.closeSync(fd); }
   } finally { cleanup(root); }
 });
+
+/**
+ * ㉔ 提交点分类（#352 审校①）：**异步**路径也一样 —— `rename` 已成功、只有读回被句柄挡住时，
+ * 盘上已经是本次字节，那是「已落盘未确认」，不是「被占用、稍后重试」。归进 `WRITE_BUSY` 会把
+ * `committed`/`verifyFailed` 丢掉，让调用方重放一件已经做完的写。
+ * 同步侧由 `test/fs-lock.test.mjs` ⑧ 守；这条是异步侧的唯一断言。
+ */
+test('㉔ 异步路径：rename 成功后读回抛 EBUSY → FS_WRITE_FAILED 带 committed（不许并进 WRITE_BUSY）', async () => {
+  const root = makeRoot();
+  const file = join(root, 'a.json');
+  const realRename = fs.renameSync;
+  const realRead = fs.readFileSync;
+  try {
+    let renamed = false;
+    fs.renameSync = (from, to, ...rest) => {
+      realRename(from, to, ...rest);
+      if (String(to) === file) renamed = true;
+    };
+    fs.readFileSync = (p, ...rest) => {
+      if (renamed && String(p) === file) {
+        const error = new Error('EBUSY: resource busy or locked, open');
+        error.code = 'EBUSY';
+        throw error;
+      }
+      return realRead(p, ...rest);
+    };
+    await assert.rejects(
+      writeFileAtomicAsync(file, '{"a":1}', { budgetMs: 60 }),
+      (error) => {
+        assert.equal(error.code, 'FS_WRITE_FAILED', '已提交的失败不许说成可重试（WRITE_BUSY 会让人重放）');
+        assert.equal(error.committed, true, 'rename 过了提交点 = 盘上已是本次字节，标记必须传出去');
+        assert.equal(error.verifyFailed, true, '已提交但没确认');
+        return true;
+      },
+    );
+    fs.readFileSync = realRead;
+    assert.equal(readFileSync(file, 'utf8'), '{"a":1}', '声称已提交，盘上就得真是本次写的字节');
+  } finally {
+    fs.renameSync = realRename;
+    fs.readFileSync = realRead;
+    cleanup(root);
+  }
+});

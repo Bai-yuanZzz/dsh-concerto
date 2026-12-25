@@ -4,16 +4,16 @@
 
 ## 原语
 
-- `lib/fs-lock.js:401` `writeFileAtomic(file, content, { renameBudgetMs, retryMs, sleep })`（同步）
-- `lib/fs-lock.js:361` `writeFileAtomicAsync(file, content, { budgetMs, retryMs, sleep })`（异步）
+- `lib/fs-lock.js:410` `writeFileAtomic(file, content, { renameBudgetMs, retryMs, sleep })`（同步）
+- `lib/fs-lock.js:366` `writeFileAtomicAsync(file, content, { budgetMs, retryMs, sleep })`（异步）
 
 机制都是「同目录 tmp → `rename` → 读回比对」。两版都在预算内重试 rename 的共享冲突（`EPERM`/`EACCES`/`EBUSY`），但等法不同：异步版 2000ms（#352 起，原 500ms）且 `await` 让出事件循环（冲突可能是**同进程**里还没关掉的读句柄，#199）；同步版（#274 起）120ms 原地退避（至少 3 次），要解的是**别的进程**的读者，而这段时间调用方多半正持着锁 —— 等太久会把等锁的一侧推成 `MARKS_LOCK_TIMEOUT`。两版都按指数退避（5→10→20→… 封顶 200ms，±25% 抖动），只重试上面那三个码，其它 errno 立刻抛，不陪跑预算；tmp 由原语自己清。读回不一致带 `readbackMismatch`，调用方按并发冲突处理（#158）。
 
-出口按错误性质分流（#352）：异步版预算耗尽**仍是共享冲突** → `WRITE_BUSY`（`retryable: true`、`path`、`budgetMs`、`cause` = 原始 errno），调用方按「稍后重试」处理，**不落 recovery**；非共享冲突（`ENOSPC`/`ENOENT`/读回校验不过）→ `FS_WRITE_FAILED`，台账侧才落 `*.recovery-<ts>` 留档 + `LEDGER_WRITE_FAILED`。同步版撞满预算仍抛 `FS_WRITE_FAILED`：那条路的调用方正持着锁，没有「稍后重试」的语义。`sleep` 可注入，用例按退避次数/间隔断言，不按墙钟。
+出口按**提交点 + 错误性质**两级分流（#352）：只有「`rename` 还没成功（未提交）」且预算耗尽**仍是共享冲突**才抛 `WRITE_BUSY`（`retryable: true`、`path`、`budgetMs`、`cause` = 原始 errno），调用方按「稍后重试」处理，**不落 recovery**；非共享冲突（`ENOSPC`/`ENOENT`/读回校验不过）→ `FS_WRITE_FAILED`，台账侧才落 `*.recovery-<ts>` 留档 + `LEDGER_WRITE_FAILED`。**提交点之后**（`rename` 已成功、读回抛 `EPERM`/`EBUSY`，带 `committed`/`verifyFailed`）一律 `FS_WRITE_FAILED` 并保住标记 —— 盘上已是本次字节，重试等于重放已完成的事，不许归进可重试出口（#179 契约）。同步版撞满预算仍抛 `FS_WRITE_FAILED`：那条路的调用方正持着锁，没有「稍后重试」的语义。`sleep` 可注入，用例按退避次数/间隔断言，不按墙钟。
 
 ## 走原语的写点（23 个调用点）
 
-`test/atomic-write-points.test.mjs` 的 ①–⑯、⑱、⑲、⑳ 逐条守「真句柄持有下仍写入」，⑰ 是 `budgetMs: 0` 的负向对照（Windows 才有牙）；㉑–㉓ 是 #352 的预算与出口分流（1200ms 仍成功 / 超预算给 `WRITE_BUSY` 且不落 recovery / 同步退避至少 3 次且封顶 200ms）。
+`test/atomic-write-points.test.mjs` 的 ①–⑯、⑱、⑲、⑳ 逐条守「真句柄持有下仍写入」，⑰ 是 `budgetMs: 0` 的负向对照（Windows 才有牙）；㉑–㉔ 是 #352 的预算与出口分流（1200ms 仍成功 / 超预算给 `WRITE_BUSY` 且不落 recovery / 同步退避至少 3 次且封顶 200ms / 异步已提交未确认仍 `FS_WRITE_FAILED` 带 `committed`）。
 
 | 落点 | 调用 |
 |---|---|

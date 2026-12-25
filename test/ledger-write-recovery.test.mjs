@@ -14,6 +14,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { upsertIssue, getIssue } from '../lib/concerto-store.js';
+import { describeLedgerFailure } from '../lib/concerto-dispatch.js';
 
 const origRename = fs.renameSync;
 
@@ -117,4 +118,40 @@ test('④ rename 返回了但文件是空的（复核失败）→ 同样抛错�
   assert.match(String(error.reason), /读回校验失败|为空/, `失败原因要说清是复核没过：${error.reason}`);
   const parsed = JSON.parse(readFileSync(error.recoveryPath, 'utf8'));
   assert.equal(String(parsed.id), '10');
+});
+
+/**
+ * ⑥ 回执层的 code 分流（#352 审校②）：`landed.ledgerFailed` 的处置指令只有一个来源，
+ * 两种失败必须给出**互斥**指令 —— WRITE_BUSY 不产生 recovery 文件，让人去「并回」就是错的；
+ * 反过来硬失败留了档，说「稍后重跑即可」会让人白跑一遍。
+ */
+test('⑥ 台账失败回执按 code 分流：WRITE_BUSY 可重试且不提 recovery，硬失败才指 recovery', () => {
+  const busy = describeLedgerFailure({ code: 'WRITE_BUSY', recoveryPath: '' });
+  assert.equal(busy.code, 'WRITE_BUSY', '可重试的 code 必须原样传到回执，不许被抹平成硬失败');
+  assert.equal(busy.retryable, true, '机器可读的重试信号要在最外层');
+  assert.equal(busy.recoveryPath, undefined, '占用没留档，就别给出一个 recoveryPath');
+  assert.doesNotMatch(busy.text, /recovery/i, `WRITE_BUSY 的回执不许提 recovery（那会让人去找一个不存在的文件）：${busy.text}`);
+
+  const hard = describeLedgerFailure({ code: 'LEDGER_WRITE_FAILED', recoveryPath: '/tmp/9.json.recovery-1' });
+  assert.equal(hard.code, 'LEDGER_WRITE_FAILED');
+  assert.equal(hard.retryable, undefined, '硬失败不许带可重试信号');
+  assert.equal(hard.recoveryPath, '/tmp/9.json.recovery-1');
+  assert.match(hard.text, /recovery/, '硬失败确实留了档，回执要指出来');
+  assert.doesNotMatch(hard.text, /稍后重跑/, '硬失败让人「稍后重跑」是白跑一遍');
+
+  // 其它台账失败码（锁超时/并发冲突）同样走硬失败档，别漏成「可重试」。
+  for (const code of ['LEDGER_LOCK_TIMEOUT', 'LEDGER_WRITE_CONFLICT']) {
+    assert.equal(describeLedgerFailure({ code }).code, 'LEDGER_WRITE_FAILED', `${code} 仍按硬失败处理`);
+  }
+});
+
+/**
+ * ⑦ 出口不许在回执层重新硬编码（#352 审校②的经验条目）：新增错误码的单最容易漏掉的就是
+ * 「最外层把 code 写死回旧码」。这里直接读源码守 —— 两处消费方都必须走 describeLedgerFailure。
+ */
+test('⑦ 回执层不再硬编码 LEDGER_WRITE_FAILED（自动合并与 code_merge 两处都得按 code 分流）', () => {
+  for (const file of ['../lib/tools-merge.js', '../lib/index.js']) {
+    const src = readFileSync(new URL(file, import.meta.url), 'utf8');
+    assert.doesNotMatch(src, /code:\s*'LEDGER_WRITE_FAILED'/, `${file} 又把 code 硬编码回去了，新码会被抹平`);
+  }
 });
