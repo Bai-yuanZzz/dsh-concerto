@@ -4,21 +4,25 @@
  *
  * 用法：
  *   node scripts/concerto-hub.mjs --dir <dir> --host 127.0.0.1 --port <n> \
- *     --workspace <path>（可重复） --client <token>:<principal>（可重复） [--allow-remote]
+ *     --workspace <path>（可重复） --client <token>:<principal>（可重复） [--allow-remote] \
+ *     [--codex-bin <path>]
  *
  * 只起本地 HTTP MCP 端点，不自动连 codex；非 loopback 需要 --allow-remote 且至少一个 client。
+ * codex 可执行文件默认自动发现（CONCERTO_CODEX_BIN / PATH / %LOCALAPPDATA%\OpenAI\Codex\bin\*\codex.exe），
+ * --codex-bin 显式覆盖（#349）。
  */
 import { resolve } from 'node:path';
 import { createHub, codexAdapter } from '../lib/concerto-hub.js';
 import { createHubHttp } from '../lib/concerto-hub-http.js';
 
 function parseArgs(argv) {
-  const opts = { dir: null, host: '127.0.0.1', port: 0, workspaces: [], clients: {}, allowRemote: false };
+  const opts = { dir: null, host: '127.0.0.1', port: 0, workspaces: [], clients: {}, allowRemote: false, codexBin: null };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--dir') opts.dir = argv[++i];
     else if (a === '--host') opts.host = argv[++i];
     else if (a === '--port') opts.port = Number(argv[++i]);
+    else if (a === '--codex-bin') opts.codexBin = argv[++i];
     else if (a === '--workspace') opts.workspaces.push(resolve(argv[++i]));
     else if (a === '--client') {
       const spec = argv[++i] ?? '';
@@ -39,7 +43,7 @@ async function main() {
   const hub = createHub({
     dir: resolve(opts.dir),
     workspaces: opts.workspaces,
-    adapters: { codex: codexAdapter({}) },
+    adapters: { codex: codexAdapter(opts.codexBin ? { command: opts.codexBin } : {}) },
   });
   const http = createHubHttp({
     hub,
