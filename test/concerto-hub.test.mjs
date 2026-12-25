@@ -186,6 +186,125 @@ test('mail goes to the session owner inbox; sender sees nothing in own inbox', a
   assert.equal(bobInbox.messages.length, 0);
 });
 
+test('#350: 适配器声明 principal 时信落消费方信箱，登记方信箱为空', async (t) => {
+  const dir = makeTmp(t);
+  const ws = join(dir, 'workspace');
+  const store = join(dir, 'hub');
+  const adapter = makeAdapter({ principal: 'codex', requiresThreadId: true });
+  const hub = createHub({ dir: store, workspaces: [ws], adapters: { codex: adapter } });
+  // dsh（登记方）起了一个代 codex 收信的会话
+  const spawned = await hub.tools.session_spawn(
+    { kind: 'codex', mode: 'persistent', workspace: ws, threadId: 'th-1' },
+    'dsh',
+  );
+  assert.equal(spawned.ok, true, JSON.stringify(spawned));
+  assert.equal(spawned.session.owner, 'dsh');
+  assert.equal(spawned.session.agent, 'codex');
+
+  const sent = await hub.tools.session_send({ address: spawned.address, text: 'hi codex' }, 'dsh');
+  assert.equal(sent.ok, true);
+  assert.equal(sent.mailbox.principal, 'codex', '收件方应是消费方 codex');
+  assert.equal(sent.awakened, true, '唤醒语义不变');
+
+  const codexInbox = await hub.tools.session_inbox({}, 'codex');
+  assert.equal(codexInbox.messages.length, 1);
+  assert.equal(codexInbox.messages[0].from, 'dsh');
+  assert.equal(codexInbox.messages[0].to, spawned.address);
+  const dshInbox = await hub.tools.session_inbox({}, 'dsh');
+  assert.equal(dshInbox.messages.length, 0, '信不该落进登记方自己的信箱');
+
+  // 重启 hub 后（文件里存的 agent）仍投给 codex
+  const hub2 = createHub({ dir: store, workspaces: [ws], adapters: { codex: makeAdapter({ principal: 'codex' }) } });
+  const again = await hub2.tools.session_send({ address: spawned.address, text: 'after restart' }, 'dsh');
+  assert.equal(again.mailbox.principal, 'codex');
+  assert.equal((await hub2.tools.session_inbox({}, 'codex')).messages.length, 2);
+});
+
+test('#350: 未声明 principal 的适配器仍落 owner（旧行为）；显式 agent 可覆盖；非法 agent 拒', async (t) => {
+  const dir = makeTmp(t);
+  const ws = join(dir, 'workspace');
+  const hub = createHub({ dir: join(dir, 'hub'), workspaces: [ws], adapters: { fake: makeAdapter() } });
+
+  // 回归保护：不声明 principal、也不给 agent → owner（#348 行为不变）
+  const plain = await spawnOne(hub, { workspace: ws });
+  assert.equal(plain.session.agent, 'alice');
+  const toOwner = await hub.tools.session_send({ address: plain.address, text: 'owner mail' }, 'bob');
+  assert.equal(toOwner.mailbox.principal, 'alice');
+
+  // 三级回落的中档：显式 agent 覆盖 owner
+  const explicit = await hub.tools.session_spawn(
+    { kind: 'fake', mode: 'persistent', workspace: ws, threadId: 't-2', agent: 'codex' },
+    'alice',
+  );
+  assert.equal(explicit.ok, true, JSON.stringify(explicit));
+  const toAgent = await hub.tools.session_send({ address: explicit.address, text: 'agent mail' }, 'bob');
+  assert.equal(toAgent.mailbox.principal, 'codex');
+  assert.equal((await hub.tools.session_inbox({}, 'alice')).messages.length, 1, 'alice 只该有 owner 那封');
+
+  // 非法 agent：拒绝且不落会话（不静默回落 owner，否则投错人）
+  const sessionsBefore = (await hub.tools.session_list({})).sessions.length;
+  for (const agent of ['bad\nname', 'x'.repeat(200), 42]) {
+    const res = await hub.tools.session_spawn(
+      { kind: 'fake', mode: 'persistent', workspace: ws, threadId: 't-3', agent },
+      'alice',
+    );
+    assert.equal(res.ok, false, `agent=${JSON.stringify(agent)} 应被拒`);
+    assert.equal(res.code, 'INVALID_AGENT', JSON.stringify(res));
+  }
+  assert.equal((await hub.tools.session_list({})).sessions.length, sessionsBefore, '被拒时不应落会话文件');
+});
+
+test('#350: 同 idempotencyKey 重发不重复入队，且仍落消费方信箱', async (t) => {
+  const dir = makeTmp(t);
+  const ws = join(dir, 'workspace');
+  const adapter = makeAdapter({ principal: 'codex', requiresThreadId: true });
+  const hub = createHub({ dir: join(dir, 'hub'), workspaces: [ws], adapters: { codex: adapter } });
+  const { address } = await hub.tools.session_spawn(
+    { kind: 'codex', mode: 'persistent', workspace: ws, threadId: 'th-1' },
+    'dsh',
+  );
+
+  const first = await hub.tools.session_send({ address, text: 'once', idempotencyKey: 'k1' }, 'dsh');
+  assert.equal(first.duplicate, false);
+  const second = await hub.tools.session_send({ address, text: 'once', idempotencyKey: 'k1' }, 'dsh');
+  assert.equal(second.ok, true);
+  assert.equal(second.duplicate, true);
+  assert.equal(second.messageId, first.messageId);
+  assert.equal(second.awakened, false);
+  assert.equal(second.mailbox.principal, 'codex');
+  assert.equal(adapter.calls.send.length, 1, '同 key 只唤醒一次');
+
+  const codexInbox = await hub.tools.session_inbox({}, 'codex');
+  assert.equal(codexInbox.messages.length, 1, '同 key 只落一封');
+  assert.equal(codexInbox.messages[0].id, first.messageId);
+  assert.equal((await hub.tools.session_inbox({}, 'dsh')).messages.length, 0);
+});
+
+test('#350: 旧 session 文件没有 agent 时懒回落 owner，且不回写文件', async (t) => {
+  const dir = makeTmp(t);
+  const ws = join(dir, 'workspace');
+  const store = join(dir, 'hub');
+  // #349 及之前的会话形状：只有 owner，没有 agent
+  mkdirSync(join(store, 'sessions'), { recursive: true });
+  const address = 'agent://localhost/workspace/s-legacy';
+  const legacyFile = join(store, 'sessions', 's-legacy.json');
+  const legacy = {
+    id: 's-legacy', address, kind: 'fake', mode: 'persistent', workspace: ws,
+    name: null, threadId: 't-1', state: 'idle', owner: 'alice',
+    createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z',
+  };
+  writeFileSync(legacyFile, `${JSON.stringify(legacy, null, 2)}\n`);
+  const before = readFileSync(legacyFile, 'utf8');
+
+  const hub = createHub({ dir: store, workspaces: [ws], adapters: { fake: makeAdapter() } });
+  assert.equal((await hub.tools.session_resolve({ address })).session.agent, undefined);
+  const sent = await hub.tools.session_send({ address, text: 'legacy mail' }, 'bob');
+  assert.equal(sent.ok, true);
+  assert.equal(sent.mailbox.principal, 'alice', '没有 agent 的老会话仍落 owner');
+  assert.equal((await hub.tools.session_inbox({}, 'alice')).messages.length, 1);
+  assert.equal(readFileSync(legacyFile, 'utf8'), before, '懒回落只读推导，不回写 session 文件');
+});
+
 test('idempotency key is scoped to (principal, address, key): same key to another session is not swallowed', async (t) => {
   const dir = makeTmp(t);
   const ws = join(dir, 'workspace');
