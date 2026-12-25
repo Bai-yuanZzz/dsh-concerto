@@ -17,6 +17,9 @@
 // ⑭ 反证：sha 尾段不容忍反引号后，① 的用例必须变红
 // ⑮ H1 在 12 行之后（带前置元信息）时，H1 下方的 banner 仍算文首区域
 // ⑯ 全仓 docs 扫一遍：带引用的文档 banner 必须在文首（存量文档也判，#250）
+// ⑰ 合并中（`merge --no-commit`）banner 写「按本单提交 <sha> 取」→ 放行：待合提交只在 MERGE_HEAD 上（#355）
+// ⑱ 反证：同一合并现场，banner 写一条谁都不含的旁支提交 → 仍命中（有 MERGE_HEAD 不等于谁都放）
+// ⑲ 反证：合并撤掉后同一条 banner 立刻命中 —— MERGE_HEAD 只在合并中算一棵树
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -226,4 +229,53 @@ test('⑭ 反证：sha 尾段不容忍反引号后，① 的用例必须变红',
   const broken = mod.checkDocLineRefBasis({ files }).verdicts;
   assert.equal(real[0].ok, true, '原实现：反引号包裹的 sha 必须认出来');
   assert.equal(broken[0].ok, false, '去掉反引号容忍后必须变红 —— 否则①根本不是在测这段逻辑');
+});
+
+/**
+ * 真 git 仓 + 一次没提交的合并（`git merge --no-ff --no-commit`）：HEAD 仍是主干，
+ * 待合的提交只挂在 MERGE_HEAD 上 —— 这正是合并闸跑判据闸的那一刻（#189/#355）。
+ * 返回 `{dir, feature, side}`：feature 是 MERGE_HEAD、side 是一条谁都不含的旁支。
+ */
+function makeMergeRepo(t) {
+  const dir = makeRepo(t);
+  const base = sh(dir, 'rev-parse', 'HEAD').trim();
+  sh(dir, 'checkout', '-q', '-b', 'feature');
+  put(dir, 'lib/thing.js', 'export const one = 1;\n');
+  sh(dir, 'add', '-A');
+  sh(dir, 'commit', '-q', '-m', 'feature work');
+  const feature = sh(dir, 'rev-parse', 'HEAD').trim();
+
+  sh(dir, 'checkout', '-q', '-b', 'side', base);
+  put(dir, 'lib/side.js', 'export const side = 1;\n');
+  sh(dir, 'add', '-A');
+  sh(dir, 'commit', '-q', '-m', 'side work');
+  const side = sh(dir, 'rev-parse', 'HEAD').trim();
+
+  sh(dir, 'checkout', '-q', 'main');
+  sh(dir, 'merge', '--no-ff', '--no-commit', 'feature');
+  const mergeHead = sh(dir, 'rev-parse', '-q', '--verify', 'MERGE_HEAD').trim();
+  assert.equal(mergeHead, feature, '夹具前提：MERGE_HEAD 必须指向待合的提交');
+  return { dir, feature, side };
+}
+
+test('⑰ 合并中 banner 写「按本单提交 <sha> 取」→ 放行（待合提交只在 MERGE_HEAD 上）', (t) => {
+  const { dir, feature } = makeMergeRepo(t);
+  put(dir, 'docs/merging.md', `> 行号按本单提交 \`${feature.slice(0, 7)}\` 取\n\n${DOC}`);
+  assert.deepEqual(basisHits(dir), [], '合并闸跑判据闸时 HEAD 仍是主干：不认 MERGE_HEAD 就会打死诚实 banner（#352 实测）');
+});
+
+test('⑱ 反证：同一合并现场，banner 写一条谁都不含的旁支提交 → 仍命中', (t) => {
+  const { dir, side } = makeMergeRepo(t);
+  put(dir, 'docs/merging-fake.md', `> 按本单提交 \`${side.slice(0, 7)}\` 取\n\n${DOC}`);
+  const hits = basisHits(dir);
+  assert.equal(hits.length, 1, `有 MERGE_HEAD 不等于谁都放行：${JSON.stringify(hits)}`);
+  assert.match(hits[0].evidence, /MERGE_HEAD/, `证据要点名合并树也问过了：${hits[0].evidence}`);
+});
+
+test('⑲ 反证：合并撤掉后同一条 banner 立刻命中 —— MERGE_HEAD 只在合并中算一棵树', (t) => {
+  const { dir, feature } = makeMergeRepo(t);
+  put(dir, 'docs/merging-aborted.md', `> 行号按本单提交 \`${feature.slice(0, 7)}\` 取\n\n${DOC}`);
+  assert.deepEqual(basisHits(dir), [], '前提：合并中放行');
+  sh(dir, 'merge', '--abort');
+  assert.equal(basisHits(dir).length, 1, '合并撤掉后 feature 不再是任何候选树的祖先，必须命中');
 });
