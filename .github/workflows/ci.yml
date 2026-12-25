@@ -10,10 +10,54 @@ permissions:
 jobs:
   test:
     runs-on: windows-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      # Defender 实时扫描会让 test spawn 的成片子进程拿到 EPERM 假红。
+      # 排除 TEMP 与 workspace 后把实际生效的 ExclusionPath 打出来自证；
+      # 旧 runner 上 Defender 可能被关，排除失败不许把 CI 弄红。
+      - name: Exclude TEMP and workspace from Defender real-time scan
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          function Normalize-Path([string] $p) {
+            if (-not $p) { return $null }
+            ($p.Trim().TrimEnd('\', '/')).ToLowerInvariant()
+          }
+
+          $raw = @($env:RUNNER_TEMP, $env:TEMP, $env:GITHUB_WORKSPACE) |
+            Where-Object { $_ } |
+            ForEach-Object { try { (Resolve-Path -LiteralPath $_ -ErrorAction Stop).Path } catch { $_ } } |
+            Sort-Object -Unique
+
+          Write-Host "targets to exclude:"
+          $raw | ForEach-Object { Write-Host "  $_" }
+
+          foreach ($p in $raw) {
+            try {
+              Add-MpPreference -ExclusionPath $p -ErrorAction Stop
+              Write-Host "Add-MpPreference OK: $p"
+            } catch {
+              Write-Host "Add-MpPreference FAILED: $p -> $($_.Exception.Message)"
+            }
+          }
+
+          $excluded = @()
+          try { $excluded = @((Get-MpPreference -ErrorAction Stop).ExclusionPath) | Where-Object { $_ } }
+          catch { Write-Host "Get-MpPreference FAILED: $($_.Exception.Message)" }
+
+          Write-Host "--- (Get-MpPreference).ExclusionPath ---"
+          if ($excluded.Count -eq 0) { Write-Host "  <empty>" } else { $excluded | ForEach-Object { Write-Host "  $_" } }
+
+          $excludedNorm = @($excluded | ForEach-Object { Normalize-Path $_ })
+          $missing = @($raw | Where-Object { $excludedNorm -notcontains (Normalize-Path $_) })
+          if ($missing.Count -eq 0 -and $excluded.Count -gt 0) {
+            Write-Host "DEFENDER EXCLUSION: VERIFIED (all targets present above)"
+          } else {
+            Write-Host "DEFENDER EXCLUSION: NOT VERIFIED (missing: $($missing -join ', '))"
+          }
       - name: Ensure main baseline
         run: git show-ref --verify --quiet refs/heads/main || git fetch --no-tags origin +refs/heads/main:refs/heads/main
       - uses: actions/setup-node@v4
