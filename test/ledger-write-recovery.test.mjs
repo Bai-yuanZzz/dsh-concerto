@@ -36,7 +36,12 @@ function stubRename(t, behaviours) {
 }
 
 const eperm = () => { const e = new Error('EPERM: operation not permitted, rename'); e.code = 'EPERM'; throw e; };
-const recoveryFiles = (root) => readdirSync(join(root, '.Concerto')).filter((f) => f.includes('.recovery-'));
+// 实体文件在 `.Concerto/issues/` 下（#163 一实体一文件），recovery 落在同目录；老布局退回 `.Concerto/`。
+const recoveryFiles = (root) => {
+  const dir = join(root, '.Concerto', 'issues');
+  const base = fs.existsSync(dir) ? dir : join(root, '.Concerto');
+  return readdirSync(base).filter((f) => f.includes('.recovery-')).map((f) => join(base, f));
+};
 
 test('① 抛一次 EPERM → 退避后重试成功，无 recovery 文件', async (t) => {
   const root = makeRoot(t);
@@ -48,23 +53,47 @@ test('① 抛一次 EPERM → 退避后重试成功，无 recovery 文件', asyn
   assert.deepEqual(recoveryFiles(root), [], '成功路径不留 recovery 文件');
 });
 
-test('② 共享冲突整段预算不散 → 抛 LEDGER_WRITE_FAILED，recovery 文件可解析且含待写 id', async (t) => {
+test('② 共享冲突整段预算不散 → 抛 WRITE_BUSY（可重试），不留 recovery 文件（#352）', async (t) => {
   const root = makeRoot(t);
   fs.mkdirSync(join(root, '.Concerto'), { recursive: true });
   // #203：撞两次 EPERM 不再等于放弃 —— 原语会让出事件循环、在预算内一直重试（那正是 #199/#203 的修复）。
-  // 「写不进去」只剩一种形状：整段预算都解不开。所以这里让 rename 从头到尾抛 EPERM。
+  // #352：整段预算都解不开时，含义是「目标被别人占着」，不是「写不进去」—— 出口必须是可重试的
+  // `WRITE_BUSY`，不落 recovery、不翻 `LEDGER_WRITE_FAILED`（否则合并侧会去人肉捡一个重试就成的文件）。
+  // 这里让 rename 从头到尾抛 EPERM（默认预算 2000ms，指数退避到 200ms 封顶）。
   fs.renameSync = eperm;
   t.after(() => { fs.renameSync = origRename; });
   const error = await upsertIssue(root, { id: '8', title: '共享冲突一直不散' }).then(
     () => { throw new Error('应当失败，却当成成功返回了'); },
     (e) => e,
   );
-  assert.equal(error.code, 'LEDGER_WRITE_FAILED', '必须给出结构化失败，不能当成功');
-  assert.ok(error.recoveryPath, '错误里要带 recoveryPath');
-  const text = readFileSync(error.recoveryPath, 'utf8');
-  const parsed = JSON.parse(text);
-  // #163：recovery 现在存的是**没落地的那一个实体文件**（一实体一文件），不再是整表 wrapper。
-  assert.equal(String(parsed.id), '8', 'recovery 里存的是待写的实体内容');
+  assert.equal(error.code, 'WRITE_BUSY', '占用未解除 = 可重试，不能冒充写坏');
+  assert.equal(error.retryable, true);
+  assert.equal(error.recoveryPath, undefined, '可重试的占用不落 recovery（那是「写不进去」的留档）');
+  assert.deepEqual(recoveryFiles(root), [], '磁盘上也不许出现 recovery 文件');
+  assert.equal(fs.existsSync(join(root, '.Concerto', 'issues', '8.json')), false, '没落地就是没落地');
+});
+
+test('⑤ 非共享冲突（ENOSPC）→ 照旧 LEDGER_WRITE_FAILED + recovery 留档（#352 的另一半出口）', async (t) => {
+  const root = makeRoot(t);
+  const realWrite = fs.writeFileSync;
+  // 只打原子写自己的 tmp 落盘（`<file>.<pid>.<ts>.tmp`），别误伤台账布局/恢复文件那几笔写。
+  fs.writeFileSync = (file, ...rest) => {
+    if (!String(file).endsWith('.tmp')) return realWrite(file, ...rest);
+    const e = new Error('ENOSPC: no space left on device, write');
+    e.code = 'ENOSPC';
+    throw e;
+  };
+  t.after(() => { fs.writeFileSync = realWrite; });
+  const error = await upsertIssue(root, { id: '11', title: '盘满' }).then(
+    () => { throw new Error('应当失败，却当成成功返回了'); },
+    (e) => e,
+  );
+  assert.equal(error.code, 'LEDGER_WRITE_FAILED', '真写不进去要给硬失败，不能伪装成可重试');
+  assert.match(String(error.reason), /ENOSPC/, `失败原因要带原始 errno：${error.reason}`);
+  const recovery = recoveryFiles(root);
+  assert.equal(recovery.length >= 1, true, '写不进去要留档，别让待写内容凭空消失');
+  const parsed = JSON.parse(readFileSync(recovery[0], 'utf8'));
+  assert.equal(String(parsed.id), '11', 'recovery 里存的是待写的实体内容');
 });
 
 test('③ 正常路径 → ok，且不留 recovery 文件', async (t) => {

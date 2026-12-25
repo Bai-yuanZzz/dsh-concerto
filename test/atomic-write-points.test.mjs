@@ -36,34 +36,109 @@ import { resolveGithubAuthRoot } from '../lib/web-server-targeting.js';
 import { saveGithubTo, GITHUB_FILE } from '../lib/concerto-github-config.js';
 import { authorizeWorkspace, workspaceKey, workspacesFile } from '../lib/concerto-workspaces.js';
 import { materializeKnowledge } from '../lib/concerto-knowledge-base.js';
-import { writeFileAtomicAsync } from '../lib/fs-lock.js';
+import { writeFileAtomic, writeFileAtomicAsync } from '../lib/fs-lock.js';
 
 const HOLD_MS = 150;
 const makeRoot = () => mkdtempSync(join(tmpdir(), 'cs-atomic-'));
 const cleanup = (dir) => { try { rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }); } catch { /* Windows 偶发占用 */ } };
 
-/** 拿一个真读句柄并保持 HOLD_MS；返回的 promise 在句柄关掉后落定。 */
-function holdOpen(file) {
+/** 拿一个真读句柄并保持 `ms`（默认 HOLD_MS）；返回的 promise 在句柄关掉后落定。 */
+function holdOpen(file, ms = HOLD_MS) {
   const fd = fs.openSync(file, 'r');
   return new Promise((resolve) => {
-    setTimeout(() => { try { fs.closeSync(fd); } catch { /* 已被清掉也无所谓 */ } resolve(); }, HOLD_MS);
+    setTimeout(() => { try { fs.closeSync(fd); } catch { /* 已被清掉也无所谓 */ } resolve(); }, ms);
   });
 }
 
-test('① 台账：实体文件被读句柄持有 → 进度仍写入（不落成 recovery）', async () => {
+test('① 台账：实体文件被读句柄持有 1200ms → 进度仍写入（不落成 recovery）', async () => {
   const root = makeRoot();
   try {
     await upsertIssue(root, { id: '7', title: 'held', status: 'READY' });
     const dir = join(root, '.Concerto', 'issues');
     const entity = fs.readdirSync(dir).filter((n) => n.endsWith('.json') && n !== '_meta.json')[0];
     assert.ok(entity, '台账实体文件应已落盘');
-    const held = holdOpen(join(dir, entity));
+    // #352：持有时长取 1200ms —— 旧 500ms 预算的 2.4 倍。CI 上 Defender/索引器把目标持有
+    // 600ms+ 是常态（PR #44 单条红即此），预算不够就会把「暂时被占用」判成写失败。
+    const held = holdOpen(join(dir, entity), 1200);
     await appendProgress(root, '7', '目标被持有也写得进去');
     await held;
     const issue = await getIssue(root, '7');
     assert.match(JSON.stringify(issue.progress), /目标被持有也写得进去/);
     assert.deepEqual(fs.readdirSync(dir).filter((n) => n.includes('.recovery-')), [], '预算内不该走 recovery 兜底');
   } finally { cleanup(root); }
+});
+
+test('㉑ #352：目标被真句柄持有 1200ms → 原子写仍成功，不留 recovery / tmp', async () => {
+  const root = makeRoot();
+  try {
+    const file = join(root, 'a.json');
+    writeFileSync(file, '{"v":1}', 'utf8');
+    const held = holdOpen(file, 1200);
+    const startedAt = Date.now();
+    await writeFileAtomicAsync(file, '{"v":2}');
+    const waited = Date.now() - startedAt;
+    await held;
+    assert.equal(readFileSync(file, 'utf8'), '{"v":2}', '句柄关掉后必须真的换成本次字节');
+    // win32 上必然等过一段；别的平台上 rename 越过读句柄本来就成功，不强制等待时长。
+    if (process.platform === 'win32') {
+      assert.ok(waited >= 600, `共享冲突应被预算吸收而不是立刻失败（实际 ${waited}ms）`);
+    }
+    assert.deepEqual(
+      fs.readdirSync(root).filter((n) => n.includes('.recovery-') || n.endsWith('.tmp')),
+      [],
+      '成功路径不留 recovery / tmp 残留',
+    );
+  } finally { cleanup(root); }
+});
+
+test('㉒ #352：句柄持有超出预算（budget 200ms / 持有 800ms）→ WRITE_BUSY（可重试），不落 recovery', async () => {
+  const root = makeRoot();
+  try {
+    const file = join(root, 'b.json');
+    writeFileSync(file, '{"v":1}', 'utf8');
+    const held = holdOpen(file, 800);
+    const error = await writeFileAtomicAsync(file, '{"v":2}', { budgetMs: 200 }).then(() => null, (e) => e);
+    await held;
+    if (process.platform === 'win32') {
+      assert.equal(error?.code, 'WRITE_BUSY', `占用未解除要给可重试的 WRITE_BUSY，实际：${error?.code ?? error}`);
+      assert.equal(error.retryable, true);
+      assert.equal(error.budgetMs, 200);
+      assert.equal(readFileSync(file, 'utf8'), '{"v":1}', '放弃重试后目标文件必须还是旧内容');
+      assert.deepEqual(
+        fs.readdirSync(root).filter((n) => n.includes('.recovery-')),
+        [],
+        '可重试的占用不落 recovery —— 那是「写不进去」的留档',
+      );
+      // 句柄关掉后同一个调用就成：证明 WRITE_BUSY 说的是「稍后重试」，不是「写坏了」。
+      await writeFileAtomicAsync(file, '{"v":2}');
+      assert.equal(readFileSync(file, 'utf8'), '{"v":2}');
+    } else {
+      assert.equal(error, null, '非 Windows 上 rename 越过读句柄就成功，不该失败');
+    }
+  } finally { cleanup(root); }
+});
+
+test('㉓ #352：同步路径 120ms 预算内至少 3 次退避，间隔指数递增且封顶（注入 sleep，不按墙钟）', () => {
+  const dir = makeRoot();
+  const file = join(dir, 'c.json');
+  const realRename = fs.renameSync;
+  const sleeps = [];
+  try {
+    writeFileSync(file, '{"v":1}', 'utf8');
+    fs.renameSync = () => { const e = new Error('EPERM: operation not permitted, rename'); e.code = 'EPERM'; throw e; };
+    assert.throws(
+      () => writeFileAtomic(file, '{"v":2}', { sleep: (ms) => sleeps.push(ms) }),
+      (e) => e.code === 'FS_WRITE_FAILED',
+      '同步路径撞满预算仍抛 FS_WRITE_FAILED（调用方持着锁，没有「稍后重试」的余地）',
+    );
+    assert.ok(sleeps.length >= 3, `至少退避 3 次（旧实现 120ms/5ms 约 24 次，但下限必须写死）：${sleeps.length}`);
+    assert.ok(sleeps[0] < sleeps[1] && sleeps[1] < sleeps[2], `间隔要指数增长：${sleeps.slice(0, 4)}`);
+    assert.ok(Math.max(...sleeps) <= 200, `退避封顶 200ms：${Math.max(...sleeps)}`);
+    assert.equal(readFileSync(file, 'utf8'), '{"v":1}', '没写成就不能动目标文件');
+  } finally {
+    fs.renameSync = realRename;
+    cleanup(dir);
+  }
 });
 
 test('② workspace index.json 被读句柄持有 → 仍写入', async () => {

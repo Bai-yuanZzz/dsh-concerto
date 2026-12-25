@@ -329,7 +329,7 @@ test('⑩ writeFileAtomicAsync：rename 两次撞共享冲突（EPERM）后成�
   }
 });
 
-test('⑪ writeFileAtomicAsync：共享冲突一直不散 → 预算用尽后照抛，带 cause 原始 errno，不冒充成功', async () => {
+test('⑪ writeFileAtomicAsync：共享冲突一直不散 → 预算用尽抛 WRITE_BUSY（可重试），带 cause 原始 errno，不冒充成功', async () => {
   const dir = makeDir();
   const file = join(dir, 'a.json');
   const realRename = fs.renameSync;
@@ -343,7 +343,11 @@ test('⑪ writeFileAtomicAsync：共享冲突一直不散 → 预算用尽后照
     await assert.rejects(
       () => writeFileAtomicAsync(file, '{"b":2}', { budgetMs: 60, retryMs: 1 }),
       (error) => {
-        assert.equal(error.code, 'FS_WRITE_FAILED');
+        // #352：占用未解除是**可重试**，不是「写不了盘」。落 recovery / 报硬失败会把重试就成的事说成坏写。
+        assert.equal(error.code, 'WRITE_BUSY');
+        assert.equal(error.retryable, true, '结构字段是契约：调用方认它决定是否重试');
+        assert.equal(error.path, file);
+        assert.equal(error.budgetMs, 60);
         assert.equal(error.cause?.code, 'EPERM', '原始 errno 留在 cause 上，调用方不用匹配文案');
         assert.equal(error.verifyFailed, undefined, '没到提交点 = 肯定没写成');
         return true;
