@@ -3,6 +3,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { spawn } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { readThread, enqueueMessage } from '../lib/codex-bridge.js';
 import { runCommand } from '../lib/runner.js';
 
@@ -199,4 +201,36 @@ test('readThread UTF-8 流式解码：真实子进程把「中」字节切在两
   assert.equal(res.messages[0].text.length, expected.length);
   assert.equal(res.messages[0].text, expected);
   assert.ok(!res.messages[0].text.includes('\uFFFD'), '不应出现 U+FFFD 替换字符');
+});
+
+test('#351 真实执行边界：spawn 失败带结构化 spawnError（code=ENOENT），reason 保持原文', async () => {
+  const missing = join(tmpdir(), 'concerto-definitely-missing-codex-351.exe');
+  // 读侧：spawnFn 是真 spawn，只是可执行文件不存在 —— 事件源给出的 errno 才算证据。
+  const read = await readThread({ threadId: 'T-1', command: missing, timeoutMs: 5000 });
+  assert.equal(read.ok, false);
+  assert.equal(read.spawnError?.code, 'ENOENT', JSON.stringify(read));
+  assert.deepEqual(read.spawnError.argv, [missing, 'app-server']);
+  assert.ok(read.spawnError.message.includes(missing), read.spawnError.message);
+
+  // 写侧：走真 runner + 真 spawn（不注入 run），runner 把 error 事件收成 spawnError 透上来。
+  const queued = await enqueueMessage({ threadId: 'T-1', message: 'hi', command: missing, timeoutMs: 5000 });
+  assert.equal(queued.ok, false);
+  assert.equal(queued.spawnError?.code, 'ENOENT', JSON.stringify(queued));
+  assert.equal(queued.spawnError.argv[0], missing);
+  assert.deepEqual(queued.spawnError.argv.slice(1), ['queue', '--thread', 'T-1', '--message', 'hi']);
+  // reason 是 codex/runner 的原始报错，诊断文案不该混进来（改写发生在 adapter 的 hint，见 hub 测试）
+  assert.ok(!queued.reason.includes('CONCERTO_CODEX_BIN'), queued.reason);
+});
+
+test('#351 spawn 成功时结果形状不变：不带 spawnError 键', async () => {
+  const ok = await runCommand([process.execPath, '-e', 'process.stdout.write("ok")']);
+  assert.equal(ok.code, 0, ok.stderr);
+  assert.equal('spawnError' in ok, false, '成功路径不该多出 spawnError 字段');
+  const res = await enqueueMessage({
+    threadId: 'T',
+    message: 'm',
+    command: process.execPath,
+    run: async () => ({ code: 0, stdout: 'Queued message q-1 for thread T\n', stderr: '' }),
+  });
+  assert.deepEqual(res, { ok: true, queuedId: 'q-1' });
 });

@@ -642,10 +642,12 @@ test('codexAdapter: probe maps readThread outcomes; send uses enqueueMessage arg
   const fromSpawn = (spawnFn, extra = {}) => codexAdapter({ spawnFn, ...extra });
   assert.equal(await fromSpawn(okSpawn).probe({ session }), 'idle');
   assert.equal(await fromSpawn(rpcErrSpawn).probe({ session }), 'dead');
-  // 立即退出的子进程 = 读失败 -> CODEX_READ_FAILED -> unknown
+  // 立即退出的子进程 = 读失败 -> CODEX_READ_FAILED -> 诊断对象（#351），不再是光秃秃的 'unknown'
   const exitSpawn = fakeCodexSpawn([]);
-  assert.equal(await fromSpawn(exitSpawn).probe({ session }), 'unknown');
-  // 超时 -> unknown（子进程不回复也不退出）
+  const exited = await fromSpawn(exitSpawn).probe({ session });
+  assert.equal(exited.alive, false, JSON.stringify(exited));
+  assert.match(exited.reason, /exited before reply/);
+  // 超时 -> 诊断对象（子进程不回复也不退出）
   const hangingSpawn = () => {
     const child = new EventEmitter();
     child.stdin = { write() {}, on() {} };
@@ -656,7 +658,9 @@ test('codexAdapter: probe maps readThread outcomes; send uses enqueueMessage arg
     child.kill = () => {};
     return child;
   };
-  assert.equal(await fromSpawn(hangingSpawn, { timeoutMs: 20 }).probe({ session }), 'unknown');
+  const hung = await fromSpawn(hangingSpawn, { timeoutMs: 20 }).probe({ session });
+  assert.equal(hung.alive, false, JSON.stringify(hung));
+  assert.match(hung.reason, /no response within 20ms/);
 
   const seen = [];
   const adapter = codexAdapter({
@@ -758,17 +762,195 @@ test('codexAdapter: 用解析出的命令且 ENOENT 文案带查过路径与 CON
     platform: 'win32',
     run: async (argv) => {
       seen.push(argv);
-      return { code: null, stdout: '', stderr: `spawn ${argv[0]} ENOENT` };
+      // runner 的真实形状：spawn 失败时带结构化 errno（#351）
+      return { code: null, stdout: '', stderr: `spawn ${argv[0]} ENOENT`, spawnError: { code: 'ENOENT', message: `spawn ${argv[0]} ENOENT` } };
     },
   });
   const res = await adapter.send({ session: { threadId: 'th-1' }, text: 'hi' });
   assert.equal(seen[0][0], resolvedBin);
   assert.equal(res.ok, false);
-  assert.ok(res.reason.includes(resolvedBin), res.reason);
-  assert.match(res.reason, /CONCERTO_CODEX_BIN/);
+  // reason 保留原始报错；诊断（查过哪些路径、怎么显式指定）只作为 hint 附加
+  assert.match(res.reason, /ENOENT/);
+  assert.ok(res.hint.includes(resolvedBin), res.hint);
+  assert.match(res.hint, /CONCERTO_CODEX_BIN/);
+  // 最常见的那种 ENOENT（PATH 里只有 npm 的 codex.cmd）也要在文案里被点名
+  assert.match(res.hint, /\.cmd/, '诊断必须提 shell 包装不被 spawn(shell:false) 接受');
 });
 
 test('changelog fragment exists with list line', () => {
   const text = readFileSync(new URL('../changelog.d/348.md', import.meta.url), 'utf8');
   assert.ok(text.split('\n').some((line) => line.startsWith('- ')));
+});
+
+test('#351 spawn 诊断按事件源判：stderr 里出现 ENOENT 字样但无 spawnError 时不改写成「找不到可执行文件」', async (t) => {
+  const dir = makeTmp(t);
+  const bin = join(dir, 'codex.exe');
+  writeFileSync(bin, '');
+  const adapter = codexAdapter({
+    command: bin,
+    platform: 'win32',
+    run: async () => ({ code: 1, stdout: '', stderr: 'thread abc not found: ENOENT (rollout missing)' }),
+  });
+  const res = await adapter.send({ session: { threadId: 'th-1' }, text: 'hi' });
+  assert.equal(res.ok, false);
+  // codex 自己的报错原样留下，不被当成 spawn 失败去拼「查过哪些路径」
+  assert.match(res.reason, /rollout missing/);
+  assert.equal('hint' in res, false, JSON.stringify(res));
+});
+
+test('#351 probe 失败回 {alive:false, reason}，session_status 透出 reason', async (t) => {
+  const dir = makeTmp(t);
+  const ws = join(dir, 'workspace');
+  const adapter = makeAdapter({
+    async probe() { return { alive: false, reason: 'thread/read 超时（30000ms）' }; },
+  });
+  const hub = createHub({ dir: join(dir, 'hub'), workspaces: [ws], adapters: { fake: adapter } });
+  const { address } = await spawnOne(hub, { workspace: ws });
+  const status = await hub.tools.session_status({ address });
+  assert.equal(status.ok, true);
+  assert.equal(status.alive, false);
+  assert.equal(status.probe, 'unknown', '判不了就是 unknown，不谎称 dead');
+  assert.equal(status.reason, 'thread/read 超时（30000ms）');
+
+  // 诊断对象不唤醒、仍落信箱（与 unknown 同口径）
+  await hub.tools.session_send({ address, text: 'queue anyway' }, 'alice');
+  assert.equal(adapter.calls.send.length, 0);
+  assert.equal((await hub.tools.session_inbox({}, 'alice')).messages.length, 1);
+
+  // codexAdapter 真实失败路径也回诊断对象：command 指向不存在的 exe
+  const missing = join(dir, 'no-such-codex.exe');
+  const codex = codexAdapter({ command: missing, platform: 'win32', timeoutMs: 2000 });
+  const probed = await codex.probe({ session: { threadId: 'th-1' } });
+  assert.equal(probed.alive, false, JSON.stringify(probed));
+  assert.match(probed.reason, /CONCERTO_CODEX_BIN/);
+});
+
+test('#351 唤醒失败的回执带 code/reason/hint，成功路径不带（不污染正常回执）', async (t) => {
+  const dir = makeTmp(t);
+  const ws = join(dir, 'workspace');
+  const adapter = makeAdapter({
+    async send() {
+      return { ok: false, code: 'CODEX_CMD_NOT_EXECUTABLE', reason: 'codex.cmd 不是可执行文件', hint: '改用 codex.exe 或 --codex-bin' };
+    },
+  });
+  const hub = createHub({ dir: join(dir, 'hub'), workspaces: [ws], adapters: { fake: adapter } });
+  const { address } = await spawnOne(hub, { workspace: ws });
+  const res = await hub.tools.session_send({ address, text: 'hi' }, 'alice');
+  assert.equal(res.ok, true, '信已落信箱：投递本身成功，失败的是唤醒');
+  assert.equal(res.awakened, false);
+  assert.equal(res.code, 'CODEX_CMD_NOT_EXECUTABLE');
+  assert.equal(res.reason, 'codex.cmd 不是可执行文件');
+  assert.equal(res.hint, '改用 codex.exe 或 --codex-bin');
+
+  // 适配器抛异常也要带 reason，不吞成裸 awakened:false
+  const thrower = makeAdapter({ async send() { throw new Error('queue 进程被杀'); } });
+  const hub2 = createHub({ dir: join(dir, 'hub2'), workspaces: [ws], adapters: { fake: thrower } });
+  const { address: addr2 } = await spawnOne(hub2, { workspace: ws });
+  const res2 = await hub2.tools.session_send({ address: addr2, text: 'hi' }, 'alice');
+  assert.equal(res2.awakened, false);
+  assert.equal(res2.code, 'AWAKEN_FAILED');
+  assert.equal(res2.reason, 'queue 进程被杀');
+
+  // 成功路径不污染回执
+  const hub3 = createHub({ dir: join(dir, 'hub3'), workspaces: [ws], adapters: { fake: makeAdapter() } });
+  const { address: addr3 } = await spawnOne(hub3, { workspace: ws });
+  const ok = await hub3.tools.session_send({ address: addr3, text: 'hi' }, 'alice');
+  assert.equal(ok.awakened, true);
+  for (const k of ['code', 'reason', 'hint']) {
+    assert.equal(k in ok, false, `${k} 不该出现在成功回执：${JSON.stringify(ok)}`);
+  }
+});
+
+test('#351 agent 校验先于优先级：声明了 principal 的适配器也拒非法 agent', async (t) => {
+  const dir = makeTmp(t);
+  const ws = join(dir, 'workspace');
+  const adapter = makeAdapter({ principal: 'codex', requiresThreadId: true });
+  const hub = createHub({ dir: join(dir, 'hub'), workspaces: [ws], adapters: { codex: adapter } });
+  for (const agent of ['bad\nname', 'x'.repeat(200), 42]) {
+    const res = await hub.tools.session_spawn(
+      { kind: 'codex', mode: 'persistent', workspace: ws, threadId: 'th-1', agent },
+      'dsh',
+    );
+    // 改前：适配器声明了 principal -> 直接返回 declared，入参 agent 从不校验，这里会 ok:true
+    assert.equal(res.ok, false, `agent=${JSON.stringify(agent)} 应被拒，实得 ${JSON.stringify(res)}`);
+    assert.equal(res.code, 'INVALID_AGENT');
+  }
+  assert.equal((await hub.tools.session_list({})).sessions.length, 0, '被拒时不该落会话文件');
+  // 合法 agent 仍按「声明优先」回落
+  const ok = await hub.tools.session_spawn(
+    { kind: 'codex', mode: 'persistent', workspace: ws, threadId: 'th-1', agent: 'bob' },
+    'dsh',
+  );
+  assert.equal(ok.session.agent, 'codex');
+});
+
+test('#351 信箱锁按收件方键控（不是调用方）：不同主体的并发投递不丢信', async (t) => {
+  const dir = makeTmp(t);
+  const ws = join(dir, 'workspace');
+  // send 期间 await 让出：锁若按调用方（principal）键控，alice/bob 会同时读到同一份旧快照
+  const adapter = makeAdapter({
+    principal: 'codex',
+    requiresThreadId: true,
+    async send() { await new Promise((r) => setTimeout(r, 30)); return { ok: true }; },
+  });
+  const hub = createHub({ dir: join(dir, 'hub'), workspaces: [ws], adapters: { codex: adapter } });
+  const a = await hub.tools.session_spawn({ kind: 'codex', mode: 'persistent', workspace: ws, threadId: 'th-a' }, 'alice');
+  const b = await hub.tools.session_spawn({ kind: 'codex', mode: 'persistent', workspace: ws, threadId: 'th-b' }, 'bob');
+  // 两个会话同属收件方 codex：并发投递必须串行读-改-写
+  await Promise.all([
+    hub.tools.session_send({ address: a.address, text: 'from alice' }, 'alice'),
+    hub.tools.session_send({ address: b.address, text: 'from bob' }, 'bob'),
+  ]);
+  const inbox = await hub.tools.session_inbox({}, 'codex');
+  assert.equal(inbox.messages.length, 2, JSON.stringify(inbox.messages));
+  assert.deepEqual(inbox.messages.map((m) => m.from).sort(), ['alice', 'bob']);
+
+  // 参数名与文件头口径（改名 + 例外说明是这单的契约，机器守着别回退）
+  const src = readFileSync(new URL('../lib/concerto-hub.js', import.meta.url), 'utf8');
+  assert.match(src, /function withMailboxLock\(recipient, fn\)/);
+  assert.match(src, /唯一例外：`session_spawn` 的 `agent` 字段/);
+});
+
+test('#351 win32 .cmd/.ps1 边界：明确拒绝并给 reason，不假装可执行', async (t) => {
+  const dir = makeTmp(t);
+  const cmdPath = join(dir, 'codex.cmd');
+  writeFileSync(cmdPath, '@echo off\r\n');
+  let spawned = 0;
+  const adapter = codexAdapter({
+    command: cmdPath,
+    platform: 'win32',
+    spawnFn: () => { spawned += 1; throw new Error('不该走到 spawn'); },
+    run: async () => { spawned += 1; return { code: 0, stdout: '', stderr: '' }; },
+  });
+  const sent = await adapter.send({ session: { threadId: 'th-1' }, text: 'hi' });
+  assert.equal(sent.ok, false);
+  assert.equal(sent.code, 'CODEX_CMD_NOT_EXECUTABLE');
+  assert.match(sent.reason, /codex\.cmd/);
+  assert.match(sent.reason, /codex\.exe/);
+  const probed = await adapter.probe({ session: { threadId: 'th-1' } });
+  assert.equal(probed.alive, false);
+  assert.equal(probed.reason, sent.reason);
+  assert.equal(spawned, 0, '拒绝必须发生在 spawn 之前');
+
+  // 非 win32 不按脚本包装处理（.cmd 在 Linux 上只是个文件名）
+  const posixAdapter = codexAdapter({
+    command: '/opt/codex',
+    platform: 'linux',
+    run: async () => ({ code: 0, stdout: 'Queued message q-9 for thread th-1\n', stderr: '' }),
+  });
+  assert.equal((await posixAdapter.send({ session: { threadId: 'th-1' }, text: 'x' })).ok, true);
+});
+
+test('#351 docs: Codex 接入一节含 config.toml、--approve-for-me、--codex-agent、CONCERTO_CODEX_BIN', () => {
+  const doc = readFileSync(new URL('../docs/mcp-a2a-design.md', import.meta.url), 'utf8');
+  assert.match(doc, /## 八、Codex 接入/);
+  assert.match(doc, /\[mcp_servers\.concerto\]/);
+  assert.match(doc, /\[mcp_servers\.concerto\.http_headers\]/);
+  assert.match(doc, /Authorization = "Bearer <CONCERTO_HUB_TOKEN>"/);
+  assert.match(doc, /--approve-for-me/);
+  assert.match(doc, /--codex-agent/);
+  assert.match(doc, /CONCERTO_CODEX_BIN/);
+  assert.match(doc, /"principal": "codex"/);
+  // 回执出口文档化（#351）：awakened:false 时直接看回执的 code/reason/hint
+  assert.match(doc, /`awakened:false` 时回执\*\*条件带\*\* `code`\/`reason`/);
 });
