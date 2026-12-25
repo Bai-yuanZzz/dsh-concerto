@@ -2,10 +2,10 @@ import './helpers/coordinate-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { createHub, codexAdapter } from '../lib/concerto-hub.js';
+import { join, posix, win32 } from 'node:path';
+import { createHub, codexAdapter, resolveCodexCommand } from '../lib/concerto-hub.js';
 import { createHubHttp } from '../lib/concerto-hub-http.js';
 
 function makeTmp(t) {
@@ -555,6 +555,98 @@ test('codexAdapter: probe maps readThread outcomes; send uses enqueueMessage arg
   const missing = await adapter.send({ session: { threadId: null }, text: 'x' });
   assert.equal(missing.ok, false);
   assert.equal(missing.code, 'THREAD_ID_REQUIRED');
+});
+
+test('resolveCodexCommand: 显式 > CONCERTO_CODEX_BIN > PATH > 已知目录 > 回落', () => {
+  const w = (...p) => win32.join(...p);
+  // 显式命令：不查盘
+  const explicit = resolveCodexCommand({ command: 'my-codex', exists: () => { throw new Error('must not probe'); } });
+  assert.deepEqual(explicit, { command: 'my-codex', tried: [] });
+
+  // CONCERTO_CODEX_BIN 命中
+  const envBin = w('C:\\', 'opt', 'codex.exe');
+  assert.deepEqual(
+    resolveCodexCommand({
+      env: { CONCERTO_CODEX_BIN: envBin, PATH: '' },
+      platform: 'win32',
+      exists: (p) => p === envBin,
+    }),
+    { command: envBin, tried: [envBin] },
+  );
+  // env 指向不存在的路径 -> 继续往下找 PATH
+  const pathBin = w('C:\\', 'bin', 'codex.exe');
+  assert.equal(
+    resolveCodexCommand({
+      env: { CONCERTO_CODEX_BIN: w('C:\\', 'nope', 'codex.exe'), PATH: w('C:\\', 'bin') },
+      platform: 'win32',
+      exists: (p) => p === pathBin,
+    }).command,
+    pathBin,
+  );
+
+  // PATH 命中：win32 找 codex.exe，其它平台找 codex
+  const secondBin = w('C:\\', 'b', 'codex.exe');
+  assert.equal(
+    resolveCodexCommand({
+      env: { PATH: `${w('C:\\', 'a')};${w('C:\\', 'b')}` },
+      platform: 'win32',
+      exists: (p) => p === secondBin,
+    }).command,
+    secondBin,
+  );
+  assert.equal(
+    resolveCodexCommand({
+      env: { PATH: '/usr/bin:/opt/bin' },
+      platform: 'linux',
+      exists: (p) => p === posix.join('/opt/bin', 'codex'),
+    }).command,
+    '/opt/bin/codex',
+  );
+
+  // 都找不到 -> 回落 'codex'（真正 spawn 时才会 ENOENT，文案由 adapter 补）
+  assert.deepEqual(
+    resolveCodexCommand({ env: { PATH: '' }, platform: 'linux', exists: () => false }),
+    { command: 'codex', tried: [] },
+  );
+});
+
+test('resolveCodexCommand: win32 已知目录取 mtime 最新的版本', (t) => {
+  const localAppData = makeTmp(t);
+  const base = join(localAppData, 'OpenAI', 'Codex', 'bin');
+  const oldExe = join(base, 'aaa-old', 'codex.exe');
+  const newExe = join(base, 'zzz-new', 'codex.exe');
+  mkdirSync(join(base, 'aaa-old'), { recursive: true });
+  mkdirSync(join(base, 'zzz-new'), { recursive: true });
+  writeFileSync(oldExe, '');
+  writeFileSync(newExe, '');
+  const past = new Date(Date.now() - 86400000);
+  utimesSync(oldExe, past, past);
+
+  const found = resolveCodexCommand({ env: { PATH: '', LOCALAPPDATA: localAppData }, platform: 'win32' });
+  assert.equal(found.command, newExe);
+  // 非 win32 不走这条路径
+  const linux = resolveCodexCommand({ env: { PATH: '', LOCALAPPDATA: localAppData }, platform: 'linux', exists: () => false });
+  assert.equal(linux.command, 'codex');
+});
+
+test('codexAdapter: 用解析出的命令且 ENOENT 文案带查过路径与 CONCERTO_CODEX_BIN', async (t) => {
+  const dir = makeTmp(t);
+  const resolvedBin = join(dir, 'codex.exe');
+  writeFileSync(resolvedBin, '');
+  const seen = [];
+  const adapter = codexAdapter({
+    env: { CONCERTO_CODEX_BIN: resolvedBin, PATH: '', LOCALAPPDATA: dir },
+    platform: 'win32',
+    run: async (argv) => {
+      seen.push(argv);
+      return { code: null, stdout: '', stderr: `spawn ${argv[0]} ENOENT` };
+    },
+  });
+  const res = await adapter.send({ session: { threadId: 'th-1' }, text: 'hi' });
+  assert.equal(seen[0][0], resolvedBin);
+  assert.equal(res.ok, false);
+  assert.ok(res.reason.includes(resolvedBin), res.reason);
+  assert.match(res.reason, /CONCERTO_CODEX_BIN/);
 });
 
 test('changelog fragment exists with list line', () => {
