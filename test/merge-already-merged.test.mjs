@@ -19,18 +19,19 @@ async function makeRepo(tag) {
   const dir = mkdtempSync(join(tmpdir(), `cs-already-merged-${tag}-`));
   const git = async (args) => {
     // gate: safe dir 是 mkdtempSync 现建的临时目录，args 全是本文件硬编码的固定串
-    const r = await runCommand(`git -C "${dir}" ${args}`, { cwd: dir, timeoutMs: 60000 });
-    assert.equal(r.code, 0, `git ${args} 失败（exit ${r.code}）：${r.stderr || r.stdout}`);
+    // #358：建仓这几行改 argv（shell:false，省一次 cmd.exe）；历史调用点仍传字符串，照原样过 shell。
+    const r = await runCommand(Array.isArray(args) ? ['git', '-C', dir, ...args] : `git -C "${dir}" ${args}`, { cwd: dir, timeoutMs: 60000 });
+    assert.equal(r.code, 0, `git ${Array.isArray(args) ? args.join(' ') : args} 失败（exit ${r.code}）：${r.stderr || r.stdout}`);
     return r;
   };
   // gate: safe dir 是 mkdtempSync 现建的临时目录
-  const init = await runCommand(`git init -q -b main "${dir}"`, { cwd: tmpdir(), timeoutMs: 60000 });
+  const init = await runCommand(['git', 'init', '-q', '-b', 'main', dir], { cwd: tmpdir(), timeoutMs: 60000 });
   assert.equal(init.code, 0, `git 不可用：${init.stderr}`);
   writeFileSync(join(dir, '.gitignore'), '.Concerto/\n');
   writeFileSync(join(dir, 'README.md'), 'BASE\n');
-  await git('add -A');
-  await git('-c user.name=t -c user.email=t@t commit -q -m base');
-  const count = async () => String((await git('rev-list --count HEAD')).stdout).trim();
+  await git(['add', '-A']);
+  await git(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'base']);
+  const count = async () => String((await git(['rev-list', '--count', 'HEAD'])).stdout).trim();
   return { dir, git, count };
 }
 
@@ -65,7 +66,7 @@ test('已 DONE 的单再合：ALREADY_MERGED、mergeCommit 不变、不产生第
     assert.equal(after.status, 'DONE');
     assert.equal(after.mergeCommit, first.mergeCommit, '台账 mergeCommit 没被覆盖');
     assert.match(again.reason, new RegExp(String(first.mergeCommit).slice(0, 8)));
-    assert.equal(String((await git('worktree list --porcelain')).stdout).includes(prepared.worktree), false, '副本确实已从 git 摘掉');
+    assert.equal(String((await git(['worktree', 'list', '--porcelain'])).stdout).includes(prepared.worktree), false, '副本确实已从 git 摘掉');
 
     // 台账证据排在 NO_WORKSPACE 之前：目录彻底没了也仍要说「已经合过了」，别让调用方以为副本丢了。
     rmSync(prepared.worktree, { recursive: true, force: true });
@@ -83,7 +84,7 @@ test('空壳副本（台账无 mergeCommit）也回 ALREADY_MERGED；目录真�
     const prepared = await prepareIssue({ dir, issue: { id: SHELL_ID, title: 'y', folders: ['src'] }, runCommand });
     assert.equal(prepared.ok, true, JSON.stringify(prepared));
     // 真拆一次：git worktree remove 之后目录没了，再按 #126 现场留一个空目录。
-    await git(`worktree remove --force "${prepared.worktree}"`);
+    await git(['worktree', 'remove', '--force', prepared.worktree]);
     mkdirSync(prepared.worktree, { recursive: true });
     const row = await getIssue(dir, SHELL_ID);
     assert.equal(String(row.mergeCommit ?? ''), '', '台账没有合并证据，走的是空壳分支');
