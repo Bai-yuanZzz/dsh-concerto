@@ -30,20 +30,23 @@ const DEFAULT_TIMEOUT_MS = 600_000;
 const TAIL_LINES = 100;   // stdout 与 stderr 各留这么多行，合计不超过每组 200 行
 
 // 已知耗时权重（秒）—— 只列「明显拖后腿」的那批，其余按 DEFAULT_WEIGHT 计；权重只影响装箱平衡，
-// 表烂掉最多让某组变慢，不会漏跑。取值来源（2026-12-26 本机实测）：
-//   ① 一次分片全量跑里各组 stdout 的逐条用例耗时相加（auto-merge 496.9s、bind-existing 119.2s、
-//      blame-code-mapped ~280s、child-liveness-exit ~160s、child-end-bounce ~121s、changelog-fragment ~185s）；
-//   ② 未覆盖到的按 `node --test test/<file>` 单跑 + spawn 次数（execFileSync/spawn/runCommand 计数）估。
+// 表烂掉最多让某组变慢，不会漏跑。取值来源（2026-12-26 本机实测，机器 spawn 成本此时剧烈抖动，
+// 见文件头；#358 把 auto-merge 的 shell 化 git 换掉后这张表要重取）：
+//   ① 串行单跑实测：auto-merge 576.3s、changelog-fragment 126.0s、bind-existing 73.6s、blame 61.5s；
+//   ② 分片跑里各组 stdout 逐条用例耗时相加：blame-code-mapped ~280s、child-liveness-exit ~160s、
+//      child-end-bounce ~121s；
+//   ③ constraints-injection 串行跑了 >240s 未结束（进程里 git 子进程还在持续 spawn）后人工中止，
+//      按 400 估 —— 这条是估计值，不是实测完成值。
 const DEFAULT_WEIGHT = 3;
 const WEIGHTS = {
-  'auto-merge.test.mjs': 500,
+  'auto-merge.test.mjs': 580,
+  'constraints-injection.test.mjs': 400,
   'blame-code-mapped.test.mjs': 300,
-  'changelog-fragment.test.mjs': 190,
+  'changelog-fragment.test.mjs': 130,
   'child-liveness-exit.test.mjs': 160,
   'child-end-bounce.test.mjs': 120,
-  'bind-existing.test.mjs': 120,
+  'bind-existing.test.mjs': 75,
   'blame.test.mjs': 60,
-  'constraints-injection.test.mjs': 40,
   'child-end-rebuild.test.mjs': 40,
   'audit-brief.test.mjs': 25,
   'cancel-reopen.test.mjs': 25,
