@@ -30,23 +30,29 @@ const DEFAULT_TIMEOUT_MS = 600_000;
 const TAIL_LINES = 100;   // stdout 与 stderr 各留这么多行，合计不超过每组 200 行
 
 // 已知耗时权重（秒）—— 只列「明显拖后腿」的那批，其余按 DEFAULT_WEIGHT 计；权重只影响装箱平衡，
-// 表烂掉最多让某组变慢，不会漏跑。取值来源：本机 `node --test test/<file>` 单跑实测 +
-// spawn 次数（execFileSync/spawn/runCommand 计数）加权，2026-12-26 取一次。
+// 表烂掉最多让某组变慢，不会漏跑。取值来源（2026-12-26 本机实测）：
+//   ① 一次分片全量跑里各组 stdout 的逐条用例耗时相加（auto-merge 496.9s、bind-existing 119.2s、
+//      blame-code-mapped ~280s、child-liveness-exit ~160s、child-end-bounce ~121s、changelog-fragment ~185s）；
+//   ② 未覆盖到的按 `node --test test/<file>` 单跑 + spawn 次数（execFileSync/spawn/runCommand 计数）估。
 const DEFAULT_WEIGHT = 3;
 const WEIGHTS = {
+  'auto-merge.test.mjs': 500,
+  'blame-code-mapped.test.mjs': 300,
+  'changelog-fragment.test.mjs': 190,
+  'child-liveness-exit.test.mjs': 160,
+  'child-end-bounce.test.mjs': 120,
+  'bind-existing.test.mjs': 120,
   'blame.test.mjs': 60,
-  'bind-existing.test.mjs': 40,
-  'child-end-rebuild.test.mjs': 40,
   'constraints-injection.test.mjs': 40,
+  'child-end-rebuild.test.mjs': 40,
   'audit-brief.test.mjs': 25,
   'cancel-reopen.test.mjs': 25,
   'merge-test-gate.test.mjs': 25,
   'promotion.test.mjs': 25,
+  'closed-reason-settle.test.mjs': 15,
   'review-coverage.test.mjs': 15,
   'self-check.test.mjs': 15,
   'writer-slot.test.mjs': 15,
-  'closed-reason-settle.test.mjs': 15,
-  'auto-merge.test.mjs': 15,
   'backfill-closed-reason.test.mjs': 10,
   'protected-core-gate.test.mjs': 10,
   'pr-review-writeback.test.mjs': 10,
