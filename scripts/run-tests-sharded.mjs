@@ -57,8 +57,8 @@
 //     装箱看的是相对成本，别拿它当「这一片一定跑得完」的证明。
 //
 // 环境变量：
-//   CONCERTO_TEST_SHARDS=3                     分组数
-//   CONCERTO_TEST_SHARD_TIMEOUT_MS=900000      每组超时（CI 设 1500000 = 25min）
+//   CONCERTO_TEST_SHARDS=3                     分组数（默认见 DEFAULT_SHARDS）
+//   CONCERTO_TEST_SHARD_TIMEOUT_MS=900000      每组超时（默认见 DEFAULT_TIMEOUT_MS；CI 设 1500000 = 25min）
 //   CONCERTO_TEST_SHARD_CONCURRENCY=1          组内并发文件数。默认 1 = 同时跑 N 个文件。
 //      为什么不是 CPU 数：这台机器的单文件耗时几乎全在 spawn（每个 node/git 进程 200–300ms，
 //      Defender 还扫一遍），实测 10 个文件并发时 bind-existing 从 ~40s 变成 322s（约 8 倍），
@@ -76,7 +76,10 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const PRELOAD = './test/helpers/coordinate-home.mjs';
-const DEFAULT_TIMEOUT_MS = 900_000;   // PR #49 实测：CI 上组 1 按时砍、另两组 494s/323s 才跑完 —— 种子在 CI 上系统性偏低，600s 先抬到 15min 止血
+// 【#378】默认片数与默认超时是**一对**：改一个就要看另一个。裸 `npm test` 曾 3 片 × 900s 打满
+// （实测 986.8/1003.0/1006.1s，每片都被砍），即默认配置自相矛盾。实测依据见 changelog.d/378.md。
+const DEFAULT_SHARDS = 3;
+const DEFAULT_TIMEOUT_MS = 900_000;
 const TAIL_LINES = 100;   // stdout 与 stderr 各留这么多行，合计不超过每组 200 行
 const SEED_FILE = join(ROOT, 'test', 'shard-durations.json');                    // 随仓库走，只由人提交
 const CACHE_FILE = join(ROOT, '.Concerto', 'cache', 'shard-durations.json');     // 机器写，gitignore 掉
@@ -89,7 +92,7 @@ const durationsEnabled = process.env.CONCERTO_SHARD_DURATIONS !== 'off';
 
 const shardSelect = parseShardArg(process.argv);
 // --shard 模式：本进程只跑被选中的那片（= 1 组），片数由 matrix 决定，不再读 CONCERTO_TEST_SHARDS。
-const shardCount = shardSelect ? 1 : Math.max(1, Number(process.env.CONCERTO_TEST_SHARDS) || 3);
+const shardCount = shardSelect ? 1 : Math.max(1, Number(process.env.CONCERTO_TEST_SHARDS) || DEFAULT_SHARDS);
 const timeoutMs = Number(process.env.CONCERTO_TEST_SHARD_TIMEOUT_MS) || DEFAULT_TIMEOUT_MS;
 
 // 组内并发默认 1：同时只跑 N 个文件（见文件头「为什么不是 CPU 数」）。
@@ -482,10 +485,20 @@ const started = Date.now();
 const results = await Promise.all(shards.map(runShard));
 const totalMs = Date.now() - started;
 
+/*
+ * 每片一行自证：`shard N/M: 耗时s (limit 上限s, headroom 余量s)`。
+ * 下次谁怀疑「是不是被超时砍了」，日志自己说话 —— 不用再猜默认值和实测值谁对不上（#378）。
+ * --shard N/M 模式下 M 是 matrix 总片数（本进程只跑一片），否则 M 是本机并发组数。
+ */
+const shardLabel = (index) => (shardSelect ? `${shardSelect.index}/${shardSelect.total}` : `${index}/${results.length}`);
 results.forEach((r) => {
   const ok = r.code === 0 && !r.timedOut;
-  console.log(`[shard ${r.index}] ${ok ? 'PASS' : 'FAIL'} ${r.files.length} 文件 ${(r.ms / 1000).toFixed(1)}s`
-    + (r.timedOut ? ` (超时 > ${timeoutMs}ms)` : ` (exit ${r.code})`));
+  const usedSeconds = r.ms / 1000;
+  const limitSeconds = timeoutMs / 1000;
+  console.log(`shard ${shardLabel(r.index)}: ${usedSeconds.toFixed(1)}s`
+    + ` (limit ${round1(limitSeconds)}s, headroom ${(limitSeconds - usedSeconds).toFixed(1)}s)`
+    + ` — ${ok ? 'PASS' : 'FAIL'} ${r.files.length} 文件`
+    + (r.timedOut ? ' 超时' : ok ? '' : ` exit ${r.code}`));
 });
 
 const failed = results.filter((r) => r.code !== 0 || r.timedOut);

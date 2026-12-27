@@ -148,6 +148,9 @@ test('真跑一次：实测写回 .Concerto/cache，仓库种子表一个字节�
   try {
     const { code, out, leftovers } = runScript(dir, [], { CONCERTO_TEST_SHARDS: '2' });
     assert.equal(code, 0, out);
+    // 每片自证行（#378）：耗时 / 上限 / 余量三者同列，谁怀疑超时就看这行。上限值随默认值变，所以不钉数字。
+    assert.match(out, /shard 1\/2: [\d.]+s \(limit \d+s, headroom -?[\d.]+s\) — PASS 1 文件/, out);
+    assert.match(out, /shard 2\/2: [\d.]+s \(limit \d+s, headroom -?[\d.]+s\) — PASS 1 文件/, out);
     assert.match(out, /耗时表已写回 \.Concerto\/cache\/shard-durations\.json/);
     assert.match(out, /耗时来源：seed 2 条 \/ cache 0 条（cache 优先逐文件合并）→ 合并 2 条/);
     assert.equal(readFileSync(join(dir, 'test', 'shard-durations.json'), 'utf8'), seed, '种子表被改了');
