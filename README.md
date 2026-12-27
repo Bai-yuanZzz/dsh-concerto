@@ -200,7 +200,7 @@ changelog.d/    按 issue 的 changelog 碎片（<id>.md）
 
 ## 测试
 
-- `npm test` = `node scripts/self-check-constraints.mjs && node --import ./test/helpers/coordinate-home.mjs --test test/*.test.mjs`；还有 `npm run selfcheck` / `npm run derive:constraints` / `npm run smoke` / `npm run build:web`。
+- `npm test` = `node scripts/self-check-constraints.mjs && node scripts/run-tests-sharded.mjs`：默认 **3 组并行**（按实测耗时装箱，`test/shard-durations.json` 种子 + `.Concerto/cache/shard-durations.json` 本地实测），每组独立超时 **2000s**（`CONCERTO_TEST_SHARDS` / `CONCERTO_TEST_SHARD_TIMEOUT_MS` 可改，两者是一对）。每片跑完打一行自证 `shard N/M: <耗时>s (limit <上限>s, headroom <余量>s)` —— 怀疑被超时砍就看这行。最慢片实测 1327.9s（2026-12-28，种子冷启动；预热耗时表后 3 片约 1006s），默认值取实测 × 1.5，见 `changelog.d/378.md`。还有 `npm run selfcheck` / `npm run derive:constraints` / `npm run smoke` / `npm run build:web`。
 - **进程隔离**：每个测试文件各跑一个进程，由 helper `coordinate-home.mjs` 预加载，把 `DSH_COORDINATE_DIR` 指到 `mkdtemp` 临时根并占位空 `marks.json`；根被污染时报「测试污染」。要同进程语义用 `node --test-isolation=none --test "test/*.test.mjs"`，此时测试自己 `mkdtemp` + 设临时 `DSH_COORDINATE_DIR`，别占共享根。
 - 回归测试在 `test/*.test.mjs`，含真 git 全生命周期 `test/e2e-lifecycle.test.mjs`；直接 `node lib/concerto-*.js` 跑 demo 只对仍带 `demo()` 的模块成立，没 demo 的看对应 `test/`。
 

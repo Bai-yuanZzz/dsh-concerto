@@ -45,6 +45,18 @@
 // 必然被踩。测试架构改造（拆 git 夹具、缩子进程数）落地后应当把这些上限调回去 —— 25min 的
 // 一片仍然是「最慢那片决定总墙钟」，只是不再被砍。
 //
+// 【#378 实测，2026-12-28，本地 8 核，`CONCERTO_TEST_SHARD_TIMEOUT_MS=2400000` 保不被砍】
+//   3 片：1327.9s / 631.1s / 667.6s → 最慢片 1327.9s（总墙钟 1327.9s）
+//   4 片：661.4s / 1166.8s / 445.2s / 388.7s → 最慢片 1166.8s（1166.8s）
+//   6 片：209.0s / 289.3s / 1092.7s / 391.4s / 529.0s / 229.5s → 最慢片 1092.7s（1092.8s）
+//   三次都是种子表冷启动（162 文件里只有 24 条实测），未记录的 138 个一律按中位数估，
+//   所以装箱比预热后更失衡 —— 这正是「新 clone 的第一跑」。作为对照，2026-12-27 同一台机器
+//   用预热过的耗时表跑 3 片是 986.8/1003.0/1006.1s（更均衡、更快）：
+//   同一份代码在不同负载下最慢片能差 32%，这也是默认值要留 1.5 倍的直接理由。
+//   结论：**片数保持 3**（4/6 片只把墙钟压 13%/18%，代价是并发进程翻倍、重货照样独占一片），
+//   **超时抬到 2000s**（1327.9 × 1.5 = 1991.9）。旧值 3 片 × 900s 是自相矛盾的配置：
+//   裸 `npm test` 每片都被砍。
+//
 // 设计约束（合并闸只认 `npm test` 的 exit code 与失败输出尾，`lib/concerto-gates-merge.js`）：
 //   - 任一组红/超时 → 该组 stdout/stderr 尾部原样打出来（每组最多 200 行，stdout 100 + stderr
 //     100），否则闸只会看到一句「Shard 2 failed」，没人能判断是哪个文件、哪条断言。
@@ -57,8 +69,8 @@
 //     装箱看的是相对成本，别拿它当「这一片一定跑得完」的证明。
 //
 // 环境变量：
-//   CONCERTO_TEST_SHARDS=3                     分组数（默认见 DEFAULT_SHARDS）
-//   CONCERTO_TEST_SHARD_TIMEOUT_MS=900000      每组超时（默认见 DEFAULT_TIMEOUT_MS；CI 设 1500000 = 25min）
+//   CONCERTO_TEST_SHARDS=3                     分组数（默认见 DEFAULT_SHARDS，与超时是一对）
+//   CONCERTO_TEST_SHARD_TIMEOUT_MS=2000000     每组超时（默认见 DEFAULT_TIMEOUT_MS；CI 走 --shard 模式设 1500000 = 25min）
 //   CONCERTO_TEST_SHARD_CONCURRENCY=1          组内并发文件数。默认 1 = 同时跑 N 个文件。
 //      为什么不是 CPU 数：这台机器的单文件耗时几乎全在 spawn（每个 node/git 进程 200–300ms，
 //      Defender 还扫一遍），实测 10 个文件并发时 bind-existing 从 ~40s 变成 322s（约 8 倍），
@@ -76,10 +88,10 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const PRELOAD = './test/helpers/coordinate-home.mjs';
-// 【#378】默认片数与默认超时是**一对**：改一个就要看另一个。裸 `npm test` 曾 3 片 × 900s 打满
-// （实测 986.8/1003.0/1006.1s，每片都被砍），即默认配置自相矛盾。实测依据见 changelog.d/378.md。
+// 【#378】默认片数与默认超时是**一对**：改一个就要看另一个（依据与实测见文件头）。旧组合
+// 3 片 × 900s 自相矛盾 —— 实测最慢片 1327.9s，每片都被砍，裸 `npm test` 必红。
 const DEFAULT_SHARDS = 3;
-const DEFAULT_TIMEOUT_MS = 900_000;
+const DEFAULT_TIMEOUT_MS = 2_000_000;   // 1327.9s（2026-12-28 实测最慢片）× 1.5 = 1991.9 → 2000s
 const TAIL_LINES = 100;   // stdout 与 stderr 各留这么多行，合计不超过每组 200 行
 const SEED_FILE = join(ROOT, 'test', 'shard-durations.json');                    // 随仓库走，只由人提交
 const CACHE_FILE = join(ROOT, '.Concerto', 'cache', 'shard-durations.json');     // 机器写，gitignore 掉
