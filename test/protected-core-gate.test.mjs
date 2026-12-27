@@ -20,12 +20,15 @@ import { ROOT_AGENT } from './helpers/root-agent.mjs';
 const mergeWorkspace = (opts) => rawMergeWorkspace({ agent: ROOT_AGENT, ...opts });
 import { eventsDir } from '../lib/concerto-memory-events.js';
 import { gitDouble } from './git-double.mjs';
-import { PROTECTED_CORE, protectedCoreHits } from '../lib/concerto-core-guard.js';
+import {
+  PROTECTED_CORE, protectedCoreHits, deriveProtectedCore, CORE_SEEDS,
+} from '../lib/concerto-core-guard.js';
 import { patchIdOf } from '../lib/concerto-worktree.js';
 import { reviewSkipIdentity } from '../lib/concerto-skip-policy.js';
 import { normalizeReview } from '../lib/concerto-review-parse.js';
 
 const LIB_DIR = fileURLToPath(new URL('../lib/', import.meta.url));
+const REPO_ROOT = fileURLToPath(new URL('../', import.meta.url));
 
 const PASS_REVIEW = { verdict: 'PASS', by: 'r1', at: new Date().toISOString() };
 
@@ -284,22 +287,160 @@ test('改身份源（web-server-panel 的 liveAgent/ctx.get(agents) 注入）→
   assert.ok(row.approving?.risks?.some((r) => r.id === 'protected-core'), JSON.stringify(row.approving));
 });
 
-test('合并闸/审校闸的直接 import 闭包全部受保护（机器推导，不靠手抄）', () => {
-  const direct = new Set();
-  for (const entry of ['concerto-gates-merge.js', 'concerto-review-record.js']) {
-    const src = readFileSync(join(LIB_DIR, entry), 'utf8');
-    for (const m of src.matchAll(/from\s+['"](\.[^'"]+)['"]|import\s*\(\s*['"](\.[^'"]+)['"]/g)) {
-      const rel = m[1] || m[2];
-      const resolved = posix.normalize(posix.join('lib', rel));
-      if (existsSync(join(LIB_DIR, '..', resolved))) direct.add(resolved);
+test('脊柱种子的 import 闭包（递归）全部受保护（机器推导，不靠手抄）', () => {
+  const closure = new Set(CORE_SEEDS);
+  const stack = [...closure];
+  while (stack.length) {
+    const file = stack.pop();
+    const src = readFileSync(join(LIB_DIR, '..', file), 'utf8')
+      .replace(/\/\*[\s\S]*?\*\//g, '') // 文档里的示例不能当依赖
+      .replace(/^\s*\/\/.*$/gm, '');
+    for (const m of src.matchAll(/(?:^|[^\w$])(?:from|import)\s*\(?\s*['"](\.\.?\/[^'"\s)]{1,200})['"]/g)) {
+      const resolved = posix.normalize(posix.join(posix.dirname(file), m[1]));
+      if (closure.has(resolved) || !existsSync(join(LIB_DIR, '..', resolved))) continue;
+      closure.add(resolved);
+      stack.push(resolved);
     }
   }
-  assert.ok(direct.size >= 5, `应解析出至少 5 个直接依赖，实际 ${direct.size}`);
-  for (const p of direct) {
-    assert.ok(PROTECTED_CORE.includes(p), `${p} 是闸的直接依赖，漏在受保护核心清单之外`);
-  }
-  const hits = protectedCoreHits({ files: [...direct].map((path) => ({ path })) });
-  assert.deepEqual(hits, [...direct].sort(), 'protectedCoreHits 必须覆盖全部直接依赖');
+  assert.ok(closure.size >= 20, `脊柱闭包应至少 20 个模块，实际 ${closure.size}`);
+  const lost = [...closure].filter((p) => !PROTECTED_CORE.includes(p));
+  assert.deepEqual(lost, [], `闸闭包里的模块漏在受保护核心之外：${lost.join(', ')}`);
+  const hits = protectedCoreHits({ files: [...closure].map((path) => ({ path })) });
+  assert.deepEqual(hits, [...closure].sort(), 'protectedCoreHits 必须覆盖整个闭包');
+});
+
+// #363 反缩水地板：受保护核心从「手抄清单」改成「推导」，这份快照是改造前的全部受保护路径
+// （逐单人工审过的保护范围）。推导结果必须覆盖它 —— 变大不红，变小要人工确认后同步快照。
+const PROTECTED_CORE_SNAPSHOT = [
+  'lib/concerto-constraints.js',
+  'lib/constraint-engine.js',
+  'lib/constraint-diff.js',
+  'lib/constraint-util.js',
+  'lib/constraint-load.js',
+  'lib/constraint-cli.mjs',
+  'lib/constraint-audit-cli.mjs',
+  'lib/constraint-shell-scan.js',
+  'lib/constraint-doc-line-ref.js',
+  'lib/constraint-replay.js',
+  'lib/concerto-core-guard.js',
+  'lib/constraint-defs.js',
+  'lib/constraint-defs-core.js',
+  'lib/constraint-defs-injection.js',
+  'lib/constraint-defs-changelog.js',
+  'lib/constraint-defs-blame.js',
+  'lib/constraint-defs-docs.js',
+  'lib/constraint-defs-rules.js',
+  'lib/concerto-gate-policy.js',
+  'lib/concerto-metrics.js',
+  'lib/concerto-gates-merge.js',
+  'lib/concerto-merge-lock.js',
+  'lib/fs-lock.js',
+  'lib/concerto-gates-npm.js',
+  'lib/concerto-skip-policy.js',
+  'lib/concerto-review.js',
+  'lib/concerto-review-parse.js',
+  'lib/concerto-review-identity.js',
+  'lib/concerto-review-record.js',
+  'lib/concerto-review-bounce.js',
+  'lib/concerto-review-triage.js',
+  'lib/tools-concerto-set.js',
+  'lib/concerto-dispatch-land.js',
+  'lib/concerto-dispatch-bind.js',
+  'lib/concerto-dispatch-send.js',
+  'lib/concerto-writer.js',
+  'lib/tools-merge.js',
+  'lib/runtime.js',
+  'lib/watcher-command.js',
+  'lib/watcher-remote.js',
+  'lib/remote-store.js',
+  'lib/index-child-end.js',
+  'lib/tools-op.js',
+  'lib/tools-concerto.js',
+  'lib/tools-concerto-dispatch.js',
+  'lib/tools-concerto-messenger.js',
+  'lib/concerto-hub.js',
+  'lib/tools-concerto-pr.js',
+  'lib/tools-letter.js',
+  'lib/tools-introspect.js',
+  'lib/tools-memory.js',
+  'lib/index-paths.js',
+  'lib/web-server-actions.js',
+  'lib/web-server-panel.js',
+  'lib/web-server.js',
+  'lib/index.js',
+  'lib/tools.js',
+  'lib/concerto-sessions.js',
+  'lib/index-compaction.js',
+  'lib/concerto-memory.js',
+  'lib/mcp.js',
+  'lib/concerto-dispatch.js',
+  'lib/concerto-state.js',
+  'lib/concerto-tool-gate.js',
+  'lib/concerto-pr-review.js',
+  'lib/concerto-store.js',
+  'lib/concerto-worktree.js',
+  'lib/concerto-workspace.js',
+  'lib/concerto-memory-events.js',
+  'lib/concerto-ids.js',
+  'lib/concerto-intake.js',
+  'lib/concerto-experience.js',
+  'lib/concerto-letters.js',
+  'lib/concerto-github-config.js',
+  'lib/concerto-github-writeback.js',
+  'lib/concerto-pr-gh.js',
+  'lib/report-sha-check.js',
+  'lib/session-roles.js',
+  'lib/watcher-session.js',
+  'lib/runner.js',
+  'lib/toolkit.js',
+];
+
+test('反缩水：推导出的受保护核心必须覆盖改造前的快照', () => {
+  const lost = PROTECTED_CORE_SNAPSHOT.filter((p) => !PROTECTED_CORE.includes(p));
+  assert.deepEqual(lost, [], `保护范围缩小了（${lost.join(', ')}），需人工确认后同步快照`);
+});
+
+test('推导自证：种子实地存在、没有解析不到的相对 import、盲点只有已知 loader', () => {
+  const derived = deriveProtectedCore(REPO_ROOT);
+  assert.deepEqual(derived.missing, [], '种子在盘上找不到：路径写错或文件被删，推导会漏保护');
+  assert.deepEqual(
+    derived.unresolved,
+    [],
+    'lib/ 里有解析不到的相对 import：推导会静默漏保护，先修 import 或把盲点显式列出',
+  );
+  const opaqueFiles = [...new Set(derived.opaque.map((o) => o.path))];
+  assert.deepEqual(
+    opaqueFiles,
+    ['lib/constraint-cli.mjs'],
+    '受保护集合里出现新的「解析不到目标的动态 import」= 推导盲点，需人工确认后同步这份清单',
+  );
+});
+
+test('推导沿真实 import 图走：闸新增依赖自动纳入，断开来源就不再纳入', () => {
+  const root = mkdtempSync(join(tmpdir(), 'cs-derive-'));
+  mkdirSync(join(root, 'lib'), { recursive: true });
+  // 拿一个种子（脊柱）当入口：它新长出的依赖必须自动进受保护核心
+  const gate = join(root, 'lib/concerto-review-identity.js');
+  writeFileSync(gate, "import { audit } from './brand-new-audit-step.js';\nexport const identity = audit;\n");
+  writeFileSync(join(root, 'lib/brand-new-audit-step.js'), "import { deep } from './deep-helper.js';\nexport const audit = deep;\n");
+  writeFileSync(join(root, 'lib/deep-helper.js'), 'export const deep = 1;\n');
+  writeFileSync(join(root, 'lib/bystander.js'), 'export const bystander = 1;\n');
+
+  const derived = deriveProtectedCore(root);
+  assert.ok(derived.files.includes('lib/brand-new-audit-step.js'), '闸的新直接依赖必须自动受保护');
+  assert.ok(derived.files.includes('lib/deep-helper.js'), '闭包要递归到传递依赖');
+  assert.equal(derived.files.includes('lib/bystander.js'), false, '没人依赖的模块不该进来');
+
+  // 来源断开 → 不再纳入：证明是沿 import 图长出来的，不是目录白名单
+  writeFileSync(gate, 'export const identity = 1;\n');
+  const after = deriveProtectedCore(root);
+  assert.equal(after.files.includes('lib/brand-new-audit-step.js'), false);
+  assert.equal(after.files.includes('lib/deep-helper.js'), false);
+
+  // 解析不到的相对 import 不静默跳过
+  writeFileSync(gate, "import { gone } from './gone.js';\nexport const identity = gone;\n");
+  const broken = deriveProtectedCore(root);
+  assert.deepEqual(broken.unresolved, [{ path: 'lib/concerto-review-identity.js', spec: './gone.js' }]);
 });
 
 test('继承未过期的 skip：binding 对得上才沿用，保留 expiresAt，不重发 skip_grant', async () => {
