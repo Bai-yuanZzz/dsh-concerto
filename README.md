@@ -175,6 +175,7 @@ Content-Type: application/json
 
 - **动态上下文**：插件在 `agent/pre-step` 的第一个 step，把一条独立 user 消息 prepend 到 `decision.messages` 头部（每 turn 只一次，读不到/读坏当空，不打断主流程）；`source` 是 producer-owned 的 `{ kind: "concerto-context", form: "snapshot", sections: [...] }`。内容顺序：本主管记忆 + 工作区记忆 + 规则 → 主管锚点（`state.md` + `live.json` 摘要）→ 未读信摘要 → 记忆块提醒 R0 / R1（首次召回时展开）。
 - **静态副本纪律**：留在 system prompt 的 `prompt.section` 里（`concerto: copy discipline`）。
+- **子会话不注入**：上面那条动态上下文**只在非子会话**注入——`session.header.origin === "subagent"` 的会话跳过它（规则走任务单/静态段），`side` / `rewind` / 无 `origin` 照旧。
 - **记忆层投影**：`lib/memory-blocks*.js` 把事件流投影成块：`<repo>/.Concerto/memory/archive/blocks/<scope>/<period>[-n].jsonl` + `.meta.json`，索引 `index.jsonl`、`terms/index.json`，跨进程锁 `.archive.lock`；可 `--rebuild` 只凭块文件重建，坏索引行拒绝覆盖。
 
 ## 面板外观
