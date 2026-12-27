@@ -17,6 +17,7 @@ import { buildMergeTool } from '../lib/tools-merge.js';
 import { getIssue, upsertIssue } from '../lib/concerto-store.js';
 import { runCommand as rc } from '../lib/runner.js';
 import { MERGE_TEST_TIMEOUT_DEFAULT_MS, mergeTestTimeoutMs } from '../lib/concerto-gates-merge.js';
+import { buildStateTool } from '../lib/tools-basic.js';
 
 /** #93：判据闸是一次性子进程（现读盘上引擎）。假闸只该替身 npm，不该替身「跑判据」——
  *  这里让 CLI 命令照走真 runner，断言仍测合并语义。 */
@@ -1239,10 +1240,15 @@ test('测试闸⑳：prMode + 有 CI 工作流 → 本地不跑，码是 TEST_DE
     assert.ok((res.note ?? '').includes('假定 CI 会跑'), `回执照实写「假定」，不能写成「已通过」：${res.note ?? ''}`);
     const row = await getIssue(repo, '69');
     assert.equal(row?.gate?.test?.why, 'delegated-to-ci', `账本应记让位：${JSON.stringify(row?.gate?.test)}`);
-    assert.equal(row?.gate?.test?.code, 'TEST_DELEGATED_TO_CI', '码要能被 code_state/审校看见');
+    assert.equal(row?.gate?.test?.code, 'TEST_DELEGATED_TO_CI', 'gate.test.code 要能被 code_state/审校看见');
+    // 让位不是判负：`gate.code` 是归因入口（signalFromIssue 只读它），不许被这次放行占住。
+    assert.notEqual(row?.gate?.code, 'TEST_DELEGATED_TO_CI', `gate.code 不许写让位码：${JSON.stringify(row?.gate)}`);
     assert.equal(row?.gate?.test?.ranOn, null, '本地没跑：ranOn 必须是 null');
     assert.deepEqual(row?.gate?.test?.workflows, ['ci.yml'], '回执/账本要写清是哪份工作流');
     assert.ok(Array.isArray(row?.gate?.trace) && row.gate.trace.some((t) => t.result === 'TEST_DELEGATED_TO_CI'), `trace 应记这次让位：${JSON.stringify(row?.gate?.trace)}`);
+    // 台账视图（code_state）里要看得见「测试闸交 CI」—— 不靠 gateHits（让位刻意不计命中）。
+    const view = String((await buildStateTool({ workDir: () => repo }).execute({}, {}))?.report ?? '');
+    assert.ok(view.includes('测试闸 交CI'), `code_state 要看得见让位：${view}`);
   } finally {
     cleanup(repo);
   }
@@ -1289,7 +1295,7 @@ test('测试闸㉒：非 prMode + 有 CI 工作流 → 照旧真跑本地测试'
   }
 });
 
-test('测试闸㉓：显式 skipTest 优先于让位，码仍是 TEST_SKIPPED 口径', async () => {
+test('测试闸㉓：显式 skipTest 优先于让位 —— 走 skipTest 分支，回执里没有让位码', async () => {
   const { repo, wt, issue, gate } = await makeRepo('delegate-skip');
   try {
     writeFileSync(join(wt, 'package.json'), JSON.stringify({ name: 'x', scripts: { test: 'exit 1' } }));
