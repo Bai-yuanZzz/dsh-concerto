@@ -33,6 +33,13 @@
 // `--dry`：只跑到装箱阶段，打印每片预估耗时（含本片最重三个文件）+ 大件判据 + 覆盖数 + 失衡度，
 //   不跑任何测试。判据（#365）：各片预估耗时差 <15%，且最慢片 < 其它片之和；不满足时 exit 1。
 //
+// `--shard N/M`（N 从 1 开始，#373）：跨 runner 分片，CI 里每个 matrix job 跑一片。选择算法是
+//   **稳定哈希** `sha1(相对路径) 前 4 字节 % M === N-1` —— 跨 runner 只需要「每片文件数大致相等、每次跑结果
+//   一致」，不做耗时权重/LPT（那是单机内负载均衡，跨 runner 学不到别的 runner 的耗时）。本模式下
+//   进程内只跑一片（等价于 1 组），日志开头打本次选中的文件数与清单首尾，结尾打
+//   `Σ各片文件数 X / 全量 Y（各片 a/b/c）`（同一行，便于 grep 核对没漏片），不硬失败（只报警）。
+//   原「一个 job 内并发跑 N 片」的路径（CONCERTO_TEST_SHARDS）保留：部署期要能回退。
+//
 // 【止血，不是终局】CI 把每组超时抬到 25min（`CONCERTO_TEST_SHARD_TIMEOUT_MS`）、job
 // 超时抬到 45min，只是因为 GitHub runner 2 核、本仓并发退化系数 4.4–5.3×，600s 在这台机器上
 // 必然被踩。测试架构改造（拆 git 夹具、缩子进程数）落地后应当把这些上限调回去 —— 25min 的
@@ -59,7 +66,9 @@
 //   CONCERTO_SHARD_DURATIONS=off               关掉耗时表读/写（两边一起关）
 //   CONCERTO_TEST_FILES=a.test.mjs,b.test.mjs  只跑名字能匹配上的文件（逗号/空格分隔的子串）。
 //      给自己验脚本用（全量在这台机器上跑不完），日志里会明写「这是过滤跑，不是全量」。
+//   --shard N/M                             跨 runner 分片（见文件头；M 片里的第 N 片）
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
@@ -78,13 +87,39 @@ const WRITE_BACK_DEAD_BAND = 0.2;   // 实测与记录相差不到 20% 不写回
 const DRY = process.argv.includes('--dry');
 const durationsEnabled = process.env.CONCERTO_SHARD_DURATIONS !== 'off';
 
-const shardCount = Math.max(1, Number(process.env.CONCERTO_TEST_SHARDS) || 3);
+const shardSelect = parseShardArg(process.argv);
+// --shard 模式：本进程只跑被选中的那片（= 1 组），片数由 matrix 决定，不再读 CONCERTO_TEST_SHARDS。
+const shardCount = shardSelect ? 1 : Math.max(1, Number(process.env.CONCERTO_TEST_SHARDS) || 3);
 const timeoutMs = Number(process.env.CONCERTO_TEST_SHARD_TIMEOUT_MS) || DEFAULT_TIMEOUT_MS;
 
 // 组内并发默认 1：同时只跑 N 个文件（见文件头「为什么不是 CPU 数」）。
 const innerConcurrency = Math.max(1, Number(process.env.CONCERTO_TEST_SHARD_CONCURRENCY) || 1);
 
 const round1 = (n) => Math.round(n * 10) / 10;
+
+/**
+ * 片号（1-based）：sha1(相对路径) 前 4 字节 mod M。
+ * 用 sha1 而不是手搓 FNV：FNV 在「只差几个字符」的路径集合上分布很差（`test/fNN.test.mjs` 这种
+ * 同构名字 12 个文件会分成 5/2/5），sha1 一行代码、同一份标准库、分布均匀。只要求「同一条路径
+ * 永远落同一片」，不需要抗碰撞。
+ */
+function shardIndexOf(file, total) {
+  return (createHash('sha1').update(file).digest().readUInt32BE(0) % total) + 1;
+}
+
+/** 解析 `--shard N/M`（N 1-based）。参数坏就当场失败：静默跑全量或跑空片都会把 CI 变成假绿。 */
+function parseShardArg(argv) {
+  const at = argv.indexOf('--shard');
+  if (at < 0) return null;
+  const match = /^(\d+)\/(\d+)$/.exec(argv[at + 1] ?? '');
+  const index = Number(match?.[1]);
+  const total = Number(match?.[2]);
+  if (!match || !Number.isInteger(total) || total < 1 || !Number.isInteger(index) || index < 1 || index > total) {
+    console.error(`--shard 需要形如 2/3 的参数（1 <= N <= M），收到：${argv[at + 1] ?? '<缺失>'}`);
+    process.exit(1);
+  }
+  return { index, total };
+}
 
 function median(values) {
   const sorted = [...values].sort((a, b) => a - b);
@@ -102,7 +137,7 @@ if (allFiles.length === 0) {
 }
 
 const fileFilter = (process.env.CONCERTO_TEST_FILES || '').split(/[,\s]+/).filter(Boolean);
-const files = fileFilter.length === 0
+let files = fileFilter.length === 0
   ? allFiles
   : allFiles.filter((file) => fileFilter.some((pattern) => file.includes(pattern)));
 if (files.length === 0) {
@@ -111,6 +146,38 @@ if (files.length === 0) {
 }
 if (files.length !== allFiles.length) {
   console.log(`[plan] CONCERTO_TEST_FILES 过滤：只跑 ${files.length}/${allFiles.length} 个文件 —— 这不是全量覆盖`);
+}
+
+// 分片选择：稳定哈希（见文件头）。`shardCounts` 由全量算一次，用来在每片日志里自证
+// 「各片加起来正好是全量」—— 漏掉一整片时没有这行根本看不出来。
+let shardCounts = null;
+let shardPool = 0;   // 参与分片的文件数（= 过滤后的全量；CONCERTO_TEST_FILES 时不是仓库全量）
+if (shardSelect) {
+  const { index, total } = shardSelect;
+  shardPool = files.length;
+  const shardOf = (file) => shardIndexOf(file, total);
+  shardCounts = Array.from({ length: total }, (_, offset) => files.filter((file) => shardOf(file) === offset + 1).length);
+  files = files.filter((file) => shardOf(file) === index);
+  const ends = files.length === 0 ? '<空>' : `首个 ${files[0]} / 末个 ${files[files.length - 1]}`;
+  console.log(`[shard ${index}/${total}] 选中 ${files.length} 个文件（${ends}）；各片 ${shardCounts.join('/')}`);
+  if (files.length === 0) {
+    // node --test 不带文件参数会去跑整个目录 —— 空片绝不能就这么掉下去，否则「一片 0 文件」变成「全量跑三遍」。
+    logShardTotals('本片为空，不跑测试');
+    process.exit(0);
+  }
+}
+
+/**
+ * 跨 runner 分片的覆盖自证：Σ各片文件数必须等于全量，否则「有一片没跑」在三个 job 各自的日志里看不出来。
+ * 同一行输出（便于日志里 grep 核对）。只报警不判红：部署期把 CI 弄红只会挡住回退，而真漏了文件时
+ * 别的片也不会替它红。
+ */
+function logShardTotals(extra = '') {
+  if (!shardCounts) return;
+  const sum = shardCounts.reduce((total, count) => total + count, 0);
+  console.log(`[shard] Σ各片文件数 ${sum} / 全量 ${shardPool}（各片 ${shardCounts.join('/')}）`
+    + (sum === shardPool ? '' : ' —— 不等于全量：有文件没被任何一片选中')
+    + (extra ? ` ${extra}` : ''));
 }
 
 /** 读一张表；文件不存在返回 null（无声），坏 JSON/坏行逐条跳过，整张表读不成也不抛。 */
@@ -271,6 +338,14 @@ if (DRY) {
     process.exit(1);
   }
   console.log(`[plan] 覆盖 ${packed.length}/${files.length} 文件，无漏跑`);
+  if (shardSelect) {
+    // 跨 runner 分片没有「片间均衡」这件事可判：每片只有一片、权重表也不参与选择。
+    console.log(`[plan] --shard ${shardSelect.index}/${shardSelect.total}：单组，不做跨片耗时判据（选择依据是稳定哈希，不是耗时表）`);
+    // 只在 --dry 里打全清单：CI 真跑时每片 50 行文件列表只是噪音，但测试要能断言「三片恰好覆盖全量、不重叠」。
+    console.log(`[plan] 本片文件（${files.length}）：${files.join(',')}`);
+    logShardTotals();
+    process.exit(0);
+  }
   if (!table) process.exit(0);
   const withinSpread = spread < PLAN_SPREAD_LIMIT;
   const slowestBelowRest = slowest < others;
@@ -440,6 +515,7 @@ results.forEach((r) => {
     + `  ${(r.ms / 1000).toFixed(1).padStart(7)}  ${r.timedOut ? 'TIMEOUT' : r.code}`);
 });
 console.log(`总计 ${(totalMs / 1000).toFixed(1)}s（${results.length} 组并行，组内并发 ${innerConcurrency}）`);
+logShardTotals();
 if (failed.length > 0) {
   console.log(`失败组：${failed.map((r) => r.index).join(', ')}`);
   process.exit(1);
