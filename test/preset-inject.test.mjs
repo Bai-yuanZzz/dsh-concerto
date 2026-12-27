@@ -31,6 +31,13 @@ const argsOf = (cwd, turn, step = 1, id = 'session-1') => ({
   signal: { aborted: false },
 });
 
+const argsWithOrigin = (cwd, turn, origin, step = 1, id = 'session-1') => ({
+  agent: { session: { header: { id, cwd, origin } } },
+  turn,
+  step,
+  signal: { aborted: false },
+});
+
 test('#289 动态块是独立 user 消息，排在 decision.messages 头部、真实 user 在其后', async () => {
   const root = tempRoot();
   try {
@@ -267,4 +274,40 @@ test('#324 X1 空规则也冻结：会话中新增走尾部提醒，冻结块保
     assert.match(second, /SNAP_RULE_LATE/);
     assert.match(second, /本会话不会生效，下个会话才进入快照/);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('#368 子会话（origin=subagent）不注入动态上下文：decision 与真实 user 原样返回', async () => {
+  const root = tempRoot();
+  try {
+    sendLetter(root, { from: 'u1', body: '子会话不该看到这封信' });
+    const h = makePresetHarness();
+    const decision = { kind: 'ok', messages: [realUser] };
+    const out = await h.preStep(argsWithOrigin(root, 1, 'subagent'), decision);
+    assert.equal(out, decision, '原样返回同一个 decision 对象');
+    assert.equal(out.messages.length, 1, '不追加注入消息');
+    assert.equal(out.messages[0], realUser, '真实 user 消息 identity 不变');
+    assert.equal(/信箱：|主管锚点|\[R0\]/.test(JSON.stringify(out)), false, '动态段一个字都没进 messages');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('#368 只有 subagent 跳过：side / rewind / origin 缺失照旧注入', async () => {
+  const root = tempRoot();
+  try {
+    sendLetter(root, { from: 'u1', body: '仍要注入' });
+    for (const [i, origin] of ['side', 'rewind', undefined].entries()) {
+      const h = makePresetHarness();
+      const out = await h.preStep(argsWithOrigin(root, 1, origin, 1, `s-${i}`), { kind: 'ok', messages: [realUser] });
+      assert.equal(out.messages.length, 2, `origin=${origin} 仍注入`);
+      assert.match(out.messages[0].content[0].text, /信箱：1 封未读/);
+      assert.equal(out.messages[1], realUser);
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('#368 没有 agent.session.header 时判断安全（header?.origin），不抛不注入', async () => {
+  const h = makePresetHarness();
+  const decision = { kind: 'ok', messages: [realUser] };
+  const out = await h.preStep({ turn: 1, step: 1, signal: { aborted: false } }, decision);
+  assert.equal(out, decision);
+  assert.equal(out.messages.length, 1);
 });

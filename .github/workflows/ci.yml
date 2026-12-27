@@ -8,15 +8,71 @@ permissions:
   contents: read
 
 jobs:
-  test:
-    runs-on: windows-latest
-    # 【止血，不是终局】#365：一个 job 里并发跑 3 组（不是 matrix），单片上限 25min，
-    # 墙钟 ≈ 最慢那片 + npm ci / Defender 排除的几分钟，job 给 40min 兜住。
-    # 这组数只是「让最慢那片不再被 taskkill」；测试架构改造落地后都要降回去。
-    timeout-minutes: 40
+  # #373 docs-only 快速通道：改动**全部**落在 docs/**、changelog.d/** 或任意 *.md 时，分片 job 整体
+  # 跳过，只剩 detect + 汇总两步（目标 <1 分钟）。判定收在这一个 step 里：yaml 里不堆 shell 条件；
+  # base 分支经 env 传入，不拼进脚本正文（GitHub Actions 的注入面）。
+  detect:
+    runs-on: ubuntu-latest
+    outputs:
+      docs_only: ${{ steps.docs.outputs.docs_only }}
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
+      - name: Detect docs-only change
+        id: docs
+        shell: bash
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          if [ -z "$BASE_REF" ]; then
+            echo "no base_ref (workflow_dispatch or push): full run"
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git fetch --no-tags origin "+refs/heads/$BASE_REF:refs/remotes/origin/$BASE_REF"
+          changed=$(git diff --name-only "origin/$BASE_REF...HEAD")
+          if [ -z "$changed" ]; then
+            echo "empty diff: full run"
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "changed files:"
+          printf '%s\n' "$changed"
+          non_docs=$(printf '%s\n' "$changed" | grep -vE '^(docs/|changelog\.d/)|\.md$' | grep -c . || true)
+          echo "non-docs files: $non_docs"
+          if [ "$non_docs" -eq 0 ]; then
+            echo "docs_only=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  # #373 测试真并行到多个 runner：每个 matrix job 跑一片（稳定哈希选文件，scripts/run-tests-sharded.mjs
+  # `--shard N/M`），setup（checkout + npm ci + Defender 排除）每片各付一次但彼此并行，不再像 #365
+  # 那样三个 node --test 抢同一台 runner 的 2 核（实测同机并发把单条测试拖慢 1.4–5.3×）。
+  # 片数（matrix 列表 = 日志里 `--shard N/M` 的 M，取自 strategy.job-total）只影响墙钟与 runner 花销。
+  shard:
+    needs: detect
+    if: needs.detect.outputs.docs_only != 'true'
+    runs-on: windows-latest
+    # 【止血，不是终局】#365：一片 25min 上限，job 40min 兜住（GitHub runner 2 核、本仓并发退化系数
+    # 4.4–5.3×，脚本默认 900s 在这台机器上未必够）。测试架构改造（拆 git 夹具、减子进程 spawn）落地后
+    # 这两个值都要降回去。
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      # 分片数只影响墙钟，不影响「谁跑哪些文件」：选文件用稳定哈希 % 片数，
+      # 片数由这里决定，脚本经 ${{ strategy.job-total }} 收到。
+      # 为什么是 6 而不是 3：稳定哈希按文件数均分，而 160 个文件的耗时差 2–5 倍，
+      # 实测 3 片 = 255.7s/410.5s/180.9s，最慢一片把墙钟顶到 8m20s；6 片时单件最多
+      # 33 个文件，稳定哈希下最慢片约 4min（实测见 changelog.d/373.md）。
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # 判据/锚点要 main 基线，fetch-depth: 0 不省。
           fetch-depth: 0
       # Defender 实时扫描会让 test spawn 的成片子进程拿到 EPERM 假红。
       # 排除 TEMP 与 workspace 后把实际生效的 ExclusionPath 打出来自证；
@@ -91,31 +147,43 @@ jobs:
           cache: npm
       - name: Install dependencies
         run: npm ci
-      # #365：让 CI 自己量自己 —— 脚本每轮把实测耗时写回 .Concerto/cache/shard-durations.json，
-      # 这里把它跨 run 缓存下来，下一轮 restore-keys 按前缀命中最近一份，装箱依据就逐轮变成
-      # 这台 runner 的实测值（种子表退化成冷启动先验）。不用本地跑一小时再固化比例：
-      # 本地表对 CI 系统性高估 2.5–3.8×，那样等于把错的比例刻进仓库。
-      # key 带 run_id 才有唯一 key 可保存（cache 条目不可变）；restore-keys 前缀永远命中最新一份。
-      # 作用域（GitHub 规则，不是我们能改的）：PR 里的 run 只能命中「本分支 / base 分支 / 默认分支」的
-      # cache，跨 PR 不共享 —— 所以两级 restore-keys：先找本分支，找不到回落全局（PR 因此能命中
-      # base 分支的 cache，而不是每个 PR 都从种子冷启动）。别为此换 pull_request_target 或往默认
-      # 分支 push cache，那是权限升级，不值得。
-      - name: Restore shard durations
-        uses: actions/cache@v4
-        with:
-          path: .Concerto/cache/shard-durations.json
-          key: shard-durations-${{ github.ref_name }}-${{ github.run_id }}
-          restore-keys: |
-            shard-durations-${{ github.ref_name }}-
-            shard-durations-
-      - name: Run tests
+      # 每个分片都先跑约束自检（`npm test` 的第一段），再跑本片 —— 必需检查 `test` 的口径与 `npm test`
+      # 保持一致：自检在任一片红都算红，不能因为「只有别的片跑自检」而漏出去。
+      # bash 而不是 pwsh：`node A && node B` 在 pwsh 里 A 失败不中断脚本（GitHub 只看最后一条的退出码）。
+      - name: Run tests (shard ${{ matrix.shard }}/${{ strategy.job-total }})
+        shell: bash
         env:
-          # 【止血，不是终局】#365 实测（run 52055360081）：三片文件数 49/52/53，耗时却 600s(被砍)/
-          # 494s/323s —— 按文件数装箱和真实成本无关。装箱依据已改成 test/shard-durations.json 的
-          # 实测耗时（scripts/run-tests-sharded.mjs），这里把单组上限抬到 25min：
-          # GitHub runner 2 核、本仓并发退化系数 4.4–5.3×，脚本默认的 900s 在这台机器上也未必够。
-          # 超时与预算由 CI 给（脚本默认值只做本地兜底）；测试架构改造（拆 git 夹具、减子进程
-          # spawn）完成后，这两个值都要降回去。
-          CONCERTO_TEST_SHARDS: '3'
+          # 单片上限 25min；组内并发保持 1（乱开并发本仓实测越开越慢，见脚本文件头）。
           CONCERTO_TEST_SHARD_TIMEOUT_MS: '1500000'
-        run: npm run test
+        run: |
+          set -euo pipefail
+          node scripts/self-check-constraints.mjs
+          node scripts/run-tests-sharded.mjs --shard ${{ matrix.shard }}/${{ strategy.job-total }}
+
+  # 分支保护依赖的必需检查名就叫 `test`（docs/collaboration.md「PR 模式」）。
+  # matrix 会把分片检查名变成 `shard (1)`/`shard (2)`/`shard (3)` —— 若没有这个汇总 job，名为 `test`
+  # 的必需检查会永远 pending，等于把合并全堵死。所以汇总 job 的 **job id 与 name 都叫 `test`**：
+  # needs 全部分片，任一分片非 success 就红；docs-only 跳过、分片被取消/跳过也都由这里给结论。
+  test:
+    name: test
+    needs: [detect, shard]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Aggregate shard results
+        shell: bash
+        env:
+          DOCS_ONLY: ${{ needs.detect.outputs.docs_only }}
+          SHARD_RESULT: ${{ needs.shard.result }}
+        run: |
+          set -euo pipefail
+          echo "docs_only=${DOCS_ONLY:-<none>} shard=${SHARD_RESULT}"
+          if [ "$DOCS_ONLY" = "true" ]; then
+            echo "docs-only change: shards skipped by design, 'test' is green"
+            exit 0
+          fi
+          if [ "$SHARD_RESULT" != "success" ]; then
+            echo "shard result=$SHARD_RESULT: matrix 任一分片失败/取消/跳过 = 失败"
+            exit 1
+          fi
+          echo "all shards passed"
