@@ -17,6 +17,7 @@ import { buildMergeTool } from '../lib/tools-merge.js';
 import { getIssue, upsertIssue } from '../lib/concerto-store.js';
 import { runCommand as rc } from '../lib/runner.js';
 import { MERGE_TEST_TIMEOUT_DEFAULT_MS, mergeTestTimeoutMs } from '../lib/concerto-gates-merge.js';
+import { buildStateTool } from '../lib/tools-basic.js';
 
 /** #93：判据闸是一次性子进程（现读盘上引擎）。假闸只该替身 npm，不该替身「跑判据」——
  *  这里让 CLI 命令照走真 runner，断言仍测合并语义。 */
@@ -83,6 +84,14 @@ async function commitCopy(wt) {
 function cleanup(repo) {
   rmSync(repo, { recursive: true, force: true });
   rmSync(join(repo, '..', `${repo.split(/[\\/]/).pop()}-wt`), { recursive: true, force: true });
+}
+
+/** #369：工作流必须提交进主仓 —— 只写文件会被漂移闸拦（USER_DRIFT）。 */
+async function commitWorkflow(repo, name = 'ci.yml') {
+  mkdirSync(join(repo, '.github', 'workflows'), { recursive: true });
+  writeFileSync(join(repo, '.github', 'workflows', name), 'on: [push, pull_request]\njobs: {}\n');
+  const r = await rc(`git -C "${repo}" add -A && git -C "${repo}" -c user.name=t -c user.email=t@t commit -q -m ci-workflow`, { timeoutMs: 60000 });
+  if (r.code !== 0) throw new Error(`commit workflow => ${r.code} ${r.stderr}`);
 }
 
 test('测试闸①：npm test 通过 → 继续合并，回执带通过注记', async () => {
@@ -1208,5 +1217,168 @@ test('测试闸⑲（#343）：测试超时默认 900000ms，CONCERTO_MERGE_TEST
   } finally {
     restoreEnv();
     cleanup(envRepo.repo);
+  }
+});
+
+// #369：prMode 下本地全量让位给 CI —— 以前每单都靠主管手工 skipTest 合并，回执写「跳过测试」
+// 而事实是 CI 在跑。判定只认「主仓 .github/workflows 下有 *.yml/*.yaml」+ prMode 两个事实。
+test('测试闸⑳：prMode + 有 CI 工作流 → 本地不跑，码是 TEST_DELEGATED_TO_CI', async () => {
+  const { repo, wt, issue, gate } = await makeRepo('delegate');
+  try {
+    writeFileSync(join(wt, 'package.json'), JSON.stringify({ name: 'x', scripts: { test: 'exit 1' } }));
+    await commitCopy(wt);
+    await commitWorkflow(repo);
+    const calls = [];
+    const res = await mergeWorkspace({
+      issue, dir: repo, prMode: true,
+      runCommand: gate(() => ({ code: 1, timedOut: false, stdout: 'not ok\n', stderr: '' }), calls),
+    });
+    assert.equal(res.ok, true, `交给 CI 后本地闸应放行：${JSON.stringify(res)}`);
+    assert.equal(res.pr, true, 'prMode 成功回执应标 pr:true');
+    assert.equal(calls.length, 0, 'prMode + 有工作流时本地不许跑测试');
+    assert.ok((res.note ?? '').includes('TEST_DELEGATED_TO_CI'), `回执应带这次让位的码：${res.note ?? ''}`);
+    assert.ok((res.note ?? '').includes('假定 CI 会跑'), `回执照实写「假定」，不能写成「已通过」：${res.note ?? ''}`);
+    const row = await getIssue(repo, '69');
+    assert.equal(row?.gate?.test?.why, 'delegated-to-ci', `账本应记让位：${JSON.stringify(row?.gate?.test)}`);
+    assert.equal(row?.gate?.test?.code, 'TEST_DELEGATED_TO_CI', 'gate.test.code 要能被 code_state/审校看见');
+    // 让位不是判负：`gate.code` 是归因入口（signalFromIssue 只读它），不许被这次放行占住。
+    assert.notEqual(row?.gate?.code, 'TEST_DELEGATED_TO_CI', `gate.code 不许写让位码：${JSON.stringify(row?.gate)}`);
+    assert.equal(row?.gate?.test?.ranOn, null, '本地没跑：ranOn 必须是 null');
+    assert.deepEqual(row?.gate?.test?.workflows, ['ci.yml'], '回执/账本要写清是哪份工作流');
+    assert.ok(Array.isArray(row?.gate?.trace) && row.gate.trace.some((t) => t.result === 'TEST_DELEGATED_TO_CI'), `trace 应记这次让位：${JSON.stringify(row?.gate?.trace)}`);
+    // 台账视图（code_state）里要看得见「测试闸交 CI」—— 不靠 gateHits（让位刻意不计命中）。
+    const view = String((await buildStateTool({ workDir: () => repo }).execute({}, {}))?.report ?? '');
+    assert.ok(view.includes('测试闸 交CI'), `code_state 要看得见让位：${view}`);
+  } finally {
+    cleanup(repo);
+  }
+});
+
+test('测试闸㉑：prMode 但仓库没有 CI 工作流 → 照旧真跑本地测试', async () => {
+  const { repo, wt, issue, gate } = await makeRepo('delegate-nowf');
+  try {
+    writeFileSync(join(wt, 'package.json'), JSON.stringify({ name: 'x', scripts: { test: 'node -e ""' } }));
+    await commitCopy(wt);
+    const calls = [];
+    const res = await mergeWorkspace({
+      issue, dir: repo, prMode: true,
+      runCommand: gate(() => ({ code: 0, timedOut: false, stdout: 'ok\n', stderr: '' }), calls),
+    });
+    assert.equal(res.ok, true, `应放行：${JSON.stringify(res)}`);
+    assert.equal(calls.length, 1, '没有工作流就没有机器闸，本地必须真跑（别悄悄放行）');
+    assert.ok(!(res.note ?? '').includes('TEST_DELEGATED_TO_CI'), `没工作流不该记让位：${res.note ?? ''}`);
+    const row = await getIssue(repo, '69');
+    assert.equal(row?.gate?.test?.ranOn, 'merge-tree', '本地跑了就记合并树');
+  } finally {
+    cleanup(repo);
+  }
+});
+
+test('测试闸㉒：非 prMode + 有 CI 工作流 → 照旧真跑本地测试', async () => {
+  const { repo, wt, issue, gate } = await makeRepo('no-prmode');
+  try {
+    writeFileSync(join(wt, 'package.json'), JSON.stringify({ name: 'x', scripts: { test: 'node -e ""' } }));
+    await commitCopy(wt);
+    await commitWorkflow(repo);
+    const calls = [];
+    const res = await mergeWorkspace({
+      issue, dir: repo,
+      runCommand: gate(() => ({ code: 0, timedOut: false, stdout: 'ok\n', stderr: '' }), calls),
+    });
+    assert.equal(res.ok, true, `应放行：${JSON.stringify(res)}`);
+    assert.equal(res.pr, undefined, '非 prMode 走本地合并');
+    assert.equal(calls.length, 1, '本地合并路径仍由本地测试把关（工作流不影响它）');
+    const row = await getIssue(repo, '69');
+    assert.equal(row?.gate?.test?.ranOn, 'merge-tree', '本地跑了就记合并树');
+  } finally {
+    cleanup(repo);
+  }
+});
+
+test('测试闸㉓：显式 skipTest 优先于让位 —— 走 skipTest 分支，回执里没有让位码', async () => {
+  const { repo, wt, issue, gate } = await makeRepo('delegate-skip');
+  try {
+    writeFileSync(join(wt, 'package.json'), JSON.stringify({ name: 'x', scripts: { test: 'exit 1' } }));
+    await commitCopy(wt);
+    await commitWorkflow(repo);
+    const calls = [];
+    const res = await mergeWorkspace({
+      issue, dir: repo, prMode: true, skipTest: true, agent: ROOT_AGENT,
+      runCommand: gate(() => ({ code: 1, timedOut: false, stdout: 'not ok\n', stderr: '' }), calls),
+    });
+    assert.equal(res.ok, true, `skipTest 应放过：${JSON.stringify(res)}`);
+    assert.equal(calls.length, 0, 'skipTest 也不跑');
+    assert.ok((res.note ?? '').includes('skipTest=true'), `跳过注记照旧：${res.note ?? ''}`);
+    assert.ok(!(res.note ?? '').includes('TEST_DELEGATED_TO_CI'), `显式跳过不复用让位的措辞：${res.note ?? ''}`);
+    const row = await getIssue(repo, '69');
+    assert.equal(row?.gate?.test?.why, 'skipTest=true', `跳过的原因不许被让位顶掉：${JSON.stringify(row?.gate?.test)}`);
+    assert.ok(row?.testSkip?.at, `跳过仍要留痕 testSkip：${JSON.stringify(row?.testSkip)}`);
+  } finally {
+    cleanup(repo);
+  }
+});
+
+// #369 收口：审校覆盖不足（0 < executed < total）在 prMode + CI 下不再是死结 ——
+// 「那份没跑到的验证由谁承担」统一认让位码：本地合并树，或 PR 的 `test` 检查。
+// 只放开「覆盖不足」这一条：审校 verdict / 判据闸 / 审计 FAIL 照旧各拒各的（㉕ 钉住非 prMode 仍拒）。
+test('测试闸㉔：prMode + 工作流 + 审校部分覆盖 → 不判 REVIEW_PARTIAL，未跑部分交 CI', async () => {
+  const { repo, issue, gate } = await makeRepo('partial-ci');
+  try {
+    await commitWorkflow(repo);
+    const calls = [];
+    const res = await mergeWorkspace({
+      issue: {
+        ...issue,
+        review: {
+          verdict: 'PASS',
+          by: 'reviewer-1',
+          at: new Date().toISOString(),
+          report: '沙箱里起不了 node --test，只跑了 24 条\nTEST-COVERAGE: executed=24/27',
+          sandbox: { mode: 'workspace-write', spawnBlocked: true },
+        },
+      },
+      dir: repo, prMode: true,
+      runCommand: gate(() => ({ code: 1, timedOut: false, stdout: 'not ok\n', stderr: '' }), calls),
+    });
+    assert.equal(res.ok, true, `部分覆盖 + 让位码应放行（以前卡 REVIEW_PARTIAL）：${JSON.stringify(res)}`);
+    assert.notEqual(res.code, 'REVIEW_PARTIAL', '让位码在场时不再判 REVIEW_PARTIAL');
+    assert.equal(calls.length, 0, '交给 CI 时本地不跑测试');
+    assert.ok((res.note ?? '').includes('由 CI 的 `test` 检查承担'), `注记要写清谁承担：${res.note ?? ''}`);
+    assert.ok((res.note ?? '').includes('24/27'), `注记要点名覆盖数：${res.note ?? ''}`);
+    const row = await getIssue(repo, '69');
+    assert.equal(row?.reviewPartial?.satisfiedBy, 'ci-test-check', `台账如实记替代证据的提供方：${JSON.stringify(row?.reviewPartial)}`);
+    assert.equal(row?.reviewPartial?.executed, 24);
+    assert.equal(row?.reviewPartial?.total, 27);
+    assert.deepEqual(row?.reviewPartial?.workflows, ['ci.yml']);
+  } finally {
+    cleanup(repo);
+  }
+});
+
+test('测试闸㉕：非 prMode + 审校部分覆盖 → 仍 REVIEW_PARTIAL 拒（闸没被拆）', async () => {
+  const { repo, issue, gate } = await makeRepo('partial-local');
+  try {
+    // 没有 package.json → 测试闸判 TEST_SKIPPED、真跑不到 npm test；替身只用来兜 git 与判据子进程。
+    const calls = [];
+    const res = await mergeWorkspace({
+      issue: {
+        ...issue,
+        review: {
+          verdict: 'PASS',
+          by: 'reviewer-1',
+          at: new Date().toISOString(),
+          report: '只跑了 24 条\nTEST-COVERAGE: executed=24/27',
+          sandbox: { mode: 'workspace-write', spawnBlocked: true },
+        },
+      },
+      dir: repo,
+      runCommand: gate(() => ({ code: 1, timedOut: false, stdout: 'not ok\n', stderr: '' }), calls),
+    });
+    assert.equal(calls.length, 0, '没有 test 脚本 → 不该跑 npm test');
+    assert.equal(res.ok, false, `没有让位码就没有替代证据，照旧拒：${JSON.stringify(res)}`);
+    assert.equal(res.code, 'REVIEW_PARTIAL');
+    assert.ok(String(res.reason ?? '').includes('24/27'), `回执要点名覆盖数：${res.reason ?? ''}`);
+  } finally {
+    cleanup(repo);
   }
 });
