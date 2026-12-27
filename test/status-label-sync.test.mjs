@@ -1,6 +1,7 @@
 // #298 GitHub 真源同步：status:* 标签 ↔ 本地状态、assignee 认领、本地→远端只动机器标签、新 issue 落行幂等。
 // 全部走真实导出函数 + 替身（fetch / deps），不碰真实网络。
 import './helpers/coordinate-home.mjs';
+import { overrideGithubFetch } from '../lib/concerto-gh-http.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, readFileSync, existsSync } from 'node:fs';
@@ -310,14 +311,13 @@ test('GitHub 新 issue 落本地缓存行：source github、本地新 id、githu
 test('settleIssue（合并/失败/中止主干）：结算改状态 → 推 status:* 标签；写回失败只告警、结算不翻', withRoot(async (root) => {
   await saveGithub(root, { repo: 'acme/app' });
   await upsertIssue(root, { id: '8', title: 'x', source: 'github', githubNumber: '88', status: 'REVIEW' });
-  const origFetch = globalThis.fetch;
   const calls = [];
-  globalThis.fetch = async (url, init = {}) => {
+  overrideGithubFetch(async (url, init = {}) => {
     const method = String(init.method ?? 'GET').toUpperCase();
     calls.push({ method, url });
     if (method === 'GET') return res(200, { labels: ['status:review'] });
     return res(200, {});
-  };
+  });
   try {
     const out = await settleIssue(root, '8', { ok: true, merged: true, report: '' });
     assert.equal(out.status, 'DONE');
@@ -325,11 +325,10 @@ test('settleIssue（合并/失败/中止主干）：结算改状态 → 推 stat
     assert.ok(calls.some((c) => c.method === 'GET' && /\/issues\/88$/.test(c.url)));
     assert.ok(calls.some((c) => c.method === 'POST' && /\/issues\/88\/labels$/.test(c.url)));
     assert.ok(calls.some((c) => c.method === 'DELETE' && c.url.endsWith('/labels/status%3Areview')));
-  } finally { globalThis.fetch = origFetch; }
+  } finally { overrideGithubFetch(null); }
 
   await upsertIssue(root, { id: '9', title: 'y', source: 'github', githubNumber: '99', status: 'RUNNING' });
-  const origFetch2 = globalThis.fetch;
-  globalThis.fetch = async () => res(500, {});
+  overrideGithubFetch(async () => res(500, {}));
   try {
   const out2 = await settleIssue(root, '9', { ok: false, error: 'boom', report: '' });
     assert.equal(out2.ok, true, '标签失败不翻结算');
@@ -337,25 +336,24 @@ test('settleIssue（合并/失败/中止主干）：结算改状态 → 推 stat
     assert.match(out2.note ?? '', /GitHub 状态标签未同步/);
     assert.notEqual(out2.statusLabelSynced, true, '标签同步失败不得回报已同步');
     assert.equal((await getIssue(root, '9')).status, 'FAILED', '本地状态保留');
-  } finally { globalThis.fetch = origFetch2; }
+  } finally { overrideGithubFetch(null); }
 }));
 
 test('settleIssue 会话级配置：只配会话也能同步；只配工作区向后兼容；都无时回执有可见告警', async () => {
   const roots = [];
   const makeRoot = () => { const r = mkdtempSync(join(tmpdir(), 'cs-298-')); roots.push(r); return r; };
-  const origFetch = globalThis.fetch;
   try {
     // 1) 仅会话级
     const r1 = makeRoot();
     await saveSessionGithub(r1, 'sid-298', { repo: 'acme/app' });
     await upsertIssue(r1, { id: '8', title: 'x', source: 'github', githubNumber: '88', status: 'REVIEW' });
     let calls = [];
-    globalThis.fetch = async (url, init = {}) => {
+    overrideGithubFetch(async (url, init = {}) => {
       const method = String(init.method ?? 'GET').toUpperCase();
       calls.push({ method, url: String(url) });
       if (method === 'GET') return res(200, { labels: ['status:review'] });
       return res(200, {});
-    };
+    });
     const out = await settleIssue(r1, '8', { ok: true, merged: true, report: '', sessionId: 'sid-298' });
     assert.equal(out.status, 'DONE');
     assert.match(out.note ?? '', /GitHub 状态标签已同步 → status:done/);
@@ -376,17 +374,17 @@ test('settleIssue 会话级配置：只配会话也能同步；只配工作区�
     const r3 = makeRoot();
     await upsertIssue(r3, { id: '8', title: 'x', source: 'github', githubNumber: '88', status: 'REVIEW' });
     calls = [];
-    globalThis.fetch = async (url, init = {}) => {
+    overrideGithubFetch(async (url, init = {}) => {
       calls.push({ method: String(init.method ?? 'GET').toUpperCase(), url: String(url) });
       return res(500, {});
-    };
+    });
     const out3 = await settleIssue(r3, '8', { ok: true, merged: true, report: '' });
     assert.equal(out3.status, 'DONE');
     assert.match(out3.note ?? '', /GitHub 状态标签未同步/);
     assert.match(out3.note ?? '', /未找到会话或工作区的 GitHub 仓库配置/);
     assert.equal(calls.length, 0, '无配置不联网');
   } finally {
-    globalThis.fetch = origFetch;
+    overrideGithubFetch(null);
     for (const r of roots) rmSync(r, { recursive: true, force: true });
   }
 });
@@ -476,8 +474,7 @@ test('watcher：PR 合并 → 本地 DONE → 回写 status:done 一次；下轮
   };
   const remoteIssue = { number: 12, node_id: 'I_12', state: 'open', state_reason: null, title: 't', body: 'b', labels: [{ name: 'status:review' }], updated_at: 't2' };
   const calls = [];
-  const origFetch = globalThis.fetch;
-  globalThis.fetch = watcherMockFetch({ remoteIssue, calls });
+  overrideGithubFetch(watcherMockFetch({ remoteIssue, calls }));
   try {
     const deps = { ghCache: new Map(), issueStore: { loadIssues }, githubRunCommand, ensureConcerto: async () => {} };
     const first = await runGithubSync(root, null, { repo: 'acme/app' }, deps);
@@ -493,7 +490,7 @@ test('watcher：PR 合并 → 本地 DONE → 回写 status:done 一次；下轮
     const second = await runGithubSync(root, null, { repo: 'acme/app' }, deps);
     assert.equal(second.ok, true, JSON.stringify(second));
     assert.equal(labelWrites().length, before, '已收敛后不重复写标签');
-  } finally { globalThis.fetch = origFetch; }
+  } finally { overrideGithubFetch(null); }
 }));
 
 test('watcher：多枚 status:* 冲突 → 告警 + 收敛成单标签，不覆盖本地', withRoot(async (root) => {
@@ -505,8 +502,7 @@ test('watcher：多枚 status:* 冲突 → 告警 + 收敛成单标签，不覆�
   });
   const remoteIssue = { number: 12, node_id: 'I_12', state: 'open', state_reason: null, title: 't', body: 'b', labels: [{ name: 'status:ready' }, { name: 'status:done' }], updated_at: 't2' };
   const calls = [];
-  const origFetch = globalThis.fetch;
-  globalThis.fetch = watcherMockFetch({ remoteIssue, calls });
+  overrideGithubFetch(watcherMockFetch({ remoteIssue, calls }));
   try {
     const out = await runGithubSync(root, null, { repo: 'acme/app' }, { ghCache: new Map(), issueStore: { loadIssues }, githubRunCommand: async () => ({ code: 1, stdout: '', stderr: '' }), ensureConcerto: async () => {} });
     assert.equal(out.ok, true, JSON.stringify(out));
@@ -514,7 +510,7 @@ test('watcher：多枚 status:* 冲突 → 告警 + 收敛成单标签，不覆�
     assert.equal((await getIssue(root, '5')).status, 'READY');
     assert.ok(calls.some((c) => c.method === 'DELETE' && c.url.endsWith('/labels/status%3Adone')), '冲突要收敛：删掉多余 status:*');
     assert.equal(calls.some((c) => c.method === 'POST' && c.url.endsWith('/labels')), false, '目标标签已在，不重复加');
-  } finally { globalThis.fetch = origFetch; }
+  } finally { overrideGithubFetch(null); }
 }));
 
 test('reconcile：远端重开优先于旧 status:* 标签（DONE/REVIEW 起点都不被 fromLabel 翻回旧状态）', () => {
@@ -552,8 +548,7 @@ test('watcher：远端重开 + 旧 status:done 标签 → 本地回 READY 不被
       number: 12, node_id: 'I_12', state: 'open', state_reason: null, title: 't', body: 'b',
       labels: labelNames.map((name) => ({ name })), updated_at: 't2',
     });
-    const origFetch = globalThis.fetch;
-    globalThis.fetch = async (url, init = {}) => {
+    overrideGithubFetch(async (url, init = {}) => {
       const method = String(init.method ?? 'GET').toUpperCase();
       const u = String(url);
       calls.push({ method, url: u, body: init.body ? JSON.parse(init.body) : undefined });
@@ -572,7 +567,7 @@ test('watcher：远端重开 + 旧 status:done 标签 → 本地回 READY 不被
         return res(200, {});
       }
       return res(200, {});
-    };
+    });
     try {
       const deps = { ghCache: new Map(), issueStore: { loadIssues }, githubRunCommand: async () => ({ code: 1, stdout: '', stderr: '' }), ensureConcerto: async () => {} };
       const first = await runGithubSync(dir, null, { repo: 'acme/app' }, deps);
@@ -587,7 +582,7 @@ test('watcher：远端重开 + 旧 status:done 标签 → 本地回 READY 不被
       assert.equal((await getIssue(dir, '5')).status, 'READY', '下一轮不被旧标签翻回 DONE');
       assert.equal(calls.filter((c) => /\/issues\/12\/labels/.test(c.url)).length, writes, '收敛后不重复写标签');
     } finally {
-      globalThis.fetch = origFetch;
+      overrideGithubFetch(null);
       rmSync(dir, { recursive: true, force: true });
     }
   }
@@ -607,8 +602,7 @@ test('watcher：标签回写失败 → 下一轮无 setStatus 动作也重试收
   };
   const remoteIssue = { number: 12, node_id: 'I_12', state: 'open', state_reason: null, title: 't', body: 'b', labels: [{ name: 'status:review' }], updated_at: 't2' };
   const calls = [];
-  const origFetch = globalThis.fetch;
-  globalThis.fetch = watcherMockFetch({ remoteIssue, calls, failLabelPostTimes: 1 });
+  overrideGithubFetch(watcherMockFetch({ remoteIssue, calls, failLabelPostTimes: 1 }));
   try {
     const deps = { ghCache: new Map(), issueStore: { loadIssues }, githubRunCommand, ensureConcerto: async () => {} };
     const first = await runGithubSync(root, null, { repo: 'acme/app' }, deps);
@@ -625,7 +619,7 @@ test('watcher：标签回写失败 → 下一轮无 setStatus 动作也重试收
     const third = await runGithubSync(root, null, { repo: 'acme/app' }, deps);
     assert.equal(third.ok, true, JSON.stringify(third));
     assert.equal(calls.filter((c) => /\/issues\/12\/labels/.test(c.url)).length, writes, '收敛成功后不再重复写');
-  } finally { globalThis.fetch = origFetch; }
+  } finally { overrideGithubFetch(null); }
 }));
 
 test('watcher：标签驱动被本地守卫拒绝 → 状态不被回退，标签纠回本地状态', withRoot(async (root) => {
@@ -637,15 +631,14 @@ test('watcher：标签驱动被本地守卫拒绝 → 状态不被回退，标�
   });
   const remoteIssue = { number: 12, node_id: 'I_12', state: 'open', state_reason: null, title: 't', body: 'b', labels: [{ name: 'status:ready' }], updated_at: 't2' };
   const calls = [];
-  const origFetch = globalThis.fetch;
-  globalThis.fetch = watcherMockFetch({ remoteIssue, calls });
+  overrideGithubFetch(watcherMockFetch({ remoteIssue, calls }));
   try {
     const out = await runGithubSync(root, null, { repo: 'acme/app' }, { ghCache: new Map(), issueStore: { loadIssues }, githubRunCommand: async () => ({ code: 1, stdout: '', stderr: '' }), ensureConcerto: async () => {} });
     assert.equal(out.ok, true, JSON.stringify(out));
     assert.equal((await getIssue(root, '5')).status, 'RUNNING', '本地 RUNNING 不被标签打回 READY');
     assert.ok(calls.some((c) => c.method === 'POST' && c.url.endsWith('/issues/12/labels') && c.body?.labels?.[0] === 'status:running'), '标签纠回本地状态');
     assert.ok(calls.some((c) => c.method === 'DELETE' && c.url.endsWith('/labels/status%3Aready')));
-  } finally { globalThis.fetch = origFetch; }
+  } finally { overrideGithubFetch(null); }
 }));
 
 test('watcher：标签收敛只处理当前绑定仓库的单，别仓同号 issue 不会被写标签', withRoot(async (root) => {
@@ -665,8 +658,7 @@ test('watcher：标签收敛只处理当前绑定仓库的单，别仓同号 iss
   });
   const remoteIssue = { number: 12, node_id: 'I_12', state: 'open', state_reason: null, title: 't', body: 'b', labels: [{ name: 'status:ready' }], updated_at: 't2' };
   const calls = [];
-  const origFetch = globalThis.fetch;
-  globalThis.fetch = watcherMockFetch({ remoteIssue, calls });
+  overrideGithubFetch(watcherMockFetch({ remoteIssue, calls }));
   try {
     const out = await runGithubSync(root, null, { repo: 'acme/app' }, { ghCache: new Map(), issueStore: { loadIssues }, githubRunCommand: async () => ({ code: 1, stdout: '', stderr: '' }), ensureConcerto: async () => {} });
     assert.equal(out.ok, true, JSON.stringify(out));
@@ -674,7 +666,7 @@ test('watcher：标签收敛只处理当前绑定仓库的单，别仓同号 iss
     assert.equal(labelUrls.length, 0, `别仓同号 issue 不应触发标签请求：${JSON.stringify(labelUrls)}`);
     assert.equal(calls.some((c) => c.method === 'GET' && /\/issues\/12$/.test(c.url)), false, '不应对别仓单做标签 GET');
     assert.equal((await getIssue(root, '6')).status, 'DONE', '别仓单的本地状态不被当前仓库轮询改动');
-  } finally { globalThis.fetch = origFetch; }
+  } finally { overrideGithubFetch(null); }
 }));
 
 test('watcher：自动轮询里标签回写失败落盘到 remote-writeback-warnings.jsonl', withRoot(async (root) => {
@@ -686,15 +678,14 @@ test('watcher：自动轮询里标签回写失败落盘到 remote-writeback-warn
     remoteSnapshot: { title: 't', body: 'b', labels: [] },
   });
   const remoteIssue = { number: 12, node_id: 'I_12', state: 'open', state_reason: null, title: 't', body: 'b', labels: [], updated_at: 't2' };
-  const origFetch = globalThis.fetch;
-  globalThis.fetch = async (url, init = {}) => {
+  overrideGithubFetch(async (url, init = {}) => {
     const method = String(init.method ?? 'GET').toUpperCase();
     const u = String(url);
     if (u.includes('/issues?')) return res(200, [remoteIssue]);
     if (method === 'GET' && /\/issues\/12$/.test(u)) return res(200, remoteIssue);
     if (method === 'POST' && u.endsWith('/labels')) return res(500, {});
     return res(200, {});
-  };
+  });
   try {
     const out = await runGithubSync(root, null, { repo: 'acme/app' }, { ghCache: new Map(), issueStore: { loadIssues }, githubRunCommand: async () => ({ code: 1, stdout: '', stderr: '' }), ensureConcerto: async () => {} });
     assert.equal(out.ok, true, JSON.stringify(out));
@@ -703,15 +694,14 @@ test('watcher：自动轮询里标签回写失败落盘到 remote-writeback-warn
     assert.equal(existsSync(warningFile), true, '告警要落盘留痕');
     const entries = readFileSync(warningFile, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
     assert.ok(entries.some((e) => e.type === 'status-label-sync' && e.id === '777' && e.at), '自动轮询的标签失败要有持久留痕');
-  } finally { globalThis.fetch = origFetch; }
+  } finally { overrideGithubFetch(null); }
 }));
 
 test('结算已同步标签后，writeBackIssue 跳过第二次标签同步（不重复 GET）', withRoot(async (root) => {
   await saveGithub(root, { repo: 'acme/app' });
   await upsertIssue(root, { id: '11', title: 'x', source: 'github', githubNumber: '111', status: 'REVIEW' });
   const calls = [];
-  const origFetch = globalThis.fetch;
-  globalThis.fetch = async (url, init = {}) => {
+  overrideGithubFetch(async (url, init = {}) => {
     const method = String(init.method ?? 'GET').toUpperCase();
     const u = String(url);
     calls.push({ method, url: u });
@@ -719,7 +709,7 @@ test('结算已同步标签后，writeBackIssue 跳过第二次标签同步（�
     if (method === 'POST' && u.endsWith('/comments')) return res(201, { html_url: 'c/1' });
     if (method === 'GET' && /\/issues\/111$/.test(u)) return res(200, { labels: ['status:review'] });
     return res(200, {});
-  };
+  });
   try {
     const settled = await settleIssue(root, '11', { ok: true, merged: true, report: '' });
     assert.equal(settled.status, 'DONE');
@@ -731,11 +721,10 @@ test('结算已同步标签后，writeBackIssue 跳过第二次标签同步（�
     assert.equal(wb.ok, true, JSON.stringify(wb));
     assert.equal(wb.comment, true);
     assert.equal(labelApi().length, afterSettle, '已同步过就不再发第二次标签 GET/POST');
-  } finally { globalThis.fetch = origFetch; }
+  } finally { overrideGithubFetch(null); }
 }));
 
 test('写回失败 + 下一轮 fresh 抓取旧 status:* 标签：本地已推进的 REVIEW/APPROVING 不被回退，成功后清标记', async () => {
-  const origFetch = globalThis.fetch;
   try {
     for (const status of ['REVIEW', 'APPROVING']) {
       const dir = mkdtempSync(join(tmpdir(), 'cs-298-stale-'));
@@ -764,7 +753,7 @@ test('写回失败 + 下一轮 fresh 抓取旧 status:* 标签：本地已推进
 
         // 跑一轮 watcher：fresh 抓取旧标签，写回成功 → 远端收敛、标记清掉
         const labelNames = ['status:running'];
-        globalThis.fetch = async (url, init = {}) => {
+        overrideGithubFetch(async (url, init = {}) => {
           const method = String(init.method ?? 'GET').toUpperCase();
           const u = String(url);
           if (u.includes('/issues?')) return res(200, [{ ...remote, labels: labelNames.map((name) => ({ name })) }]);
@@ -782,7 +771,7 @@ test('写回失败 + 下一轮 fresh 抓取旧 status:* 标签：本地已推进
             return res(200, {});
           }
           return res(200, {});
-        };
+        });
         const deps = { ghCache: new Map(), issueStore: { loadIssues }, githubRunCommand: async () => ({ code: 1, stdout: '', stderr: '' }), ensureConcerto: async () => {} };
         const out = await runGithubSync(dir, null, { repo: 'acme/app' }, deps);
         assert.equal(out.ok, true, JSON.stringify(out));
@@ -791,12 +780,12 @@ test('写回失败 + 下一轮 fresh 抓取旧 status:* 标签：本地已推进
         assert.equal(row.statusLabelPending, '', '写回成功后清掉待收敛标记');
         assert.deepEqual(labelNames, [statusLabelFor(status)], `远端收敛到 ${statusLabelFor(status)}`);
       } finally {
-        globalThis.fetch = origFetch;
+        overrideGithubFetch(null);
         rmSync(dir, { recursive: true, force: true });
       }
     }
   } finally {
-    globalThis.fetch = origFetch;
+    overrideGithubFetch(null);
   }
 });
 
@@ -805,8 +794,7 @@ test('settleIssue 标签同步失败不回报 statusLabelSynced，同期 writeBa
   await upsertIssue(root, { id: '12', title: 'x', source: 'github', githubNumber: '120', status: 'REVIEW' });
   const calls = [];
   let failLabel = true;
-  const origFetch = globalThis.fetch;
-  globalThis.fetch = async (url, init = {}) => {
+  overrideGithubFetch(async (url, init = {}) => {
     const method = String(init.method ?? 'GET').toUpperCase();
     const u = String(url);
     calls.push({ method, url: u });
@@ -816,7 +804,7 @@ test('settleIssue 标签同步失败不回报 statusLabelSynced，同期 writeBa
     if (method === 'POST' && u.endsWith('/labels')) return failLabel ? res(500, {}) : res(200, {});
     if (method === 'DELETE' && u.includes('/labels/')) return res(200, {});
     return res(200, {});
-  };
+  });
   try {
     const settled = await settleIssue(root, '12', { ok: true, merged: true, report: '' });
     assert.equal(settled.status, 'DONE');
@@ -831,26 +819,25 @@ test('settleIssue 标签同步失败不回报 statusLabelSynced，同期 writeBa
     assert.equal(wb.ok, true, JSON.stringify(wb));
     assert.ok(calls.filter((c) => /\/issues\/120\/labels/.test(c.url)).length > before, '本轮由 writeBackIssue 补写标签');
     assert.equal((await getIssue(root, '12')).statusLabelPending, '', '补写成功后清待收敛标记');
-  } finally { globalThis.fetch = origFetch; }
+  } finally { overrideGithubFetch(null); }
 }));
 
 test('markRunning：派单受理写 RUNNING 主动回写 status:running 标签', withRoot(async (root) => {
   await saveGithub(root, { repo: 'acme/app' });
   await upsertIssue(root, { id: '6', title: 't', source: 'github', githubNumber: '61', status: 'READY' });
   const calls = [];
-  const origFetch = globalThis.fetch;
-  globalThis.fetch = async (url, init = {}) => {
+  overrideGithubFetch(async (url, init = {}) => {
     const method = String(init.method ?? 'GET').toUpperCase();
     const u = String(url);
     calls.push({ method, url: u, body: init.body ? JSON.parse(init.body) : undefined });
     if (method === 'GET' && /\/issues\/61$/.test(u)) return res(200, { labels: ['status:ready'] });
     return res(200, {});
-  };
+  });
   try {
     const out = await markRunning(root, '6', {});
     assert.equal(out.status, 'RUNNING');
     assert.equal((await getIssue(root, '6')).status, 'RUNNING');
     assert.ok(calls.some((c) => c.method === 'POST' && c.url.endsWith('/issues/61/labels') && c.body?.labels?.[0] === 'status:running'));
     assert.ok(calls.some((c) => c.method === 'DELETE' && c.url.endsWith('/labels/status%3Aready')));
-  } finally { globalThis.fetch = origFetch; }
+  } finally { overrideGithubFetch(null); }
 }));
