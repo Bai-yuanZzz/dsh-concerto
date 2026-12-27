@@ -89,7 +89,8 @@
     }
   },
   "scripts": {
-    "test": "node scripts/self-check-constraints.mjs && node --import ./test/helpers/coordinate-home.mjs --test test/*.test.mjs",
+    "test": "node scripts/self-check-constraints.mjs && node scripts/run-tests-sharded.mjs",
+    "test:single": "node scripts/self-check-constraints.mjs && node --import ./test/helpers/coordinate-home.mjs --test test/*.test.mjs",
     "selfcheck": "node scripts/self-check-constraints.mjs",
     "derive:constraints": "node scripts/derive-constraints.mjs",
     "smoke": "node -e \"import('./lib/index.js')\"",

@@ -46,7 +46,9 @@
 
 ## 仓库侧基础设施（本单落地）
 
-- `.github/workflows/ci.yml`：`pull_request` 与 `workflow_dispatch`，`windows-latest`，Node 24（本地实测 v24.22.1，vite 8 需 >=20.19/>=22.12），`npm ci` + `npm run test`。
+- `.github/workflows/ci.yml`：`pull_request` 与 `workflow_dispatch`，`windows-latest`（`timeout-minutes: 25`，全量测试约 9 分钟），Node 24（本地实测 v24.22.1，vite 8 需 >=20.19/>=22.12），`npm ci` + `npm run test`。
+- 同一 job 在 checkout 后先跑一步 `Exclude TEMP and workspace from Defender real-time scan`：把 `RUNNER_TEMP`/`TEMP`/`GITHUB_WORKSPACE` 加进 Defender 排除列表，压掉实时扫描导致的成片 EPERM 假红。该步 `continue-on-error: true` 且脚本末尾恒 `exit 0`——**排除失败不会把 CI 弄红**（旧 runner 上 Defender 可能被关），它只负责产出证据。
+- 排除是否真生效，唯一证据是日志里的 `DEFENDER EXCLUSION:` 行：`VERIFIED` 要求每个目标本身 `Test-Path` 是真目录、且归一化后出现在 `(Get-MpPreference).ExclusionPath` 里（两串文本相等不算数）；`NOT VERIFIED` 会带上 `not-a-dir:` 或 `missing:` 的具体路径。看 `gh run view <run-id> --log` 里那几行，别拿步骤变绿当已排除。
 - `.github/workflows/claim.yml`：`issue_comment` created，`actions/github-script`，权限 `issues: write`，评论内容/用户名一律从 `context.payload` 取，不经 `${{ }}` 拼入脚本；认领判定用 `issues.get` 读实时 issue（state 与 assignees），不用事件 payload 里的快照。
 - `.github/ISSUE_TEMPLATE/`：bug.yml、feature.yml、docs.yml、config.yml（`blank_issues_enabled: false`），表单含要解决什么、验收标准、写域、可选的怎么做，默认标签 `status:ready`。
 - `.github/pull_request_template.md`、`.github/CODEOWNERS`（`lib/**`、`scripts/**`、`.github/**` → `@white-gamerzzz`）。
