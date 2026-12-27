@@ -307,10 +307,26 @@ PR 模式里首次 PASS 落账时 PR 尚未创建，建 PR 落账后会补触发
   to be reported`），而 failure 会在修好、新提交已发 success 之后仍留在旧 sha 上误导人。
 - sha 取自 `gh pr view --json headRefOid`，**不取本地 HEAD**：rebase 后两者不同，拿本地 HEAD 盖章等于给别人的
   提交背书。非 OPEN 的 PR 不发。
+- **head 一变就要补盖**（否则「可绕过」变成「卡死」）：`gh pr update-branch`、外部往 PR 追提交、rebase 都会换掉
+  `headRefOid`，而盖章只有建 PR 那一处。`restampIfHeadMoved` 读当前 head 与台账 `prGateSha` 比对：**相同就一次
+  gh 写都不发**（幂等，别把状态史刷成噪音），不同且台账审校仍是 PASS、审计非 FAIL 才重盖并更新 `prGateSha`。
+  两个调用点：`auto-merge.js` 在 `update-branch` 成功后立刻补，`code_merge` 进合并前先补一次（覆盖外部追提交）。
+- 另外两个建 PR 入口（`concerto pr`、`/concerto-watch pr`）**不走四道闸，所以不许盖章**；回执会明说「本 PR 不会有
+  `gate/concerto`，必需检查生效后将无法合并，要能合并请走 `code_merge`」。
+- 状态描述要说实话：没 skip 写 `review+audit+constraints passed`；这次 `code_merge` 用了 `skipReview` /
+  `skipAudit` / `skipTest` 就写 `passed with skips: skipReview, skipTest` —— GitHub 上那句话不能比实际更硬。
+- 发状态失败（`PR_READ_FAILED` / `STATUS_POST_FAILED`）自动重试一次，再失败才留 warning 与手工补发命令，不阻断开 PR。
 - 手工 `gh pr create` 的 PR 走不到这个入口 → 永远拿不到 `gate/concerto` → 分支保护直接挡住。
 
-**分支保护**（本仓已开）：`test` + `gate/concerto` 两条必需检查都必须绿、分支必须最新（strict）、squash-only、
-linear history、无冲突。本仓的规则挂在 **ruleset**（`main`，id `29699797`）而不是 legacy
+**分支保护**（现状 vs 目标态，别把目标态写成现状）：
+
+- **现状**（写完这份文档、还没合 #375 时）：ruleset 的 `required_status_checks` 只有 `test`（`strict=true`，
+  分支必须最新），`required_approving_review_count=0`（不用人工批准的理由见上一段）。
+- **目标态**（#375 合进 main、插件能在 PR 上发状态之后）：`test` + `gate/concerto` 两条必需检查都必须绿、
+  分支必须最新（strict）、squash-only、linear history、无冲突。这条改动不在代码里 —— 合并后由人工对 ruleset
+  做一次整份 PUT（下一次接手的人先 `gh api …/rulesets/29699797` 确认当前值，别以为跑一遍插件就自动开好了）。
+
+本仓的规则挂在 **ruleset**（`main`，id `29699797`）而不是 legacy
 `branches/main/protection` 上：legacy 那个接口对 PATCH 直接 404（读得到、写不了），改规则要打 ruleset ——
 `gh api repos/<owner>/<repo>/rulesets/29699797` 取回全文，改 `required_status_checks`
 （`strict` + `required_status_checks[].context` 整个对象要带全，漏字段会被清空）后

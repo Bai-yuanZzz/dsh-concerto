@@ -10,7 +10,8 @@ import { loadPrMode, savePrMode, upsertIssue, getIssue, loadIssues } from '../li
 import { setAction } from '../lib/tools-concerto-set.js';
 import { OPS } from '../lib/ops.js';
 import { buildMergeTool } from '../lib/tools-merge.js';
-import { submitPrForIssue, createPr, postGateStatus } from '../lib/concerto-pr-create.js';
+import { submitPrForIssue, createPr, postGateStatus, restampIfHeadMoved, ungatedPrNote } from '../lib/concerto-pr-create.js';
+import { requestAutoMerge } from '../lib/auto-merge.js';
 import { reconcile } from '../lib/remote-sync.js';
 import { applyRemoteActions } from '../lib/watcher-remote.js';
 import { cleanupMergedPrCopies, runGithubSync } from '../lib/watcher-sync.js';
@@ -548,6 +549,7 @@ function makeReviewGh({ repo, calls, prNumber = 42, ownPr = false, openPr = null
           sha: path.split('/statuses/')[1] ?? '',
           state: pick(command, 'state'),
           context: pick(command, 'context'),
+          description: pick(command, 'description'),
         });
         return { code: 0, stdout: '{"state":"success"}', stderr: '' };
       }
@@ -586,6 +588,7 @@ test('#375 审校 PASS + prMode：过闸后给 PR 头提交盖 gate/concerto 成
     assert.equal(seen.statuses[0].state, 'success');
     assert.equal(seen.statuses[0].context, 'gate/concerto');
     assert.match(seen.statuses[0].path, /^repos\/acme\/app\/statuses\//);
+    assert.equal(seen.statuses[0].description, 'review+audit+constraints passed', '没用 skip 就照实写全都过了');
     assert.match(res.report, /gate\/concerto/, `回执要说清盖了哪条状态：${res.report}`);
   } finally {
     cleanup(repo);
@@ -672,4 +675,105 @@ test('#375 postGateStatus：状态落在 gh pr view 给的 headRefOid 上（不�
   });
   assert.equal(closed.ok, false);
   assert.equal(closed.code, 'PR_NOT_OPEN', '非 OPEN 不发状态（发了也挂在没人看的 PR 上）');
+});
+
+test('#375 restampIfHeadMoved：head 变了才补盖并写回 prGateSha，head 没变一次 gh 写都不发', async () => {
+  const head = 'aaaabbbbccccdddd';
+  const stored = [];
+  const store = async (dir, patch) => { stored.push(patch); return { ok: true }; };
+  const makeRun = (value) => {
+    const commands = [];
+    const run = async (command) => {
+      commands.push(command);
+      if (command[1] === 'pr' && command[2] === 'view') {
+        return { code: 0, stderr: '', stdout: JSON.stringify({ state: 'OPEN', headRefOid: value, url: 'https://github.com/acme/app/pull/11' }) };
+      }
+      return { code: 0, stdout: '{"state":"success"}', stderr: '' };
+    };
+    return { run, commands };
+  };
+  const gated = { id: '296', prNumber: '11', prGateSha: 'oldsha0000000000', review: { verdict: 'PASS' } };
+  const posts = (commands) => commands.filter((c) => Array.isArray(c) && c.includes('POST'));
+
+  const moved = makeRun(head);
+  const res = await restampIfHeadMoved({ dir: process.cwd(), issue: gated, run: moved.run, store });
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.equal(res.restamped, true, 'head 变了要重盖');
+  assert.equal(res.sha, head);
+  assert.equal(posts(moved.commands).length, 1, `应补盖一次：${JSON.stringify(posts(moved.commands))}`);
+  assert.ok(posts(moved.commands)[0].includes(`repos/acme/app/statuses/${head}`), '盖章对象是新 head');
+  assert.equal(stored.at(-1).prGateSha, head, '新 sha 要写回台账');
+
+  const same = makeRun(head);
+  const again = await restampIfHeadMoved({ dir: process.cwd(), issue: { ...gated, prGateSha: head }, run: same.run, store });
+  assert.equal(again.unchanged, true, 'head 没变就是不变更');
+  assert.equal(posts(same.commands).length, 0, 'head 没变不许重复盖章（会把状态史刷成噪音）');
+
+  const notGated = makeRun(head);
+  const refused = await restampIfHeadMoved({ dir: process.cwd(), issue: { ...gated, review: { verdict: 'FAIL' } }, run: notGated.run, store });
+  assert.equal(refused.ok, false);
+  assert.equal(refused.code, 'NOT_GATED', '审校不是 PASS 不给新 head 盖章：那是替没审过的提交背书');
+  assert.equal(posts(notGated.commands).length, 0);
+});
+
+test('#375 postGateStatus：gh 侧失败重试一次，仍失败才报错', async () => {
+  let attempts = 0;
+  const run = async (command) => {
+    if (command[1] === 'pr' && command[2] === 'view') {
+      return { code: 0, stderr: '', stdout: JSON.stringify({ state: 'OPEN', headRefOid: 'abcdef1234567890', url: 'https://github.com/acme/app/pull/9' }) };
+    }
+    attempts += 1;
+    return attempts === 1 ? { code: 1, stdout: '', stderr: 'HTTP 502' } : { code: 0, stdout: '{"state":"success"}', stderr: '' };
+  };
+  const res = await postGateStatus({ run, prNumber: 9 });
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.equal(res.retried, true, '第一次失败要重试一次');
+  assert.equal(attempts, 2);
+
+  const dead = await postGateStatus({
+    run: async (command) => (command[1] === 'pr' && command[2] === 'view'
+      ? { code: 0, stderr: '', stdout: JSON.stringify({ state: 'OPEN', headRefOid: 'abcdef1234567890', url: 'https://github.com/acme/app/pull/9' }) }
+      : { code: 1, stdout: '', stderr: 'HTTP 502' }),
+    prNumber: 9,
+  });
+  assert.equal(dead.ok, false, '两次都失败才报错');
+  assert.equal(dead.code, 'STATUS_POST_FAILED');
+});
+
+test('#375 不走四道闸的建 PR 入口：回执明说拿不到 gate/concerto', () => {
+  const note = ungatedPrNote('296');
+  assert.match(note, /gate\/concerto/);
+  assert.match(note, /无法合并/);
+  assert.match(note, /code_merge id=296/);
+});
+test('#375 auto-merge：update-branch 换掉 head 后立刻给新 head 补盖 gate/concerto', async () => {
+  const repoSlug = 'acme/app';
+  const newHead = 'aaaabbbbccccdddd';
+  const oldHead = 'oldoldoldold0000';
+  const pr = {
+    id: 'PR_7', number: 7, state: 'OPEN', url: 'https://github.com/acme/app/pull/7',
+    headRefOid: oldHead, baseRefName: 'main', baseRepo: repoSlug,
+    mergeable: 'MERGEABLE', mergeStateStatus: 'BEHIND', isDraft: false, reviewDecision: 'APPROVED',
+    labels: [{ name: 'automerge' }], author: { login: 'bot' },
+    reviews: [{ author: { login: 'human' }, state: 'APPROVED', submittedAt: '2026-01-01T00:00:00Z' }],
+    statusCheckRollup: [{ conclusion: 'SUCCESS' }],
+  };
+  const issue = { id: '296', attempt: 1, prAttempt: 1, prNumber: '7', prId: 'PR_7', headSha: oldHead, baseBranch: 'main' };
+  const restamped = [];
+  const res = await requestAutoMerge(process.cwd(), issue, pr, {
+    enabled: true, repo: repoSlug, rereadDelayMs: 0,
+    runCommand: async (command) => {
+      assert.ok(Array.isArray(command), `requestAutoMerge 用数组形态调 gh：${JSON.stringify(command)}`);
+      if (command.includes('merge') && command.includes('--auto')) return { code: 0, stdout: '', stderr: '' };
+      return { code: 1, stdout: '', stderr: `本用例只允许 --auto 排队的 gh 调用，收到：${command.join(' ')}` };
+    },
+    store: async () => ({ ok: true }),
+    updateBranch: async () => ({ ok: true, headRefOid: newHead }),
+    readPr: async () => ({ ok: true, pr: { ...pr, headRefOid: newHead, mergeStateStatus: 'CLEAN' } }),
+    restampGate: async (opts) => { restamped.push(opts); return { ok: true, restamped: true, sha: newHead }; },
+  });
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.equal(restamped.length, 1, 'update-branch 换了 head 就必须补盖一次');
+  assert.equal(restamped[0].repo, repoSlug);
+  assert.equal(String(restamped[0].issue.id), '296', '补盖时带上台账（要靠 prGateSha / 四闸记录判断）');
 });
