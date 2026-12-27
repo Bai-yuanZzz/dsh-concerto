@@ -53,7 +53,7 @@
 - **审校闸**：账本没有 `issue.review.verdict === "PASS"` → 拒 `REVIEW_REQUIRED`。审校由主 Agent `code_op { op: "dispatch", id: N, role: "reviewer" }` 派（插件自己写任务书，报告最后一行行首写 `VERDICT: PASS|FAIL`，结算自动回写）。审校/审计会话拿一份可写草稿副本（`workspace-write`，从被审 commit 检出当 cwd），真 worktree 由任务书约束只读、草稿里的改动不会被合并；草稿建不成才退化为只读真副本（`read-only`）。`skipReview=true` 留痕跳过。
 - **审计票（可选）**：`dispatch id=N role="auditor"` 起审计会话（草稿副本规则同上）；`audit.verdict === "FAIL"` 拒 `AUDIT_FAILED`。审计票默认没有不影响合并，但 `skipAudit=true` 只跳判据闸，不绕过审计 FAIL。
 - **判据闸**：按 `issue.write_scope` 现跑 diff；FAIL 拒 `CONSTRAINT_FAILED`，UNKNOWN 拒 `CONSTRAINT_UNVERIFIED`；`skipAudit=true` 可留痕跳过。
-- **测试闸**：在合并树上跑 `npm test`（`merge --no-commit` 之后、commit 之前）；FAIL 拒 `TEST_FAILED`，跑不动/超时拒 `TEST_UNVERIFIED`，合并目标和副本都没有 test 脚本才跳过；`skipTest=true` 留痕跳过。
+- **测试闸**：在合并树上跑 `npm test`（`merge --no-commit` 之后、commit 之前）；FAIL 拒 `TEST_FAILED`，跑不动/超时拒 `TEST_UNVERIFIED`，合并目标和副本都没有 test 脚本才跳过；`skipTest=true` 留痕跳过；`prMode` 且主仓有 CI 工作流时本地全量让位给 CI（`TEST_DELEGATED_TO_CI`，闸交给 PR 检查与分支保护，不是取消闸）。
 - **敏感/高危放行**：`lib/concerto-gate-policy.js` 的纯函数 `decideRelease` 只喂一份报告：`issue.review.report` 优先，没有审校报告才退回 `issue.audit.report`，两者都没有才用实现者 `issue.report`（两份都有时审计报告文本不参与高危抽取）；报告里有人工级（高/严重/high）表格行，或判据 WARN 命中 `data-migration` / `secret-in-code` / `auth-weakened` 敏感类别 → issue 转 `APPROVING`，拒合并 `APPROVAL_REQUIRED`，主 Agent 确认后 `approve=true` 重试（实现者/子会话调用被拒 `APPROVAL_IDENTITY_UNKNOWN`）。
 - 合并成功才转 `DONE` 并自动清理副本；失败时副本留作现场。
 
@@ -175,6 +175,7 @@ Content-Type: application/json
 
 - **动态上下文**：插件在 `agent/pre-step` 的第一个 step，把一条独立 user 消息 prepend 到 `decision.messages` 头部（每 turn 只一次，读不到/读坏当空，不打断主流程）；`source` 是 producer-owned 的 `{ kind: "concerto-context", form: "snapshot", sections: [...] }`。内容顺序：本主管记忆 + 工作区记忆 + 规则 → 主管锚点（`state.md` + `live.json` 摘要）→ 未读信摘要 → 记忆块提醒 R0 / R1（首次召回时展开）。
 - **静态副本纪律**：留在 system prompt 的 `prompt.section` 里（`concerto: copy discipline`）。
+- **子会话不注入**：上面那条动态上下文**只在非子会话**注入——`session.header.origin === "subagent"` 的会话跳过它（规则走任务单/静态段），`side` / `rewind` / 无 `origin` 照旧。
 - **记忆层投影**：`lib/memory-blocks*.js` 把事件流投影成块：`<repo>/.Concerto/memory/archive/blocks/<scope>/<period>[-n].jsonl` + `.meta.json`，索引 `index.jsonl`、`terms/index.json`，跨进程锁 `.archive.lock`；可 `--rebuild` 只凭块文件重建，坏索引行拒绝覆盖。
 
 ## 面板外观
