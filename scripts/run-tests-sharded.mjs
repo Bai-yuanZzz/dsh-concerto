@@ -12,13 +12,25 @@
 //   - 表里没有的文件按「已记录文件的中位数」估（不是按 3s 瞎猜：本仓最小的文件也要 3–10s，
 //     3s 会把没有记录的 130 个文件整体估低，装箱又回到按文件数均分）；
 //   - 读数失败 / 表不存在 / 表里一条可用记录都没有 → 退回按文件数轮转均分，**照样把每个文件都跑上**；
-//   - 每次跑完把各组实测耗时写回（旁挂一个 junit reporter 落临时 XML，逐文件 duration 求和，不猜、不摊派），
-//     默认开，`CONCERTO_SHARD_DURATIONS=off` 关（CI 只读、或不想让本地工作树变脏时用）。
+//   - 耗时表有两层：**种子** `test/shard-durations.json`（随仓库走、只由人提交）与**本地实测缓存**
+//     `.Concerto/cache/shard-durations.json`（机器写、被 .gitignore 掉）。读的时候**逐文件合并**：
+//     缓存优先、缓存里没有的回落种子（CI 上永远没有缓存，整份回落种子会把先验全丢掉）。
+//     #365 审校点过：写回落点绝不能是仓库里被跟踪的文件 —— 测试闸就在开发者主工作树上跑 `npm test`
+//     （`lib/concerto-gates-merge.js`），写脏主树会被下次 `code_merge` 的漂移闸判成用户手改（USER_DRIFT）。
+//   - 每次跑完把各组实测耗时写进缓存（旁挂一个 junit reporter 落临时 XML，逐文件 duration 求和，不猜、
+//     不摊派），默认开，`CONCERTO_SHARD_DURATIONS=off` 关（测试闸跑测时显式关：闸只负责跑，不负责校准）。
 //     写回带 20% 死区：实测与记录相差不到 20% 就不改文件，免得每跑一次都把表抖一遍。
+//   - 已知事实：**CI 永远拿不到校准**（写回落在 runner 的临时盘，跑完就没了）。要让 CI 受益，
+//     得有人在本地跑一遍、再把 `.Concerto/cache/shard-durations.json` 的内容人工并进种子表提交。
 //   - 不变量：装箱结果必须覆盖 test/ 下全部 *.test.mjs 各一次，`--dry` 会当场断言这件事。
+//   - 大件独占：单文件权重超过「总权重 / 组数」的 40% 时，它先进哪组就把那组顶成最慢片，
+//     其余组再均衡也没用（PR #49 的组 1 = auto-merge 580s 混在一堆未记录文件里被砍）。
+//     这种文件直接独占一组，其余文件按 LPT 填别的组；最多独占「组数 - 1」个。
+//     两种装法（纯 LPT / 大件独占）都算，取最慢片更小的那个 —— 规则再合理也不许把装箱弄坏
+//     （均匀权重下「大件」会一次触发好几个，独占反而把剩下的挤成一片）。
 //
-// `--dry`：只跑到装箱阶段，打印每片预估耗时 + 覆盖数 + 失衡度，不跑任何测试。
-//   判据（#365）：三片预估耗时差 <15%，且最慢片 < 其它两片之和；不满足时 exit 1。
+// `--dry`：只跑到装箱阶段，打印每片预估耗时（含本片最重三个文件）+ 大件判据 + 覆盖数 + 失衡度，
+//   不跑任何测试。判据（#365）：各片预估耗时差 <15%，且最慢片 < 其它片之和；不满足时 exit 1。
 //
 // 【止血，不是终局】CI 把每组超时抬到 25min（`CONCERTO_TEST_SHARD_TIMEOUT_MS`）、job
 // 超时抬到 45min，只是因为 GitHub runner 2 核、本仓并发退化系数 4.4–5.3×，600s 在这台机器上
@@ -38,7 +50,7 @@
 //
 // 环境变量：
 //   CONCERTO_TEST_SHARDS=3                     分组数
-//   CONCERTO_TEST_SHARD_TIMEOUT_MS=600000      每组超时（CI 设 1500000 = 25min）
+//   CONCERTO_TEST_SHARD_TIMEOUT_MS=900000      每组超时（CI 设 1500000 = 25min）
 //   CONCERTO_TEST_SHARD_CONCURRENCY=1          组内并发文件数。默认 1 = 同时跑 N 个文件。
 //      为什么不是 CPU 数：这台机器的单文件耗时几乎全在 spawn（每个 node/git 进程 200–300ms，
 //      Defender 还扫一遍），实测 10 个文件并发时 bind-existing 从 ~40s 变成 322s（约 8 倍），
@@ -47,17 +59,20 @@
 //   CONCERTO_TEST_FILES=a.test.mjs,b.test.mjs  只跑名字能匹配上的文件（逗号/空格分隔的子串）。
 //      给自己验脚本用（全量在这台机器上跑不完），日志里会明写「这是过滤跑，不是全量」。
 import { spawn } from 'node:child_process';
-import { readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const PRELOAD = './test/helpers/coordinate-home.mjs';
-const DEFAULT_TIMEOUT_MS = 600_000;
+const DEFAULT_TIMEOUT_MS = 900_000;   // PR #49 实测：CI 上组 1 按时砍、另两组 494s/323s 才跑完 —— 种子在 CI 上系统性偏低，600s 先抬到 15min 止血
 const TAIL_LINES = 100;   // stdout 与 stderr 各留这么多行，合计不超过每组 200 行
-const DURATIONS_FILE = join(ROOT, 'test', 'shard-durations.json');
+const SEED_FILE = join(ROOT, 'test', 'shard-durations.json');                    // 随仓库走，只由人提交
+const CACHE_FILE = join(ROOT, '.Concerto', 'cache', 'shard-durations.json');     // 机器写，gitignore 掉
 const PLAN_SPREAD_LIMIT = 0.15;     // dry 判据：三片预估耗时的相对差上限
+const PLAN_TOP_FILES = 3;           // 计划里每组列出最重的几个文件
+const BIG_FILE_RATIO = 0.4;         // 单文件权重 > 均摊权重 × 该比例 → 独占一组（其余按 LPT 填别组）
 const WRITE_BACK_DEAD_BAND = 0.2;   // 实测与记录相差不到 20% 不写回，避免每跑一次都抖表
 const DRY = process.argv.includes('--dry');
 const durationsEnabled = process.env.CONCERTO_SHARD_DURATIONS !== 'off';
@@ -97,15 +112,14 @@ if (files.length !== allFiles.length) {
   console.log(`[plan] CONCERTO_TEST_FILES 过滤：只跑 ${files.length}/${allFiles.length} 个文件 —— 这不是全量覆盖`);
 }
 
-/** 读耗时表；读不到就返回 null（调用方退回按文件数均分，绝不因此不跑）。 */
-function loadDurations() {
-  if (!durationsEnabled) { console.log('[plan] CONCERTO_SHARD_DURATIONS=off：不读不写耗时表'); return null; }
+/** 读一张表；文件不存在返回 null（无声），坏 JSON/坏行逐条跳过，整张表读不成也不抛。 */
+function readTable(path, label) {
   let raw;
   try {
-    raw = readFileSync(DURATIONS_FILE, 'utf8');
+    raw = readFileSync(path, 'utf8');
   } catch (error) {
-    if (error.code === 'ENOENT') console.log('[plan] 没有 test/shard-durations.json（首次运行），先按文件数均分，跑完写回实测耗时');
-    else console.warn(`[plan] 耗时表读取失败（${error.message}），退回按文件数均分`);
+    if (error.code === 'ENOENT') return null;
+    console.warn(`[plan] 耗时表 ${label} 读取失败（${error.message}），跳过它`);
     return null;
   }
   let parsed;
@@ -114,7 +128,7 @@ function loadDurations() {
     // 那等于整张表静默失效（退回按文件数分）。去掉它比报错重跑强。
     parsed = JSON.parse(raw.replace(/^\uFEFF/, ''));
   } catch (error) {
-    console.warn(`[plan] 耗时表不是合法 JSON（${error.message}），退回按文件数均分`);
+    console.warn(`[plan] 耗时表 ${label} 不是合法 JSON（${error.message}），跳过它`);
     return null;
   }
   const table = new Map();
@@ -123,8 +137,30 @@ function loadDurations() {
     if (!Number.isFinite(seconds) || seconds <= 0) continue;   // 手写坏行跳过，不因它停跑
     table.set('test/' + String(key).replace(/^test[/\\]/, ''), seconds);
   }
-  if (table.size === 0) { console.warn('[plan] 耗时表里没有可用记录，退回按文件数均分'); return null; }
+  if (table.size === 0) { console.warn(`[plan] 耗时表 ${label} 里没有可用记录，跳过它`); return null; }
   return table;
+}
+
+/**
+ * 读耗时表：**逐文件合并**种子与本地缓存，缓存优先、缺失回落种子。
+ * 不做「有缓存就不用种子」：CI 上永远没有缓存，整份回落会把仓库里攒下的先验全丢掉（PR #49 实测过）。
+ * 两份都没有就返回 null（调用方退回按文件数均分，绝不因此不跑）。
+ */
+function loadDurations() {
+  if (!durationsEnabled) { console.log('[plan] CONCERTO_SHARD_DURATIONS=off：不读不写耗时表'); return null; }
+  const seeded = readTable(SEED_FILE, 'test/shard-durations.json');
+  const cached = readTable(CACHE_FILE, '.Concerto/cache/shard-durations.json');
+  if (!seeded && !cached) {
+    console.log('[plan] 没有可用耗时表（首次运行），先按文件数均分，跑完把实测耗时写回 .Concerto/cache');
+    return null;
+  }
+  const merged = new Map(seeded ?? []);
+  for (const [file, seconds] of cached ?? []) merged.set(file, seconds);   // 本地实测覆盖种子
+  const parts = [];
+  if (seeded) parts.push(`仓库种子 ${seeded.size} 条`);
+  if (cached) parts.push(`本地缓存 ${cached.size} 条`);
+  console.log(`[plan] 耗时表：${parts.join(' + ')} → 合并 ${merged.size} 条（逐文件，本地缓存优先）`);
+  return merged;
 }
 
 const table = loadDurations();
@@ -132,13 +168,47 @@ const fallbackEstimate = table ? median([...table.values()]) : 0;
 /** 有记录用记录，没有用「已记录文件的中位数」（见文件头）。 */
 const weightOf = (file) => (table ? (table.get(file) ?? fallbackEstimate) : 1);
 
-// 贪心装箱（LPT）：重的先放，每次丢进当前最轻的组；没有耗时表时 weight 恒为 1，等于按文件数轮转均分。
-const shards = Array.from({ length: Math.min(shardCount, files.length) }, () => ({ files: [], weight: 0 }));
-for (const file of [...files].sort((a, b) => weightOf(b) - weightOf(a) || a.localeCompare(b))) {
-  const lightest = shards.reduce((min, s) => (s.weight < min.weight ? s : min), shards[0]);
-  lightest.files.push(file);
-  lightest.weight += weightOf(file);
+const totalWeight = files.reduce((sum, file) => sum + weightOf(file), 0);
+const groupCount = Math.min(shardCount, files.length);
+const averageWeight = groupCount > 0 ? totalWeight / groupCount : 0;
+const bigFileLimit = averageWeight * BIG_FILE_RATIO;
+const byWeightDesc = (a, b) => weightOf(b) - weightOf(a) || a.localeCompare(b);
+
+/*
+ * 两种装法都算出来，取最慢片更小的那个：
+ *   ① 纯 LPT —— 重的先放，每次丢进当前最轻的组；没有耗时表时 weight 恒为 1，等于按文件数轮转均分。
+ *   ② 大件独占 —— 单文件权重超过「总权重 / 组数」的 40% 时，LPT 会被它拽着走：它先进哪组就把那组
+ *      顶成最慢片，其余组再均衡也没用（PR #49 的组 1 就是 auto-merge 580s 混在一堆未记录文件里被砍）。
+ *      所以让它独占一组，其余文件按 LPT 填别的组；最多独占「组数 - 1」个，永远给其余文件留至少一组。
+ * ② 只在**不更差**时采用（makespan 相等也采用，毕竟意图更明确）：合成用例里 60/60/50/50/40/40 这种
+ * 均匀分布会让 ② 把四个「大件」挤进剩下的组，比 ① 更差 —— 规则再好也不许把装箱弄坏。
+ */
+function pack(reserveBig) {
+  const groups = Array.from({ length: groupCount }, () => ({ files: [], weight: 0 }));
+  const big = (reserveBig && table && bigFileLimit > 0)
+    ? [...files]
+      .filter((file) => weightOf(file) > bigFileLimit)
+      .sort(byWeightDesc)
+      .slice(0, Math.max(groupCount - 1, 0))
+    : [];
+  for (const [index, file] of big.entries()) {
+    groups[index].files.push(file);
+    groups[index].weight = weightOf(file);
+  }
+  const bigSet = new Set(big);
+  const targets = groups.slice(big.length);
+  for (const file of [...files].filter((file) => !bigSet.has(file)).sort(byWeightDesc)) {
+    const lightest = targets.reduce((min, s) => (s.weight < min.weight ? s : min), targets[0]);
+    lightest.files.push(file);
+    lightest.weight += weightOf(file);
+  }
+  return { groups, big, makespan: Math.max(...groups.map((group) => group.weight)) };
 }
+
+const plainLpt = pack(false);
+const reserved = pack(true);
+const useReserved = reserved.big.length > 0 && reserved.makespan <= plainLpt.makespan;
+const { groups: shards, big: bigFiles } = useReserved ? reserved : plainLpt;
 
 // 不变量：每个文件恰好进一组。装箱逻辑再怎么改，这一条不许破 —— 漏跑的文件在分片跑里
 // 就是「静默跳过」，比红更危险。
@@ -157,14 +227,43 @@ const fastest = Math.min(...estimated);
 const others = estimated.reduce((sum, value) => sum + value, 0) - slowest;
 const spread = slowest > 0 ? (slowest - fastest) / slowest : 0;
 
+/** 大件判据每次都打出来（触发与否都打）：不打就只剩「结果是均衡的」这一句，看不出规则有没有生效。 */
+function describeBigFiles() {
+  if (!table) return '[plan] 大件独占：无耗时表，不判（按文件数均分）';
+  const threshold = `均摊 ${round1(averageWeight)}s 的 ${BIG_FILE_RATIO * 100}% = ${round1(bigFileLimit)}s`;
+  if (reserved.big.length === 0) {
+    const heaviest = [...files].sort(byWeightDesc)[0];
+    return `[plan] 大件独占：无（阈值 ${threshold}，最重 ${heaviest} ${round1(weightOf(heaviest))}s）`;
+  }
+  const listed = reserved.big.map((file) => `${file} ${round1(weightOf(file))}s`).join('、');
+  if (!useReserved) {
+    return `[plan] 大件独占：触发但未采用（阈值 ${threshold}；${listed} 独占后最慢片 ${round1(reserved.makespan)}s`
+      + ` 比纯 LPT 的 ${round1(plainLpt.makespan)}s 更慢）`;
+  }
+  const parts = bigFiles.map((file, index) => `组 ${index + 1} = ${file} ${round1(weightOf(file))}s`);
+  return `[plan] 大件独占 ${bigFiles.length} 个（阈值 ${threshold}）：${parts.join('，')}`;
+}
+
+/**
+ * 每组的估算 + 最重的三个文件。只看三片总数看不出「一片里既有巨无霸又有一堆中文件」——
+ * PR #49 那次失衡（600s 被砍 / 494s / 323s）正是这么来的，所以计划里必须能一眼看到重货落哪片。
+ */
+function describeShard(shard, index) {
+  const top = shard.files
+    .map((file) => [file, weightOf(file)])
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, PLAN_TOP_FILES);
+  return `[plan] 组 ${index + 1}：${String(shard.files.length).padStart(3)} 文件，预估 ${String(estimated[index]).padStart(8)}s`
+    + `；最重 ${top.map(([file, weight]) => `${file} ${round1(weight)}s`).join('、')}`;
+}
+
 if (DRY) {
   console.log(`[plan] 文件 ${files.length} 个，分 ${shards.length} 组`
     + (table
       ? `；耗时表 ${table.size} 条记录，未记录的文件按中位数 ${round1(fallbackEstimate)}s 估`
       : '；无耗时表，按文件数均分（不做耗时判据）'));
-  shards.forEach((shard, index) => {
-    console.log(`[plan] 组 ${index + 1}：${String(shard.files.length).padStart(3)} 文件，预估 ${String(estimated[index]).padStart(8)}s`);
-  });
+  console.log(describeBigFiles());
+  shards.forEach((shard, index) => console.log(describeShard(shard, index)));
   if (coverageProblems.length > 0) {
     for (const problem of coverageProblems) console.log(`[plan] 覆盖异常：${problem}`);
     process.exit(1);
@@ -173,8 +272,8 @@ if (DRY) {
   if (!table) process.exit(0);
   const withinSpread = spread < PLAN_SPREAD_LIMIT;
   const slowestBelowRest = slowest < others;
-  console.log(`[plan] 三片预估 ${slowest}s / ${others}s：差值 ${(spread * 100).toFixed(1)}%（判据 <${PLAN_SPREAD_LIMIT * 100}%）`
-    + `，最慢片 ${slowest} < 其它两片之和 ${round1(others)}：${slowestBelowRest ? '成立' : '不成立'}`);
+  console.log(`[plan] ${shards.length} 片预估 ${fastest}s–${slowest}s（合计 ${round1(others + slowest)}s）：差值 ${(spread * 100).toFixed(1)}%（判据 <${PLAN_SPREAD_LIMIT * 100}%）`
+    + `，最慢片 ${slowest} < 其它 ${shards.length - 1} 片之和 ${round1(others)}：${slowestBelowRest ? '成立' : '不成立'}`);
   if (!withinSpread || !slowestBelowRest) {
     console.log('[plan] 判据不符：耗时表需要按实测更新（跑一次普通模式会自动写回），或调小片数');
     process.exit(1);
@@ -182,10 +281,16 @@ if (DRY) {
   process.exit(0);
 }
 
+if (coverageProblems.length > 0) {
+  for (const problem of coverageProblems) console.log(`[plan] 覆盖异常：${problem}`);
+  console.log('[plan] 装箱漏跑/重复进组 —— 拒绝开跑（分片跑里的漏跑是静默跳过，比红更危险）');
+  process.exit(1);
+}
 console.log(`[plan] ${files.length} 文件 / ${shards.length} 组`
   + (table ? `，按实测耗时装箱（未记录 ${files.filter((file) => !table.has(file)).length} 个按中位数 ${round1(fallbackEstimate)}s 估）` : '，无耗时表，按文件数均分')
   + `，预估 ${estimated.join('s / ')}s`);
-for (const problem of coverageProblems) console.log(`[plan] 覆盖异常：${problem}`);
+console.log(describeBigFiles());
+shards.forEach((shard, index) => console.log(describeShard(shard, index)));
 
 const tail = (text, lines) => {
   const all = text.split(/\r?\n/);
@@ -262,6 +367,40 @@ function runShard(shard, index) {
   });
 }
 
+/** 把实测耗时并进本地缓存表：只写真实量到的文件，遍历 allFiles 保住没跑到的记录，清掉已删文件的失效键。 */
+function writeBack(measured) {
+  const unmeasured = files.filter((file) => !measured.has(file));
+  if (measured.size === 0) {
+    console.warn('[plan] 没量到任何文件耗时（junit 报告未产出），耗时表保持不变');
+    return;
+  }
+  const next = new Map();
+  let updated = 0;
+  for (const file of allFiles) {
+    const recorded = table?.get(file);
+    const fresh = measured.get(file);
+    if (fresh !== undefined && (recorded === undefined || Math.abs(fresh - recorded) / Math.max(recorded, 1) > WRITE_BACK_DEAD_BAND)) {
+      next.set(file, Math.max(0.1, round1(fresh)));   // 下限 0.1s：写 0 会被读数当坏行跳过，下次又回到「未记录」
+      updated += 1;
+    } else if (recorded !== undefined) {
+      next.set(file, recorded);
+    }
+  }
+  const pruned = table ? [...table.keys()].filter((key) => !allFiles.includes(key)).length : 0;
+  if (updated === 0 && pruned === 0) {
+    console.log('[plan] 耗时表无变化（±20% 死区），未写回');
+    return;
+  }
+  const payload = {};
+  for (const key of [...next.keys()].sort()) payload[key] = next.get(key);
+  // 落点是 .Concerto/cache（被 .gitignore 掉）：写仓库里被跟踪的 test/shard-durations.json
+  // 会让合并闸在开发者主工作树上跑完测试就判出 USER_DRIFT。
+  mkdirSync(dirname(CACHE_FILE), { recursive: true });
+  writeFileSync(CACHE_FILE, JSON.stringify(payload, null, 2) + '\n', 'utf8');
+  console.log(`[plan] 耗时表已写回 .Concerto/cache/shard-durations.json：更新 ${updated} 条，清理 ${pruned} 条失效键`
+    + (unmeasured.length > 0 ? `，${unmeasured.length} 个文件未量到（保留原记录/仍按中位数估）` : ''));
+}
+
 const started = Date.now();
 const results = await Promise.all(shards.map(runShard));
 const totalMs = Date.now() - started;
@@ -283,38 +422,14 @@ if (failed.length > 0) {
 }
 
 // 写回实测耗时：只写报告里真实量到的文件；某组没量到（XML 缺失/被砍断）就跳过，不摊派。
-if (durationsEnabled) {
+// 报告文件（%TEMP% 里每片一个 xml）无论开关都读一遍并删掉 —— off 时不清就每跑一次留三个垃圾。
+{
   const measured = new Map();
-  for (const r of results) for (const [file, seconds] of readReportDurations(r.reportFile)) measured.set(file, seconds);
-  const unmeasured = files.filter((file) => !measured.has(file));
-  if (measured.size === 0) {
-    console.warn('[plan] 没量到任何文件耗时（junit 报告未产出），耗时表保持不变');
-  } else {
-    const next = new Map();
-    let updated = 0;
-    // 遍历 allFiles 而不是本次跑的文件：过滤跑/中途取消时，没跑到的文件保留原记录，不能被顺手剪掉。
-    for (const file of allFiles) {
-      const recorded = table?.get(file);
-      const fresh = measured.get(file);
-      if (fresh !== undefined && (recorded === undefined || Math.abs(fresh - recorded) / Math.max(recorded, 1) > WRITE_BACK_DEAD_BAND)) {
-        // 下限 0.1s：写 0 会让读数把这条当成坏行跳过，下次又回到「未记录」。
-        next.set(file, Math.max(0.1, round1(fresh)));
-        updated += 1;
-      } else if (recorded !== undefined) {
-        next.set(file, recorded);
-      }
-    }
-    const pruned = table ? [...table.keys()].filter((key) => !allFiles.includes(key)).length : 0;
-    if (updated === 0 && pruned === 0) {
-      console.log('[plan] 耗时表无变化（±20% 死区），未写回');
-    } else {
-      const payload = {};
-      for (const key of [...next.keys()].sort()) payload[key] = next.get(key);
-      writeFileSync(DURATIONS_FILE, JSON.stringify(payload, null, 2) + '\n', 'utf8');
-      console.log(`[plan] 耗时表已写回 test/shard-durations.json：更新 ${updated} 条，清理 ${pruned} 条失效键`
-        + (unmeasured.length > 0 ? `，${unmeasured.length} 个文件未量到（保留原记录/仍按中位数估）` : ''));
-    }
+  for (const r of results) {
+    const one = readReportDurations(r.reportFile);
+    if (durationsEnabled) for (const [file, seconds] of one) measured.set(file, seconds);
   }
+  if (durationsEnabled) writeBack(measured);
 }
 
 console.log('\n组号  文件数  预估(s)  耗时(s)  exit');
