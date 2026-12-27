@@ -10,6 +10,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { BUILTIN, checkDiff } from '../lib/concerto-constraints.js';
+import { STATE_PROBES } from '../lib/constraint-defs-injection.js';
 
 const ID = 'shell-template-injection';
 
@@ -789,4 +790,39 @@ test('#201 真仓现状：lib/concerto-gates-merge.js 当全新增行 → 0 命�
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// ---------------------------------------------------------------------------
+// #377：这条 FAIL 判据按名字认探针，所以「改名」会让覆盖静默归零 —— #367 把
+// worktreeStateCached 窄化成 headShaOf 时，合并闸 `if (!now)` 那处就一度零覆盖。
+// 这里把名单本身钉死：少一个名字、文案与实际覆盖面不一致、某个名字 fail-open 不红，都红。
+// ---------------------------------------------------------------------------
+
+const PROBE_NAMES = [
+  'worktreeState', 'worktreeStateCached', 'headShaOf',
+  'patchIdOf', 'loadIssues', 'readLedger', 'gitHeadOf',
+];
+
+test('#377 探针名单 / 判据文案 / 实际覆盖面三者一致：每个名字 fail-open 必红', () => {
+  const def = BUILTIN.find((d) => d.id === PROBE_ID);
+  assert.deepEqual(
+    [...STATE_PROBES].sort(),
+    [...PROBE_NAMES].sort(),
+    '新增或改名探针必须同时更新 STATE_PROBES 与本用例的权威名单（改名 = 覆盖静默归零，正是 #377）',
+  );
+  const lines = ['export function gate(dir) {'];
+  const useLine = new Map();
+  for (const name of PROBE_NAMES) {
+    assert.ok(def.check.includes(name), `check 文案漏了探针 ${name}：${def.check}`);
+    lines.push(`  const p${lines.length} = ${name}(dir);`);
+    lines.push(`  if (p${lines.length - 1}) return { ok: true };`);
+    useLine.set(name, lines.length);
+  }
+  lines.push('  return { ok: false };', '}');
+  const res = runProbe(lines);
+  const hitLines = new Set(res.mine.map((h) => h.line));
+  for (const name of PROBE_NAMES) {
+    assert.ok(hitLines.has(useLine.get(name)), `${name} 的 fail-open 用法没有被判据命中（这条 FAIL 判据对该探针零覆盖）：${JSON.stringify(res.hits)}`);
+  }
+  assert.equal(res.mine.length, PROBE_NAMES.length, JSON.stringify(res.mine));
 });
