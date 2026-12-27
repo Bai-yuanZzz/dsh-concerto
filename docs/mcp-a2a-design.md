@@ -143,13 +143,17 @@ codex exec --approve-for-me "调 session_inbox 读出我的信，逐封摘要"
 
 - **必须带 `--approve-for-me`**（本机 `codex exec --help` 实测有该 flag，不随小版本变）：它把 MCP 工具调用走 workspace-write 沙箱的自动批准；
   不带的话非交互会话在第一次工具调用就卡在批准环节。
+- 为什么非带不可：桌面 GUI 里这个批准是**弹窗**（人点一下就过），`codex exec` 没有 GUI，弹窗没人点，
+  于是第一次 MCP 工具调用直接被取消（`MCP tool call cancelled: interactive approval is unavailable in exec mode`）。
 - 想让它只读不写、连沙箱都不要时，用 `--sandbox read-only`，别用 `--dangerously-bypass-approvals-and-sandbox`。
 - `codex exec resume <SESSION_ID>` 用于补发一次性消息（`--last` 取最近会话）；持久会话的正文留在 `~/.codex/sessions/**/rollout-*.jsonl`。
 
 ### 8.4 发信与预期输出
 
 从任意客户端（DSH 侧）先 `session_spawn` 一个 codex 会话（`kind:"codex"`, `workspace` 须在白名单内, `threadId` 必填），
-再 `session_send`：
+再 `session_send`。回执只有三种**真实可发生**的形状（`node lib/concerto-hub.js` 会把三条都打出来）：
+
+① 正常唤醒 —— `awakened:true`，连 `wakeError` 键都不出现：
 
 ```json
 {
@@ -166,17 +170,35 @@ codex exec --approve-for-me "调 session_inbox 读出我的信，逐封摘要"
 **`mailbox.principal` 必须是 `codex`，不是登记方**（发给 owner=dsh 登记的 codex 会话却落进 dsh 自己的信箱是 #350 的 bug）。
 之后 Codex 侧 `session_inbox` 读到的就是这封；`awakened:true` 表示 `codex queue` 已把它投进 thread。
 
-`awakened:false` 时回执**条件带** `code`/`reason`（有诊断时再带 `hint`）：
+② 适配器发送失败 —— 信已落信箱，唤醒失败，诊断收进**嵌套** `wakeError`（有诊断时再带 `hint`）；
+顶层的 `code`/`reason`/`hint` 已经不存在（#353：这三个键是 `fail()` 失败形状的名字，同层同名会被误读成投递失败）：
 
 ```json
-{ "awakened": false, "code": "CODEX_CMD_NOT_EXECUTABLE", "reason": "...", "hint": "找不到 codex 可执行文件…", "sessionStatus": "unknown" }
+{
+  "ok": true,
+  "messageId": "m-...",
+  "queued": true,
+  "duplicate": false,
+  "awakened": false,
+  "wakeError": { "code": "CODEX_CMD_NOT_EXECUTABLE", "reason": "codex.cmd 不是可执行文件（win32 脚本包装）", "hint": "改用 codex.exe 或 --codex-bin" },
+  "sessionStatus": "idle",
+  "mailbox": { "principal": "codex", "count": 1, "file": "<hub-dir>/mailboxes/codex.json" }
+}
 ```
 
-也就是说：先看回执里的 `code`/`reason`/`hint`，再看 `sessionStatus`；`session_status` 的 `reason` 是同一诊断的另一出口。
-成功回执不带这三个键（不污染正常路径）。
+③ 判不活（`dead`/`unknown`）—— 根本不调 `adapter.send`，所以没有唤醒失败可报：回执只有 `awakened:false`，
+原因去 `session_status` 的 `reason` 看。
+
+```json
+{ "ok": true, "messageId": "m-...", "queued": true, "duplicate": false, "awakened": false, "sessionStatus": "unknown", "mailbox": { "principal": "codex", "count": 1, "file": "<hub-dir>/mailboxes/codex.json" } }
+```
+
+**`ok:true` 只表示信已落信箱；`awakened:false` 不等于投递失败。** 判成败认 `ok`，判「对方收没收到」认 `session_inbox`；
+`fail()` 的失败形状仍是平铺 `{ ok:false, code, reason }`，与成功回执不再撞名。
+
 ### 8.5 判活口径（易踩）
 
 - `session_status` 的 `probe` 来自 `app-server thread/read`：`idle`（读到了）、`dead`（thread 不存在）、`unknown`（超时/读失败/命令起不来）。
-  `unknown` 时回执带 `reason`，别按「活着」处理 —— `dead`/`unknown` 都只落信箱、不调 `adapter.send`。
+  `unknown` 时 `session_status` 的回执带 `reason`（发信回执不带，见 8.4 形状③），别按「活着」处理 —— `dead`/`unknown` 都只落信箱、不调 `adapter.send`。
 - win32 上 `.cmd/.bat/.ps1` 不是可执行文件：`--codex-bin`/`CONCERTO_CODEX_BIN` 指到脚本会被明确拒绝（`CODEX_CMD_NOT_EXECUTABLE`），
   请指向 `codex.exe`。

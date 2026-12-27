@@ -825,7 +825,7 @@ test('#351 probe 失败回 {alive:false, reason}，session_status 透出 reason'
   assert.match(probed.reason, /CONCERTO_CODEX_BIN/);
 });
 
-test('#351 唤醒失败的回执带 code/reason/hint，成功路径不带（不污染正常回执）', async (t) => {
+test('#353 唤醒失败的诊断收进嵌套 wakeError，顶层不带 code/reason/hint', async (t) => {
   const dir = makeTmp(t);
   const ws = join(dir, 'workspace');
   const adapter = makeAdapter({
@@ -838,9 +838,13 @@ test('#351 唤醒失败的回执带 code/reason/hint，成功路径不带（不�
   const res = await hub.tools.session_send({ address, text: 'hi' }, 'alice');
   assert.equal(res.ok, true, '信已落信箱：投递本身成功，失败的是唤醒');
   assert.equal(res.awakened, false);
-  assert.equal(res.code, 'CODEX_CMD_NOT_EXECUTABLE');
-  assert.equal(res.reason, 'codex.cmd 不是可执行文件');
-  assert.equal(res.hint, '改用 codex.exe 或 --codex-bin');
+  assert.equal(res.wakeError.code, 'CODEX_CMD_NOT_EXECUTABLE');
+  assert.equal(res.wakeError.reason, 'codex.cmd 不是可执行文件');
+  assert.equal(res.wakeError.hint, '改用 codex.exe 或 --codex-bin');
+  // 顶层不再出现 fail() 的键名：ok:true 的回执不该长得像失败
+  for (const k of ['code', 'reason', 'hint']) {
+    assert.equal(k in res, false, `${k} 不该在成功回执的顶层：${JSON.stringify(res)}`);
+  }
 
   // 适配器抛异常也要带 reason，不吞成裸 awakened:false
   const thrower = makeAdapter({ async send() { throw new Error('queue 进程被杀'); } });
@@ -848,17 +852,43 @@ test('#351 唤醒失败的回执带 code/reason/hint，成功路径不带（不�
   const { address: addr2 } = await spawnOne(hub2, { workspace: ws });
   const res2 = await hub2.tools.session_send({ address: addr2, text: 'hi' }, 'alice');
   assert.equal(res2.awakened, false);
-  assert.equal(res2.code, 'AWAKEN_FAILED');
-  assert.equal(res2.reason, 'queue 进程被杀');
+  assert.equal(res2.wakeError.code, 'AWAKEN_FAILED');
+  assert.equal(res2.wakeError.reason, 'queue 进程被杀');
 
-  // 成功路径不污染回执
+  // 成功路径连 wakeError 这个键都不该出现
   const hub3 = createHub({ dir: join(dir, 'hub3'), workspaces: [ws], adapters: { fake: makeAdapter() } });
   const { address: addr3 } = await spawnOne(hub3, { workspace: ws });
   const ok = await hub3.tools.session_send({ address: addr3, text: 'hi' }, 'alice');
   assert.equal(ok.awakened, true);
-  for (const k of ['code', 'reason', 'hint']) {
+  for (const k of ['code', 'reason', 'hint', 'wakeError']) {
     assert.equal(k in ok, false, `${k} 不该出现在成功回执：${JSON.stringify(ok)}`);
   }
+});
+
+test('#353 判不活（unknown）不调 adapter.send：回执无 wakeError，诊断只在 session_status.reason', async (t) => {
+  const dir = makeTmp(t);
+  const ws = join(dir, 'workspace');
+  const cmdPath = join(dir, 'codex.cmd');
+  writeFileSync(cmdPath, '@echo off\r\n');
+  let sent = 0;
+  const adapter = codexAdapter({
+    command: cmdPath,
+    platform: 'win32',
+    run: async () => { sent += 1; return { code: 0, stdout: 'Queued message q-1 for thread th-1\n', stderr: '' }; },
+  });
+  const hub = createHub({ dir: join(dir, 'hub'), workspaces: [ws], adapters: { codex: adapter } });
+  const { address } = await spawnOne(hub, { workspace: ws, kind: 'codex', threadId: 'th-1' });
+  const res = await hub.tools.session_send({ address, text: 'hi' }, 'alice');
+  assert.equal(res.ok, true);
+  assert.equal(res.queued, true, '信仍落信箱');
+  assert.equal(res.awakened, false);
+  assert.equal(res.sessionStatus, 'unknown');
+  // probe 判不活时根本不调 adapter.send，也就没有唤醒失败可报（文档 8.4 形状③）
+  assert.equal('wakeError' in res, false, JSON.stringify(res));
+  assert.equal(sent, 0, 'unknown 不唤醒');
+  const status = await hub.tools.session_status({ address });
+  assert.equal(status.probe, 'unknown');
+  assert.match(status.reason, /codex\.cmd/, JSON.stringify(status));
 });
 
 test('#351 agent 校验先于优先级：声明了 principal 的适配器也拒非法 agent', async (t) => {
@@ -941,7 +971,7 @@ test('#351 win32 .cmd/.ps1 边界：明确拒绝并给 reason，不假装可执�
   assert.equal((await posixAdapter.send({ session: { threadId: 'th-1' }, text: 'x' })).ok, true);
 });
 
-test('#351 docs: Codex 接入一节含 config.toml、--approve-for-me、--codex-agent、CONCERTO_CODEX_BIN', () => {
+test('#351/#353 docs: Codex 接入一节含 config.toml、--approve-for-me、--codex-agent、CONCERTO_CODEX_BIN、三种回执形状', () => {
   const doc = readFileSync(new URL('../docs/mcp-a2a-design.md', import.meta.url), 'utf8');
   assert.match(doc, /## 八、Codex 接入/);
   assert.match(doc, /\[mcp_servers\.concerto\]/);
@@ -951,6 +981,8 @@ test('#351 docs: Codex 接入一节含 config.toml、--approve-for-me、--codex-
   assert.match(doc, /--codex-agent/);
   assert.match(doc, /CONCERTO_CODEX_BIN/);
   assert.match(doc, /"principal": "codex"/);
-  // 回执出口文档化（#351）：awakened:false 时直接看回执的 code/reason/hint
-  assert.match(doc, /`awakened:false` 时回执\*\*条件带\*\* `code`\/`reason`/);
+  // 回执出口文档化（#353）：三种可达形状，唤醒诊断在嵌套 wakeError 里
+  assert.match(doc, /"wakeError": \{ "code": "CODEX_CMD_NOT_EXECUTABLE"/);
+  assert.ok(doc.includes('`ok:true` 只表示信已落信箱；`awakened:false` 不等于投递失败'), '必须写清 ok 与 awakened 的口径');
+  assert.ok(doc.includes('桌面 GUI 里这个批准是**弹窗**'), '8.3 必须写清 GUI 是弹窗审批');
 });
