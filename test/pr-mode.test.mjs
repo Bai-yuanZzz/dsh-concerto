@@ -702,7 +702,9 @@ test('#375 restampIfHeadMoved：绑内容指纹 —— head 换了但内容等�
     const gated = { id: '296', prNumber: '11', prGateSha: 'oldsha0000000000', review: { verdict: 'PASS', headSha: reviewedSha, patchId: reviewedPatch } };
 
     // ① 同一份内容、head 换了（rebase / amend / update-branch）：patch-id 相等 → 恰好一次盖章，新 sha 与指纹一起写回
-    const amen = await rc(`git -C "${wt}" -c user.name=t -c user.email=t@t commit -q --amend --no-edit`, { timeoutMs: 60000 });
+    // 改 message 而不是靠时间戳：同一秒内 `--amend --no-edit` 会算出同一个 sha（CI 上撞过），
+    // 而 patch-id 只看 diff、不看 message，语义正好是「head 换了、内容等价」。
+    const amen = await rc(`git -C "${wt}" -c user.name=t -c user.email=t@t commit -q --amend -m "amended for fixture"`, { timeoutMs: 60000 });
     assert.equal(amen.code, 0, amen.stderr);
     const rebased = await headSha(wt);
     assert.notEqual(rebased, reviewedSha, '夹具前提：amend 之后 sha 必须变');
