@@ -115,15 +115,40 @@ const round1 = (n) => Math.round(n * 10) / 10;
 /*
  * 余量判据（#378 任务书第 3 步）：耗时离上限不到 20% 就该响，而不是等人盯日志里的数字。
  * 自证行给百分比，这里给告警 —— 缺了告警，「默认值贴近实测」这件事就只有撞上才被发现。
+ *
+ * 两条路分开，因为它们的证据强度不同（#378 二审判定 MEDIUM）：
+ *   · 跑完按**实测**判 —— 硬结论，本次真跑离上限多远就是多远，一律 warn；
+ *   · 开跑前按**预估**判 —— 只是「提前提示」，耗时表本身是猜的（种子过期、未记录按中位数摊），
+ *     所以只在估值可信时才 warn，否则降级成一行提示。反例：新 clone 第一次裸跑，24 条过期种子
+ *     估出最慢片 1850s → 7.5%，而同一场景实测 1327.9s → 33.6% —— 最需要它别吵的那一次恰好误报。
  */
 const HEADROOM_WARN_PERCENT = 20;
 /** 余量占上限的百分比（按上限算，不按耗时算：被砍的位置就是上限）。被砍时是负数，照样告警。 */
 const headroomPercent = (usedMs) => ((timeoutMs - usedMs) / timeoutMs) * 100;
-function warnTightHeadroom(usedMs, where) {
+
+/** 实测余量紧就报。`where` 说清是哪个片 / 哪个进程，`实测` 两个字把证据强度钉在文案里。 */
+function warnMeasuredHeadroom(usedMs, where) {
   const percent = headroomPercent(usedMs);
   if (percent >= HEADROOM_WARN_PERCENT) return;
-  console.warn(`[shard] 余量仅 ${percent.toFixed(1)}%（${where} / limit ${round1(timeoutMs / 1000)}s），`
+  console.warn(`[shard] 余量仅 ${percent.toFixed(1)}%（${where} / limit ${round1(timeoutMs / 1000)}s / 实测），`
     + '默认上限贴近实测，考虑抬高 CONCERTO_TEST_SHARD_TIMEOUT_MS 或加片');
+}
+
+/**
+ * 开跑前的预估余量：估值可信才 warn，不可信只提示一行。
+ * 无耗时表时 `slowest` 是**文件数**（weight 恒为 1），拿它当秒级断言就是瞎判，直接不判。
+ */
+function warnEstimatedHeadroom(estimateSeconds) {
+  if (!table) return;
+  const percent = headroomPercent(estimateSeconds * 1000);
+  if (!estimateTrusted) {
+    console.log(`[shard] 首次运行：按种子估值最慢片 ${round1(estimateSeconds)}s（${percent.toFixed(1)}%），`
+      + '跑完会用实测复核');
+    return;
+  }
+  if (percent >= HEADROOM_WARN_PERCENT) return;
+  console.warn(`[shard] 余量仅 ${percent.toFixed(1)}%（预估最慢片 ${round1(estimateSeconds)}s / limit ${round1(timeoutMs / 1000)}s / 估值），`
+    + '默认上限贴近预估，考虑抬高 CONCERTO_TEST_SHARD_TIMEOUT_MS 或加片');
 }
 
 /**
@@ -244,10 +269,14 @@ function readTable(path, label) {
  * 先验全丢掉（PR #49 实测过）。两份都没有就返回 null（调用方退回按文件数均分，绝不因此不跑）。
  * 日志要把两层各自的条数打出来：CI 上「到底有没有拿到 cache」只能靠这行自证，合并后的总数看不出来。
  */
+let seedCount = 0;    // 种子表条目数（仓库里那份先验）
+let cacheCount = 0;   // 本地实测缓存条目数（冷启动为 0）
 function loadDurations() {
   if (!durationsEnabled) { console.log('[plan] CONCERTO_SHARD_DURATIONS=off：不读不写耗时表'); return null; }
   const seeded = readTable(SEED_FILE, 'test/shard-durations.json');
   const cached = readTable(CACHE_FILE, '.Concerto/cache/shard-durations.json');
+  seedCount = seeded?.size ?? 0;
+  cacheCount = cached?.size ?? 0;
   if (!seeded && !cached) {
     console.log('[plan] 没有可用耗时表（首次运行），先按文件数均分，跑完把实测耗时写回 .Concerto/cache');
     return null;
@@ -260,6 +289,11 @@ function loadDurations() {
 
 const table = loadDurations();
 const fallbackEstimate = table ? median([...table.values()]) : 0;
+/*
+ * 预估的可信度（#378 二审）：种子表覆盖过半 **且** 有本地实测缓存，估值才算「有依据」。
+ * 只满足一半就只有猜的成分 —— 24 条过期种子配 138 个中位数推定，估出来的数比实测高 40%。
+ */
+const estimateTrusted = cacheCount > 0 && seedCount * 2 >= files.length;
 /** 有记录用记录，没有用「已记录文件的中位数」（见文件头）。 */
 const weightOf = (file) => (table ? (table.get(file) ?? fallbackEstimate) : 1);
 
@@ -362,8 +396,9 @@ if (DRY) {
       : '；无耗时表，按文件数均分（不做耗时判据）'));
   console.log(describeBigFiles());
   shards.forEach((shard, index) => console.log(describeShard(shard, index)));
-  // 真跑分支同样要判：预估值贴着上限，开跑前就该响（--dry 里也判，判据不因模式而变）。
-  if (!shardSelect) warnTightHeadroom(slowest * 1000, `预估最慢片 ${slowest}s`);
+  // 预估余量在 --dry 与真跑、普通与 --shard 四种组合下都判：limit 是**每个进程**的上限，
+  // --shard 模式的 slowest 算的正是本片这一组（files 已按稳定哈希筛过），两者可比。
+  warnEstimatedHeadroom(slowest);
   if (coverageProblems.length > 0) {
     for (const problem of coverageProblems) console.log(`[plan] 覆盖异常：${problem}`);
     process.exit(1);
@@ -399,7 +434,7 @@ console.log(`[plan] ${files.length} 文件 / ${shards.length} 组`
   + `，预估 ${estimated.join('s / ')}s`);
 console.log(describeBigFiles());
 shards.forEach((shard, index) => console.log(describeShard(shard, index)));
-if (!shardSelect) warnTightHeadroom(slowest * 1000, `预估最慢片 ${slowest}s`);
+warnEstimatedHeadroom(slowest);
 
 const tail = (text, lines) => {
   const all = text.split(/\r?\n/);
@@ -529,7 +564,7 @@ results.forEach((r) => {
     + ` (limit ${round1(limitSeconds)}s, headroom ${(limitSeconds - usedSeconds).toFixed(1)}s = ${percent.toFixed(1)}%)`
     + ` — ${ok ? 'PASS' : 'FAIL'} ${r.files.length} 文件`
     + (r.timedOut ? ' 超时' : ok ? '' : ` exit ${r.code}`));
-  warnTightHeadroom(r.ms, `shard ${shardLabel(r.index)} 耗时 ${usedSeconds.toFixed(1)}s`);
+  warnMeasuredHeadroom(r.ms, `shard ${shardLabel(r.index)} 耗时 ${usedSeconds.toFixed(1)}s`);
 });
 
 const failed = results.filter((r) => r.code !== 0 || r.timedOut);

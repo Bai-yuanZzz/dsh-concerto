@@ -246,15 +246,60 @@ test('--shard 真跑：自证行带 matrix 片号（2/3），不是本进程的 
 });
 
 /*
- * 余量告警（#378 任务书第 3 步）：预估值贴着上限时必须 console.warn，不能只把数字打进日志。
- * 用 --dry + 种子表造一个确定的低余量（预估 100s / limit 100s = 0%），不靠真实耗时抖动。
+ * 预估余量：估值不可信时必须**不吵**（#378 二审 MEDIUM）。新 clone 第一次裸跑只有过期种子，
+ * 138/162 个文件按中位数 25s 摊，估出最慢片 ~1850s → 7.5%，而同一场景实测 1327.9s → 33.6%。
+ * 默认值本来就是为了「第一跑」才调宽的，那条告警恰在那一次误报 —— 所以冷启动只提示，不 warn。
  */
-test('余量 < 20% 时 console.warn（预估值贴着上限要自己响）', () => {
-  const dir = makeProject({ files: ['a.test.mjs'], seed: JSON.stringify({ 'test/a.test.mjs': 92 }) });
+test('预估余量：冷启动（无 cache / 种子覆盖不过半）只提示，不发 warn', () => {
+  // 场景一：种子只有 1 条、无 cache，估值 92s 对默认上限 2000s 只有 4.6% 覆盖率 —— 按定义不可信。
+  const draft = makeProject({ files: ['a.test.mjs'], seed: JSON.stringify({ 'test/a.test.mjs': 92 }) });
+  // 场景二：照搬线上误报形状 —— 74 个文件只有 2 条种子（74 × 25s = 1850s），贴着默认 2000s 上限 = 7.5%。
+  const many = Array.from({ length: 74 }, (_, index) => "p" + index + ".test.mjs");
+  const stale = makeProject({
+    files: many,
+    seed: JSON.stringify({ 'test/p0.test.mjs': 25, 'test/p1.test.mjs': 25 }),
+  });
+  try {
+    const one = runScript(draft, ['--dry'], { CONCERTO_TEST_SHARDS: '1', CONCERTO_TEST_SHARD_TIMEOUT_MS: '100000' });
+    assert.doesNotMatch(one.out, /余量仅/, `冷启动不该 warn：${one.out}`);
+    assert.match(one.out, /\[shard\] 首次运行：按种子估值最慢片 92s（8\.0%），跑完会用实测复核/, one.out);
+
+    const tight = runScript(stale, ['--dry'], { CONCERTO_TEST_SHARDS: '1' });   // 默认 2000s 上限
+    assert.doesNotMatch(tight.out, /余量仅/, `过期种子估出 7.5% 就吵 = 线上那次误报：${tight.out}`);
+    assert.match(tight.out, /\[shard\] 首次运行：按种子估值最慢片 1850s（7\.5%）/, tight.out);
+  } finally {
+    rmSync(draft, { recursive: true, force: true });
+    rmSync(stale, { recursive: true, force: true });
+  }
+});
+
+/*
+ * 同一判据的另一半：估值**可信**时（种子覆盖过半 + 有本地实测 cache）<20% 还是要 warn。
+ * 用 --dry + 两层表造确定的低余量（92s / 100s = 8.0%），不靠真实耗时抖动，顺带钉住百分比算术。
+ */
+test('预估余量：估值可信时 < 20% 才 warn', () => {
+  // 可信 = 种子覆盖过半 + 有本地实测 cache，两层都要给（只给种子就是上一个用例的冷启动形状）。
+  const seed = JSON.stringify({ 'test/a.test.mjs': 92 });
+  const dir = makeProject({ files: ['a.test.mjs'], seed, cache: seed });
   try {
     const tight = runScript(dir, ['--dry'], { CONCERTO_TEST_SHARDS: '1', CONCERTO_TEST_SHARD_TIMEOUT_MS: '100000' });
-    assert.match(tight.out, /\[shard\] 余量仅 8\.0%（预估最慢片 92s \/ limit 100s）/, tight.out);
+    assert.match(tight.out, /\[shard\] 余量仅 8\.0%（预估最慢片 92s \/ limit 100s \/ 估值）/, tight.out);
     const roomy = runScript(dir, ['--dry'], { CONCERTO_TEST_SHARDS: '1', CONCERTO_TEST_SHARD_TIMEOUT_MS: '900000' });
     assert.doesNotMatch(roomy.out, /余量仅/, roomy.out);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+/*
+ * 跑完按实测判的那条（#378 二审 LOW 1）：整段删掉它上面的用例全绿，说明这条告警此前无人守护。
+ * 造法：小片里塞一个真睡 300ms 的测试文件，上限压到 500ms —— 实测必然 > 400ms（= 80% 上限），
+ * 要么余量 <20% 报 warn，要么被砍（负余量照样报 warn），两条路径都命中，不依赖毫秒级稳定。
+ */
+test('实测余量 < 20% 时 console.warn（真跑，按 r.ms 判）', () => {
+  const dir = makeProject({ files: ['slow.test.mjs'] });
+  try {
+    writeFileSync(join(dir, 'test', 'slow.test.mjs'),
+      "import test from 'node:test';\ntest('slow', async () => { await new Promise((r) => setTimeout(r, 300)); });\n");
+    const { out } = runScript(dir, [], { CONCERTO_TEST_SHARDS: '1', CONCERTO_TEST_SHARD_TIMEOUT_MS: '500' });
+    assert.match(out, /\[shard\] 余量仅 -?[\d.]+%（shard 1\/1 耗时 [\d.]+s \/ limit 0\.5s \/ 实测）/, out);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
