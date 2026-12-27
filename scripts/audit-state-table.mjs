@@ -131,20 +131,35 @@ const DEF_RES = [
 
 const indentOf = (line) => line.search(/\S/);
 
+/** 定义行认出的名字；不是定义行 → `null`。 */
+function defNameOf(line) {
+  return DEF_RES.map((re) => re.exec(line)?.[1]).find(Boolean) ?? null;
+}
+
 /**
- * 定义区间 = 定义行 .. 第一个「缩进更小且以 `}` 开头」的行（含）。
+ * 定义区间 = 定义行 .. 先到的那个：
+ *   - 缩进更小且以 `}` 开头的行（含）—— 函数体结束；
+ *   - **同级/更外层的下一个定义行**（不含）—— 兄弟语句结束。
  *
  * 按缩进而不是数括号：数括号要先做正经词法（模板串里的 `{}`、正则里的引号），本仓不需要那个精度。
- * 顶格函数的区间就是它的函数体；函数内一行 `const` 的区间 = 它之后直到外层函数结束那一段 ——
+ * 顶格函数的区间就是它的函数体；函数内一行 `const` 的区间 = 它之后直到下一个兄弟定义 ——
  * 这正是「这行代码镜像的是这块地方」的粒度：闸里没有「一道闸一个函数」，只有 `mergeWorkspace` 内的一串地标。
- * 代价（明确写下）：区间是「块级」而不是「语句级」，同一函数里代码整体搬家不会被判「锚处无码」；
+ *
+ * 为什么收口要认「下一个定义行」（#370 审校实测：只认 `}` 时有 23/42 条锚拖到外层函数尾）：
+ * 闸里一串平铺的 `let note = ''` 之间没有 `}`，不收口就会把整段（含别人的 return）都算进自己的区间，
+ * 「锚处有码」于是变成一条永远过、也永远不指向现场的判据。只认同级/更外层（缩进 ≤ 本行）的定义行，
+ * 不认更深的：更深的 `const` 属于本块内容，认它会把 `#mergeWorkspace` 的区间塌成两行，嵌套解析就没了。
+ *
+ * 代价（明确写下）：区间仍是「块级」而不是「语句级」，同一块里代码整体搬家不会被判「锚处无码」；
  * 真正会 FAIL 的是符号改名/删除（那才是行号锚时代静默漂移的那一类）。
  */
 export function regionEnd(lines, defIdx) {
   const defIndent = Math.max(indentOf(lines[defIdx]), 1);
   for (let i = defIdx + 1; i < lines.length; i += 1) {
     if (!lines[i].trim()) continue;
-    if (indentOf(lines[i]) < defIndent && /^\s*\}/.test(lines[i])) return i + 1;
+    const ind = indentOf(lines[i]);
+    if (ind < defIndent && /^\s*\}/.test(lines[i])) return i + 1;
+    if (ind <= defIndent && defNameOf(lines[i])) return i;
   }
   return lines.length;
 }
@@ -162,9 +177,8 @@ export function resolveSymbol(lines, symbol) {
   for (const seg of String(symbol).split('/').filter(Boolean)) {
     let found = null;
     for (let i = lo; i <= hi; i += 1) {
-      const name = DEF_RES.map((re) => re.exec(lines[i])?.[1]).find(Boolean);
-      if (name !== seg) continue;
-      found = { name, line: i + 1, end: regionEnd(lines, i) };
+      if (defNameOf(lines[i]) !== seg) continue;
+      found = { name: seg, line: i + 1, end: regionEnd(lines, i) };
       break;
     }
     if (!found) return null;
@@ -301,13 +315,15 @@ function dedupeAnchors(list) {
 }
 
 /**
- * 逐行判锚。五类结论：
+ * 逐行判锚。六类结论：
  *   - `锚失效`（FAIL）：文件不存在、行号越界，或**符号不存在**（改名/删了那个函数）—— 注释指到了
  *     不存在的地方（本仓栽过多次的那种漂移）；
  *   - `码不存在`（FAIL）：该码在**整份 `lib/*.js`** 里都 grep 不到 —— 码改名/删了，注释彻底失效；
  *   - `锚处无码`（WARN）：锚的 ±3 行（符号锚：定义的整个区间）内没有该码，但码还在 lib/ 里（锚多半
  *     指着谓词/上限说明，不是 return 那行）。
  *     附「最近一次出现」，人是照着它决定要不要改注释的，机器不替你判这是错；
+ *   - `行号锚`（WARN）：命中了，但用的是旧写法 `path:line` —— 行号随主干漂移，仍接受、逐行点出来，
+ *     让人把它换成 `path#符号`（#370 的整件事就是消灭这一类）；
  *   - `无锚`（WARN）：带码行一个锚（`path#符号` 或 `path:line`）都没有 —— 有码却指不回现场；
  *   - `无锚（不计）`：`code: null` 的行本来就没有码，也没锚 —— 没有可验的东西，**不计 FAIL**（#271）。
  *
@@ -404,11 +420,10 @@ export function checkAnchors({ sourceText, root = REPO, rows } = {}) {
       return { ...base, verdict: 'ok', detail: `锚在 ${row.anchors.map(label).join('、')}（无码行，只验锚目标存在）` };
     }
     if (hit) {
-      return {
-        ...base,
-        verdict: 'ok',
-        detail: hit.symbol ? `命中 ${label(hit)}（定义 ${hit.line}-${hit.end}）` : `命中 ${hit.file}:${hit.line}`,
-      };
+      // 旧写法 `path:line` 仍接受，但逐行记 WARN：行号会随主干漂移（#370 就是被它打红 CI 的）。
+      return hit.symbol
+        ? { ...base, verdict: 'ok', detail: `命中 ${label(hit)}（定义 ${hit.line}-${hit.end}）` }
+        : { ...base, verdict: '行号锚', detail: `命中 ${hit.file}:${hit.line}（旧的行号锚，换成 path#符号）` };
     }
 
     // 裸锚（注释里只写 `:NNN`，文件靠段落归属猜）在归属文件里 find 不到码时，拿**同一个行号**去其余
@@ -422,7 +437,7 @@ export function checkAnchors({ sourceText, root = REPO, rows } = {}) {
         .filter((n) => n && n.distance <= 3); // 只认「同一行号 ±3」的真现场，避免别的文件里同名的码充数
       if (found.length === 1) {
         const n = found[0];
-        return { ...base, verdict: 'ok', detail: `命中 ${n.file}:${n.line}（裸锚按同一行号跨文件定位；段落归属 ${a.file} 里没有该码）` };
+        return { ...base, verdict: '行号锚', detail: `命中 ${n.file}:${n.line}（裸锚按同一行号跨文件定位；段落归属 ${a.file} 里没有该码；换成 path#符号）` };
       }
     }
 
@@ -602,9 +617,9 @@ function renderAnchors(rows) {
   const withCode = rows.filter((r) => r.code !== null).length;
   const hit = rows.filter((r) => r.verdict === 'ok').length;
   const lines = [
-    `锚体检 ${rows.length} 行（带码 ${withCode}，无码 ${rows.length - withCode}）：命中 ${hit}，锚失效/码不存在 ${bad.length}，告警（锚处无码/无锚）${warn.length}，${ANCHOR_SKIP} ${skipped.length}；锚 ${countAnchors(rows)}。`,
+    `锚体检 ${rows.length} 行（带码 ${withCode}，无码 ${rows.length - withCode}）：命中 ${hit}，锚失效/码不存在 ${bad.length}，告警（锚处无码/无锚/旧的行号锚）${warn.length}，${ANCHOR_SKIP} ${skipped.length}；锚 ${countAnchors(rows)}。`,
   ];
-  for (const [title, list] of [['锚失效/码不存在', bad], ['告警（锚处无码 / 无锚）', warn], [`${ANCHOR_SKIP}（无码行本来就没锚，不判）`, skipped]]) {
+  for (const [title, list] of [['锚失效/码不存在', bad], ['告警（锚处无码 / 无锚 / 旧的行号锚）', warn], [`${ANCHOR_SKIP}（无码行本来就没锚，不判）`, skipped]]) {
     if (!list.length) continue;
     lines.push('', `**${title}**`, '', '| 行 | 码 | 判定 | 现场 |', '| --- | --- | --- | --- |');
     for (const r of list) lines.push(`| ${STATE_FILE}:${r.rowLine} | ${r.code ?? '（无码）'} | ${r.verdict} | ${r.detail} |`);
