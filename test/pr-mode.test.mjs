@@ -10,7 +10,7 @@ import { loadPrMode, savePrMode, upsertIssue, getIssue, loadIssues } from '../li
 import { setAction } from '../lib/tools-concerto-set.js';
 import { OPS } from '../lib/ops.js';
 import { buildMergeTool } from '../lib/tools-merge.js';
-import { submitPrForIssue, createPr } from '../lib/concerto-pr-create.js';
+import { submitPrForIssue, createPr, postGateStatus } from '../lib/concerto-pr-create.js';
 import { reconcile } from '../lib/remote-sync.js';
 import { applyRemoteActions } from '../lib/watcher-remote.js';
 import { cleanupMergedPrCopies, runGithubSync } from '../lib/watcher-sync.js';
@@ -491,4 +491,185 @@ test('本地自建单按 prUrl 归属轮询：PR 合并后转 DONE，脏副本�
     globalThis.fetch = prevFetch;
     cleanup(repo);
   }
+});
+
+// ---- #375：分支保护改为要求 gate/concerto 状态检查之后，「过闸 → 给 PR 头提交盖章」必须真的发出去 ----
+
+/**
+ * 假 gh：pr list/create/view + review/comment + gh api 全走桩，其余照走真 runner。
+ * `openPr` 模拟「worker 已经手工 gh pr create 过一条 PR」——这时 PR 号只能从分支查出来，
+ * 没有地方硬编码。
+ */
+function makeReviewGh({ repo, calls, prNumber = 42, ownPr = false, openPr = null } = {}) {
+  const seen = { reviews: [], comments: 0, viewed: [], statuses: [] };
+  const pick = (command, key) => {
+    const hit = command.find((x) => String(x).startsWith(`${key}=`));
+    return hit ? String(hit).slice(key.length + 1) : '';
+  };
+  const url = `https://github.com/acme/app/pull/${prNumber}`;
+  const wrapper = async (command, opts) => {
+    calls?.push({ command, opts });
+    if (isPush(command)) return { code: 0, stdout: '', stderr: '' };
+    if (!isGh(command)) return rc(command, opts);
+    const [, sub, act] = command;
+    if (sub === 'auth') return { code: 0, stdout: 'ok', stderr: '' };
+    if (sub === 'pr' && act === 'list') return { code: 0, stdout: JSON.stringify(openPr ? [openPr] : []), stderr: '' };
+    if (sub === 'pr' && act === 'create') return { code: 0, stdout: `${url}\n`, stderr: '' };
+    if (sub === 'pr' && act === 'view') {
+      // PR 的 head 是分支上的提交，不是主目录 HEAD（syncPrReview 的 cwd 是主目录）。
+      const sha = await headSha(repo, 'issue-296').catch(() => '');
+      seen.viewed.push(String(command[3]));
+      return {
+        code: 0, stderr: '',
+        stdout: JSON.stringify({
+          id: `PR_${prNumber}`, number: prNumber, state: 'OPEN', url,
+          headRefName: 'issue-296', headRefOid: sha, baseRefName: 'main',
+          headRepository: { name: 'app' }, headRepositoryOwner: { login: 'acme' },
+          mergedAt: null, mergeCommit: null,
+        }),
+      };
+    }
+    if (sub === 'pr' && act === 'review') {
+      if (ownPr && command.includes('--approve')) {
+        return { code: 1, stdout: '', stderr: 'GraphQL: Review Can not approve your own pull request (addPullRequestReview)' };
+      }
+      seen.reviews.push({ pr: String(command[3]), flags: command.filter((x) => String(x).startsWith('--')) });
+      return { code: 0, stdout: 'review submitted', stderr: '' };
+    }
+    if (sub === 'pr' && act === 'comment') {
+      seen.comments += 1;
+      return { code: 0, stdout: '', stderr: '' };
+    }
+    if (sub === 'api') {
+      const path = command.find((x) => String(x).startsWith('repos/')) ?? '';
+      if (path.includes('/statuses/')) {
+        seen.statuses.push({
+          path,
+          sha: path.split('/statuses/')[1] ?? '',
+          state: pick(command, 'state'),
+          context: pick(command, 'context'),
+        });
+        return { code: 0, stdout: '{"state":"success"}', stderr: '' };
+      }
+      return { code: 0, stdout: '[]', stderr: '' };
+    }
+    return rc(command, opts);
+  };
+  return { wrapper, seen };
+}
+
+async function bindPassReview(repo, wt) {
+  await upsertIssue(repo, {
+    id: '296',
+    review: { verdict: 'PASS', by: 'reviewer-1', at: new Date().toISOString(), headSha: await headSha(wt) },
+  });
+}
+
+test('#375 审校 PASS + prMode：过闸后给 PR 头提交盖 gate/concerto 成功状态', async () => {
+  const { repo, wt } = await makeRepo('approve');
+  try {
+    await savePrMode(repo, true);
+    await bindPassReview(repo, wt);
+    const calls = [];
+    const { wrapper, seen } = makeReviewGh({ repo, calls });
+    const tool = buildMergeTool({ workDir: () => repo, runCommand: wrapper });
+    const res = await tool.execute({ id: '296', action: 'merge' }, { agent: null });
+    assert.match(res.report, /PR 模式已过闸/, res.report);
+    assert.equal(seen.reviews.length, 1, `应只提交一次 review：${JSON.stringify(seen.reviews)}`);
+    assert.equal(seen.reviews[0].pr, '42');
+    assert.ok(seen.reviews[0].flags.includes('--approve'), `PASS 必须 approve：${JSON.stringify(seen.reviews[0])}`);
+    assert.equal(seen.reviews[0].flags.includes('--request-changes'), false, 'PASS 不得 request-changes');
+    // #375 的核心机制：四道闸过了才给 PR 头提交盖 gate/concerto；手工 PR 拿不到这一票。
+    const branchHead = await headSha(wt);
+    assert.equal(seen.statuses.length, 1, `PASS 必须给 PR 头提交盖 gate/concerto：${JSON.stringify(seen.statuses)}`);
+    assert.equal(seen.statuses[0].sha, branchHead, '状态落在 PR 头提交上');
+    assert.equal(seen.statuses[0].state, 'success');
+    assert.equal(seen.statuses[0].context, 'gate/concerto');
+    assert.match(seen.statuses[0].path, /^repos\/acme\/app\/statuses\//);
+    assert.match(res.report, /gate\/concerto/, `回执要说清盖了哪条状态：${res.report}`);
+  } finally {
+    cleanup(repo);
+  }
+});
+
+test('#375 盖章对象来自副本分支的 PR：worker 手工建的 OPEN PR #7 被复用，状态落在 #7 的头提交上', async () => {
+  const { repo, wt } = await makeRepo('branchnum');
+  try {
+    await savePrMode(repo, true);
+    await bindPassReview(repo, wt);
+    const sha = await headSha(wt);
+    const openPr = {
+      id: 'PR_7', number: 7, state: 'OPEN', url: 'https://github.com/acme/app/pull/7',
+      headRefName: 'issue-296', headRefOid: sha, baseRefName: 'main',
+      headRepository: { name: 'app' }, headRepositoryOwner: { login: 'acme' },
+      mergedAt: null, mergeCommit: null,
+    };
+    const calls = [];
+    // 建 PR 的那条路径给的号是 42；实际被批准的必须是分支上已有的 7，不能是常量也不是 42。
+    const { wrapper, seen } = makeReviewGh({ repo, calls, prNumber: 7, openPr });
+    const tool = buildMergeTool({ workDir: () => repo, runCommand: wrapper });
+    const res = await tool.execute({ id: '296', action: 'merge' }, { agent: null });
+    assert.match(res.report, /pull\/7/, res.report);
+    assert.equal(calls.some((c) => isGh(c.command) && c.command[2] === 'create'), false, '复用已有 PR，不重复建');
+    assert.equal(seen.reviews.length, 1, JSON.stringify(seen.reviews));
+    assert.equal(seen.reviews[0].pr, '7', '批准对象是分支上的 PR #7');
+    assert.ok(seen.reviews[0].flags.includes('--approve'));
+    assert.ok(seen.viewed.includes('7'), '读的是分支上那条 PR #7，不是常量');
+    assert.equal(seen.statuses.length, 1, `应盖一条 gate/concerto：${JSON.stringify(seen.statuses)}`);
+    assert.equal(seen.statuses[0].sha, sha, '#7 的头提交');
+    assert.equal((await getIssue(repo, '296')).prNumber, '7', '台账落的是 7');
+  } finally {
+    cleanup(repo);
+  }
+});
+
+test('#375 非 PASS（FAIL / 无 verdict）：不建 PR、不提交任何 review', async () => {
+  const cases = [['FAIL', { verdict: 'FAIL', by: 'reviewer-1' }], ['无 verdict', { verdict: '' }]];
+  for (const [label, review] of cases) {
+    const { repo } = await makeRepo(label === 'FAIL' ? 'nopassfail' : 'nopassnone');
+    try {
+      await savePrMode(repo, true);
+      await upsertIssue(repo, { id: '296', review });
+      const calls = [];
+      const { wrapper, seen } = makeReviewGh({ repo, calls });
+      const tool = buildMergeTool({ workDir: () => repo, runCommand: wrapper });
+      const res = await tool.execute({ id: '296', action: 'merge' }, { agent: null });
+      assert.match(res.report, /REVIEW_REQUIRED/, `${label}: ${res.report}`);
+      assert.equal(seen.reviews.length, 0, `${label}: 不得提交 review`);
+      assert.equal(seen.statuses.length, 0, `${label}: 不得给 PR 盖 gate/concerto`);
+      assert.equal(calls.some((c) => isGh(c.command) && c.command[2] === 'create'), false, `${label}: 不该建 PR`);
+      assert.equal((await getIssue(repo, '296')).status, 'REVIEW', `${label}: 状态仍 REVIEW`);
+    } finally {
+      cleanup(repo);
+    }
+  }
+});
+
+test('#375 postGateStatus：状态落在 gh pr view 给的 headRefOid 上（不是本地 HEAD），非 OPEN 不发', async () => {
+  const commands = [];
+  const run = async (command) => {
+    commands.push(command);
+    if (command[1] === 'pr' && command[2] === 'view') {
+      return {
+        code: 0, stderr: '',
+        stdout: JSON.stringify({ state: 'OPEN', headRefOid: 'abcdef1234567890', url: 'https://github.com/acme/app/pull/9' }),
+      };
+    }
+    return { code: 0, stdout: '{"state":"success"}', stderr: '' };
+  };
+  const res = await postGateStatus({ run, prNumber: 9, repo: '' });
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.equal(res.sha, 'abcdef1234567890', 'sha 取自 headRefOid');
+  const post = commands.find((c) => Array.isArray(c) && c.includes('POST')) ?? [];
+  assert.ok(post.length, '应发一条 commit status');
+  assert.ok(post.includes('repos/acme/app/statuses/abcdef1234567890'), `盖章对象必须是 headRefOid：${post.join(' ')}`);
+  assert.ok(post.includes('context=gate/concerto'), 'context 是分支保护认得的那条');
+  assert.ok(post.includes('state=success'), '只发 success');
+
+  const closed = await postGateStatus({
+    run: async () => ({ code: 0, stdout: JSON.stringify({ state: 'MERGED', headRefOid: 'deadbeefdeadbeef' }), stderr: '' }),
+    prNumber: 9, repo: 'acme/app',
+  });
+  assert.equal(closed.ok, false);
+  assert.equal(closed.code, 'PR_NOT_OPEN', '非 OPEN 不发状态（发了也挂在没人看的 PR 上）');
 });

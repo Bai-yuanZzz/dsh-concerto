@@ -295,7 +295,28 @@
 PR 模式里首次 PASS 落账时 PR 尚未创建，建 PR 落账后会补触发一次回写。回写失败只在台账 `prReview` 和回执/进度里
 记一条 warning，本地 `review.verdict` 与合并闸流程不受影响；非 PR 单不产生任何 GitHub 调用。
 
-**分支保护**（建议协作项目开）：CI 必须绿 + ≥1 人 approve + 无冲突。
+**四道闸的 GitHub 化身：`gate/concerto` 状态检查（#375）**：本地闸只长在 `code_merge` 里，谁改用手工
+`gh pr create` 就能绕开（#373 的 PR #62 就是这样进的 `f051967`）。补法不是「要求 1 个 approve」——GitHub
+不允许批准自己开的 PR，本机只有单一身份（`gh auth status` 一个账号），`gh pr review <n> --approve`
+必然被拒，那样只会把**所有** PR 一起锁死。改成必需状态检查：
+
+- `submitPrForIssue`（`code_merge` 与审校 PASS 的自动合并共用这一个入口，只在这四道闸全过之后才被调）
+  给 PR 的**头提交**发一条 commit status：`gh api -X POST repos/<owner>/<repo>/statuses/<sha> -f state=success
+  -f context=gate/concerto -f description=review+audit+constraints passed`。台账/回执记 `prGate`。
+- 只发 success，**不发 failure**：必需检查缺席本身就是「没通过」（GitHub 显示 `Expected — Waiting for status
+  to be reported`），而 failure 会在修好、新提交已发 success 之后仍留在旧 sha 上误导人。
+- sha 取自 `gh pr view --json headRefOid`，**不取本地 HEAD**：rebase 后两者不同，拿本地 HEAD 盖章等于给别人的
+  提交背书。非 OPEN 的 PR 不发。
+- 手工 `gh pr create` 的 PR 走不到这个入口 → 永远拿不到 `gate/concerto` → 分支保护直接挡住。
+
+**分支保护**（本仓已开）：`test` + `gate/concerto` 两条必需检查都必须绿、分支必须最新（strict）、squash-only、
+linear history、无冲突。本仓的规则挂在 **ruleset**（`main`，id `29699797`）而不是 legacy
+`branches/main/protection` 上：legacy 那个接口对 PATCH 直接 404（读得到、写不了），改规则要打 ruleset ——
+`gh api repos/<owner>/<repo>/rulesets/29699797` 取回全文，改 `required_status_checks`
+（`strict` + `required_status_checks[].context` 整个对象要带全，漏字段会被清空）后
+`gh api -X PUT …/rulesets/29699797 --input <file>` **整份回写**（整份替换，别只发改动的那一段，否则其余规则会被清掉）。
+ruleset 的 `bypass_actors` 为空、`current_user_can_bypass="never"`：谁都不能绕过，包括管理员 —— 所以这条必需检查
+必须由插件真的发出来，否则谁都合不进去。
 
 **本地 `code_merge` 的合并前置条件**（顺序即闸门顺序，任一不过不落地、改动留在副本）：
 
