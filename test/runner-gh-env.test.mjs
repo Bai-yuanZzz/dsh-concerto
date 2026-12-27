@@ -38,14 +38,41 @@ test('win32 + gh 剥离 SSL_CERT_FILE（argv 与 shell 字符串的首词都识�
 test('win32 + 非 gh 保留 SSL_CERT_FILE（node/curl 等可能依赖它）', () => withSslCert(() => {
   const commands = [
     ['node', '-e', '1'],
-    ['git', 'status'],
-    'git status',
     'node -e "gh"',
     ['ghost', 'x'],
   ];
   for (const command of commands) {
     const env = envForCommand(command, { platform: 'win32' });
     assert.equal(env.SSL_CERT_FILE, CERT, `应保留：${JSON.stringify(command)}`);
+  }
+}));
+
+// #374：同一条 TLS 覆盖变量还会毒化 git（openssl 后端拿它当信任锚）。
+// git 不再继承它 —— 信任面改由 runCommand 注入的 `-c http.sslCAInfo` 显式补回（没有 CA 文件时零变化）。
+test('#374 git 全平台剥离 TLS 覆盖变量（argv 与 shell 字符串的首词都识别）', () => withSslCert(() => {
+  const commands = [
+    ['git', 'status'],
+    'git status',
+    ['C:\\Program Files\\Git\\bin\\git.exe', 'fetch', 'origin'],
+  ];
+  for (const platform of ['win32', 'linux', 'darwin']) {
+    for (const command of commands) {
+      const env = envForCommand(command, { platform, env: undefined });
+      assert.equal('SSL_CERT_FILE' in env, false, `应剥离（${platform}）：${JSON.stringify(command)}`);
+      if (platform === 'win32') assert.equal(env.USERPROFILE, process.env.USERPROFILE, '其它环境变量不应被动');
+    }
+  }
+}));
+
+test('#374 git 同时剥离 NODE_EXTRA_CA_CERTS；显式传入的 SSL_CERT_FILE 仍尊重调用方', () => withSslCert(() => {
+  process.env.NODE_EXTRA_CA_CERTS = CERT;
+  try {
+    const env = envForCommand(['git', 'fetch'], { platform: 'linux' });
+    assert.equal('NODE_EXTRA_CA_CERTS' in env, false);
+    const explicit = envForCommand(['git', 'fetch'], { platform: 'linux', env: { SSL_CERT_FILE: 'D:\\caller\\ca.crt' } });
+    assert.equal(explicit.SSL_CERT_FILE, 'D:\\caller\\ca.crt');
+  } finally {
+    delete process.env.NODE_EXTRA_CA_CERTS;
   }
 }));
 

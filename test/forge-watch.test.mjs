@@ -1,5 +1,6 @@
 // #317 Forge 接线验收：假 Forge / 假 ctx.inject / 假详情读 / 假清理 / 假 token，不联网，走真台账与真 reconcile。
 import './helpers/coordinate-home.mjs';
+import { overrideGithubFetch } from '../lib/concerto-gh-http.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'node:fs';
@@ -601,7 +602,6 @@ function makeGitHubFetch({ labels = ['status:review'], number = 12, remoteIssue 
 }
 
 test('13 状态标签接线：有 token 写 status:done；无 token 记 pending 并由 runGithubSync 收敛；本地单跳过', async () => {
-  const origFetch = globalThis.fetch;
   // 13a 有 workspace token → 共享 syncWatcherStatusLabels 写 status:done
   let dir = tempDir();
   try {
@@ -611,7 +611,7 @@ test('13 状态标签接线：有 token 写 status:done；无 token 记 pending 
       remoteSnapshot: { title: 't', body: 'b', labels: ['status:review'] },
     });
     const gh = makeGitHubFetch({ labels: ['status:review'] });
-    globalThis.fetch = gh.fetch;
+    overrideGithubFetch(gh.fetch);
     const forge = makeForge();
     const { deps, calls } = makeDeps({ token: 'ws-token', syncWatcherStatusLabels });
     const { handle } = startForge({ dirs: [dir], forge, deps });
@@ -626,7 +626,7 @@ test('13 状态标签接线：有 token 写 status:done；无 token 记 pending 
       assert.ok(post, `应 POST 标签：${JSON.stringify(gh.calls)}`);
       assert.deepEqual(post.body.labels, ['status:done']);
       assert.match(String(post.auth), /ws-token/);
-    } finally { handle.dispose(); globalThis.fetch = origFetch; }
+    } finally { handle.dispose(); overrideGithubFetch(null); }
   } finally { dropDir(dir); }
 
   // 13b 无 token → statusLabelPending + warning；随后 runGithubSync（带会话 token）收敛
@@ -642,7 +642,7 @@ test('13 状态标签接线：有 token 写 status:done；无 token 记 pending 
       labels: [{ name: 'status:review' }], updated_at: 't2',
     };
     const gh = makeGitHubFetch({ labels: ['status:review'], remoteIssue });
-    globalThis.fetch = gh.fetch;
+    overrideGithubFetch(gh.fetch);
     const forge = makeForge();
     const { deps, calls } = makeDeps({ token: '', syncWatcherStatusLabels });
     const { handle } = startForge({ dirs: [dir], forge, deps });
@@ -676,13 +676,13 @@ test('13 状态标签接线：有 token 写 status:done；无 token 记 pending 
     const post = gh.calls.filter((c) => c.method === 'POST' && c.url.endsWith('/issues/12/labels')).find((c) => c.body?.labels?.[0] === 'status:done');
     assert.ok(post, `runGithubSync 应收敛 status:done：${JSON.stringify(gh.calls)}`);
     assert.match(String(post.auth), /sess-token/);
-  } finally { globalThis.fetch = origFetch; dropDir(dir); }
+  } finally { overrideGithubFetch(null); dropDir(dir); }
 
   // 13c 无 githubNumber 本地单跳过标签同步且无报错（不触发 fetch）
   dir = tempDir();
   try {
     await seedIssue(dir, { tags: ['keep'] });
-    globalThis.fetch = async () => { throw new Error('本地单不应触发标签接口'); };
+    overrideGithubFetch(async () => { throw new Error('本地单不应触发标签接口'); });
     const forge = makeForge();
     const { deps } = makeDeps({ token: 'ws-token', syncWatcherStatusLabels });
     const { handle } = startForge({ dirs: [dir], forge, deps });
@@ -694,7 +694,7 @@ test('13 状态标签接线：有 token 写 status:done；无 token 记 pending 
       assert.equal(row.status, 'DONE');
       assert.deepEqual(row.tags, ['keep']);
     } finally { handle.dispose(); }
-  } finally { globalThis.fetch = origFetch; dropDir(dir); }
+  } finally { overrideGithubFetch(null); dropDir(dir); }
 });
 
 test('14 两工作区同号单各自 watch 互不覆盖；dispose 后残留 watch 与定时器为 0', async () => {
