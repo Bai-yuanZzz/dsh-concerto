@@ -17,7 +17,7 @@
 | B1 | watcher 未启用时无轮询、无提醒 | `ensureWatcher` 只在本地 `watch.enabled` 或会话 GitHub `gh.enabled` 都为假时直接 `delete` 定时器（`lib/watcher-poll.js:54-60`）；触发点全是手动命令/面板动作（`lib/watcher-command.js:38-71` 的 watch 命令、`lib/web-server-actions.js:97-110` 的面板动作、`lib/tools-concerto-pr.js:109` 属于 `watchAction`，其定义在 `:79`）。PR 模式建 PR 的 `submitPrForIssue`（`lib/concerto-pr-create.js:215-246`）及其调用方 `lib/tools-merge.js:144-156`、`lib/index.js:89-98` 均不调 `ensureWatcher`。进程重启/会话恢复不会自动重装定时器 | 配置写着 enabled，进程里却没在转；PR 合并后本地停在 REVIEW、副本不清理，无人知道 |
 | B2 | CI/PR 运行状态不落账 | `runGithubSync` 会经 `readPrFor`（`lib/watcher-sync.js:31-35`）调用 `gh pr view --json …statusCheckRollup`（`lib/concerto-github-read.js:211-226`），但 `pr` 只交给 `reconcile`（只认 merged/closed，`lib/remote-sync.js:212-237`）与 `prCandidates`（自动合并资格）；`pending/running/success/failure`、失败 check 名、`mergeable`、`reviewDecision`、观测时间都不进台账 | 面板/心跳看不到 CI 失败或冲突 |
 | B3 | 无失败通知 | 轮询的唤醒只有两路：`wakeOnNewIssues`（仅新导入的 issue，`lib/watcher-poll.js:77`、`:129-132`）与 `wakeOnLetters`（`:142-150`）；`tick` 对同步结果只取 `retryAfterMs` 与 `created`，单发异常被 `catch {}` 吞掉（`:72-77`、`:95`） | CI 失败、冲突、review required、auto-merge 排队/失败无人被叫醒 |
-| B4 | 资格判定口径与失败原因不落账 | `evaluateAutoMerge` 返回的 `reason`（`lib/auto-merge.js:34-73`）只在 `requestAutoMerge` 当轮返回值里（`lib/auto-merge.js:134-200`）；`gh.autoMerge` 默认 false（`README.md:77`；`README.md:87` 的 `autoMerge` action 也要求 `autoMerge=true` 才排队），本地审校 PASS ≠ GitHub `reviewDecision===APPROVED` | 不知道「为什么没自动合」；`autoMergeStatus/autoMergeEnabledAt/autoMergeHeadSha` 在排队成功时写（`lib/auto-merge.js:189`），而 update-branch 只有**读到新 head 之后**才落 `autoMergeHeadSha` 并把预算归零（`lib/auto-merge.js:175`）；读不到就落 `autoMergeUnverifiedAt`（`lib/auto-merge.js:164`）等人看一眼 |
+| B4 | 资格判定口径与失败原因不落账 | `evaluateAutoMerge` 返回的 `reason`（`lib/auto-merge.js:36-75`）只在 `requestAutoMerge` 当轮返回值里（`lib/auto-merge.js:136-208`）；`gh.autoMerge` 默认 false（`README.md:77`；`README.md:87` 的 `autoMerge` action 也要求 `autoMerge=true` 才排队），本地审校 PASS ≠ GitHub `reviewDecision===APPROVED` | 不知道「为什么没自动合」；`autoMergeStatus/autoMergeEnabledAt/autoMergeHeadSha` 在排队成功时写（`lib/auto-merge.js:197`），而 update-branch 只有**读到新 head 之后**才落 `autoMergeHeadSha` 并把预算归零（`lib/auto-merge.js:178`）；读不到就落 `autoMergeUnverifiedAt`（`lib/auto-merge.js:165`）等人看一眼 |
 | B5 | 同步健康度不落盘 | `runGithubSync` 的多个失败早退分支（`lib/watcher-sync.js:149`、`:153`、`:162`）不写 `saveSyncState`（只在 `:256` 成功路径写 `{didFullList, since}`）；存储层 `loadSyncState`/`saveSyncState` 只认这两个字段，且 `saveSyncState` 是整条替换 `data.sync[id] = next`（`lib/remote-store.js:65-79`） | 重启后分不清「没开」「在转」「失败了在退避」「卡死了」 |
 
 ---
@@ -57,9 +57,9 @@ flowchart TD
 
   PR -->|"★ 纯函数摘要：ciState / 失败 check / mergeable / reviewDecision / observedAt"| MON["prMonitorPatch(local, pr, gh)<br/>★ 新增 lib/pr-monitor.js（纯，不写盘）"]
   MON -->|"★ 只写变化的运行态字段"| LEDGER
-  PR -->|"evaluateAutoMerge（只读）"| EVAL["★ autoMergeEligible + autoMergeReason<br/>复用 lib/auto-merge.js:34-73"]
+  PR -->|"evaluateAutoMerge（只读）"| EVAL["★ autoMergeEligible + autoMergeReason<br/>复用 lib/auto-merge.js:36-75"]
   EVAL --> LEDGER
-  EVAL -->|"ok 且 gh.autoMerge=true（既有）"| AM["requestAutoMerge → gh pr merge --auto …<br/>lib/auto-merge.js:134-200"]
+  EVAL -->|"ok 且 gh.autoMerge=true（既有）"| AM["requestAutoMerge → gh pr merge --auto …<br/>lib/auto-merge.js:136-208"]
   AM -->|"写 autoMergeStatus=queued<br/>(既有唯一写入方)"| LEDGER
   AM --> GH["GitHub PR"]
 
@@ -157,20 +157,20 @@ stateDiagram-v2
 
 > `autoMergeEligible = gh.autoMerge===true && verdict.ok`（开关没开时恒 false，插件不会排队）；`autoMergeReason` 恒为本轮 PR 条件的判定码，与开关无关，供面板/通知回答「为什么没自动合」。`disabled` 不进入 `autoMergeReason`（评估恒传 `enabled:true`）；`update-branch-failed` / `head-change-unverified` / `reread-failed` / `MERGE_CONFLICT` / `update-limit` / `merge-command-failed` 也不进入，它们只来自 `requestAutoMerge` 的返回值。
 >
-> **BEHIND 与身份认两种**（本单落地）：`mergeStateStatus=BEHIND` 时先 `gh pr update-branch <n> --repo <slug>` 一次、`gh pr view --json headRefOid,mergeStateStatus,mergeable` 重读（最多 3 次）、再用**新 sha** 排队（旧 sha 的 `--match-head-commit` 会挡住）。身份只认两种：`pr.headRefOid === issue.headSha` 或 `=== issue.autoMergeHeadSha`（`lib/auto-merge.js:20-23`）；都不认 → `identity-mismatch`（零命令、不 update，避免合并没人审过的新提交）。**没有第三种身份，也没有跨轮认领**：本轮的 update 只有在我们亲手读到新 head 之后才写进台账（`lib/auto-merge.js:175`），所以「我们改过、却没读回值」的 head 永远不会被后者冒充成「审过的 head」。update 产生的新 head 落进 `autoMergeHeadSha`，第二轮（head 已等于它）既不 update 也能继续排队；若那时又 BEHIND，就以上一轮 head 为起点再 update 一次，链条不断。
+> **BEHIND 与身份认两种**（本单落地）：`mergeStateStatus=BEHIND` 时先 `gh pr update-branch <n> --repo <slug>` 一次、`gh pr view --json headRefOid,mergeStateStatus,mergeable` 重读（最多 3 次）、再用**新 sha** 排队（旧 sha 的 `--match-head-commit` 会挡住）。身份只认两种：`pr.headRefOid === issue.headSha` 或 `=== issue.autoMergeHeadSha`（`lib/auto-merge.js:20-23`）；都不认 → `identity-mismatch`（零命令、不 update，避免合并没人审过的新提交）。**没有第三种身份，也没有跨轮认领**：本轮的 update 只有在我们亲手读到新 head 之后才写进台账（`lib/auto-merge.js:178`），所以「我们改过、却没读回值」的 head 永远不会被后者冒充成「审过的 head」。update 产生的新 head 落进 `autoMergeHeadSha`，第二轮（head 已等于它）既不 update 也能继续排队；若那时又 BEHIND，就以上一轮 head 为起点再 update 一次，链条不断。
 >
-> **半步失败（update 成功、新 head 没读回来）只上报一次，不自愈。** 写 `{autoMergeUpdates: n+1, autoMergeUnverifiedAt: <iso>}` 后返回 `head-change-unverified`（零 merge 命令、带 `stderrTail`），详情文案指向人工出口：`git log` 确认分支 head，或 `code_op set` 重开单（`lib/auto-merge.js:162-171`）。此后只要 `autoMergeUnverifiedAt` 还在，同一个 `identity-mismatch` 会被改写成 `head-change-unverified`（`lib/auto-merge.js:141-148`）——它读起来是「需要人看一眼」，不是「没人审过」。**为什么不做恢复路径**：把「重读到什么就认什么」放进自动合并，等于让一条没人审过的提交自己取得排队资格；要保住审计又不断链条，就得引入跨轮认领状态机与超时，代价远大于它省下的那一次人工确认。
+> **半步失败（update 成功、新 head 没读回来）只上报一次，不自愈。** 写 `{autoMergeUnverifiedAt: <iso>}` 后返回 `head-change-unverified`（这次 update 没读回 head，不计费）（零 merge 命令、带 `stderrTail`），详情文案指向人工出口：`git log` 确认分支 head，或 `code_op set` 重开单（`lib/auto-merge.js:163-172`）。此后只要 `autoMergeUnverifiedAt` 还在，同一个 `identity-mismatch` 会被改写成 `head-change-unverified`（`lib/auto-merge.js:143-150`）——它读起来是「需要人看一眼」，不是「没人审过」。**为什么不做恢复路径**：把「重读到什么就认什么」放进自动合并，等于让一条没人审过的提交自己取得排队资格；要保住审计又不断链条，就得引入跨轮认领状态机与超时，代价远大于它省下的那一次人工确认。
 >
-> **换 head 必须重新取数再评。** update 成功后先 `fetchPrByNumber` 重取整份 PR（`reviewDecision`/`statusCheckRollup`/`mergeable`/`mergeStateStatus` 都是新 head 的），再跑一次 `evaluateAutoMerge`，通过才排队（`lib/auto-merge.js:177-185`）。所以新 head 上失效的批准或转红的检查在本端就会被发现，不指望分支保护兜住。重取失败回 `reread-failed`（head 已知、无需人工确认，下一轮继续评估）。
+> **换 head 必须重新取数再评。** update 成功后先 `fetchPrByNumber` 重取整份 PR（`reviewDecision`/`statusCheckRollup`/`mergeable`/`mergeStateStatus` 都是新 head 的），再跑一次 `evaluateAutoMerge`，通过才排队（`lib/auto-merge.js:181-188`）。所以新 head 上失效的批准或转红的检查在本端就会被发现，不指望分支保护兜住。重取失败回 `reread-failed`（head 已知、无需人工确认，下一轮继续评估），失败原因放 `detail`、不塞进 `stderrTail`（那是 gh 自己的输出）。
 >
-> **预算必须能归零**：`autoMergeUpdates` 记的是「本轮已发过几次 update」（`lib/auto-merge.js:31`），归零有两个自然边界——**成功读到新 head 的那一刻**（`lib/auto-merge.js:175`）与成功排队（`lib/auto-merge.js:189`）。不用「最近 30 分钟滚动窗口」是因为那要落时间戳数组并把时钟引进判定；而 `issue.headSha` 只在建 PR 时写一次、真实流程里回不到它，所以「head 回到 headSha 才归零」等价于终生 2 次。上限 2 次（`lib/auto-merge.js:11`），超了回 `update-limit`（`lib/auto-merge.js:156-157`）。
+> **预算计费点必须与它要防的危害同一动作**：`autoMergeUpdates` 记的是「上次不需要 update 之后，已经**真的发出**过几次 update」（`lib/auto-merge.js:33`）——它防的是我们反复触发 CI 重跑，所以**只在 update 成功时计费**（`lib/auto-merge.js:178-180`），失败一律不扣：两次网络失败的 update 不重跑 CI，不该把预算吃光，否则 GitHub 恢复健康后第三次 update 也永久 `update-limit`，无自愈、无人工出口。归零有两个自然边界——**本次不需要 update**（读到 `CLEAN`/`MERGEABLE`，`lib/auto-merge.js:189-192`）与成功排队（`lib/auto-merge.js:197`）。`update-limit` 只在真要发 update 的那一刻判（`lib/auto-merge.js:157-159`）：已 `CLEAN` 的 PR 哪怕预算耗尽也照常排队。不用「最近 30 分钟滚动窗口」是因为那要落时间戳数组并把时钟引进判定；而 `issue.headSha` 只在建 PR 时写一次、真实流程里回不到它，所以「head 回到 headSha 才归零」等价于终生 2 次。上限 2 次（`lib/auto-merge.js:11`）。
 >
 > **失败码**：update 本身失败 `update-branch-failed`、改了 head 却没读回新值 `head-change-unverified`、换 head 后重取整份 PR 失败 `reread-failed`、update 后现场变真冲突 `MERGE_CONFLICT`、gh merge 失败 `merge-command-failed`——带 gh 输出的那几个带 500 字 `stderrTail`，工具边界 `code_op action=autoMerge` 原样透出；`update-limit` 与 `MERGE_CONFLICT` 是本端判定，`stderrTail` 为空串。**`conflicts`（评估期看 `mergeable`/`mergeStateStatus`）与 `MERGE_CONFLICT`（update 后复核现场）是同义码的两个面，消费方两个都要认。**`mergeable-unknown` 是评估期的独立码：GitHub 还在算（`update-branch` 之后会短暂这样）时说「冲突」是假话，它是零命令等待，下一轮自然收敛。
 
 **触发者口径**（写清楚，防止实现时混写）：
 - 所有 `prMonitor*` 字段的唯一写入方 = `runGithubSync`（经 `upsertIssue`），来源只有 `gh pr view` 的真实返回；失败的 `readPrFor` 不写任何快照（保留旧值，靠 `observedAt` 过期暴露）。
 - 本地 `status` 的唯一写入方仍是既有的 `reconcile` 动作 / 合并落地序列，监测层**永远不写** `status`。
-- `autoMergeStatus/autoMergeEnabledAt/autoMergeHeadSha/autoMergeUpdates/autoMergeUnverifiedAt` 的唯一写入方仍是 `requestAutoMerge`（`lib/auto-merge.js:134-200`）；监测层只写 `autoMergeEligible/autoMergeReason/autoMergeSource`（观测值）。
+- `autoMergeStatus/autoMergeEnabledAt/autoMergeHeadSha/autoMergeUpdates/autoMergeUnverifiedAt` 的唯一写入方仍是 `requestAutoMerge`（`lib/auto-merge.js:136-208`）；监测层只写 `autoMergeEligible/autoMergeReason/autoMergeSource`（观测值）。
 - 人工动作（`gh pr merge`、GitHub 页面操作）通过下一轮 `gh pr view` 被观测到，不在插件里造第二套状态。
 
 ---
@@ -188,10 +188,10 @@ stateDiagram-v2
 | `prMergeable` | `MERGEABLE` \| `CONFLICTING` \| `UNKNOWN` | 同上 | `null`/缺字段/其他 → `UNKNOWN` |
 | `prReviewDecision` | string（GitHub 原值，如 `APPROVED`/`REVIEW_REQUIRED`/`CHANGES_REQUESTED`），缺失为 `''` | 同上 | 不翻译，展示层映射中文 |
 | `autoMergeEligible` | boolean | 同上 | `gh.autoMerge===true && verdict.ok`——插件本轮是否会去排队；开关没开时恒 false |
-| `autoMergeReason` | string：`'eligible'` 或 `evaluateAutoMerge` 的失败码（不含 `'disabled'` 与队列侧码 `'update-branch-failed'`/`'head-change-unverified'`/`'reread-failed'`/`'MERGE_CONFLICT'`/`'update-limit'`/`'merge-command-failed'`） | 同上 | 每轮恒以 `evaluateAutoMerge(issue, pr, {enabled:true, repo:gh.repo})` 计算（与 `gh.autoMerge` 开关无关，供面板/通知读「为什么没自动合」）；`ok` 写 `'eligible'`；失败码直接复用 `lib/auto-merge.js:34-73`，不另造一套。队列侧六码都不是本字段取值（见 §5.1） |
+| `autoMergeReason` | string：`'eligible'` 或 `evaluateAutoMerge` 的失败码（不含 `'disabled'` 与队列侧码 `'update-branch-failed'`/`'head-change-unverified'`/`'reread-failed'`/`'MERGE_CONFLICT'`/`'update-limit'`/`'merge-command-failed'`） | 同上 | 每轮恒以 `evaluateAutoMerge(issue, pr, {enabled:true, repo:gh.repo})` 计算（与 `gh.autoMerge` 开关无关，供面板/通知读「为什么没自动合」）；`ok` 写 `'eligible'`；失败码直接复用 `lib/auto-merge.js:36-75`，不另造一套。队列侧六码都不是本字段取值（见 §5.1） |
 | `autoMergeSource` | `plugin` \| `manual` \| `none` | 同上 | 判定：PR 有 `autoMergeRequest` 且台账 `autoMergeStatus==='queued'` 且 `autoMergeHeadSha===pr.headRefOid` → `plugin`；有 `autoMergeRequest` 但不匹配 → `manual`；无 → `none` |
-| `autoMergeUpdates` | number（默认 0） | `requestAutoMerge` | 本轮已发过几次 update，上限 2（`lib/auto-merge.js:11`）；**成功读到新 head** 或成功排队时归零。`autoMergeSource` 判 `plugin` 时它应为 0 |
-| `autoMergeUnverifiedAt` | ISO 时间或空串 | `requestAutoMerge` | 非空 = update-branch 已改掉分支 head、新值没读回来（`lib/auto-merge.js:164`）。此时一律回 `head-change-unverified` 等人处理；读到新 head 或排队成功即清空 |
+| `autoMergeUpdates` | number（默认 0） | `requestAutoMerge` | 上次不需要 update 之后已**成功发出**几次 update（失败的 update 不计费），上限 2（`lib/auto-merge.js:11`）；**本次不需要 update**（`CLEAN`/`MERGEABLE`）或成功排队时归零。`autoMergeSource` 判 `plugin` 时它应为 0 |
+| `autoMergeUnverifiedAt` | ISO 时间或空串 | `requestAutoMerge` | 非空 = update-branch 已改掉分支 head、新值没读回来（`lib/auto-merge.js:165`）。此时一律回 `head-change-unverified` 等人处理；读到新 head 或排队成功即清空 |
 
 **「只写变化字段」的机制**（防噪声写、防覆盖）：纯函数 `prMonitorPatch(local, pr, gh)` 返回**只含将要变化字段**的 patch；无变化返回 `null`，调用方不调 `upsertIssue`。patch 永远不含 `status`/`executionStatus`/`report`/`reviewNote` 等手写或状态字段，与同轮 `applyRemoteActions` 的写入互不覆盖（`upsertIssue` 按 id 合并字段）。
 
@@ -344,7 +344,7 @@ stateDiagram-v2
 | ① watcher 未启用时无轮询且无提醒 | `ensureWatcher` 在 `gh.enabled!==true && watch.enabled!==true` 时直接删定时器（现状 `lib/watcher-poll.js:60`）；notices 只在 `tick` 调 `runGithubSync` 后投递；`/state` 显式标「同步未开启」 | 假 parent/假 `promptText`：未启用 → 无计时器、`promptText` 调用 0 次；配置开启但从未启动 → 面板 `running:false`；`collectRisks` 在 `now < issueTime+PR_STALE_MS` 不报 |
 | ② CI pending→failure→success 的字段迁移与一次通知 | `prMonitorPatch` 按轮输出变化字段；notices 的 `ci-failed` 指纹 = `headSha\|失败 check 集`，只在进入 failure（或指纹变化）产生 | 三轮 fake `gh pr view`：`ciState` 依次 `pending/failure/success`；`ciFailedChecks` failure 轮有值、success 轮清空；通知只 1 条；同 failure 再来一轮不重复 |
 | ③ PR 合并后一轮内转 DONE 并清副本 | 现有 `reconcile` merged→DONE（`lib/remote-sync.js:212-219`）+ `cleanupMergedPrCopies`（`lib/watcher-sync.js:239`）；`prMonitorPatch` 不写 `status` | 一轮 `runGithubSync` 后 issue `status==='DONE' && remoteMerged===true && mergeCommit`，worktree 清理调用 1 次；再写监测字段不回退 DONE |
-| ④ `evaluateAutoMerge` reason 展示 | 每轮以 `enabled:true` 调 `evaluateAutoMerge`（`lib/auto-merge.js:34-73`）得 `autoMergeReason`（开关未开也照算，`review-blocked` 才有依据）；`autoMergeEligible = gh.autoMerge===true && ok`；面板/通知/心跳读同一字段 | 用 `lib/auto-merge.js` 的 rejected 夹具（如 `missing-label`、`review-required`、`ci-failed`）断言字段值；`gh.autoMerge=false` 且 PR 带 `automerge` 标签、`reviewDecision=REVIEW_REQUIRED` 时 `autoMergeReason==='review-required'` 且 `autoMergeEligible===false`；面板 API 响应里可读到 reason 与 source |
+| ④ `evaluateAutoMerge` reason 展示 | 每轮以 `enabled:true` 调 `evaluateAutoMerge`（`lib/auto-merge.js:36-75`）得 `autoMergeReason`（开关未开也照算，`review-blocked` 才有依据）；`autoMergeEligible = gh.autoMerge===true && ok`；面板/通知/心跳读同一字段 | 用 `lib/auto-merge.js` 的 rejected 夹具（如 `missing-label`、`review-required`、`ci-failed`）断言字段值；`gh.autoMerge=false` 且 PR 带 `automerge` 标签、`reviewDecision=REVIEW_REQUIRED` 时 `autoMergeReason==='review-required'` 且 `autoMergeEligible===false`；面板 API 响应里可读到 reason 与 source |
 | ⑤ 新旧 PR 数据缺字段不崩 | `prMonitorPatch` 对缺字段容错：`statusCheckRollup` 非数组/空 → `ciState:'none'`、`ciFailedChecks:[]`；`mergeable` 缺 → `UNKNOWN`；`reviewDecision` 缺 → `''`；`autoMergeRequest` 缺 → `autoMergeSource:'none'`；`fetchPrByNumber` 失败 → 不写快照 | 用缺字段/旧形状 PR 夹具跑 `prMonitorPatch` 与同步不抛错，旧值不被污染 |
 
 ---

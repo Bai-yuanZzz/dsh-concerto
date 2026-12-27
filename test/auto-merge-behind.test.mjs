@@ -157,7 +157,7 @@ test('merge 失败但 head 已落盘：下一轮仍认得这个 head（不漏成
   assert.equal(round1.reason, 'merge-command-failed');
   const persisted = spy.patches.find((patch) => patch.autoMergeHeadSha === 'def');
   assert.ok(persisted, `新 head 必须在 merge 之前落盘，实际 patches=${JSON.stringify(spy.patches)}`);
-  assert.equal(persisted.autoMergeUpdates, 0, '看见新 head 就算这次 attempt 的盲区结束，预算归零');
+  assert.equal(persisted.autoMergeUpdates, 1, '成功发出过 update 就计费一次（这一次确实重跑了 CI）');
 
   // 第二轮：PR head 已经是 def（我们造的），台账里有它 → 不再 identity-mismatch
   const issue = { ...ISSUE, ...persisted };
@@ -181,7 +181,7 @@ test('update 后重读发现真冲突：回 MERGE_CONFLICT（不是 update-branc
   assert.ok(!spy.patches.some((patch) => patch.autoMergeUnverifiedAt), '读到了 head（哪怕是冲突）就不算未核实');
 });
 
-test('per-attempt update 上限：已用满 2 次就回 update-limit，零命令', async () => {
+test('连续两次成功 update 后仍 BEHIND：回 update-limit，零命令（判定只在真要发 update 那一刻）', async () => {
   const issue = { ...ISSUE, autoMergeHeadSha: 'def', autoMergeUpdates: 2 };
   const spy = storeSpy(issue);
   const run = async (argv) => { throw new Error(`不该跑命令：${argv.join(' ')}`); };
@@ -193,26 +193,43 @@ test('per-attempt update 上限：已用满 2 次就回 update-limit，零命令
   assert.deepEqual(spy.patches, [], '被预算挡住时不写台账');
 });
 
-test('预算归零：成功换到新 head 就清零，下一轮不会变成终生 2 次', async () => {
-  // 第一轮：这一轮已用过 1 次，还够；update 到 def，但新 head 上复查要求回来了（不排队）。
-  const round1 = storeSpy({ ...ISSUE, autoMergeUpdates: 1 });
-  const r1 = await requestAutoMerge('/repo', ISSUE, { ...PR, mergeStateStatus: 'BEHIND' },
-    { ...OPTIONS, runCommand: mergeOnlyDouble('def').run, store: round1.store,
-      readPr: freshPr({ reviewDecision: 'REVIEW_REQUIRED' }),
-      updateBranch: async () => ({ ok: true, headRefOid: 'def' }) });
-  assert.equal(r1.reason, 'review-required');
-  const reset = round1.patches.find((patch) => patch.autoMergeHeadSha === 'def');
-  assert.equal(reset.autoMergeUpdates, 0, '读到新 head 那一刻预算归零（它是新链条，不是第 2 次）');
+test('预算只按成功的 update 计费：两次 update-branch 失败不吃预算，第三次健康 update 照样跑并排队', async () => {
+  // 这一格是第 6 轮审校的中危：计费点在 update 之前，两次「发不出去」的失败就能把预算吃光，
+  // 之后 GitHub 恢复健康也永久 update-limit。失败的 update 不重跑 CI，本来就不该计费。
+  const failing = ghDouble({ update: { code: 1, stderr: 'HTTP 502: Bad Gateway' } });
+  // 台账必须跨轮带着走：旧实现每轮都扣 1，两轮失败就把预算吃满，第三轮永久 update-limit。
+  let ledger = { ...ISSUE };
+  for (const round of [1, 2]) {
+    const spy = storeSpy(ledger);
+    const failed = await requestAutoMerge('/repo', ledger, { ...PR, mergeStateStatus: 'BEHIND' },
+      { ...OPTIONS, runCommand: failing.run, store: spy.store });
+    assert.equal(failed.reason, 'update-branch-failed', `第 ${round} 次失败要如实上报`);
+    assert.deepEqual(spy.patches, [], '失败的 update 不写台账、不吃预算');
+    ledger = { ...ledger, ...(spy.patches.at(-1) ?? {}) };
+  }
 
-  // 第二轮：接着清零后的台账，还能再 update 一次 —— 不会卡在「终生 2 次」。
-  const persisted = { ...ISSUE, autoMergeHeadSha: 'def', autoMergeUpdates: 0 };
+  const merge = mergeOnlyDouble('def');
+  const healthy = storeSpy();
   let updates = 0;
-  const r2 = await requestAutoMerge('/repo', persisted, { ...PR, headRefOid: 'def', mergeStateStatus: 'BEHIND' },
-    { ...OPTIONS, runCommand: mergeOnlyDouble('ghi').run, store: storeSpy(persisted).store,
-      readPr: freshPr({ headRefOid: 'ghi', reviewDecision: 'REVIEW_REQUIRED' }),
-      updateBranch: async () => { updates += 1; return { ok: true, headRefOid: 'ghi' }; } });
-  assert.equal(r2.reason, 'review-required');
-  assert.equal(updates, 1, '预算已归零，这一轮照样能换 head');
+  const recovered = await requestAutoMerge('/repo', ledger, { ...PR, mergeStateStatus: 'BEHIND' },
+    { ...OPTIONS, runCommand: merge.run, store: healthy.store, readPr: freshPr(),
+      updateBranch: async () => { updates += 1; return { ok: true, headRefOid: 'def' }; } });
+  assert.equal(updates, 1, '前两次失败不该吃掉预算');
+  assert.equal(recovered.ok, true, `恢复后必须能排队，实际 ${recovered.reason ?? JSON.stringify(recovered)}`);
+  assert.ok(healthy.patches.some((patch) => patch.autoMergeUpdates === 1),
+    `成功 update 必须计费一次，实际 ${JSON.stringify(healthy.patches)}`);
+  assert.equal(merge.calls.length, 1, '恢复后必须真的发出 merge');
+});
+
+test('预算归零：这次不需要 update（CLEAN）就清零，耗尽也不挡排队', async () => {
+  const issue = { ...ISSUE, autoMergeHeadSha: 'def', autoMergeUpdates: 2 };
+  const spy = storeSpy(issue);
+  const result = await requestAutoMerge('/repo', issue, { ...PR, headRefOid: 'def', mergeStateStatus: 'CLEAN' },
+    { ...OPTIONS, runCommand: mergeOnlyDouble('def').run, store: spy.store,
+      updateBranch: async () => { throw new Error('不该 update'); } });
+
+  assert.equal(result.ok, true, `CLEAN 且预算耗尽也要排队，实际 ${result.reason ?? JSON.stringify(result)}`);
+  assert.ok(spy.patches.some((patch) => patch.autoMergeUpdates === 0), '观察到不需要 update → 预算归零');
 });
 
 test('update-branch 失败：update-branch-failed + stderr 尾巴，不排队、不标未核实（head 没变）', async () => {
@@ -225,7 +242,7 @@ test('update-branch 失败：update-branch-failed + stderr 尾巴，不排队、
   assert.equal(result.reason, 'update-branch-failed');
   assert.match(result.stderrTail, /Permission to acme\/app denied/);
   assert.deepEqual(gh.calls, ['gh pr update-branch 7 --repo acme/app'], '失败后不该再跑 merge');
-  assert.deepEqual(spy.patches, [{ id: '4', autoMergeUpdates: 1 }], '只记一次 update，不写 queued、不标未核实');
+  assert.deepEqual(spy.patches, [], '失败的 update 不计费，也不写 queued、不标未核实');
 });
 
 test('回读失败：head-change-unverified + stderr 尾巴，重读有上限、不发 merge', async () => {
@@ -239,7 +256,8 @@ test('回读失败：head-change-unverified + stderr 尾巴，重读有上限、
   assert.match(result.stderrTail, /502/);
   assert.equal(gh.calls.length, 4, '1 次 update + 3 次重读（REREAD_ATTEMPTS），然后停');
   assert.equal(gh.calls.filter((cmd) => cmd === VIEW_CMD).length, 3);
-  assert.equal(spy.patches[0].autoMergeUpdates, 1);
+  assert.ok(!spy.patches.some((patch) => 'autoMergeUpdates' in patch),
+    'update 发出但没读回 head → 不算成功，本端不计费');
   assert.match(String(spy.patches.at(-1).autoMergeUnverifiedAt), /^\d{4}-/, 'head 变了但没读到 → 留痕给人看');
 });
 
@@ -253,7 +271,7 @@ test('半步（判据）：update 成功但重读失败 → 下一轮报 head-ch
   assert.ok(!round1.calls.some((cmd) => cmd.startsWith('gh pr merge ')), '未核实就不许 merge');
   const marked = spy1.patches.at(-1);
   assert.ok(marked.autoMergeUnverifiedAt, `必须留痕，实际 ${JSON.stringify(spy1.patches)}`);
-  assert.equal(spy1.patches.find((patch) => patch.autoMergeUpdates === 1).autoMergeUpdates, 1);
+  assert.ok(!spy1.patches.some((patch) => 'autoMergeUpdates' in patch), '没读回 head 就不计费（这次失败不算一次成功 update）');
 
   // 第二轮：GitHub 上 head 已是 def，台账认不出它（没落过 autoMergeHeadSha）→ 不是「没人审过」，而是「需要人看」。
   const persisted = { ...ISSUE, ...marked };
