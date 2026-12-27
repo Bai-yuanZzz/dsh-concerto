@@ -144,7 +144,7 @@ test('① 结算自动投影：plain 宿主日志落进 archive/index（I1 无�
       // 写侧在副本 cwd、读侧主仓 root 仍同根
       assert.equal(realpathNative(resolveArchiveRoot(worktree)), realpathNative(archiveRoot), 'worktree cwd 剪回主仓同根');
       const fromCopy = projectHostSessionLog(worktree, workerId);
-      assert.equal(fromCopy.root, archiveRoot, '副本 cwd 写侧落主仓 archive');
+      assert.equal(realpathNative(fromCopy.root), realpathNative(archiveRoot), '副本 cwd 写侧落主仓 archive');
       const q = queryMemoryBlocks(dir, { q: 'auto' });
       const qFromCopy = queryMemoryBlocks(worktree, { q: 'auto' });
       assert.equal(q.layer, 'L1');

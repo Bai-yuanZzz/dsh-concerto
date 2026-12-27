@@ -178,7 +178,7 @@ test('#220 ④ 副本目录在、但挂在别的分支上 → 仍判不可用并
     assert.equal(realpathNative(r.worktree), realpathNative(own), '重建回本单自己的路径');
     assert.ok(existsSync(join(own, '.git')));
     const row = await getIssue(dir, id);
-    assert.equal(row.worktree, own, '台账指针已改回本单副本');
+    assert.equal(realpathNative(row.worktree), realpathNative(own), '台账指针已改回本单副本');
     assert.ok(existsSync(otherWt), '别人的副本一动不动');
   } finally {
     clearMarks();
