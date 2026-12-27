@@ -16,7 +16,8 @@ const PR = {
   reviews: [{ author: { login: 'bob' }, state: 'APPROVED', submittedAt: '2026-01-02T00:00:00Z' }],
   statusCheckRollup: [{ conclusion: 'SUCCESS' }], autoMergeRequest: null,
 };
-const OPTIONS = { enabled: true, repo: 'acme/app' };
+// rereadDelayMs: 0 —— 真实默认 1000ms（等 GitHub 换 head），测试里不能每例等 3 秒。
+const OPTIONS = { enabled: true, repo: 'acme/app', rereadDelayMs: 0 };
 const VIEW_CMD = 'gh pr view 7 --repo acme/app --json headRefOid,mergeStateStatus,mergeable';
 
 /** 台账写入侧：把 patch 记下来，返回落盘后的 issue（模拟 upsertIssue 的读回语义）。 */
@@ -243,6 +244,48 @@ test('update-branch 失败：update-branch-failed + stderr 尾巴，不排队、
   assert.match(result.stderrTail, /Permission to acme\/app denied/);
   assert.deepEqual(gh.calls, ['gh pr update-branch 7 --repo acme/app'], '失败后不该再跑 merge');
   assert.deepEqual(spy.patches, [], '失败的 update 不计费，也不写 queued、不标未核实');
+});
+
+test('update 成功但三次重读都回旧 head（缓存）：不算成功 —— 不落 autoMergeHeadSha、不排队、不发 merge', async () => {
+  // 这一格是第 7 轮审校的高危：把「读到非空 head」当「读到了新 head」。gh 紧跟 update 之后可能回放
+  // 缓存里的旧 sha，旧实现会把它落盘、计费、用旧 sha 排队并回 ok:true——分支其实还 BEHIND，假成功。
+  const gh = ghDouble({ view: { code: 0, stdout: JSON.stringify({ headRefOid: 'abc', mergeStateStatus: 'BEHIND', mergeable: 'MERGEABLE' }) } });
+  const spy = storeSpy();
+  const result = await requestAutoMerge('/repo', ISSUE, { ...PR, mergeStateStatus: 'BEHIND' },
+    { ...OPTIONS, runCommand: gh.run, store: spy.store });
+
+  assert.equal(result.ok, false, '读到的还是旧 head 就不能当成功');
+  assert.equal(result.reason, 'head-change-unverified');
+  assert.equal(gh.calls.filter((cmd) => cmd === VIEW_CMD).length, 3, '三次重读都不变才放弃');
+  assert.ok(!gh.calls.some((cmd) => cmd.startsWith('gh pr merge ')), '旧 head 绝不能发 merge');
+  assert.ok(!spy.patches.some((patch) => 'autoMergeHeadSha' in patch),
+    `旧 sha 不许冒充新 head 落盘，实际 ${JSON.stringify(spy.patches)}`);
+  assert.ok(!spy.patches.some((patch) => 'autoMergeUpdates' in patch), '没换成就不计费');
+  assert.match(String(spy.patches.at(-1).autoMergeUnverifiedAt), /^\d{4}-/, '留痕给人看');
+});
+
+test('第一次重读还是旧 head、第二次换成新 head：等待后重试，按新 sha 排队', async () => {
+  const calls = [];
+  const run = async (argv) => {
+    const cmd = argv.join(' ');
+    calls.push(cmd);
+    if (cmd === 'gh pr update-branch 7 --repo acme/app') return { code: 0, stdout: '' };
+    if (cmd === VIEW_CMD) {
+      // 前两次回放缓存旧值，第三次才读到 GitHub 换好的新 head。
+      const views = calls.filter((c) => c === VIEW_CMD).length;
+      return { code: 0, stdout: JSON.stringify(views < 3 ? { headRefOid: 'abc' } : { headRefOid: 'def', mergeStateStatus: 'CLEAN', mergeable: 'MERGEABLE' }) };
+    }
+    if (cmd.startsWith('gh pr merge 7 --auto --squash --repo acme/app --match-head-commit ')) return { code: 0, stdout: '' };
+    throw new Error(`意外命令：${cmd}`);
+  };
+  const spy = storeSpy();
+  const result = await requestAutoMerge('/repo', ISSUE, { ...PR, mergeStateStatus: 'BEHIND' },
+    { ...OPTIONS, runCommand: run, store: spy.store, readPr: freshPr() });
+
+  assert.equal(result.ok, true, `重试后必须成功，实际 ${result.reason ?? JSON.stringify(result)}`);
+  assert.equal(calls.filter((cmd) => cmd === VIEW_CMD).length, 3, '旧值要重读，不能一次就认');
+  assert.equal(calls.filter((cmd) => cmd.startsWith('gh pr merge '))[0],
+    'gh pr merge 7 --auto --squash --repo acme/app --match-head-commit def', '排的是新 sha，不是旧 sha');
 });
 
 test('回读失败：head-change-unverified + stderr 尾巴，重读有上限、不发 merge', async () => {
