@@ -56,12 +56,22 @@ function ghDouble({ update = { code: 0, stdout: '' }, view = { code: 0, stdout: 
   return { calls, run };
 }
 
+/**
+ * 换 head 成功后的整份 PR 重取（真实现里是 fetchPrByNumber）。默认给出与新 head 一致、仍然合格的 PR。
+ * 换 head 后必须重评：新 head 上的批准/检查可能已经失效。
+ */
+const freshPr = (patch = {}) => async () => ({
+  ok: true,
+  pr: { ...PR, headRefOid: 'def', mergeStateStatus: 'CLEAN', ...patch },
+});
+
 test('BEHIND：update-branch 只调一次，且用重读的新 sha 重排（不是旧 sha）', async () => {
   const merge = mergeOnlyDouble('def');
   const spy = storeSpy();
   let updates = 0;
   const result = await requestAutoMerge('/repo', ISSUE, { ...PR, mergeStateStatus: 'BEHIND' },
-    { ...OPTIONS, runCommand: merge.run, store: spy.store, updateBranch: async () => { updates += 1; return { ok: true, headRefOid: 'def' }; } });
+    { ...OPTIONS, runCommand: merge.run, store: spy.store, readPr: freshPr(),
+      updateBranch: async () => { updates += 1; return { ok: true, headRefOid: 'def' }; } });
 
   assert.equal(result.ok, true);
   assert.equal(updates, 1, 'update-branch 只该调一次');
@@ -76,6 +86,7 @@ test('连跑两轮：第一轮 update 到 def，第二轮 head 已是 autoMergeH
   const round1Store = storeSpy();
   const round1 = await requestAutoMerge('/repo', ISSUE, { ...PR, mergeStateStatus: 'BEHIND' },
     { ...OPTIONS, runCommand: mergeOnlyDouble('def').run, store: round1Store.store,
+      readPr: freshPr(),
       updateBranch: async () => { updates += 1; return { ok: true, headRefOid: 'def' }; } });
   assert.equal(round1.ok, true);
   assert.equal(updates, 1);
@@ -99,6 +110,7 @@ test('第二轮又 BEHIND：以「上一轮排过的 head」为起点再 update 
   const spy = storeSpy(persisted);
   const result = await requestAutoMerge('/repo', persisted, { ...PR, headRefOid: 'def', mergeStateStatus: 'BEHIND' },
     { ...OPTIONS, runCommand: mergeOnlyDouble('ghi').run, store: spy.store,
+      readPr: freshPr({ headRefOid: 'ghi' }),
       updateBranch: async () => { updates += 1; return { ok: true, headRefOid: 'ghi' }; } });
 
   assert.equal(result.ok, true);
@@ -125,6 +137,7 @@ test('BEHIND + 已有 autoMergeRequest：不短路，仍先 update 一次再重�
   const result = await requestAutoMerge('/repo', ISSUE,
     { ...PR, mergeStateStatus: 'BEHIND', autoMergeRequest: { enabledAt: '2026-01-05T00:00:00Z' } },
     { ...OPTIONS, runCommand: merge.run, store: storeSpy().store,
+      readPr: freshPr(),
       updateBranch: async () => { updates += 1; return { ok: true, headRefOid: 'def' }; } });
 
   assert.equal(result.ok, true);
@@ -138,7 +151,7 @@ test('merge 失败但 head 已落盘：下一轮仍认得这个 head（不漏成
   const gh = ghDouble({ merge: { code: 1, stderr: 'GraphQL: Pull request is not mergeable' } });
   const spy = storeSpy();
   const round1 = await requestAutoMerge('/repo', ISSUE, { ...PR, mergeStateStatus: 'BEHIND' },
-    { ...OPTIONS, runCommand: gh.run, store: spy.store });
+    { ...OPTIONS, runCommand: gh.run, store: spy.store, readPr: freshPr() });
 
   assert.equal(round1.ok, false);
   assert.equal(round1.reason, 'merge-command-failed');
@@ -156,7 +169,7 @@ test('merge 失败但 head 已落盘：下一轮仍认得这个 head（不漏成
   assert.equal(updates, 0);
 });
 
-test('update 后重读发现真冲突：回 MERGE_CONFLICT（不是 update-branch-failed），pending 留着等下一轮再读', async () => {
+test('update 后重读发现真冲突：回 MERGE_CONFLICT（不是 update-branch-failed），不发 merge', async () => {
   const gh = ghDouble({ view: { code: 0, stdout: JSON.stringify({ headRefOid: 'def', mergeStateStatus: 'DIRTY', mergeable: 'CONFLICTING' }) } });
   const spy = storeSpy();
   const result = await requestAutoMerge('/repo', ISSUE, { ...PR, mergeStateStatus: 'BEHIND' },
@@ -164,8 +177,8 @@ test('update 后重读发现真冲突：回 MERGE_CONFLICT（不是 update-branc
 
   assert.equal(result.ok, false);
   assert.equal(result.reason, 'MERGE_CONFLICT');
-  assert.equal(spy.patches[0].autoMergePendingHead, true, '命令之前就把「我们有一棵看不见的 head」写盘');
   assert.equal(gh.calls.length, 2, 'update + 一次重读即停，不发 merge');
+  assert.ok(!spy.patches.some((patch) => patch.autoMergeUnverifiedAt), '读到了 head（哪怕是冲突）就不算未核实');
 });
 
 test('per-attempt update 上限：已用满 2 次就回 update-limit，零命令', async () => {
@@ -180,20 +193,29 @@ test('per-attempt update 上限：已用满 2 次就回 update-limit，零命令
   assert.deepEqual(spy.patches, [], '被预算挡住时不写台账');
 });
 
-test('预算归零：pending 恢复时读到了新 head，旧计数不生效（不会变成终生 2 次）', async () => {
-  const issue = { ...ISSUE, autoMergeUpdates: 2, autoMergePendingHead: true };
-  const spy = storeSpy(issue);
-  const gh = ghDouble({ view: { code: 0, stdout: JSON.stringify({ headRefOid: 'def', mergeStateStatus: 'CLEAN', mergeable: 'MERGEABLE' }) } });
-  const result = await requestAutoMerge('/repo', issue, { ...PR, mergeStateStatus: 'BEHIND' },
-    { ...OPTIONS, runCommand: gh.run, store: spy.store,
-      updateBranch: async () => { throw new Error('认领 head 后已是 CLEAN，不该再 update'); } });
+test('预算归零：成功换到新 head 就清零，下一轮不会变成终生 2 次', async () => {
+  // 第一轮：这一轮已用过 1 次，还够；update 到 def，但新 head 上复查要求回来了（不排队）。
+  const round1 = storeSpy({ ...ISSUE, autoMergeUpdates: 1 });
+  const r1 = await requestAutoMerge('/repo', ISSUE, { ...PR, mergeStateStatus: 'BEHIND' },
+    { ...OPTIONS, runCommand: mergeOnlyDouble('def').run, store: round1.store,
+      readPr: freshPr({ reviewDecision: 'REVIEW_REQUIRED' }),
+      updateBranch: async () => ({ ok: true, headRefOid: 'def' }) });
+  assert.equal(r1.reason, 'review-required');
+  const reset = round1.patches.find((patch) => patch.autoMergeHeadSha === 'def');
+  assert.equal(reset.autoMergeUpdates, 0, '读到新 head 那一刻预算归零（它是新链条，不是第 2 次）');
 
-  assert.equal(result.ok, true, '用过 2 次也不该永远挡住：看见新 head 就是新链条');
-  assert.equal(spy.patches[0].autoMergeUpdates, 0, '看见新 head 时预算归零');
-  assert.equal(spy.patches.at(-1).autoMergeUpdates, 0);
+  // 第二轮：接着清零后的台账，还能再 update 一次 —— 不会卡在「终生 2 次」。
+  const persisted = { ...ISSUE, autoMergeHeadSha: 'def', autoMergeUpdates: 0 };
+  let updates = 0;
+  const r2 = await requestAutoMerge('/repo', persisted, { ...PR, headRefOid: 'def', mergeStateStatus: 'BEHIND' },
+    { ...OPTIONS, runCommand: mergeOnlyDouble('ghi').run, store: storeSpy(persisted).store,
+      readPr: freshPr({ headRefOid: 'ghi', reviewDecision: 'REVIEW_REQUIRED' }),
+      updateBranch: async () => { updates += 1; return { ok: true, headRefOid: 'ghi' }; } });
+  assert.equal(r2.reason, 'review-required');
+  assert.equal(updates, 1, '预算已归零，这一轮照样能换 head');
 });
 
-test('update-branch 失败：update-branch-failed + stderr 尾巴，不排队；pending 留在台账上', async () => {
+test('update-branch 失败：update-branch-failed + stderr 尾巴，不排队、不标未核实（head 没变）', async () => {
   const spy = storeSpy();
   const gh = ghDouble({ update: { code: 128, stderr: 'remote: Permission to acme/app denied to token' } });
   const result = await requestAutoMerge('/repo', ISSUE, { ...PR, mergeStateStatus: 'BEHIND' },
@@ -203,57 +225,93 @@ test('update-branch 失败：update-branch-failed + stderr 尾巴，不排队；
   assert.equal(result.reason, 'update-branch-failed');
   assert.match(result.stderrTail, /Permission to acme\/app denied/);
   assert.deepEqual(gh.calls, ['gh pr update-branch 7 --repo acme/app'], '失败后不该再跑 merge');
-  assert.deepEqual(spy.patches, [{ id: '4', autoMergeUpdates: 1, autoMergePendingHead: true }], '只在命令之前写 pending，不写 queued');
+  assert.deepEqual(spy.patches, [{ id: '4', autoMergeUpdates: 1 }], '只记一次 update，不写 queued、不标未核实');
 });
 
-test('回读失败：reread-failed（与 update-branch-failed 区分）+ stderr 尾巴，重读有上限', async () => {
+test('回读失败：head-change-unverified + stderr 尾巴，重读有上限、不发 merge', async () => {
   const spy = storeSpy();
   const gh = ghDouble({ view: { code: 1, stderr: 'HTTP 502: Bad Gateway' } });
   const result = await requestAutoMerge('/repo', ISSUE, { ...PR, mergeStateStatus: 'BEHIND' },
     { ...OPTIONS, runCommand: gh.run, store: spy.store });
 
   assert.equal(result.ok, false);
-  assert.equal(result.reason, 'reread-failed');
+  assert.equal(result.reason, 'head-change-unverified');
   assert.match(result.stderrTail, /502/);
   assert.equal(gh.calls.length, 4, '1 次 update + 3 次重读（REREAD_ATTEMPTS），然后停');
   assert.equal(gh.calls.filter((cmd) => cmd === VIEW_CMD).length, 3);
-  assert.equal(spy.patches[0].autoMergePendingHead, true, '半步也必须留痕（上一轮审校的中危就是这里漏的）');
+  assert.equal(spy.patches[0].autoMergeUpdates, 1);
+  assert.match(String(spy.patches.at(-1).autoMergeUnverifiedAt), /^\d{4}-/, 'head 变了但没读到 → 留痕给人看');
 });
 
-test('半步：update 成功但重读连续失败 → 下一轮认领 head 再排队，不 fallback 成 identity-mismatch', async () => {
-  // 第一轮：update-branch 成功（GitHub 侧 head 已变 def），但重读三次全失败 —— 这是「我们改了但还看不见」。
+test('半步（判据）：update 成功但重读失败 → 下一轮报 head-change-unverified，零 merge 命令', async () => {
+  // 第一轮：update-branch 成功（GitHub 侧 head 已变 def），但重读三次全失败。
   const round1 = ghDouble({ view: { code: 1, stderr: 'HTTP 502' } });
   const spy1 = storeSpy();
   const r1 = await requestAutoMerge('/repo', ISSUE, { ...PR, mergeStateStatus: 'BEHIND' },
     { ...OPTIONS, runCommand: round1.run, store: spy1.store });
-  assert.equal(r1.reason, 'reread-failed');
-  const pendingPatch = spy1.patches.find((patch) => patch.autoMergePendingHead === true);
-  assert.ok(pendingPatch, `命令之前必须落盘 pending，实际 ${JSON.stringify(spy1.patches)}`);
-  assert.equal(pendingPatch.autoMergeUpdates, 1);
+  assert.equal(r1.reason, 'head-change-unverified');
+  assert.ok(!round1.calls.some((cmd) => cmd.startsWith('gh pr merge ')), '未核实就不许 merge');
+  const marked = spy1.patches.at(-1);
+  assert.ok(marked.autoMergeUnverifiedAt, `必须留痕，实际 ${JSON.stringify(spy1.patches)}`);
+  assert.equal(spy1.patches.find((patch) => patch.autoMergeUpdates === 1).autoMergeUpdates, 1);
 
-  // 台账读回：head 仍是快照里的 abc（我们看不见 def），pending 挂着。
-  const persisted = { ...ISSUE, ...pendingPatch };
-  assert.equal(persisted.autoMergeHeadSha, undefined);
-
-  // 第二轮：pr 快照仍说 head=abc/BEHIND，但 GitHub 上已经是 def —— pending 要能继续走这条路。
-  const gh2 = ghDouble({ view: { code: 0, stdout: JSON.stringify({ headRefOid: 'def', mergeStateStatus: 'CLEAN', mergeable: 'MERGEABLE' }) } });
+  // 第二轮：GitHub 上 head 已是 def，台账认不出它（没落过 autoMergeHeadSha）→ 不是「没人审过」，而是「需要人看」。
+  const persisted = { ...ISSUE, ...marked };
+  const run = async (argv) => { throw new Error(`不该跑命令：${argv.join(' ')}`); };
   const spy2 = storeSpy(persisted);
-  const r2 = await requestAutoMerge('/repo', persisted, { ...PR, mergeStateStatus: 'BEHIND' },
-    { ...OPTIONS, runCommand: gh2.run, store: spy2.store });
+  const r2 = await requestAutoMerge('/repo', persisted, { ...PR, headRefOid: 'def', mergeStateStatus: 'CLEAN' },
+    { ...OPTIONS, runCommand: run, store: spy2.store });
 
-  assert.equal(r2.ok, true, 'pending 放行到「重读 + 认领」，所以这一轮不是 identity-mismatch');
-  assert.deepEqual(gh2.calls, [VIEW_CMD, 'gh pr merge 7 --auto --squash --repo acme/app --match-head-commit def'],
-    'pending 只放行重读，绝不拿快照里的旧 sha 直接 merge');
-  assert.equal(spy2.patches[0].autoMergeHeadSha, 'def');
-  assert.equal(spy2.patches[0].autoMergePendingHead, false, '读回 head 才结束 pending');
-  assert.equal(spy2.patches.at(-1).autoMergeHeadSha, 'def');
+  assert.equal(r2.ok, false);
+  assert.equal(r2.reason, 'head-change-unverified', '有 autoMergeUnverifiedAt 就不许再报 identity-mismatch');
+  assert.match(String(r2.detail), /人工确认|重开单/);
+  assert.deepEqual(spy2.patches, [], '第二轮的零命令零写入');
+});
+
+test('换 head 后必须重新取数再评：新 head 上检查/批准失效就不排队（本端发现，不指望分支保护）', async () => {
+  // 按 head 分流的两套数据：旧快照（调用方传入，head=abc，全绿）与新 head（重取，head=def）。
+  const routed = (freshPatch) => {
+    const seen = [];
+    return {
+      seen,
+      readPr: async (dir, number) => {
+        seen.push({ dir, number });
+        return { ok: true, pr: { ...PR, headRefOid: 'def', mergeStateStatus: 'CLEAN', ...freshPatch } };
+      },
+    };
+  };
+
+  // ① 新 head 上复查要求回来了、检查也没了 → 不许排队，用的必须是重取到的那套。
+  const bad = routed({ reviewDecision: 'REVIEW_REQUIRED', statusCheckRollup: [] });
+  const merge1 = mergeOnlyDouble('def');
+  const spy1 = storeSpy();
+  const r1 = await requestAutoMerge('/repo', ISSUE, { ...PR, mergeStateStatus: 'BEHIND' },
+    { ...OPTIONS, runCommand: merge1.run, store: spy1.store, readPr: bad.readPr,
+      updateBranch: async () => ({ ok: true, headRefOid: 'def' }) });
+
+  assert.equal(r1.ok, false);
+  assert.equal(r1.reason, 'review-required');
+  assert.equal(merge1.calls.length, 0, '换 head 后拿旧结论配新 sha 就会在这里放行 —— 这条用例就是判据');
+  assert.deepEqual(bad.seen, [{ dir: '/repo', number: 7 }], '必须真的重取整份 PR（一次），不是只重调纯函数');
+  assert.equal(spy1.patches.at(-1).autoMergeHeadSha, 'def', 'head 仍要落盘（它确实是我们的 head）');
+
+  // ② 新 head 上一切合格 → 用新 sha 排队。
+  const good = routed({});
+  const merge2 = mergeOnlyDouble('def');
+  const r2 = await requestAutoMerge('/repo', ISSUE, { ...PR, mergeStateStatus: 'BEHIND' },
+    { ...OPTIONS, runCommand: merge2.run, store: storeSpy().store, readPr: good.readPr,
+      updateBranch: async () => ({ ok: true, headRefOid: 'def' }) });
+
+  assert.equal(r2.ok, true);
+  assert.equal(merge2.calls.length, 1);
+  assert.deepEqual(good.seen, [{ dir: '/repo', number: 7 }]);
 });
 
 test('默认 updateBranch：update-branch 一次 → 重读 headRefOid/mergeable → 用新 sha 合并', async () => {
   const gh = ghDouble({ view: { code: 0, stdout: JSON.stringify({ headRefOid: 'def', mergeStateStatus: 'BEHIND', mergeable: 'MERGEABLE' }) } });
   const spy = storeSpy();
   const result = await requestAutoMerge('/repo', ISSUE, { ...PR, mergeStateStatus: 'BEHIND' },
-    { ...OPTIONS, runCommand: gh.run, store: spy.store });
+    { ...OPTIONS, runCommand: gh.run, store: spy.store, readPr: freshPr() });
 
   assert.equal(result.ok, true);
   assert.deepEqual(gh.calls, [
