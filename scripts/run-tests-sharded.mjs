@@ -144,8 +144,9 @@ function readTable(path, label) {
 
 /**
  * 读耗时表：**逐文件合并**种子与本地缓存，缓存优先、缺失回落种子。
- * 不做「有缓存就不用种子」：CI 上永远没有缓存，整份回落会把仓库里攒下的先验全丢掉（PR #49 实测过）。
- * 两份都没有就返回 null（调用方退回按文件数均分，绝不因此不跑）。
+ * 不做「有缓存就不用种子」：cache 冷启动时为空（CI 首轮、新 clone），整份回落会把仓库里攒下的
+ * 先验全丢掉（PR #49 实测过）。两份都没有就返回 null（调用方退回按文件数均分，绝不因此不跑）。
+ * 日志要把两层各自的条数打出来：CI 上「到底有没有拿到 cache」只能靠这行自证，合并后的总数看不出来。
  */
 function loadDurations() {
   if (!durationsEnabled) { console.log('[plan] CONCERTO_SHARD_DURATIONS=off：不读不写耗时表'); return null; }
@@ -157,10 +158,7 @@ function loadDurations() {
   }
   const merged = new Map(seeded ?? []);
   for (const [file, seconds] of cached ?? []) merged.set(file, seconds);   // 本地实测覆盖种子
-  const parts = [];
-  if (seeded) parts.push(`仓库种子 ${seeded.size} 条`);
-  if (cached) parts.push(`本地缓存 ${cached.size} 条`);
-  console.log(`[plan] 耗时表：${parts.join(' + ')} → 合并 ${merged.size} 条（逐文件，本地缓存优先）`);
+  console.log(`[plan] 耗时来源：seed ${seeded?.size ?? 0} 条 / cache ${cached?.size ?? 0} 条（cache 优先逐文件合并）→ 合并 ${merged.size} 条`);
   return merged;
 }
 

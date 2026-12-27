@@ -91,6 +91,23 @@ jobs:
           cache: npm
       - name: Install dependencies
         run: npm ci
+      # #365：让 CI 自己量自己 —— 脚本每轮把实测耗时写回 .Concerto/cache/shard-durations.json，
+      # 这里把它跨 run 缓存下来，下一轮 restore-keys 按前缀命中最近一份，装箱依据就逐轮变成
+      # 这台 runner 的实测值（种子表退化成冷启动先验）。不用本地跑一小时再固化比例：
+      # 本地表对 CI 系统性高估 2.5–3.8×，那样等于把错的比例刻进仓库。
+      # key 带 run_id 才有唯一 key 可保存（cache 条目不可变）；restore-keys 前缀永远命中最新一份。
+      # 作用域（GitHub 规则，不是我们能改的）：PR 里的 run 只能命中「本分支 / base 分支 / 默认分支」的
+      # cache，跨 PR 不共享 —— 所以两级 restore-keys：先找本分支，找不到回落全局（PR 因此能命中
+      # base 分支的 cache，而不是每个 PR 都从种子冷启动）。别为此换 pull_request_target 或往默认
+      # 分支 push cache，那是权限升级，不值得。
+      - name: Restore shard durations
+        uses: actions/cache@v4
+        with:
+          path: .Concerto/cache/shard-durations.json
+          key: shard-durations-${{ github.ref_name }}-${{ github.run_id }}
+          restore-keys: |
+            shard-durations-${{ github.ref_name }}-
+            shard-durations-
       - name: Run tests
         env:
           # 【止血，不是终局】#365 实测（run 52055360081）：三片文件数 49/52/53，耗时却 600s(被砍)/

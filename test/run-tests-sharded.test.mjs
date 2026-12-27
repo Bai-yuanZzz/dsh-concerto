@@ -97,7 +97,7 @@ test('种子与本地缓存逐文件合并：缓存优先，缓存没有的回�
   });
   try {
     const { out } = runScript(dir, ['--dry'], { CONCERTO_TEST_SHARDS: '2' });
-    assert.match(out, /耗时表：仓库种子 2 条 \+ 本地缓存 1 条 → 合并 2 条（逐文件，本地缓存优先）/, out);
+    assert.match(out, /耗时来源：seed 2 条 \/ cache 1 条（cache 优先逐文件合并）→ 合并 2 条/, out);
     assert.deepEqual(estimates(out), [100, 50], out);   // 若整份回落种子会得到 100/100
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
@@ -136,7 +136,7 @@ test('耗时表里的坏行逐条跳过，不整体失效、不停跑', () => {
   });
   try {
     const { out } = runScript(dir, ['--dry'], { CONCERTO_TEST_SHARDS: '2' });
-    assert.match(out, /耗时表：本地缓存 1 条 → 合并 1 条/, out);   // 只有 a 是可用记录
+    assert.match(out, /耗时来源：seed 0 条 \/ cache 1 条（cache 优先逐文件合并）→ 合并 1 条/, out);   // 只有 a 是可用记录
     assert.match(out, /覆盖 4\/4 文件，无漏跑/);
     assert.doesNotMatch(out, /SyntaxError|TypeError|Uncaught/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -149,7 +149,7 @@ test('真跑一次：实测写回 .Concerto/cache，仓库种子表一个字节�
     const { code, out, leftovers } = runScript(dir, [], { CONCERTO_TEST_SHARDS: '2' });
     assert.equal(code, 0, out);
     assert.match(out, /耗时表已写回 \.Concerto\/cache\/shard-durations\.json/);
-    assert.match(out, /耗时表：仓库种子 2 条 → 合并 2 条/);
+    assert.match(out, /耗时来源：seed 2 条 \/ cache 0 条（cache 优先逐文件合并）→ 合并 2 条/);
     assert.equal(readFileSync(join(dir, 'test', 'shard-durations.json'), 'utf8'), seed, '种子表被改了');
     const written = JSON.parse(readFileSync(join(dir, CACHE_REL), 'utf8'));
     assert.deepEqual(Object.keys(written), ['test/a.test.mjs', 'test/b.test.mjs']);
