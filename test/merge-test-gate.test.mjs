@@ -293,11 +293,15 @@ test('测试闸⑨：目标与副本脚本相同 → 仍走 npm test（不回归
     assert.equal(calls.length, 1, 'npm test 被跑了一次');
     assert.equal(calls[0].command, 'npm test', `脚本相同时不该改跑原文：${calls[0].command}`);
     // #208：npm test 路径现在也注 env —— 但只为把 homedir() 的落点挪进一次性目录（#147 会写生产状态）。
+    // #365：再多注一个 `CONCERTO_SHARD_DURATIONS=off` —— 闸只跑不校准（spawn 风暴下量到的耗时会把全仓装箱带歪）。
     const home = calls[0].opts.env ?? {};
     assert.ok(home.HOME && home.USERPROFILE, `npm test 路径应隔离 HOME/USERPROFILE：${JSON.stringify(home)}`);
     assert.equal(home.HOME, home.USERPROFILE, 'HOME 与 USERPROFILE 指向同一个一次性目录');
     assert.notEqual(home.HOME, process.env.HOME ?? process.env.USERPROFILE, '不能是开发者的真实 home');
-    assert.equal(Object.keys(home).length, 2, `npm test 路径不注别的 env（保留 npm 生命周期环境）：${JSON.stringify(home)}`);
+    // 具名断言而不是「键数 == N」：键数谁都可以改个数字变绿，这里钉的是「多出来的那个键就是它」。
+    assert.deepEqual(Object.keys(home).sort(), ['CONCERTO_SHARD_DURATIONS', 'HOME', 'USERPROFILE'],
+      `只注闸自己的校准开关，其余保留 npm 生命周期环境：${JSON.stringify(home)}`);
+    assert.equal(home.CONCERTO_SHARD_DURATIONS, 'off', '闸跑测时不读不写耗时表（风暴量级会把装箱带歪）');
     assert.equal(res.ok, true, `应合并成功：${JSON.stringify(res)}`);
     assert.ok((res.note ?? '').includes('npm test 通过'), `回执应带通过注记：${res.note ?? ''}`);
   } finally {
