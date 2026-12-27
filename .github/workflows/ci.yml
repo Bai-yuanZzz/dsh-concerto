@@ -10,7 +10,10 @@ permissions:
 jobs:
   test:
     runs-on: windows-latest
-    timeout-minutes: 25
+    # 【止血，不是终局】#365：一个 job 里并发跑 3 组（不是 matrix），单片上限 25min，
+    # 墙钟 ≈ 最慢那片 + npm ci / Defender 排除的几分钟，job 给 40min 兜住。
+    # 这组数只是「让最慢那片不再被 taskkill」；测试架构改造落地后都要降回去。
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
         with:
@@ -88,5 +91,31 @@ jobs:
           cache: npm
       - name: Install dependencies
         run: npm ci
+      # #365：让 CI 自己量自己 —— 脚本每轮把实测耗时写回 .Concerto/cache/shard-durations.json，
+      # 这里把它跨 run 缓存下来，下一轮 restore-keys 按前缀命中最近一份，装箱依据就逐轮变成
+      # 这台 runner 的实测值（种子表退化成冷启动先验）。不用本地跑一小时再固化比例：
+      # 本地表对 CI 系统性高估 2.5–3.8×，那样等于把错的比例刻进仓库。
+      # key 带 run_id 才有唯一 key 可保存（cache 条目不可变）；restore-keys 前缀永远命中最新一份。
+      # 作用域（GitHub 规则，不是我们能改的）：PR 里的 run 只能命中「本分支 / base 分支 / 默认分支」的
+      # cache，跨 PR 不共享 —— 所以两级 restore-keys：先找本分支，找不到回落全局（PR 因此能命中
+      # base 分支的 cache，而不是每个 PR 都从种子冷启动）。别为此换 pull_request_target 或往默认
+      # 分支 push cache，那是权限升级，不值得。
+      - name: Restore shard durations
+        uses: actions/cache@v4
+        with:
+          path: .Concerto/cache/shard-durations.json
+          key: shard-durations-${{ github.ref_name }}-${{ github.run_id }}
+          restore-keys: |
+            shard-durations-${{ github.ref_name }}-
+            shard-durations-
       - name: Run tests
+        env:
+          # 【止血，不是终局】#365 实测（run 52055360081）：三片文件数 49/52/53，耗时却 600s(被砍)/
+          # 494s/323s —— 按文件数装箱和真实成本无关。装箱依据已改成 test/shard-durations.json 的
+          # 实测耗时（scripts/run-tests-sharded.mjs），这里把单组上限抬到 25min：
+          # GitHub runner 2 核、本仓并发退化系数 4.4–5.3×，脚本默认的 900s 在这台机器上也未必够。
+          # 超时与预算由 CI 给（脚本默认值只做本地兜底）；测试架构改造（拆 git 夹具、减子进程
+          # spawn）完成后，这两个值都要降回去。
+          CONCERTO_TEST_SHARDS: '3'
+          CONCERTO_TEST_SHARD_TIMEOUT_MS: '1500000'
         run: npm run test

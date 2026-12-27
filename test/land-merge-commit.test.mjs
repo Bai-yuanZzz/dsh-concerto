@@ -15,19 +15,20 @@ import { runCommand as rc } from '../lib/runner.js';
 
 async function makeRepo() {
   const repo = mkdtempSync(join(tmpdir(), 'cs-land128-'));
-  const g = async (cmd) => {
-    const r = await rc(`git -C "${repo}" ${cmd}`, { timeoutMs: 60000 });
-    if (r.code !== 0) throw new Error(`git ${cmd} => code ${r.code} stderr ${r.stderr}`);
+  // #358：建仓 / 提交改 argv（shell:false，省一次 cmd.exe 往返）。
+  const g = async (args, cwd = repo) => {
+    const r = await rc(['git', '-C', cwd, ...args], { cwd, timeoutMs: 60000 });
+    if (r.code !== 0) throw new Error(`git ${args.join(' ')} => code ${r.code} stderr ${r.stderr}`);
     return r;
   };
-  await g('init -q -b main');
-  await g('-c user.name=t -c user.email=t@t commit --allow-empty -q -m init');
+  await g(['init', '-q', '-b', 'main']);
+  await g(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '--allow-empty', '-q', '-m', 'init']);
   // 副本放仓库外：放里面会被主树当成未跟踪文件，漂移闸会拦。
   const wt = join(repo, '..', `${repo.split(/[\\/]/).pop()}-wt`);
-  await g(`worktree add -q -b issue-128 "${wt}"`);
+  await g(['worktree', 'add', '-q', '-b', 'issue-128', wt]);
   writeFileSync(join(wt, 'src.txt'), 'CHANGED\n');
-  const c = await rc(`git -C "${wt}" add -A && git -C "${wt}" -c user.name=t -c user.email=t@t commit -q -m work`, { timeoutMs: 60000 });
-  if (c.code !== 0) throw new Error(`worktree commit => ${c.code} ${c.stderr}`);
+  await g(['add', '-A'], wt);
+  await g(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'work'], wt);
   await upsertIssue(repo, { id: '128', status: 'REVIEW', worktree: wt, write_scope: ['**'], title: 'landMerge 写 mergeCommit' });
   await stampReviewStart(repo, '128'); // 夹具没有真派单，起点按副本现 HEAD 手记（真派单路径见 review-dirty-tree ②/⑧）
   await recordReview(repo, '128', { verdict: 'PASS', by: 'reviewer-1', byRole: 'reviewer', report: 'TEST-COVERAGE: executed=3/3\nVERDICT: PASS' });
@@ -35,7 +36,7 @@ async function makeRepo() {
 }
 
 function cleanup(repo, wt) {
-  rc(`git -C "${repo}" worktree remove --force "${wt}"`, { timeoutMs: 30000 });
+  void rc(['git', '-C', repo, 'worktree', 'remove', '--force', wt], { timeoutMs: 30000 });
   rmSync(repo, { recursive: true, force: true });
   rmSync(wt, { recursive: true, force: true });
 }
@@ -54,10 +55,10 @@ test('mergeWorkspace + landMerge 落台账 mergeCommit，已合并单再合回 A
     assert.equal(row.status, 'DONE', '落地后应是 DONE');
     // (b) mergeCommit 非空且在主干 git 对象库里查得到
     assert.ok(row.mergeCommit, `mergeCommit 应在册：${JSON.stringify(row)}`);
-    const cat = await rc(`git -C "${repo}" cat-file -t ${row.mergeCommit}`, { timeoutMs: 30000 });
+    const cat = await rc(['git', '-C', repo, 'cat-file', '-t', row.mergeCommit], { timeoutMs: 30000 });
     assert.equal(cat.code, 0, `mergeCommit 应是真实提交：${row.mergeCommit}`);
     assert.equal(String(cat.stdout).trim(), 'commit');
-    const msg = await rc(`git -C "${repo}" log -1 --format=%s ${row.mergeCommit}`, { timeoutMs: 30000 });
+    const msg = await rc(['git', '-C', repo, 'log', '-1', '--format=%s', row.mergeCommit], { timeoutMs: 30000 });
     assert.equal(String(msg.stdout).trim(), 'merge issue-128', 'sha 应就是这单的合并提交');
     // (c) 副本 worktree 已拆
     const { existsSync } = await import('node:fs');

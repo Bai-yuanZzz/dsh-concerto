@@ -30,18 +30,20 @@ async function makeRepo(tag) {
   const dir = mkdtempSync(join(tmpdir(), `cs-merge-abandoned-${tag}-`));
   const git = async (args) => {
     // gate: safe dir 是 mkdtempSync 现建的临时目录，args 全是本文件硬编码的固定串
-    const r = await runCommand(`git -C "${dir}" ${args}`, { cwd: dir, timeoutMs: 60000 });
-    assert.equal(r.code, 0, `git ${args} 失败（exit ${r.code}）：${r.stderr || r.stdout}`);
+    // #358：夹具里的 git 一律 argv（shell:false，省一次 cmd.exe）；字符串形态已被下面的 assert 挡死。
+    assert(Array.isArray(args), 'git 只接 argv 数组：字符串形状要过 shell，正是本单要拆掉的东西');
+    const r = await runCommand(['git', '-C', dir, ...args], { cwd: dir, timeoutMs: 60000 });
+    assert.equal(r.code, 0, `git ${args.join(' ')} 失败（exit ${r.code}）：${r.stderr || r.stdout}`);
     return r;
   };
   // gate: safe dir 是 mkdtempSync 现建的临时目录
-  const init = await runCommand(`git init -q -b main "${dir}"`, { cwd: tmpdir(), timeoutMs: 60000 });
+  const init = await runCommand(['git', 'init', '-q', '-b', 'main', dir], { cwd: tmpdir(), timeoutMs: 60000 });
   assert.equal(init.code, 0, `git 不可用：${init.stderr}`);
   writeFileSync(join(dir, '.gitignore'), '.Concerto/\n');
   writeFileSync(join(dir, 'README.md'), 'BASE\n');
-  await git('add -A');
-  await git('-c user.name=t -c user.email=t@t commit -q -m base');
-  const count = async () => String((await git('rev-list --count HEAD')).stdout).trim();
+  await git(['add', '-A']);
+  await git(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'base']);
+  const count = async () => String((await git(['rev-list', '--count', 'HEAD'])).stdout).trim();
   return { dir, git, count };
 }
 
