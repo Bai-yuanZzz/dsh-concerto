@@ -311,7 +311,13 @@ PR 模式里首次 PASS 落账时 PR 尚未创建，建 PR 落账后会补触发
   `headRefOid`，而盖章只有建 PR 那一处。`restampIfHeadMoved` 读当前 head 与台账 `prGateSha` 比对：**相同就一次
   gh 写都不发**（幂等，别把状态史刷成噪音）；不同则先绑**内容指纹** —— PR 现头就是 `review.headSha` 就直接盖，
   否则用合并闸同一套 `patchIdOf`（`git patch-id --stable`）算 PR 现头的指纹，与审校当时记的 patch-id 比对：
-  相等（`update-branch` 的 rebase、amend 这类内容等价的换头）才重盖并写回 `prGateSha` + `prGatePatchId`；patch-id 的基线取 `origin/<base>`（先 fetch）而不是本地 `refs/heads/main` —— prMode 下 main 只在 GitHub 侧前进，用本地基线会把上游改动算进 PR，`update-branch` 之后必然误判 `REVIEW_STALE` 卡死；`review.patchId` 缺失就一律 `REVIEW_STALE`，**不回落本地副本的指纹**（与合并闸同口径）；
+  相等（`update-branch` 的 rebase、amend 这类内容等价的换头）才重盖并写回 `prGateSha` + `prGatePatchId`；
+  **指纹基线只有一个来源**（#379）：`reviewBaseRef`（`lib/concerto-worktree.js`）—— write 侧 `patchIdOf` 的默认值与闸侧
+  `prHeadPatchId` 共用这一个函数，`base` 取 PR 读回的 `baseRefName`，读不到才回落 `origin/main|master`（回落带 `baseNote`），
+  没有远端记 `NO_ORIGIN`、origin 上没这条分支记 `BASE_NOT_FOUND`，不许塌成一个码。别再两边各自挑 `main`/`master`：
+  prMode 下 main 只在 GitHub 侧前进，拿本地 `refs/heads/main` 当基线会把上游改动算进 PR —— 而闸自己要求「先 merge
+  `origin/main` 再落 REVIEW」，分支并过上游之后两侧指纹必然不等，`REVIEW_STALE` 卡死是必经路径，不是边界情况；
+  `review.patchId` 缺失就一律 `REVIEW_STALE`，**不回落本地副本的指纹**（与合并闸同口径）；
   **不等就是 `REVIEW_STALE`，一个字的状态都不发** —— 否则「审校之后又往分支追提交」会被盖成绿的，而
   `code_merge` 随后拒绝，人却能在网页上直接合，绕过依旧留着。同一道绑定长在 `postGateStatus` 里，所以
   `submitPrForIssue` 那条入口也自动受约束，没有只信 `review.verdict` 的旁路。
