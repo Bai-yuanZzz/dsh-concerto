@@ -312,9 +312,14 @@ PR 模式里首次 PASS 落账时 PR 尚未创建，建 PR 落账后会补触发
   gh 写都不发**（幂等，别把状态史刷成噪音）；不同则先绑**内容指纹** —— PR 现头就是 `review.headSha` 就直接盖，
   否则用合并闸同一套 `patchIdOf`（`git patch-id --stable`）算 PR 现头的指纹，与审校当时记的 patch-id 比对：
   相等（`update-branch` 的 rebase、amend 这类内容等价的换头）才重盖并写回 `prGateSha` + `prGatePatchId`；
-  **指纹基线只有一个来源**（#379）：`reviewBaseRef`（`lib/concerto-worktree.js`）—— write 侧 `patchIdOf` 的默认值与闸侧
-  `prHeadPatchId` 共用这一个函数，`base` 取 PR 读回的 `baseRefName`，读不到才回落 `origin/main|master`（回落带 `baseNote`），
-  没有远端记 `NO_ORIGIN`、origin 上没这条分支记 `BASE_NOT_FOUND`，不许塌成一个码。别再两边各自挑 `main`/`master`：
+  **指纹基线只有一个来源**（#379）：统一的不是「解析函数」而是**基线名这一份事实** —— 审校结算时把这次算 patch-id 用的
+  ref 一起记进 `review.patchBase`（`reviewBaseRef` 的解析结果，如 `origin/main`），闸侧（`prHeadPatchId`、合并闸、
+  heartbeat 的漂移判断）只读这个字段决定拿哪个 ref 算，**不再自己看 PR 的 `baseRefName`**；账里没有该字段（老记录）才回落
+  `baseRefName`，并在回执 `baseNote` 里说明为什么回落。写侧永远不知道将来的 PR base，所以只能让闸跟随写侧 —— 反过来让写侧
+  猜 PR base 是不可能的，而两侧各挑一次就是「同一份内容两个指纹」。`reviewBaseRef`：origin 优先，读不到才回落本地同名分支
+  （回落带 `baseNote`）；没有远端记 `NO_ORIGIN`、origin 上没这条分支记 `BASE_NOT_FOUND`、副本目录不在记 `NO_WORKTREE`，
+  不许塌成一个码。账里的基线与 PR 的 base 不是同一条、且指纹也对不上时判 `BASE_MISMATCH`（原因里写明两条基线）——
+  要么把 PR base 改回去，要么按这个 base 重审一次，不许混进笼统的 `REVIEW_STALE` 让人猜。别再两边各自挑 `main`/`master`：
   prMode 下 main 只在 GitHub 侧前进，拿本地 `refs/heads/main` 当基线会把上游改动算进 PR —— 而闸自己要求「先 merge
   `origin/main` 再落 REVIEW」，分支并过上游之后两侧指纹必然不等，`REVIEW_STALE` 卡死是必经路径，不是边界情况；
   `review.patchId` 缺失就一律 `REVIEW_STALE`，**不回落本地副本的指纹**（与合并闸同口径）；
