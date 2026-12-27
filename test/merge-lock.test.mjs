@@ -29,7 +29,7 @@ async function makeRepo(tag) {
   const init = await runCommand(['git', 'init', '-q', '-b', 'main', dir], { cwd: tmpdir(), timeoutMs: 60000 });
   assert.equal(init.code, 0, `git 不可用：${init.stderr}`);
   // gate: safe dir 是 mkdtempSync 现建的临时目录
-  // #358：建仓这几行改 argv（shell:false）；历史调用点仍传字符串，照原样过 shell。
+  // #358：夹具里的 git 一律 argv（shell:false，省一次 cmd.exe）；字符串形态已被下面的 assert 挡死。
   const git = (args) => {
     assert(Array.isArray(args), 'git 只接 argv 数组：字符串形状要过 shell，正是本单要拆掉的东西');
     return runCommand(['git', '-C', dir, ...args], { cwd: dir, timeoutMs: 60000 });

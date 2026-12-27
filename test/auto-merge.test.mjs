@@ -130,13 +130,18 @@ test('② APPROVAL_REQUIRED 不重试：停在 APPROVING、reviewNote 指向人�
 test('③ 失败不静默：主目录有未提交改动 → USER_DRIFT 写进 reviewNote、状态仍 REVIEW', async () => {
   const { repo } = await makeRepo('drift');
   // 这条要的是「主树真的脏」，所以 status 现问真 git（argv，不经 shell）；其余仍交给替身。
-  // 问哪棵树就真跑哪棵：漂移闸问主树，DIRTY_COPY 闸问副本（副本本来就干净，真答案也是空）。
+  // 问哪棵树就真跑哪棵：命令里带 `-C <dir>`（副本脏检查就是这种形态）就按它跑，否则按 opts.cwd，
+  // 最后才回落到主树 —— 拿 cwd 顶替会答复本的 status 时答成主树的，替身自己造出一个假答案。
   const dbl = doubleFor(repo);
   const driftRunner = async (command, opts) => {
     const line = Array.isArray(command) ? command.join(' ') : String(command);
     if (!line.includes('status --porcelain')) return dbl(command, opts);
-    const cwd = opts?.cwd ?? repo;
-    const r = await rc(['git', '--no-optional-locks', '-C', cwd, 'status', '--porcelain'], { cwd, timeoutMs: 30000 });
+    const at = Array.isArray(command)
+      ? (command.includes('-C') ? command[command.indexOf('-C') + 1] : undefined)
+      : (/-C\s+"([^"]+)"/.exec(line)?.[1] ?? /-C\s+(\S+)/.exec(line)?.[1]);
+    const cwd = at ?? opts?.cwd ?? repo;
+    // 问的什么形态就答什么形态：带 -uall 的探针也算出未跟踪文件，否则答的是另一道题。
+    const r = await rc(['git', '--no-optional-locks', '-C', cwd, 'status', '--porcelain', ...(line.includes('-uall') ? ['-uall'] : [])], { cwd, timeoutMs: 30000 });
     return { ...r, command };
   };
   try {

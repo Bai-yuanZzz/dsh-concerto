@@ -19,7 +19,7 @@ async function makeRepo(tag) {
   const dir = mkdtempSync(join(tmpdir(), `cs-already-merged-${tag}-`));
   const git = async (args) => {
     // gate: safe dir 是 mkdtempSync 现建的临时目录，args 全是本文件硬编码的固定串
-    // #358：建仓这几行改 argv（shell:false，省一次 cmd.exe）；历史调用点仍传字符串，照原样过 shell。
+    // #358：夹具里的 git 一律 argv（shell:false，省一次 cmd.exe）；字符串形态已被下面的 assert 挡死。
     assert(Array.isArray(args), 'git 只接 argv 数组：字符串形状要过 shell，正是本单要拆掉的东西');
     const r = await runCommand(['git', '-C', dir, ...args], { cwd: dir, timeoutMs: 60000 });
     assert.equal(r.code, 0, `git ${args.join(' ')} 失败（exit ${r.code}）：${r.stderr || r.stdout}`);
