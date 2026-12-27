@@ -1317,3 +1317,68 @@ test('测试闸㉓：显式 skipTest 优先于让位 —— 走 skipTest 分支�
     cleanup(repo);
   }
 });
+
+// #369 收口：审校覆盖不足（0 < executed < total）在 prMode + CI 下不再是死结 ——
+// 「那份没跑到的验证由谁承担」统一认让位码：本地合并树，或 PR 的 `test` 检查。
+// 只放开「覆盖不足」这一条：审校 verdict / 判据闸 / 审计 FAIL 照旧各拒各的（㉕ 钉住非 prMode 仍拒）。
+test('测试闸㉔：prMode + 工作流 + 审校部分覆盖 → 不判 REVIEW_PARTIAL，未跑部分交 CI', async () => {
+  const { repo, issue, gate } = await makeRepo('partial-ci');
+  try {
+    await commitWorkflow(repo);
+    const calls = [];
+    const res = await mergeWorkspace({
+      issue: {
+        ...issue,
+        review: {
+          verdict: 'PASS',
+          by: 'reviewer-1',
+          at: new Date().toISOString(),
+          report: '沙箱里起不了 node --test，只跑了 24 条\nTEST-COVERAGE: executed=24/27',
+          sandbox: { mode: 'workspace-write', spawnBlocked: true },
+        },
+      },
+      dir: repo, prMode: true,
+      runCommand: gate(() => ({ code: 1, timedOut: false, stdout: 'not ok\n', stderr: '' }), calls),
+    });
+    assert.equal(res.ok, true, `部分覆盖 + 让位码应放行（以前卡 REVIEW_PARTIAL）：${JSON.stringify(res)}`);
+    assert.notEqual(res.code, 'REVIEW_PARTIAL', '让位码在场时不再判 REVIEW_PARTIAL');
+    assert.equal(calls.length, 0, '交给 CI 时本地不跑测试');
+    assert.ok((res.note ?? '').includes('由 CI 的 `test` 检查承担'), `注记要写清谁承担：${res.note ?? ''}`);
+    assert.ok((res.note ?? '').includes('24/27'), `注记要点名覆盖数：${res.note ?? ''}`);
+    const row = await getIssue(repo, '69');
+    assert.equal(row?.reviewPartial?.satisfiedBy, 'ci-test-check', `台账如实记替代证据的提供方：${JSON.stringify(row?.reviewPartial)}`);
+    assert.equal(row?.reviewPartial?.executed, 24);
+    assert.equal(row?.reviewPartial?.total, 27);
+    assert.deepEqual(row?.reviewPartial?.workflows, ['ci.yml']);
+  } finally {
+    cleanup(repo);
+  }
+});
+
+test('测试闸㉕：非 prMode + 审校部分覆盖 → 仍 REVIEW_PARTIAL 拒（闸没被拆）', async () => {
+  const { repo, issue, gate } = await makeRepo('partial-local');
+  try {
+    // 没有 package.json → 测试闸判 TEST_SKIPPED、真跑不到 npm test；替身只用来兜 git 与判据子进程。
+    const calls = [];
+    const res = await mergeWorkspace({
+      issue: {
+        ...issue,
+        review: {
+          verdict: 'PASS',
+          by: 'reviewer-1',
+          at: new Date().toISOString(),
+          report: '只跑了 24 条\nTEST-COVERAGE: executed=24/27',
+          sandbox: { mode: 'workspace-write', spawnBlocked: true },
+        },
+      },
+      dir: repo,
+      runCommand: gate(() => ({ code: 1, timedOut: false, stdout: 'not ok\n', stderr: '' }), calls),
+    });
+    assert.equal(calls.length, 0, '没有 test 脚本 → 不该跑 npm test');
+    assert.equal(res.ok, false, `没有让位码就没有替代证据，照旧拒：${JSON.stringify(res)}`);
+    assert.equal(res.code, 'REVIEW_PARTIAL');
+    assert.ok(String(res.reason ?? '').includes('24/27'), `回执要点名覆盖数：${res.reason ?? ''}`);
+  } finally {
+    cleanup(repo);
+  }
+});
