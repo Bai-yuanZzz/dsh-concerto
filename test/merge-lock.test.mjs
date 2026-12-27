@@ -26,14 +26,18 @@ const WAIT_ID = '9102';
 async function makeRepo(tag) {
   const dir = mkdtempSync(join(tmpdir(), `cs-merge-lock-${tag}-`));
   // gate: safe dir 是 mkdtempSync 现建的临时目录
-  const init = await runCommand(`git init -q -b main "${dir}"`, { cwd: tmpdir(), timeoutMs: 60000 });
+  const init = await runCommand(['git', 'init', '-q', '-b', 'main', dir], { cwd: tmpdir(), timeoutMs: 60000 });
   assert.equal(init.code, 0, `git 不可用：${init.stderr}`);
   // gate: safe dir 是 mkdtempSync 现建的临时目录
-  const git = (args) => runCommand(`git -C "${dir}" ${args}`, { cwd: dir, timeoutMs: 60000 });
+  // #358：夹具里的 git 一律 argv（shell:false，省一次 cmd.exe）；字符串形态已被下面的 assert 挡死。
+  const git = (args) => {
+    assert(Array.isArray(args), 'git 只接 argv 数组：字符串形状要过 shell，正是本单要拆掉的东西');
+    return runCommand(['git', '-C', dir, ...args], { cwd: dir, timeoutMs: 60000 });
+  };
   writeFileSync(join(dir, '.gitignore'), '.Concerto/\n');
   writeFileSync(join(dir, 'README.md'), 'BASE\n');
-  await git('add -A');
-  const commit = await git('-c user.name=t -c user.email=t@t commit -q -m base');
+  await git(['add', '-A']);
+  const commit = await git(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'base']);
   assert.equal(commit.code, 0, `base commit 失败：${commit.stderr}`);
   return dir;
 }

@@ -14,6 +14,7 @@ import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync, mkdirSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runCommand } from '../lib/runner.js';
+import { realpathNative } from '../lib/path-canonical.js';
 import {
   prepareIssue, dispatchIssue, commitWorktreePending,
   mergeWorkspace, cleanupWorkspace,
@@ -47,7 +48,7 @@ test('issue 全生命周期：真 git 副本 → 提交 → 审校绑定 → 合
     const prepared = await prepareIssue({ dir, issue: { id: ID, title: 'e2e', folders: ['src'] }, runCommand });
     assert.equal(prepared.ok, true, JSON.stringify(prepared));
     const worktree = prepared.worktree;
-    assert.equal(worktree, join(dir, '.Concerto', 'worktrees', `issue-${ID}`));
+    assert.equal(realpathNative(worktree), realpathNative(join(dir, '.Concerto', 'worktrees', `issue-${ID}`)));
     assert.equal(existsSync(worktree), true);
     assert.ok((await git(dir, `branch --list issue-${ID}`)).stdout.includes(`issue-${ID}`), '分支已建');
 

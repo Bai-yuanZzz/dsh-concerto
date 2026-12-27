@@ -8,6 +8,8 @@
 // ⑥ 同进程两个 async 持锁者串行不死锁（异步路径必须让出事件循环）；
 // ⑨ rename 自身抛 EPERM = 没提交，不许带 verifyFailed（静默降级策略不变）；
 // ⑩⑪ writeFileAtomicAsync 的共享冲突重试：撞两次能救回来；一直不散则预算用尽后照抛、带 cause（#199）。
+// ⑫⑬⑭ 建锁目录的 mkdir 撞共享冲突（#352 CI：windows-latest 上第一次 mkdir 就 EPERM）：小预算重试能救回来、
+//   耗尽后原样抛 EPERM（不翻译成 LOCK_TIMEOUT）且有界、EEXIST 仍立刻走竞争路径不被重试吞掉。
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -138,7 +140,7 @@ test('②c 锁超龄但删不掉（句柄占用 / ACL 只读）→ 预算内抛 
   }
 });
 
-test('②d 释放窗口：撞过 EEXIST 后 mkdir 报 EPERM（Win32 delete-pending）→ 按竞争等待后成功', async () => {
+test('②d 释放窗口：撞过 EEXIST 后 mkdir 报 EPERM（Win32 delete-pending）→ 建目录小预算重试后成功', async () => {
   const dir = makeDir();
   const lock = join(dir, 'race.lock');
   const realMkdir = fs.mkdirSync;
@@ -154,7 +156,8 @@ test('②d 释放窗口：撞过 EEXIST 后 mkdir 报 EPERM（Win32 delete-pendi
     };
     let ran = false;
     await withFileLock(lock, () => { ran = true; }, { budgetMs: 500, sleep: async () => {} });
-    assert.equal(ran, true, '释放瞬间的 EPERM 应被视为竞争，下一轮抢到锁');
+    assert.equal(ran, true, '释放瞬间的 EPERM 是瞬时冲突（#352）：重试后必须拿到锁');
+    // 第一次 EEXIST 走竞争判据（不重试），第二次 EPERM 由 `mkdirSharingRetry` 就地重试、第三次成功。
     assert.equal(calls, 3, '第一次 EEXIST、第二次 EPERM、第三次真 mkdir 成功');
   } finally {
     fs.mkdirSync = realMkdir;
@@ -329,7 +332,7 @@ test('⑩ writeFileAtomicAsync：rename 两次撞共享冲突（EPERM）后成�
   }
 });
 
-test('⑪ writeFileAtomicAsync：共享冲突一直不散 → 预算用尽后照抛，带 cause 原始 errno，不冒充成功', async () => {
+test('⑪ writeFileAtomicAsync：共享冲突一直不散 → 预算用尽抛 WRITE_BUSY（可重试），带 cause 原始 errno，不冒充成功', async () => {
   const dir = makeDir();
   const file = join(dir, 'a.json');
   const realRename = fs.renameSync;
@@ -343,7 +346,11 @@ test('⑪ writeFileAtomicAsync：共享冲突一直不散 → 预算用尽后照
     await assert.rejects(
       () => writeFileAtomicAsync(file, '{"b":2}', { budgetMs: 60, retryMs: 1 }),
       (error) => {
-        assert.equal(error.code, 'FS_WRITE_FAILED');
+        // #352：占用未解除是**可重试**，不是「写不了盘」。落 recovery / 报硬失败会把重试就成的事说成坏写。
+        assert.equal(error.code, 'WRITE_BUSY');
+        assert.equal(error.retryable, true, '结构字段是契约：调用方认它决定是否重试');
+        assert.equal(error.path, file);
+        assert.equal(error.budgetMs, 60);
         assert.equal(error.cause?.code, 'EPERM', '原始 errno 留在 cause 上，调用方不用匹配文案');
         assert.equal(error.verifyFailed, undefined, '没到提交点 = 肯定没写成');
         return true;
@@ -383,4 +390,153 @@ test('⑩ 预算双下限：等锁方被调度饿住 300ms（墙钟预算只有 
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300);
     assert.equal(await waiter, 'ok', '被饿住的等锁方必须继续等，不许把「我没被调度」判成「锁被占」');
   } finally { cleanup(dir); }
+});
+
+test('⑫ 建锁目录 mkdir 前两次 EPERM（真 delete-pending/扫描器形态）→ 小预算重试救回来，不判写故障', async () => {
+  const dir = makeDir();
+  const lock = join(dir, 'mkdir-retry.lock');
+  const realMkdir = fs.mkdirSync;
+  let hits = 0;
+  try {
+    // `import fs from 'node:fs'` 与库内是同一个模块对象，改属性即可（finally 还原）。
+    fs.mkdirSync = (target, options) => {
+      if (target === lock && hits < 2) {
+        hits += 1;
+        const error = new Error(`EPERM: operation not permitted, mkdir '${target}'`);
+        error.code = 'EPERM';
+        throw error;
+      }
+      return realMkdir(target, options);
+    };
+    const result = await withFileLock(lock, () => 'ok', { budgetMs: 2000 });
+    assert.equal(result, 'ok', '共享冲突是瞬时的：重试之后必须拿到锁');
+    assert.equal(hits, 2, '两次 EPERM 都该被重试吃掉');
+    assert.equal(fs.existsSync(lock), false, '释放后锁不该还在');
+  } finally {
+    fs.mkdirSync = realMkdir;
+    cleanup(dir);
+  }
+});
+
+test('⑬ mkdir 一直 EPERM → 原样抛 EPERM（不是 LOCK_TIMEOUT）、带 fsLock，且墙钟有界', async () => {
+  const dir = makeDir();
+  const lock = join(dir, 'mkdir-dead.lock');
+  const realMkdir = fs.mkdirSync;
+  try {
+    fs.mkdirSync = (target, options) => {
+      if (target === lock) {
+        const error = new Error(`EPERM: operation not permitted, mkdir '${target}'`);
+        error.code = 'EPERM';
+        throw error;
+      }
+      return realMkdir(target, options);
+    };
+    const started = Date.now();
+    await assert.rejects(
+      () => withFileLock(lock, () => 'never', { budgetMs: 5000 }),
+      (error) => {
+        // 真故障不能被翻译成锁超时：否则调用方会把「盘/ACL 坏了」当成「等一下再试」。
+        assert.equal(error.code, 'EPERM', `code 必须保留原始 errno，实际 ${error.code}`);
+        assert.equal(error.fsLock, true, '拿锁阶段的故障必须带 fsLock 标记');
+        return true;
+      },
+    );
+    assert.ok(Date.now() - started < 1000, `重试预算必须有界（实际 ${Date.now() - started}ms）`);
+  } finally {
+    fs.mkdirSync = realMkdir;
+    cleanup(dir);
+  }
+});
+
+test('⑮ 写 tmp 阶段 EACCES → 直接 FS_WRITE_FAILED（stage=write），不陪跑占用预算、不带 retryable（#352 审校①）', async () => {
+  const dir = makeDir();
+  const target = join(dir, 'stage-write.json');
+  const realWrite = fs.writeFileSync;
+  const sleeps = [];
+  try {
+    fs.writeFileSync = (file, ...rest) => {
+      if (!String(file).endsWith('.tmp')) return realWrite(file, ...rest);
+      const error = new Error('EACCES: permission denied, open');
+      error.code = 'EACCES';
+      throw error;
+    };
+    const started = Date.now();
+    const error = await writeFileAtomicAsync(target, '{"a":1}', { sleep: (ms) => { sleeps.push(ms); } }).then(
+      () => { throw new Error('应当失败，却当成成功返回了'); },
+      (e) => e,
+    );
+    assert.equal(error.code, 'FS_WRITE_FAILED', `写阶段被拒是硬失败：${error.code}`);
+    assert.equal(error.stage, 'write', '阶段标记必须说清是写 tmp 那一步');
+    assert.notEqual(error.retryable, true, '硬失败不许带可重试信号');
+    assert.equal(sleeps.length, 0, '写 tmp 阶段一次都不该退避（那是 rename 的预算）');
+    assert.ok(Date.now() - started < 500, `不许陪跑 2000ms（实际 ${Date.now() - started}ms）`);
+  } finally {
+    fs.writeFileSync = realWrite;
+    cleanup(dir);
+  }
+});
+
+test('⑯ 同步 rename 退避加总不许超预算：下一步睡完就超时不睡（#352 审校②）', () => {
+  const dir = makeDir();
+  const target = join(dir, 'budget.json');
+  const realRename = fs.renameSync;
+  const sleeps = [];
+  const budgetMs = 120;
+  try {
+    fs.renameSync = () => {
+      const error = new Error('EPERM: operation not permitted, rename');
+      error.code = 'EPERM';
+      throw error;
+    };
+    // 退避必须真耗时间：预算是按墙钟判的，假睡会让日期永远不前进而死循环（这本身也说明墙钟是判据）。
+    const realSleep = (ms) => { sleeps.push(ms); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); };
+    assert.throws(
+      () => writeFileAtomic(target, 'x', { renameBudgetMs: budgetMs, sleep: realSleep }),
+      (error) => {
+        // 同步路径照旧抛 FS_WRITE_FAILED（调用方持着锁，没有「稍后重试」的语义）。
+        assert.equal(error.code, 'FS_WRITE_FAILED');
+        assert.equal(error.stage, 'rename', '阶段标记要说是 rename 那一步');
+        return true;
+      },
+    );
+    const sum = sleeps.reduce((a, b) => a + b, 0);
+    // 允许一次抖动余量：判据是「不会再多睡一整个周期」，不是拍死墙钟。
+    assert.ok(sum <= budgetMs + 200, `退避加总 ${sum}ms 超了预算 ${budgetMs}ms（允许最后一次退避的余量）`);
+    assert.ok(sleeps.length >= 3, `同步路径至少真退避 3 次（实际 ${sleeps.length}）`);
+  } finally {
+    fs.renameSync = realRename;
+    cleanup(dir);
+  }
+});
+
+test('⑭ EEXIST 仍是竞争判据：不耗建目录重试预算，每次抢锁只 mkdir 一次', async () => {
+  const dir = makeDir();
+  const lock = join(dir, 'eexist.lock');
+  const realMkdir = fs.mkdirSync;
+  let lockCalls = 0;
+  const sleeps = [];
+  try {
+    // 前两次 EEXIST 之后放行：若 EEXIST 被 mkdir 重试吞掉，lockCalls 会比退避次数多出好几倍。
+    // 第一次 EEXIST 时把锁目录真建出来（新鲜 mtime → 不超龄 → 等一轮），第三次交还真实 mkdir。
+    fs.mkdirSync = (target, options) => {
+      if (target === lock) {
+        lockCalls += 1;
+        if (lockCalls <= 2) {
+          if (lockCalls === 1) realMkdir(target);
+          const error = new Error(`EEXIST: file already exists, mkdir '${target}'`);
+          error.code = 'EEXIST';
+          throw error;
+        }
+        rmSync(target, { recursive: true, force: true });
+      }
+      return realMkdir(target, options);
+    };
+    const result = await withFileLock(lock, () => 'ok', { budgetMs: 2000, sleep: (ms) => { sleeps.push(ms); } });
+    assert.equal(result, 'ok');
+    assert.equal(lockCalls, 3, `EEXIST 每次都该只 mkdir 一次（实际 ${lockCalls} 次）`);
+    assert.equal(sleeps.length, lockCalls - 1, '每个 EEXIST 只换一轮等锁退避，不在 mkdir 里自转');
+  } finally {
+    fs.mkdirSync = realMkdir;
+    cleanup(dir);
+  }
 });
