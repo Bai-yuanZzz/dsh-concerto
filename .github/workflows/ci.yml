@@ -10,7 +10,9 @@ permissions:
 jobs:
   test:
     runs-on: windows-latest
-    timeout-minutes: 25
+    # 【止血，不是终局】#365：三片并行、单片上限 25min，job 给 45min 兜住 npm ci + Defender 排除的余量。
+    # 这个数只是「让最慢那片不再被 taskkill」；墙钟仍由最慢一片决定，测试架构改造落地后应降回去。
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
@@ -89,4 +91,12 @@ jobs:
       - name: Install dependencies
         run: npm ci
       - name: Run tests
+        env:
+          # 【止血，不是终局】#365 实测（run 52055360081）：三片文件数 49/52/53，耗时却 600s(被砍)/
+          # 494s/323s —— 按文件数装箱和真实成本无关。装箱依据已改成 test/shard-durations.json 的
+          # 实测耗时（scripts/run-tests-sharded.mjs），这里把单组上限抬到 25min：
+          # GitHub runner 2 核、本仓并发退化系数 4.4–5.3×，默认 600s 在这台机器上必然被踩。
+          # 测试架构改造（拆 git 夹具、减子进程 spawn）完成后，这两个值都要降回去。
+          CONCERTO_TEST_SHARDS: '3'
+          CONCERTO_TEST_SHARD_TIMEOUT_MS: '1500000'
         run: npm run test
