@@ -119,7 +119,7 @@ test('sha 异 + patchId 异（审校后又改了内容）→ REVIEW_STALE 且说
   }
 });
 
-test('patchId 算不出（基线没了）→ REVIEW_STALE，不是放行', async () => {
+test('patchId 算不出（基线没了）→ REVIEW_UNVERIFIED，不是 REVIEW_STALE，也不是放行', async () => {
   const { dir, git } = await makeRepo('uncomputable');
   try {
     const prepared = await prepareWithChange(dir, git);
@@ -132,7 +132,9 @@ test('patchId 算不出（基线没了）→ REVIEW_STALE，不是放行', async
     assert.equal(pid.ok, false, `基线没了应判不了：${JSON.stringify(pid)}`);
 
     const res = await merge(dir);
-    assert.equal(res.code, 'REVIEW_STALE', JSON.stringify(res));
+    // #383（#379 审校 LOW）：算不出来是「判不了」，与写侧落 UNKNOWN 的账同一个口径 → REVIEW_UNVERIFIED。
+    // 以前这里报 REVIEW_STALE，同一种「判不了」按走哪条分支给出两个码，读码的人分不清「内容变了」和「算不出来」。
+    assert.equal(res.code, 'REVIEW_UNVERIFIED', JSON.stringify(res));
     assert.match(res.reason, /算不出|判不了/);
   } finally {
     rmSync(dir, { recursive: true, force: true });

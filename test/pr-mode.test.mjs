@@ -1135,6 +1135,40 @@ test('#379 (c) PR base=develop：闸侧读账里的 patchBase=origin/develop，�
   }
 });
 
+test('#383 PR 闸信账不信 PR base：账里 origin/develop 而 PR base=main，仍按账算并照盖（useBase 改回 prBase 必红）', async () => {
+  const root = tempRepo('ledger-over-prbase');
+  try {
+    const fx = await makeDevelopFixture(root);
+    const { wt, reviewedSha, onDevelop, onMain } = fx;
+    // 前提：账里的基线与 PR 的 base 是两条不同分支，且在这份内容上必然算出不同值 —— 否则这格咬不住
+    assert.ok(onDevelop && onMain, '前提：两个基线都算得出');
+    assert.notEqual(onDevelop, onMain, '前提：origin/develop 与 origin/main 在这份内容上不同值');
+    const merged = await advanceDevelopAndMerge(fx);
+    assert.notEqual(merged, reviewedSha, '前提：并过上游换掉 head');
+    // 判别点：闸若把「PR 的 base」当基线（`useBase = prBase` → main），算出来的值与账不同 → 必然判不等 → 用例红
+    assert.notEqual(patchIdOf(wt, 'origin/main', merged).patchId, onDevelop, '信 PR base 的值与账不同（这格就是反证）');
+    assert.equal(patchIdOf(wt, 'origin/develop', merged).patchId, onDevelop, '信账的值与审校那一刻相同');
+
+    const commands = [];
+    const stored = [];
+    const gated = {
+      id: '379', prNumber: '12', prGateSha: reviewedSha,
+      review: { verdict: 'PASS', headSha: reviewedSha, patchId: onDevelop, patchBase: 'origin/develop' },
+    };
+    const res = await restampIfHeadMoved({
+      dir: wt, issue: gated, run: makeMergedRun({ commands, head: merged, base: 'main' }),
+      store: async (_dir, patch) => { stored.push(patch); return { ok: true }; },
+    });
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.equal(res.restamped, true, '账与内容都在 → 照盖一次');
+    const posts = commands.filter((c) => Array.isArray(c) && c[0] === 'gh' && c.includes('POST'));
+    assert.equal(posts.length, 1, `只盖一次：${JSON.stringify(posts)}`);
+    assert.equal(stored.at(-1).prGatePatchId, onDevelop, '写回的还是账里那份指纹');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('#379 (d) 账里 patchBase 与 PR base 不一致 → BASE_MISMATCH（写明两条基线），零状态零台账', async () => {
   const root = tempRepo('develop-mismatch');
   try {
