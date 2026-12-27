@@ -4,11 +4,16 @@
 //   1. 差分（写守卫）：`transitionTo(record, next, opts)` vs 真守卫 `applyIssuePatch(data, patch, opts)`。
 //      枚举 `record.status` × `next` × 六种开关，逐对比 `ok` 与 `code`。
 //   2. 差分（合并闸）：7 条可达场景逐条跑真 `mergeWorkspace`，比 `deriveState().blocker` 与闸回的 `code`。
-//   3. 锚体检：`STATE_ROWS` 每行尾注的 `path:line` 锚是不是还指着那个码（文件/行越界 = 锚失效，
-//      锚周边 ±3 行找不到该码 = 码不存在，行上根本没锚 = 无锚）。注释里的行号会随主干漂移 ——
-//      这块就是把「还能不能顺着注释找回现场」变成机器可判的东西。
+//   3. 锚体检：`STATE_ROWS` 每行尾注的锚是不是还指着那个码。锚有两种写法（#370）：
+//      - **符号锚** `path#符号`（推荐）：符号按「定义行 → 包含它的那个块结束」解析成区间，判
+//        「符号定义还在吗」（改名/删掉 = 符号不存在 = FAIL）+「该行的码落在这个区间里吗」。
+//        区间按缩进算，**不记行号** —— 主干往前挪代码不会再让锚失效。
+//      - 行号锚 `path:line`（旧写法，仍接受）：文件/行越界 = 锚失效，锚周边 ±3 行找不到该码 =
+//        锚处无码，整份 lib/*.js 都找不到该码 = 码不存在。行号会随主干漂移，转换脚本已经跑过一遍，
+//        新写锚一律用符号锚（体检摘要会把残留的行号锚条数报出来）。
+//      行上根本没锚 = 无锚。这块就是把「还能不能顺着注释找回现场」变成机器可判的东西。
 //      #271：整张表 41 行都进分母（此前只抽 `code: '<大写码>'`，8 行 `code: null` 整行跳过）；
-//      无码行只验锚目标存在与行号合法，没锚记 `无锚（不计）`；「码还在吗」在**整份 lib/*.js** 里查，
+//      无码行只验锚目标存在，没锚记 `无锚（不计）`；「码还在吗」在**整份 lib/*.js** 里查，
 //      裸锚在段落归属文件里找不到时按同一行号跨文件定位 —— 归属是启发式，猜错不该判「码不存在」假红。
 //
 // 只读纪律：
@@ -104,11 +109,71 @@ export function diffWriteGuard({ transitionOf = transitionTo, patchOf = applyIss
 const tableOkAgrees = (table, real) => (table?.ok === true) === (real?.ok === true);
 
 // ---------------------------------------------------------------------------
-// 2. 锚体检：STATE_ROWS 每行尾注的 path:line 还指着那个码吗
+// 2. 锚体检：STATE_ROWS 每行尾注的锚还指着那个码吗
 // ---------------------------------------------------------------------------
 
-/** `:172` / `:219-235` / `gate-policy:105` / `lib/concerto-store.js:583` 四种写法。 */
+/** 行号锚（旧写法，仍接受）：`:172` / `:219-235` / `gate-policy:105` / `lib/concerto-store.js:583`。 */
 const ANCHOR_RE = /(?:([A-Za-z][\w./-]*))?:(\d{3,5})(?:-(\d{3,5}))?/g;
+/**
+ * 符号锚：`#decideReuse` / `gate-policy#decideRelease` / `lib/concerto-writer.js#resumable` /
+ * `#mergeWorkspace/spawnBlocked`（`/` 分段 = 由外到内定位同名内层函数）。
+ *
+ * 符号名必须字母/`_$` 开头 —— 注释里的 issue 号（`#265` `#271` `#50`）因此不会被当成锚。
+ */
+const SYMBOL_RE = /(?:([A-Za-z][\w./-]*))?#([A-Za-z_$][\w$]*(?:\/[A-Za-z_$][\w$]*)*)/g;
+
+/** 定义行的形态：顶格/缩进的 `function f`、`const|let|var f =`、`f: (...) =>`。 */
+const DEF_RES = [
+  /^\s*(?:export\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)/,
+  /^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=/,
+  /^\s*([A-Za-z_$][\w$]*)\s*:\s*(?:async\s*)?(?:function|\()/,
+];
+
+const indentOf = (line) => line.search(/\S/);
+
+/**
+ * 定义区间 = 定义行 .. 第一个「缩进更小且以 `}` 开头」的行（含）。
+ *
+ * 按缩进而不是数括号：数括号要先做正经词法（模板串里的 `{}`、正则里的引号），本仓不需要那个精度。
+ * 顶格函数的区间就是它的函数体；函数内一行 `const` 的区间 = 它之后直到外层函数结束那一段 ——
+ * 这正是「这行代码镜像的是这块地方」的粒度：闸里没有「一道闸一个函数」，只有 `mergeWorkspace` 内的一串地标。
+ * 代价（明确写下）：区间是「块级」而不是「语句级」，同一函数里代码整体搬家不会被判「锚处无码」；
+ * 真正会 FAIL 的是符号改名/删除（那才是行号锚时代静默漂移的那一类）。
+ */
+export function regionEnd(lines, defIdx) {
+  const defIndent = Math.max(indentOf(lines[defIdx]), 1);
+  for (let i = defIdx + 1; i < lines.length; i += 1) {
+    if (!lines[i].trim()) continue;
+    if (indentOf(lines[i]) < defIndent && /^\s*\}/.test(lines[i])) return i + 1;
+  }
+  return lines.length;
+}
+
+/**
+ * 把 `a/b/c` 解析成一个定义（`{name, line, end}`）：由外到内逐段定位，每段只在上一段的区间里找。
+ * 找不到任一段 → `null`（调用方报「符号不存在」）。
+ * @param {string[]} lines 目标文件的行
+ * @param {string} symbol `decideReuse` 或 `mergeWorkspace/spawnBlocked`
+ */
+export function resolveSymbol(lines, symbol) {
+  let lo = 0;
+  let hi = lines.length - 1;
+  let def = null;
+  for (const seg of String(symbol).split('/').filter(Boolean)) {
+    let found = null;
+    for (let i = lo; i <= hi; i += 1) {
+      const name = DEF_RES.map((re) => re.exec(lines[i])?.[1]).find(Boolean);
+      if (name !== seg) continue;
+      found = { name, line: i + 1, end: regionEnd(lines, i) };
+      break;
+    }
+    if (!found) return null;
+    def = found;
+    lo = found.line - 1;
+    hi = found.end - 1;
+  }
+  return def;
+}
 /** 注释里提到具体文件（用来给裸 `:NNN` 找归属）。 */
 const MENTION_RE = /lib\/[\w-]+\.js/g;
 
@@ -149,15 +214,42 @@ function defaultFileAt(lines, upto) {
 }
 
 /**
+ * 锚前缀 → 文件。`gate-policy` 这种短前缀按 `lib/concerto-<prefix>.js` 还原；`concerto-writer.js`
+ * 补上 `lib/`；带 `lib/` 的按原样；没前缀就是所在段落的归属文件（裸锚）。
+ */
+function fileOfPrefix(prefix, lines, idx) {
+  if (/\.js$/.test(prefix)) return prefix.includes('/') ? prefix.replace(/^\.\//, '') : `lib/${prefix}`;
+  if (prefix) return `lib/concerto-${prefix}.js`;
+  return defaultFileAt(lines, idx);
+}
+
+/**
  * 从表源码里抽出「码 → 它带的锚」。纯文本解析，不 import 表。
  *
  * `code: null` 的行同样进结果（`code: null`）：它们不验码，只验锚本身 —— 漏掉这 8 行会让
  * 「41 行表零失效」读成「整张表零失效」（#271）。
+ *
+ * 符号锚在这里就解析成定义区间（`line`/`end`），解析不出来的标 `missing` —— 判 FAIL 留给 `checkAnchors`：
+ * 解析与判定分开，测试才能只喂文本也拿到「符号不存在」。
  * @param {string} sourceText `lib/concerto-state.js` 的全文
- * @returns {Array<{code:string|null, rowLine:number, anchors:Array<{file:string, line:number, end:number, raw:string, bare:boolean}>}>}
+ * @param {{root?:string, read?:(file:string)=>string|null}} [opts] 目标文件从哪读（默认本仓）
+ * @returns {Array<{code:string|null, rowLine:number, anchors:Array<{file:string, line:number, end:number, raw:string, bare:boolean, symbol?:string, kind:'line'|'symbol', missing?:string}>}>}
  */
-export function parseAnchors(sourceText) {
+export function parseAnchors(sourceText, { root = REPO, read } = {}) {
   const { lines, start, end } = stateRowsText(sourceText);
+  const cache = new Map();
+  const fileLines = (file) => {
+    if (!cache.has(file)) {
+      let text = null;
+      try {
+        text = read ? read(file) : (existsSync(join(root, file)) ? readFileSync(join(root, file), 'utf8') : null);
+      } catch {
+        text = null;
+      }
+      cache.set(file, text === null ? null : text.split('\n'));
+    }
+    return cache.get(file);
+  };
   const rows = [];
   for (let i = start; i < end; i += 1) {
     const m = /code:\s*(?:'([A-Z_]+)'|(null))/.exec(lines[i]);
@@ -167,12 +259,30 @@ export function parseAnchors(sourceText) {
     for (const idx of block) {
       for (const a of lines[idx].matchAll(ANCHOR_RE)) {
         const prefix = a[1] ?? '';
-        // `gate-policy:105` 这种短前缀按 `<prefix>.js` 还原；`concerto-writer.js:130` 补上 lib/；带 `lib/` 的按原样。
-        let file;
-        if (/\.js$/.test(prefix)) file = prefix.includes('/') ? prefix.replace(/^\.\//, '') : `lib/${prefix}`;
-        else if (prefix) file = `lib/concerto-${prefix}.js`;
-        else file = defaultFileAt(lines, idx);
-        anchors.push({ file, line: Number(a[2]), end: a[3] ? Number(a[3]) : Number(a[2]), raw: a[0], bare: prefix === '' });
+        anchors.push({
+          file: fileOfPrefix(prefix, lines, idx),
+          line: Number(a[2]),
+          end: a[3] ? Number(a[3]) : Number(a[2]),
+          raw: a[0],
+          bare: prefix === '',
+          kind: 'line',
+        });
+      }
+      for (const a of lines[idx].matchAll(SYMBOL_RE)) {
+        const file = fileOfPrefix(a[1] ?? '', lines, idx);
+        const symbol = a[2];
+        const target = fileLines(file);
+        const def = target ? resolveSymbol(target, symbol) : null;
+        anchors.push({
+          file,
+          symbol,
+          kind: 'symbol',
+          raw: a[0],
+          bare: (a[1] ?? '') === '',
+          line: def ? def.line : 0,
+          end: def ? def.end : 0,
+          ...(def ? {} : { missing: target ? `符号不存在（${file} 里没有 ${symbol} 的定义）` : `文件不存在（${file}）` }),
+        });
       }
     }
     rows.push({ code: m[1] ?? null, rowLine: i + 1, anchors: dedupeAnchors(anchors) });
@@ -183,7 +293,7 @@ export function parseAnchors(sourceText) {
 function dedupeAnchors(list) {
   const seen = new Set();
   return list.filter((a) => {
-    const key = `${a.file}:${a.line}`;
+    const key = a.symbol ? `${a.file}#${a.symbol}` : `${a.file}:${a.line}`;
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
@@ -192,17 +302,22 @@ function dedupeAnchors(list) {
 
 /**
  * 逐行判锚。五类结论：
- *   - `锚失效`（FAIL）：文件不存在，或行号越界 —— 注释指到了不存在的地方（本仓栽过多次的那种漂移）；
+ *   - `锚失效`（FAIL）：文件不存在、行号越界，或**符号不存在**（改名/删了那个函数）—— 注释指到了
+ *     不存在的地方（本仓栽过多次的那种漂移）；
  *   - `码不存在`（FAIL）：该码在**整份 `lib/*.js`** 里都 grep 不到 —— 码改名/删了，注释彻底失效；
- *   - `锚处无码`（WARN）：锚的 ±3 行内没有该码，但码还在 lib/ 里（锚多半指着谓词/上限说明，不是 return 那行）。
+ *   - `锚处无码`（WARN）：锚的 ±3 行（符号锚：定义的整个区间）内没有该码，但码还在 lib/ 里（锚多半
+ *     指着谓词/上限说明，不是 return 那行）。
  *     附「最近一次出现」，人是照着它决定要不要改注释的，机器不替你判这是错；
- *   - `无锚`（WARN）：带码行一个 `path:line` 注释都没有 —— 有码却指不回现场；
+ *   - `无锚`（WARN）：带码行一个锚（`path#符号` 或 `path:line`）都没有 —— 有码却指不回现场；
  *   - `无锚（不计）`：`code: null` 的行本来就没有码，也没锚 —— 没有可验的东西，**不计 FAIL**（#271）。
  *
- * 多锚行（如 `:891 / :900`）只要求「有一个锚命中」：同一行的不同锚常为不同事实取的，
+ * 符号锚（#370）用**区间**判：`path#符号` 解析成「定义行 → 该块结束」，该行的码落在这个区间里就算命中；
+ * 区间与行号无关，主干往前挪代码不会让锚失效（行号锚时代就是这个漂移把 CI 打红的）。
+ *
+ * 多锚行（如 `#gateReview / #decision`）只要求「有一个锚命中」：同一行的不同锚常为不同事实取的，
  * 要求每个锚都出现 `code` 会把 `:900`（判 `spawnBlocked`，本就不含码）误报。
  *
- * 行号只在**同一个文件内**比较：裸 `:NNN` 的段落归属是启发式，归属文件里没有该码时，
+ * 行号只在**同一个文件内**比较（只对残余的行号锚成立）：裸 `:NNN` 的段落归属是启发式，归属文件里没有该码时，
  * 拿同一个行号去其余 `lib/*.js` 找（找到唯一现场就算命中）—— 不能拿 A 文件的行号去 B 文件量距离（#271）。
  *
  * @param {object} [opts]
@@ -223,6 +338,8 @@ export function checkAnchors({ sourceText, root = REPO, rows } = {}) {
     return cache.get(file);
   };
   const has = (lines, code) => lines.some((l) => l.includes(`'${code}'`) || l.includes(`"${code}"`));
+  /** 锚的展示名：符号锚写 `file#sym`，行号锚写 `file:line`。 */
+  const label = (a) => (a.symbol ? `${a.file}#${a.symbol}` : `${a.file}:${a.line}`);
   /** 码在文件里最近的一次出现（给 WARN 指路）。`line` 必须是**该文件**的行号；缺省 = 不按距离挑，取第一次出现。 */
   const nearest = (file, code, line = Number.POSITIVE_INFINITY) => {
     const lines = fileLines(file);
@@ -255,13 +372,20 @@ export function checkAnchors({ sourceText, root = REPO, rows } = {}) {
     const base = { code: row.code, rowLine: row.rowLine, anchors: row.anchors };
     if (!row.anchors.length) {
       return row.code === null
-        ? { ...base, verdict: '无锚（不计）', detail: '无码行，行上（含紧邻注释）也没有 path:line 锚' }
-        : { ...base, verdict: '无锚', detail: '行上（含紧邻注释）没有 path:line 锚' };
+        ? { ...base, verdict: '无锚（不计）', detail: '无码行，行上（含紧邻注释）也没有 path#符号 / path:line 锚' }
+        : { ...base, verdict: '无锚', detail: '行上（含紧邻注释）没有 path#符号 / path:line 锚' };
     }
 
     const broken = [];
     let hit = null;
     for (const a of row.anchors) {
+      if (a.kind === 'symbol') {
+        // 符号锚：解析期已经算好了区间；解析不出来就是「符号不存在」（改名/删除），比行号越界严重。
+        if (a.missing) { broken.push(`${label(a)}：${a.missing}`); continue; }
+        if (row.code === null) continue; // 无码行只验符号还在
+        if (has(fileLines(a.file).slice(a.line - 1, a.end), row.code)) hit = a;
+        continue;
+      }
       const lines = fileLines(a.file);
       if (!lines) { broken.push(`${a.file} 不存在`); continue; }
       if (a.line < 1 || a.line > lines.length) {
@@ -277,14 +401,20 @@ export function checkAnchors({ sourceText, root = REPO, rows } = {}) {
     // 有命中的锚，但同行的另一个锚越界 —— 也算锚失效（那条注释同样指不到现场）。
     if (broken.length) return { ...base, verdict: '锚失效', detail: broken.join('；') };
     if (row.code === null) {
-      return { ...base, verdict: 'ok', detail: `锚在 ${row.anchors.map((a) => `${a.file}:${a.line}`).join('、')}（无码行，只验锚目标存在与行号合法）` };
+      return { ...base, verdict: 'ok', detail: `锚在 ${row.anchors.map(label).join('、')}（无码行，只验锚目标存在）` };
     }
-    if (hit) return { ...base, verdict: 'ok', detail: `命中 ${hit.file}:${hit.line}` };
+    if (hit) {
+      return {
+        ...base,
+        verdict: 'ok',
+        detail: hit.symbol ? `命中 ${label(hit)}（定义 ${hit.line}-${hit.end}）` : `命中 ${hit.file}:${hit.line}`,
+      };
+    }
 
     // 裸锚（注释里只写 `:NNN`，文件靠段落归属猜）在归属文件里 find 不到码时，拿**同一个行号**去其余
     // `lib/*.js` 找：归属猜错只是注释归属问题，不该判成「码不存在」。唯一命中才算，多个现场视为模糊不猜。
     for (const a of row.anchors) {
-      if (a.bare !== true) continue;
+      if (a.bare !== true || a.kind === 'symbol') continue;
       if (nearest(a.file, row.code, a.line)) continue; // 归属文件本身有该码 → 是 WARN 口径（锚没指着 return 那行）
       const found = libFiles()
         .filter((f) => f !== a.file)
@@ -296,10 +426,15 @@ export function checkAnchors({ sourceText, root = REPO, rows } = {}) {
       }
     }
 
-    const here = row.anchors.map((a) => nearest(a.file, row.code, a.line)).filter(Boolean);
+    // 符号锚没命中：区间里没有该码，按「码还在吗」指路（符号定义本身已验证存在，不是这一段的事实）。
+    const here = row.anchors
+      .map((a) => nearest(a.file, row.code, a.kind === 'symbol' ? undefined : a.line))
+      .filter(Boolean);
     if (here.length) {
       const n = here.sort((x, y) => x.distance - y.distance)[0];
-      return { ...base, verdict: '锚处无码', detail: `最近 ${n.file}:${n.line}（距锚 ${n.distance} 行），本行锚都没指着 return 那行` };
+      const symbols = row.anchors.filter((a) => a.kind === 'symbol').map(label);
+      const where = symbols.length ? `${symbols.join('、')} 的区间里都没有该码` : '本行锚都没指着 return 那行';
+      return { ...base, verdict: '锚处无码', detail: `${where}；最近 ${n.file}:${n.line}` };
     }
     // 码还在 lib/ 里，只是离锚不近（或锚归属猜错）：码不存在 才算 FAIL。
     // 报哪个现场：本行的锚文件 > 表里别处锚到的文件 > 其它 lib 文件；距离只用**同一个文件内**的行号算。
@@ -467,7 +602,7 @@ function renderAnchors(rows) {
   const withCode = rows.filter((r) => r.code !== null).length;
   const hit = rows.filter((r) => r.verdict === 'ok').length;
   const lines = [
-    `锚体检 ${rows.length} 行（带码 ${withCode}，无码 ${rows.length - withCode}）：命中 ${hit}，锚失效/码不存在 ${bad.length}，告警（锚处无码/无锚）${warn.length}，${ANCHOR_SKIP} ${skipped.length}。`,
+    `锚体检 ${rows.length} 行（带码 ${withCode}，无码 ${rows.length - withCode}）：命中 ${hit}，锚失效/码不存在 ${bad.length}，告警（锚处无码/无锚）${warn.length}，${ANCHOR_SKIP} ${skipped.length}；锚 ${countAnchors(rows)}。`,
   ];
   for (const [title, list] of [['锚失效/码不存在', bad], ['告警（锚处无码 / 无锚）', warn], [`${ANCHOR_SKIP}（无码行本来就没锚，不判）`, skipped]]) {
     if (!list.length) continue;
@@ -475,6 +610,13 @@ function renderAnchors(rows) {
     for (const r of list) lines.push(`| ${STATE_FILE}:${r.rowLine} | ${r.code ?? '（无码）'} | ${r.verdict} | ${r.detail} |`);
   }
   return lines.join('\n');
+}
+
+/** 锚条数（按条不按行）：符号锚 / 行号锚各多少 —— 行号锚是待清理的旧写法（#370），不该再新增。 */
+function countAnchors(rows) {
+  const all = rows.flatMap((r) => r.anchors);
+  const line = all.filter((a) => a.kind !== 'symbol').length;
+  return `符号锚 ${all.length - line} 条 / 行号锚 ${line} 条`;
 }
 
 /** 体检入口：跑完三块，返回结构化结果（脚本与用例共用）。 */
@@ -496,6 +638,9 @@ export async function audit({ root, cases, tableOf = deriveState, transitionOf =
       failures: anchorBad,
       warnings: anchors.filter((r) => !ANCHOR_FAIL.has(r.verdict) && r.verdict !== 'ok' && r.verdict !== ANCHOR_SKIP),
       noAnchorNotCounted: anchors.filter((r) => r.verdict === ANCHOR_SKIP),
+      // #370：行号锚是「随主干漂移」的那一类，转换完应为 0（新写锚一律符号锚）。
+      lineAnchors: anchors.flatMap((r) => r.anchors).filter((a) => a.kind !== 'symbol').length,
+      symbolAnchors: anchors.flatMap((r) => r.anchors).filter((a) => a.kind === 'symbol').length,
       rows: anchors,
     },
   };
@@ -518,6 +663,8 @@ async function main() {
           failures: result.anchors.failures,
           warnings: result.anchors.warnings,
           noAnchorNotCounted: result.anchors.noAnchorNotCounted.length,
+          lineAnchors: result.anchors.lineAnchors,
+          symbolAnchors: result.anchors.symbolAnchors,
         },
       }, null, 2));
     } else {
@@ -527,7 +674,7 @@ async function main() {
       console.log('\n## 3. 合并闸差分（表 `blocker` vs 真 `mergeWorkspace` 的 `code`）\n');
       console.log(renderGate(result.gate.rows));
       console.log(`\n对账 ${result.gate.total} 条：一致 ${result.gate.total - result.gate.mismatches.length}，不一致 ${result.gate.mismatches.length}。`);
-      console.log('\n## 4. 锚体检（`STATE_ROWS` 尾注 `path:line`）\n');
+      console.log('\n## 4. 锚体检（`STATE_ROWS` 尾注 `path#符号`，旧的 `path:line` 仍接受）\n');
       console.log(renderAnchors(result.anchors.rows));
     }
     if (!result.ok) process.exitCode = 1;
