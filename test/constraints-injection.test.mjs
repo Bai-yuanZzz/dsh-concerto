@@ -4,12 +4,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { BUILTIN, checkDiff } from '../lib/concerto-constraints.js';
+import { STATE_PROBES } from '../lib/constraint-defs-injection.js';
 
 const ID = 'shell-template-injection';
 
@@ -789,4 +790,81 @@ test('#201 真仓现状：lib/concerto-gates-merge.js 当全新增行 → 0 命�
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// ---------------------------------------------------------------------------
+// #377：这条 FAIL 判据按名字认探针，所以「改名」会让覆盖静默归零 —— #367 把
+// worktreeStateCached 窄化成 headShaOf 时，合并闸 `if (!now)` 那处就一度零覆盖。
+// 这里把名单本身钉死：少一个名字、文案与实际覆盖面不一致、某个名字 fail-open 不红，都红。
+// ---------------------------------------------------------------------------
+
+const PROBE_NAMES = ['worktreeState', 'headShaOf', 'patchIdOf', 'loadIssues', 'readLedger'];
+
+// 只对「名单 ↔ 用例里的第二份名单」对账 = 自我一致：把探针改名后两份名单照样相等、用例照绿。
+// 所以再对一次真代码：名单里的每个名字，lib/ 里必须真有**定义或导入**。
+// 只认定义/导入形态（不认 `name(`）：否则改名后残留一行「`headShaOf(x)` 已改名」的注释或
+// 字符串里提到旧名，守卫就被一句话骗过去了（审校实测：加一行注释即转绿，而覆盖已归零）。
+const PROBE_DEF = (name) => new RegExp(
+  '(?:export\\s+)?(?:async\\s+)?function\\s+' + name + '\\s*\\('
+  + '|(?:const|let|var)\\s+' + name + '\\s*='
+  + '|import\\s*\\{[^}]*\\b' + name + '\\b',
+);
+
+/** 名单里在源码中找不到定义/导入的名字。注释与字符串里提到名字不算。 */
+function missingProbeDefs(source, names) {
+  return names.filter((name) => !PROBE_DEF(name).test(source));
+}
+
+test('#377 名单里的每个名字都必须在 lib/ 里有定义或导入（改名 / 幽灵名当场红）', () => {
+  const lib = join(HERE, '..', 'lib');
+  const files = readdirSync(lib, { recursive: true })
+    .map(String)
+    .filter((f) => /\.(?:js|mjs)$/.test(f) && !f.split(/[\\/]/).includes('web-dist'));
+  assert.ok(files.length > 50, `lib/ 源码文件只扫到 ${files.length} 个，扫描口径坏了`);
+  const source = files.map((f) => readFileSync(join(lib, f), 'utf8')).join('\n');
+  assert.deepEqual(
+    missingProbeDefs(source, STATE_PROBES),
+    [],
+    'STATE_PROBES 里有名字在 lib/ 中既没有定义也没有导入 —— 探针改名或已被删，名单与真实现脱钩（改名 = 覆盖静默归零，正是 #377）',
+  );
+});
+
+// 反证：这条守卫的敌人是「改名后残留一行提到旧名的注释/字符串」。夹具先证明它确实能骗过
+// 旧的匹配口径（`\bname\s*\(`），再要求新口径判缺 —— 否则这条用例只是重复「改名会红」。
+test('#377 反证：改名后残留提到旧名的注释 / 字符串 → 仍然判缺（一句话骗不过守卫）', () => {
+  const source = [
+    '// legacy: headShaOf(x) 已改名 headShaRenamed，这行只是历史说明',
+    "const HELP = 'setTimeout(headShaOf(x)) 是旧写法';",
+    'export function headShaRenamed(worktree) { return null; }',
+  ].join('\n');
+  assert.match(source, /\bheadShaOf\s*\(/, '夹具必须含旧口径能命中的 `name(` 文本，否则证明不了什么');
+  assert.deepEqual(missingProbeDefs(source, ['headShaOf']), ['headShaOf']);
+  // 定义形态、赋值形态、导入形态都算「在」——出口没被堵死。
+  assert.deepEqual(missingProbeDefs('export function a(x) {}', ['a']), []);
+  assert.deepEqual(missingProbeDefs('const a = (x) => x;', ['a']), []);
+  assert.deepEqual(missingProbeDefs("import { a } from './a.js';", ['a']), []);
+});
+
+test('#377 探针名单 / 判据文案 / 实际覆盖面三者一致：每个名字 fail-open 必红', () => {
+  const def = BUILTIN.find((d) => d.id === PROBE_ID);
+  assert.deepEqual(
+    [...STATE_PROBES].sort(),
+    [...PROBE_NAMES].sort(),
+    '新增或改名探针必须同时更新 STATE_PROBES 与本用例的权威名单（改名 = 覆盖静默归零，正是 #377）',
+  );
+  const lines = ['export function gate(dir) {'];
+  const useLine = new Map();
+  for (const name of PROBE_NAMES) {
+    assert.ok(def.check.includes(name), `check 文案漏了探针 ${name}：${def.check}`);
+    lines.push(`  const p${lines.length} = ${name}(dir);`);
+    lines.push(`  if (p${lines.length - 1}) return { ok: true };`);
+    useLine.set(name, lines.length);
+  }
+  lines.push('  return { ok: false };', '}');
+  const res = runProbe(lines);
+  const hitLines = new Set(res.mine.map((h) => h.line));
+  for (const name of PROBE_NAMES) {
+    assert.ok(hitLines.has(useLine.get(name)), `${name} 的 fail-open 用法没有被判据命中（这条 FAIL 判据对该探针零覆盖）：${JSON.stringify(res.hits)}`);
+  }
+  assert.equal(res.mine.length, PROBE_NAMES.length, JSON.stringify(res.mine));
 });
