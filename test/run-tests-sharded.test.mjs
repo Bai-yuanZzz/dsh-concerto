@@ -168,3 +168,52 @@ test('CONCERTO_SHARD_DURATIONS=off：不读不写，xml 报告照样清掉', () 
     assert.deepEqual(leftovers, [], 'off 时 junit xml 没清掉');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+/** 取 `[plan] 本片文件（N）：a,b,c` 里的文件清单（--shard 的 --dry 才打）。 */
+function shardFiles(out) {
+  const line = /\[plan\] 本片文件（\d+）：(.*)$/m.exec(out);
+  return line ? line[1].split(',').filter(Boolean) : [];
+}
+
+test('--shard N/M：三片恰好覆盖全量、互不重叠，且同一片每次选中的文件一致', () => {
+  // 12 个文件分 3 片：哈希选片只保证「大致相等」，所以断言的是**划分性质**（不重叠 + 覆盖），
+  // 不是每片正好 4 个 —— 把「大致相等」写成硬断言等于让哈希算法的实现细节进测试。
+  const names = Array.from({ length: 12 }, (_, index) => `f${String(index).padStart(2, '0')}.test.mjs`);
+  const dir = makeProject({ files: names });
+  try {
+    const picked = [];
+    let total = 0;
+    for (const shard of [1, 2, 3]) {
+      const { code, out } = runScript(dir, ['--shard', `${shard}/3`, '--dry']);
+      assert.equal(code, 0, out);
+      const files = shardFiles(out);
+      assert.ok(files.length > 0, `第 ${shard} 片是空的：${out}`);
+      assert.ok(files.every((file) => file.startsWith('test/')), out);
+      // Σ 与全量同一行，便于在 CI 日志里 grep 核对（本片也打，空片时不打）。
+      assert.match(out, new RegExp('\\[shard\\] Σ各片文件数 12 / 全量 12（各片 [\\d/]+）'), out);
+      const [, seedCount] = /\[shard 1\/3\] 选中 (\d+) 个文件/.exec(out) ?? [];
+      if (seedCount) total = Number(seedCount);
+      picked.push(...files);
+      if (shard === 2) {
+        const again = runScript(dir, ['--shard', '2/3', '--dry']);
+        assert.deepEqual(shardFiles(again.out), files, '同一片的选中文件不稳定（哈希不可复现）');
+      }
+    }
+    assert.equal(picked.length, 12, `Σ选中 ${picked.length} 个文件，应等于全量 12：${picked.join(',')}`);
+    assert.equal(new Set(picked).size, 12, `有文件被两片同时选中：${picked.join(',')}`);
+    assert.ok(total > 0, '第一片的文件数没打出来');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('--shard 参数非法当场失败（静默跑全量或跑空片都会把 CI 变成假绿）', () => {
+  const dir = makeProject({ files: ['a.test.mjs', 'b.test.mjs', 'c.test.mjs'] });
+  try {
+    for (const bad of ['4/3', '0/3', 'x/3', '3']) {
+      const { code, out } = runScript(dir, ['--shard', bad, '--dry']);
+      assert.equal(code, 1, `--shard ${bad} 应该被拒：${out}`);
+      assert.match(out, /--shard 需要形如 2\/3 的参数/, out);
+    }
+    const detached = runScript(dir, ['--shard'], {});
+    assert.equal(detached.code, 1, detached.out);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
