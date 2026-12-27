@@ -80,6 +80,9 @@ test('实测耗时装箱：重文件不挤同一片（不是按文件数均分�
     const { code, out } = runScript(dir, ['--dry'], { CONCERTO_TEST_SHARDS: '3' });
     assert.deepEqual(estimates(out), [100, 100, 100], out);
     assert.match(out, /组 1：\s+2 文件，预估\s+100s；最重 test\/a\.test\.mjs 60s/, out);   // 计划里要看得到重货落哪片
+    // 大件判据触发了（60s > 已记录 300s/3 组 的 40% = 40s），但独占会让最慢片从 100s 变 120s ——
+    // 「不更差才采用」要把它挡掉，否则规则反过来把装箱弄坏。
+    assert.match(out, /大件独占：触发但未采用（阈值 已记录 300s \/ 3 组 的 40% = 40s；test\/a\.test\.mjs 60s 独占后最慢片 140s 比纯 LPT 的 100s 更慢）/, out);
     assert.match(out, /覆盖 6\/6 文件，无漏跑/);
     assert.equal(code, 0, out);          // 差值 0% + 最慢片 100 < 其它两片之和 200
   } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -99,7 +102,7 @@ test('种子与本地缓存逐文件合并：缓存优先，缓存没有的回�
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('大件独占：单文件超过「总权重/组数」的 40% 就单独成一组，其余按 LPT 填别组', () => {
+test('大件独占：单文件超过「已记录权重/组数」的 40% 就单独成一组，其余按 LPT 填别组', () => {
   // a=100s 而均摊只有 43.3s（阈值 17.3s）：LPT 会把它和一堆小文件混在一组，那组必然最慢。
   const dir = makeProject({
     files: ['a.test.mjs', 'b.test.mjs', 'c.test.mjs', 'd.test.mjs'],
@@ -109,7 +112,7 @@ test('大件独占：单文件超过「总权重/组数」的 40% 就单独成�
   });
   try {
     const { out } = runScript(dir, ['--dry'], { CONCERTO_TEST_SHARDS: '3' });
-    assert.match(out, /大件独占 1 个（阈值 均摊 43\.3s 的 40% = 17\.3s）：组 1 = test\/a\.test\.mjs 100s/, out);
+    assert.match(out, /大件独占 1 个（阈值 已记录 130s \/ 3 组 的 40% = 17\.3s）：组 1 = test\/a\.test\.mjs 100s/, out);
     assert.match(out, /组 1：\s+1 文件，预估\s+100s/, out);   // 大件自己一组，不再掺小文件
     assert.match(out, /组 2：\s+2 文件，预估\s+20s/, out);    // 其余三个小文件 LPT 填满另外两组
     assert.match(out, /组 3：\s+1 文件，预估\s+10s/, out);

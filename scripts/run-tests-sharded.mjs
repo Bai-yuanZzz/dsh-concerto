@@ -25,7 +25,8 @@
 //   - 不变量：装箱结果必须覆盖 test/ 下全部 *.test.mjs 各一次，`--dry` 会当场断言这件事。
 //   - 大件独占：单文件权重超过「总权重 / 组数」的 40% 时，它先进哪组就把那组顶成最慢片，
 //     其余组再均衡也没用（PR #49 的组 1 = auto-merge 580s 混在一堆未记录文件里被砍）。
-//     这种文件直接独占一组，其余文件按 LPT 填别的组；最多独占「组数 - 1」个。
+//     把最重的那一个单独放一组，其余文件按 LPT 填别的组（独占多个会把剩下的挤成一片）。
+//     阈值只由**已记录**权重决定：未知项权重是猜的，拿它抬阈值等于用猜测否决实测。
 //     两种装法（纯 LPT / 大件独占）都算，取最慢片更小的那个 —— 规则再合理也不许把装箱弄坏
 //     （均匀权重下「大件」会一次触发好几个，独占反而把剩下的挤成一片）。
 //
@@ -168,10 +169,15 @@ const fallbackEstimate = table ? median([...table.values()]) : 0;
 /** 有记录用记录，没有用「已记录文件的中位数」（见文件头）。 */
 const weightOf = (file) => (table ? (table.get(file) ?? fallbackEstimate) : 1);
 
-const totalWeight = files.reduce((sum, file) => sum + weightOf(file), 0);
 const groupCount = Math.min(shardCount, files.length);
-const averageWeight = groupCount > 0 ? totalWeight / groupCount : 0;
-const bigFileLimit = averageWeight * BIG_FILE_RATIO;
+/*
+ * 大件阈值只由**已记录**权重决定：未知项的权重是猜的（按中位数摊），用猜出来的数抬高阈值
+ * 等于「用猜测否决实测」—— 131 个 25s 推定项一进来，均摊被抬到 1790s、阈值 716s，
+ * 580s 的实测大件就不算大件了，方向正好反了。所以分子只算 `table` 里真有记录的文件。
+ */
+const recordedWeight = files.reduce((sum, file) => sum + (table?.has(file) ? weightOf(file) : 0), 0);
+const recordedAverage = groupCount > 0 ? recordedWeight / groupCount : 0;
+const bigFileLimit = recordedAverage * BIG_FILE_RATIO;
 const byWeightDesc = (a, b) => weightOf(b) - weightOf(a) || a.localeCompare(b);
 
 /*
@@ -179,17 +185,15 @@ const byWeightDesc = (a, b) => weightOf(b) - weightOf(a) || a.localeCompare(b);
  *   ① 纯 LPT —— 重的先放，每次丢进当前最轻的组；没有耗时表时 weight 恒为 1，等于按文件数轮转均分。
  *   ② 大件独占 —— 单文件权重超过「总权重 / 组数」的 40% 时，LPT 会被它拽着走：它先进哪组就把那组
  *      顶成最慢片，其余组再均衡也没用（PR #49 的组 1 就是 auto-merge 580s 混在一堆未记录文件里被砍）。
- *      所以让它独占一组，其余文件按 LPT 填别的组；最多独占「组数 - 1」个，永远给其余文件留至少一组。
+ *      所以把**最重的那一个**文件单独放一组，其余文件按 LPT 填别的组（独占更多个会把剩下的挤成一片）。
  * ② 只在**不更差**时采用（makespan 相等也采用，毕竟意图更明确）：合成用例里 60/60/50/50/40/40 这种
  * 均匀分布会让 ② 把四个「大件」挤进剩下的组，比 ① 更差 —— 规则再好也不许把装箱弄坏。
  */
 function pack(reserveBig) {
   const groups = Array.from({ length: groupCount }, () => ({ files: [], weight: 0 }));
-  const big = (reserveBig && table && bigFileLimit > 0)
-    ? [...files]
-      .filter((file) => weightOf(file) > bigFileLimit)
-      .sort(byWeightDesc)
-      .slice(0, Math.max(groupCount - 1, 0))
+  const heaviest = [...files].sort(byWeightDesc)[0];
+  const big = (reserveBig && table && bigFileLimit > 0 && groupCount > 1 && heaviest && weightOf(heaviest) > bigFileLimit)
+    ? [heaviest]
     : [];
   for (const [index, file] of big.entries()) {
     groups[index].files.push(file);
@@ -230,7 +234,7 @@ const spread = slowest > 0 ? (slowest - fastest) / slowest : 0;
 /** 大件判据每次都打出来（触发与否都打）：不打就只剩「结果是均衡的」这一句，看不出规则有没有生效。 */
 function describeBigFiles() {
   if (!table) return '[plan] 大件独占：无耗时表，不判（按文件数均分）';
-  const threshold = `均摊 ${round1(averageWeight)}s 的 ${BIG_FILE_RATIO * 100}% = ${round1(bigFileLimit)}s`;
+  const threshold = `已记录 ${round1(recordedWeight)}s / ${groupCount} 组 的 ${BIG_FILE_RATIO * 100}% = ${round1(bigFileLimit)}s`;
   if (reserved.big.length === 0) {
     const heaviest = [...files].sort(byWeightDesc)[0];
     return `[plan] 大件独占：无（阈值 ${threshold}，最重 ${heaviest} ${round1(weightOf(heaviest))}s）`;
