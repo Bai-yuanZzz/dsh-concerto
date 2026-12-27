@@ -62,6 +62,13 @@ test('sha 相同 → 放行，不依赖 patch-id（patchId 对不上也照放）
     assert.equal(rec.ok, true, JSON.stringify(rec));
     const row = await getIssue(dir, ID);
     assert.match(String(row.review.patchId), /^[0-9a-f]{40}$/, '审校时记下了 patchId');
+    // #379：基线名必须跟着指纹一起落账 —— 闸侧只读这个字段决定拿哪个 ref 重算，
+    // 不写就等于让闸自己再挑一次（PR base 不是 main 时两侧基不同 → 永久 REVIEW_STALE）。
+    assert.match(String(row.review.patchBase ?? ''), /^(refs|origin)\//, '审校时记下了 patchBase（带来源的引用形态）');
+    assert.equal(
+      row.review.patchId, patchIdOf(prepared.worktree, row.review.patchBase).patchId,
+      '落账的基线拿回去重算必须得到同一个指纹（否则「记的基线」和「用的基线」不是同一个）',
+    );
     // 故意把 patchId 改成另一个值：sha 相同这条路径不该去看它。
     await upsertIssue(dir, { id: ID, review: { ...row.review, patchId: 'a'.repeat(40) } });
 
@@ -146,6 +153,44 @@ test('老台账（既无 headSha 也无 sha）按 legacy 放行，但回执点�
     // 但回执必须写明它没有绑任何 commit，不许像正常结论那样静默通过。
     assert.equal(res.ok, true, JSON.stringify(res));
     assert.match(String(res.note ?? ''), /没有绑定 commit.*legacy 放行/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('写侧算不出指纹（基线没了）→ 结论照落，但账上必须写明 UNKNOWN:<code>', async () => {
+  const { dir, git } = await makeRepo('unknown-write');
+  try {
+    await prepareWithChange(dir, git);
+    // 基线改名（main → trunk）：写侧从此解析不出该拿哪个 ref 算指纹 —— 判不了，不等于没问题。
+    await git('branch -m main trunk');
+    const rec = await recordReview(dir, ID, { verdict: 'PASS', by: 'rv-141', byRole: 'reviewer' });
+    assert.equal(rec.ok, true, JSON.stringify(rec));
+    // 结论不因为算不出指纹而被丢掉（#376 的口径：结论可以落，但判不了要说出来）。
+    assert.equal(rec.review?.verdict, 'PASS');
+    assert.match(String(rec.patchBaseNote ?? ''), /^UNKNOWN:/, '回执里带出判不了这件事');
+    const row = await getIssue(dir, ID);
+    assert.equal(row.review.patchId, undefined, '算不出指纹就不许编一个值');
+    assert.match(String(row.review.patchBaseNote ?? ''), /^UNKNOWN:/,
+      '判不了必须落进台账 —— normalizeReview 的白名单漏了它就是静默');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('账上是 UNKNOWN 指纹 + sha 漂了 → REVIEW_UNVERIFIED，不冒充「内容变了」，也不 legacy 放行', async () => {
+  const { dir, git } = await makeRepo('unknown-gate');
+  try {
+    const prepared = await prepareWithChange(dir, git);
+    await recordReview(dir, ID, { verdict: 'PASS', by: 'rv-141', byRole: 'reviewer' });
+    // 造出写侧「当时就判不了」的账形（等同基线解析不出来那一轮的落账），再让 sha 漂一下。
+    const row = await getIssue(dir, ID);
+    await upsertIssue(dir, { id: ID, review: { ...row.review, patchId: undefined, patchBaseNote: 'UNKNOWN:NO_ORIGIN' } });
+    await git('-c user.name=t -c user.email=t@t commit -q --allow-empty -m noise', prepared.worktree);
+
+    const res = await merge(dir);
+    assert.equal(res.code, 'REVIEW_UNVERIFIED', JSON.stringify(res));
+    assert.match(res.reason, /UNKNOWN:NO_ORIGIN|判不了/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
