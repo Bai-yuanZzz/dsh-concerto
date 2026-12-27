@@ -34,21 +34,35 @@ async function makeRepo() {
   return dir;
 }
 
-/** 起一套最小宿主环境，跑一次 reviewer 结算。@returns {{dir, settle, row, reviewerId}} */
-async function settleReviewer(issueId, { seedStart, getIssue: getIssueImpl }) {
+/**
+ * 起一套最小宿主环境，跑一次 reviewer 结算。@returns {{dir, row, reviewerId, settleError, autoMerged}}
+ * `status` 是结算前单子的状态；`seedReview` 是上一轮留下的 review（函数形式可拿到副本 HEAD）。
+ */
+async function settleReviewer(issueId, { seedStart, status = 'REVIEW', seedReview, verdict = 'PASS', getIssue: getIssueImpl }) {
   const dir = await makeRepo();
   const prepared = await prepareIssue({ dir, issue: { id: issueId, title: 't', folders: ['src'] }, runCommand });
   assert.equal(prepared.ok, true, JSON.stringify(prepared));
   // 预置一条既有的幽灵 sha 数组：结算失败那条路径不许把它改写成对象
   // （面板 web/src/App.jsx:1002 按数组展开，对象会让报告视图 TypeError）。
-  await upsertIssue(dir, { id: issueId, title: 't', status: 'REVIEW', worktree: prepared.worktree, reviewUnverified: ['deadbeef'] });
+  await upsertIssue(dir, {
+    id: issueId, title: 't', status, worktree: prepared.worktree, reviewUnverified: ['deadbeef'],
+    // APPROVING 是闸写出来的：连 approving{at,reason,risks} 一起种上，才测得到「放行作废要连记录一起清」。
+    ...(status === 'APPROVING'
+      ? { approving: { at: new Date().toISOString(), reason: 'APPROVAL_REQUIRED', risks: ['旧告警'] } }
+      : {}),
+  });
   if (seedStart) {
     // gate: safe cwd 是 mkdtemp 现建的仓库；命令是写死字面量
     const head = await runCommand(`git -C "${prepared.worktree}" rev-parse HEAD`, { cwd: prepared.worktree, timeoutMs: 60000 });
     assert.equal(head.code, 0, head.stderr);
+    const headSha = String(head.stdout).trim();
     await upsertIssue(dir, {
       id: issueId,
-      review: { startedAtSha: String(head.stdout).trim(), startedAt: new Date().toISOString() },
+      review: {
+        startedAtSha: headSha,
+        startedAt: new Date().toISOString(),
+        ...(typeof seedReview === 'function' ? seedReview(headSha) : seedReview ?? {}),
+      },
     });
   }
   clearMarks();
@@ -70,7 +84,7 @@ async function settleReviewer(issueId, { seedStart, getIssue: getIssueImpl }) {
   let settleError = null;
   const settle = handleChildEnd({
     childId: reviewerId,
-    lastAssistantMessage: '审校完毕，全文见下。\n\nVERDICT: PASS',
+    lastAssistantMessage: `审校完毕，全文见下。\n\nVERDICT: ${verdict}`,
     stopReason: 'end_turn',
   }).catch((error) => { settleError = error; });
   await settle;
@@ -154,4 +168,79 @@ test('#187 派审校回执不再承诺「能跑 demo」，改说子进程被拦 
   assert.doesNotMatch(src, /能跑 demo/, '假承诺不许回来');
   assert.match(src, /走管道的子进程被内核拦/, '要说清到底拦的是什么');
   assert.match(src, /测试闸/, '要给出覆盖率的真正出口');
+});
+
+function progressText(row) {
+  return (Array.isArray(row?.progress) ? row.progress : []).map((p) => String(p?.text ?? '')).join('\n');
+}
+
+// #376（#367 现场）：单子已 APPROVING（四道闸跑完、只等人工点头），派单又把 review 覆盖成起点标记
+// `{startedAtSha, startedAt}`；结算时旧实现按「不在待合并区」把 PASS 整条丢掉 —— 主管以为审过了，
+// 合并却报 REVIEW_REQUIRED，连烧两轮审校（约 40 分钟）才看明白。反证：把状态白名单加回去，这条必红。
+test('#376 APPROVING 单上的审校结论必须落账，不许再「被忽略」', async () => {
+  const { dir, row, settleError, autoMerged } = await settleReviewer('376a', { seedStart: true, status: 'APPROVING' });
+  try {
+    assert.equal(settleError, null, `结论落账不该让结算失败：${settleError?.message}`);
+    assert.equal(row?.review?.verdict, 'PASS', `APPROVING 上的结论必须落盘：${JSON.stringify(row?.review)}`);
+    assert.ok(row?.review?.headSha, '结论要绑住那棵树（headSha）');
+    const progress = progressText(row);
+    assert.doesNotMatch(progress, /被忽略/, `不许再出现「结论被忽略」：${progress}`);
+    assert.match(progress, /已落账/, `要留一条落账进度：${progress}`);
+    // 起点标记里没有上一轮的 headSha → 证明不了还是放行那一棵树 → 放行作废，退回待合并区重跑闸。
+    assert.equal(row?.status, 'REVIEW', `证明不了同一棵树就必须退回 REVIEW：${row?.status}`);
+    assert.equal(row?.approving, undefined, '作废的放行记录要一起清掉（否则旧 risks 会被当成这一轮的告警）');
+    assert.equal(autoMerged, 0, 'APPROVING 上有人点头的流程，结算侧不自动合并');
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test('#376 同一棵树重审 PASS 不改状态：APPROVING 仍是 APPROVING', async () => {
+  const { dir, row, settleError } = await settleReviewer('376b', {
+    seedStart: true,
+    status: 'APPROVING',
+    seedReview: (headSha) => ({ verdict: 'PASS', by: 'rev-0', at: new Date().toISOString(), headSha }),
+  });
+  try {
+    assert.equal(settleError, null, `重复审校不该让结算失败：${settleError?.message}`);
+    assert.equal(row?.review?.verdict, 'PASS', JSON.stringify(row?.review));
+    assert.equal(row?.status, 'APPROVING', `同 sha 的重复 PASS 不许把放行打掉：${row?.status}`);
+    assert.match(progressText(row), /放行仍有效/, '要说清为什么状态没变');
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test('#376 换了树的 PASS 把 APPROVING 打回 REVIEW（点头作废）', async () => {
+  const { dir, row, settleError } = await settleReviewer('376c', {
+    seedStart: true,
+    status: 'APPROVING',
+    // 放行的是另一棵树（内容变了）→ 旧点头作废。反证：把 reviewVoidsApproval 改成恒 false，这条必红。
+    seedReview: () => ({ verdict: 'PASS', by: 'rev-0', at: new Date().toISOString(), headSha: 'a'.repeat(40) }),
+  });
+  try {
+    assert.equal(settleError, null, settleError?.message);
+    assert.equal(row?.review?.verdict, 'PASS', JSON.stringify(row?.review));
+    assert.equal(row?.status, 'REVIEW', `新 sha 的 PASS 必须退回待合并区：${row?.status}`);
+    assert.match(progressText(row), /放行作废/, '要写清放行为什么没了');
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test('#376 同一棵树上的 FAIL 同样推翻放行（放行只因看到 PASS 才存在）', async () => {
+  const { dir, row, settleError } = await settleReviewer('376d', {
+    seedStart: true,
+    status: 'APPROVING',
+    verdict: 'FAIL',
+    seedReview: (headSha) => ({ verdict: 'PASS', by: 'rev-0', at: new Date().toISOString(), headSha }),
+  });
+  try {
+    assert.equal(settleError, null, `FAIL 也要正常落账：${settleError?.message}`);
+    assert.equal(row?.review?.verdict, 'FAIL', JSON.stringify(row?.review));
+    assert.equal(row?.status, 'REVIEW', `FAIL 必须把放行打掉、回到可返工的位置：${row?.status}`);
+    assert.match(progressText(row), /推翻此前的放行/, '要说清是谁推翻了放行');
+  } finally {
+    cleanup(dir);
+  }
 });
