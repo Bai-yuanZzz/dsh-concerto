@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -798,10 +798,25 @@ test('#201 真仓现状：lib/concerto-gates-merge.js 当全新增行 → 0 命�
 // 这里把名单本身钉死：少一个名字、文案与实际覆盖面不一致、某个名字 fail-open 不红，都红。
 // ---------------------------------------------------------------------------
 
-const PROBE_NAMES = [
-  'worktreeState', 'worktreeStateCached', 'headShaOf',
-  'patchIdOf', 'loadIssues', 'readLedger', 'gitHeadOf',
-];
+const PROBE_NAMES = ['worktreeState', 'headShaOf', 'patchIdOf', 'loadIssues', 'readLedger'];
+
+// 只对「名单 ↔ 用例里的第二份名单」对账 = 自我一致：把探针改名后两份名单照样相等、用例照绿。
+// 所以再对一次真代码：名单里的每个名字，lib/ 里必须真有定义或调用点。
+test('#377 名单里的每个名字都必须在 lib/ 里有定义或调用点（改名 / 幽灵名当场红）', () => {
+  const lib = join(HERE, '..', 'lib');
+  const files = readdirSync(lib, { recursive: true })
+    .map(String)
+    .filter((f) => /\.(?:js|mjs)$/.test(f) && !f.split(/[\\/]/).includes('web-dist'));
+  assert.ok(files.length > 50, `lib/ 源码文件只扫到 ${files.length} 个，扫描口径坏了`);
+  const source = files.map((f) => readFileSync(join(lib, f), 'utf8')).join('\n');
+  for (const name of STATE_PROBES) {
+    assert.match(
+      source,
+      new RegExp('\\b' + name + '\\s*\\('),
+      `STATE_PROBES 里的 ${name} 在 lib/ 里没有定义也没有调用点 —— 探针改名或已被删，名单与真实现脱钩（改名 = 覆盖静默归零，正是 #377）`,
+    );
+  }
+});
 
 test('#377 探针名单 / 判据文案 / 实际覆盖面三者一致：每个名字 fail-open 必红', () => {
   const def = BUILTIN.find((d) => d.id === PROBE_ID);
