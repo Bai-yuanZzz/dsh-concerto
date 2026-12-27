@@ -157,3 +157,41 @@ test('老台账（既无 headSha 也无 sha）按 legacy 放行，但回执点�
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('写侧算不出指纹（基线没了）→ 结论照落，但账上必须写明 UNKNOWN:<code>', async () => {
+  const { dir, git } = await makeRepo('unknown-write');
+  try {
+    await prepareWithChange(dir, git);
+    // 基线改名（main → trunk）：写侧从此解析不出该拿哪个 ref 算指纹 —— 判不了，不等于没问题。
+    await git('branch -m main trunk');
+    const rec = await recordReview(dir, ID, { verdict: 'PASS', by: 'rv-141', byRole: 'reviewer' });
+    assert.equal(rec.ok, true, JSON.stringify(rec));
+    // 结论不因为算不出指纹而被丢掉（#376 的口径：结论可以落，但判不了要说出来）。
+    assert.equal(rec.review?.verdict, 'PASS');
+    assert.match(String(rec.patchBaseNote ?? ''), /^UNKNOWN:/, '回执里带出判不了这件事');
+    const row = await getIssue(dir, ID);
+    assert.equal(row.review.patchId, undefined, '算不出指纹就不许编一个值');
+    assert.match(String(row.review.patchBaseNote ?? ''), /^UNKNOWN:/,
+      '判不了必须落进台账 —— normalizeReview 的白名单漏了它就是静默');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('账上是 UNKNOWN 指纹 + sha 漂了 → REVIEW_UNVERIFIED，不冒充「内容变了」，也不 legacy 放行', async () => {
+  const { dir, git } = await makeRepo('unknown-gate');
+  try {
+    const prepared = await prepareWithChange(dir, git);
+    await recordReview(dir, ID, { verdict: 'PASS', by: 'rv-141', byRole: 'reviewer' });
+    // 造出写侧「当时就判不了」的账形（等同基线解析不出来那一轮的落账），再让 sha 漂一下。
+    const row = await getIssue(dir, ID);
+    await upsertIssue(dir, { id: ID, review: { ...row.review, patchId: undefined, patchBaseNote: 'UNKNOWN:NO_ORIGIN' } });
+    await git('-c user.name=t -c user.email=t@t commit -q --allow-empty -m noise', prepared.worktree);
+
+    const res = await merge(dir);
+    assert.equal(res.code, 'REVIEW_UNVERIFIED', JSON.stringify(res));
+    assert.match(res.reason, /UNKNOWN:NO_ORIGIN|判不了/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
