@@ -112,6 +112,20 @@ const innerConcurrency = Math.max(1, Number(process.env.CONCERTO_TEST_SHARD_CONC
 
 const round1 = (n) => Math.round(n * 10) / 10;
 
+/*
+ * 余量判据（#378 任务书第 3 步）：耗时离上限不到 20% 就该响，而不是等人盯日志里的数字。
+ * 自证行给百分比，这里给告警 —— 缺了告警，「默认值贴近实测」这件事就只有撞上才被发现。
+ */
+const HEADROOM_WARN_PERCENT = 20;
+/** 余量占上限的百分比（按上限算，不按耗时算：被砍的位置就是上限）。被砍时是负数，照样告警。 */
+const headroomPercent = (usedMs) => ((timeoutMs - usedMs) / timeoutMs) * 100;
+function warnTightHeadroom(usedMs, where) {
+  const percent = headroomPercent(usedMs);
+  if (percent >= HEADROOM_WARN_PERCENT) return;
+  console.warn(`[shard] 余量仅 ${percent.toFixed(1)}%（${where} / limit ${round1(timeoutMs / 1000)}s），`
+    + '默认上限贴近实测，考虑抬高 CONCERTO_TEST_SHARD_TIMEOUT_MS 或加片');
+}
+
 /**
  * 片号（1-based）：sha1(相对路径) 前 4 字节 mod M。
  * 用 sha1 而不是手搓 FNV：FNV 在「只差几个字符」的路径集合上分布很差（`test/fNN.test.mjs` 这种
@@ -348,6 +362,8 @@ if (DRY) {
       : '；无耗时表，按文件数均分（不做耗时判据）'));
   console.log(describeBigFiles());
   shards.forEach((shard, index) => console.log(describeShard(shard, index)));
+  // 真跑分支同样要判：预估值贴着上限，开跑前就该响（--dry 里也判，判据不因模式而变）。
+  if (!shardSelect) warnTightHeadroom(slowest * 1000, `预估最慢片 ${slowest}s`);
   if (coverageProblems.length > 0) {
     for (const problem of coverageProblems) console.log(`[plan] 覆盖异常：${problem}`);
     process.exit(1);
@@ -383,6 +399,7 @@ console.log(`[plan] ${files.length} 文件 / ${shards.length} 组`
   + `，预估 ${estimated.join('s / ')}s`);
 console.log(describeBigFiles());
 shards.forEach((shard, index) => console.log(describeShard(shard, index)));
+if (!shardSelect) warnTightHeadroom(slowest * 1000, `预估最慢片 ${slowest}s`);
 
 const tail = (text, lines) => {
   const all = text.split(/\r?\n/);
@@ -507,18 +524,20 @@ results.forEach((r) => {
   const ok = r.code === 0 && !r.timedOut;
   const usedSeconds = r.ms / 1000;
   const limitSeconds = timeoutMs / 1000;
+  const percent = headroomPercent(r.ms);
   console.log(`shard ${shardLabel(r.index)}: ${usedSeconds.toFixed(1)}s`
-    + ` (limit ${round1(limitSeconds)}s, headroom ${(limitSeconds - usedSeconds).toFixed(1)}s)`
+    + ` (limit ${round1(limitSeconds)}s, headroom ${(limitSeconds - usedSeconds).toFixed(1)}s = ${percent.toFixed(1)}%)`
     + ` — ${ok ? 'PASS' : 'FAIL'} ${r.files.length} 文件`
     + (r.timedOut ? ' 超时' : ok ? '' : ` exit ${r.code}`));
+  warnTightHeadroom(r.ms, `shard ${shardLabel(r.index)} 耗时 ${usedSeconds.toFixed(1)}s`);
 });
 
 const failed = results.filter((r) => r.code !== 0 || r.timedOut);
 if (failed.length > 0) {
   for (const r of failed) {
-    console.log(`\n===== shard ${r.index} 失败输出（stdout 尾部 ${TAIL_LINES} 行） =====`);
+    console.log(`\n===== shard ${shardLabel(r.index)} 失败输出（stdout 尾部 ${TAIL_LINES} 行） =====`);
     console.log(tail(r.stdout, TAIL_LINES));
-    console.log(`===== shard ${r.index} 失败输出（stderr 尾部 ${TAIL_LINES} 行） =====`);
+    console.log(`===== shard ${shardLabel(r.index)} 失败输出（stderr 尾部 ${TAIL_LINES} 行） =====`);
     console.log(tail(r.stderr, TAIL_LINES));
   }
 }

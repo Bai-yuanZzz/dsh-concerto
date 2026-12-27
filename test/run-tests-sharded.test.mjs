@@ -148,9 +148,9 @@ test('真跑一次：实测写回 .Concerto/cache，仓库种子表一个字节�
   try {
     const { code, out, leftovers } = runScript(dir, [], { CONCERTO_TEST_SHARDS: '2' });
     assert.equal(code, 0, out);
-    // 每片自证行（#378）：耗时 / 上限 / 余量三者同列，谁怀疑超时就看这行。上限值随默认值变，所以不钉数字。
-    assert.match(out, /shard 1\/2: [\d.]+s \(limit \d+s, headroom -?[\d.]+s\) — PASS 1 文件/, out);
-    assert.match(out, /shard 2\/2: [\d.]+s \(limit \d+s, headroom -?[\d.]+s\) — PASS 1 文件/, out);
+    // 每片自证行（#378）：耗时 / 上限 / 余量（秒 + 百分比）同列，谁怀疑超时就看这行。上限值随默认值变，所以不钉数字。
+    assert.match(out, /shard 1\/2: [\d.]+s \(limit \d+s, headroom -?[\d.]+s = -?[\d.]+%\) — PASS 1 文件/, out);
+    assert.match(out, /shard 2\/2: [\d.]+s \(limit \d+s, headroom -?[\d.]+s = -?[\d.]+%\) — PASS 1 文件/, out);
     assert.match(out, /耗时表已写回 \.Concerto\/cache\/shard-durations\.json/);
     assert.match(out, /耗时来源：seed 2 条 \/ cache 0 条（cache 优先逐文件合并）→ 合并 2 条/);
     assert.equal(readFileSync(join(dir, 'test', 'shard-durations.json'), 'utf8'), seed, '种子表被改了');
@@ -218,5 +218,43 @@ test('--shard 参数非法当场失败（静默跑全量或跑空片都会把 CI
     }
     const detached = runScript(dir, ['--shard'], {});
     assert.equal(detached.code, 1, detached.out);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+/*
+ * `--shard` 的片号必须透到真跑的自证行（#378 审校 LOW 4）：上面所有 --shard 用例都带 --dry，
+ * 走不到 `shardLabel`；把 M 退回本进程的 1（`shard 1/1:`）不会有任何用例变红。所以这里**真跑**一片。
+ * 片号不能写死：稳定哈希会把 2 个空壳文件分到任意一片，落到空片就早退不打自证行了，
+ * 先用 --dry 找出一个非空的片，再拿它真跑。
+ */
+test('--shard 真跑：自证行带 matrix 片号（2/3），不是本进程的 1/1', () => {
+  const names = Array.from({ length: 6 }, (_, index) => `h${index}.test.mjs`);
+  const dir = makeProject({ files: names });
+  try {
+    let picked = null;
+    for (const shard of [1, 2, 3]) {
+      const { out } = runScript(dir, ['--shard', `${shard}/3`, '--dry']);
+      if (shardFiles(out).length > 0) { picked = shard; break; }
+    }
+    assert.ok(picked, '三片都空？稳定哈希不可能把 6 个文件全丢掉');
+    const { code, out } = runScript(dir, ['--shard', `${picked}/3`], { CONCERTO_SHARD_DURATIONS: 'off' });
+    assert.equal(code, 0, out);
+    assert.ok(out.includes(`shard ${picked}/3: `), `片号应该是 matrix 的 ${picked}/3：${out}`);
+    assert.match(out, /shard \d+\/3: [\d.]+s \(limit \d+s, headroom -?[\d.]+s = -?[\d.]+%\) — PASS/, out);
+    assert.doesNotMatch(out, /shard 1\/1:/, `--shard 模式打成了本进程片号：${out}`);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+/*
+ * 余量告警（#378 任务书第 3 步）：预估值贴着上限时必须 console.warn，不能只把数字打进日志。
+ * 用 --dry + 种子表造一个确定的低余量（预估 100s / limit 100s = 0%），不靠真实耗时抖动。
+ */
+test('余量 < 20% 时 console.warn（预估值贴着上限要自己响）', () => {
+  const dir = makeProject({ files: ['a.test.mjs'], seed: JSON.stringify({ 'test/a.test.mjs': 92 }) });
+  try {
+    const tight = runScript(dir, ['--dry'], { CONCERTO_TEST_SHARDS: '1', CONCERTO_TEST_SHARD_TIMEOUT_MS: '100000' });
+    assert.match(tight.out, /\[shard\] 余量仅 8\.0%（预估最慢片 92s \/ limit 100s）/, tight.out);
+    const roomy = runScript(dir, ['--dry'], { CONCERTO_TEST_SHARDS: '1', CONCERTO_TEST_SHARD_TIMEOUT_MS: '900000' });
+    assert.doesNotMatch(roomy.out, /余量仅/, roomy.out);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
