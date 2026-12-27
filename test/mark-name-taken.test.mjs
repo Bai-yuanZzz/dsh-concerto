@@ -18,6 +18,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { COORDINATE_DIR, childEnv } from './helpers/coordinate-home.mjs';
+import { canonicalKey } from '../lib/path-canonical.js';
 
 const { clearMarks, markChild, markOf, unmarkChild, markNameTaken } = await import('../lib/session-roles.js');
 const { createToolGate } = await import('../lib/concerto-tool-gate.js');
@@ -61,7 +62,7 @@ test('跨仓同号：两个仓库各自的 issue-12 + 同名键 writer → 后�
   const wtB = join(repoB, '.Concerto', 'worktrees', 'issue-12');
   // 不显式给 repo：仓库根从副本路径回推，钉住回推这条路。
   markChild('writer', { role: 'worker', label: 'issue:12', worktree: wtA });
-  assert.equal(markOf('writer')?.repo, repoA.replaceAll('\\', '/').toLowerCase());
+  assert.equal(markOf('writer')?.repo, canonicalKey(repoA));
   let error;
   try {
     markChild('writer', { role: 'worker', label: 'issue:12', worktree: wtB });
@@ -87,7 +88,7 @@ test('同仓同号换会话（不同名字键）→ 都放行；同键重登记�
   markChild('bot-old', { role: 'worker', label: 'issue:12', worktree: wt, writeScope: ['lib/**'] });
   assert.deepEqual(markOf('bot-old')?.writeScope, ['lib/**']);
   assert.equal(markOf('bot-new')?.issue, '12');
-  assert.equal(markOf('bot-new')?.repo, repo.replaceAll('\\', '/').toLowerCase());
+  assert.equal(markOf('bot-new')?.repo, canonicalKey(repo));
 });
 
 // #150 四审：同一张单被两个写入方各取各的仓库根（`set` 传工作区根、`dispatch` 传子仓目录），
@@ -202,7 +203,7 @@ test('bindExisting：repoIdentity 与已登记的仓根不同 → 仍按同一�
     assert.equal(first.ok, true, JSON.stringify(first));
     const again = await bindExisting({ repoDir: dir, repoIdentity: dir, issueId: '960', sessionId: 'bot-x', force: true, runCommand });
     assert.equal(again.ok, true, `重登记被误判成跨仓：${JSON.stringify(again)}`);
-    assert.equal(markOf('bot-x')?.repo, dir.replaceAll('\\', '/').toLowerCase(), '登记里的仓根以副本路径为准');
+    assert.equal(markOf('bot-x')?.repo, canonicalKey(dir), '登记里的仓根以副本路径为准');
   } finally {
     unmarkChild('bot-x', { issue: '960' });
   }

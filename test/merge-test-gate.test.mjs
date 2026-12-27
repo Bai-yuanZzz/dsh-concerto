@@ -39,17 +39,19 @@ test('测试闸⓪：npm 形态识别不按前缀 —— `npm --silent test` 也
  *  targetScripts：先在主目录提交 package.json 再开副本 —— 副本改它才是 modify，合并不会 add/add 冲突。 */
 async function makeRepo(label, targetScripts = null) {
   const repo = mkdtempSync(join(tmpdir(), `cs-testgate-${label}-`));
+  // #358：建仓这几行改 argv（shell:false，省一次 cmd.exe）；本文件其余探针仍传字符串，照原样过 shell。
   const g = async (cmd) => {
-    const r = await rc(`git -C "${repo}" ${cmd}`, { timeoutMs: 60000 });
-    if (r.code !== 0) throw new Error(`git ${cmd} => code ${r.code} stderr ${r.stderr}`);
+    const r = await rc(Array.isArray(cmd) ? ['git', '-C', repo, ...cmd] : `git -C "${repo}" ${cmd}`, { timeoutMs: 60000 });
+    const shown = Array.isArray(cmd) ? cmd.join(' ') : cmd;
+    if (r.code !== 0) throw new Error(`git ${shown} => code ${r.code} stderr ${r.stderr}`);
     return r;
   };
-  await g('init -q -b main');
-  await g('-c user.name=t -c user.email=t@t commit --allow-empty -q -m init');
+  await g(['init', '-q', '-b', 'main']);
+  await g(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '--allow-empty', '-q', '-m', 'init']);
   if (targetScripts) await commitTargetPackage(repo, targetScripts);
   // 副本放仓库外：放里面会被主树当成未跟踪文件，漂移闸会拦
   const wt = join(repo, '..', `${repo.split(/[\\/]/).pop()}-wt`);
-  await g(`worktree add -q -b issue-69 "${wt}"`);
+  await g(['worktree', 'add', '-q', '-b', 'issue-69', wt]);
   writeFileSync(join(wt, 'src.txt'), 'CHANGED\n');
   await commitCopy(wt);
   const issue = {
@@ -293,11 +295,15 @@ test('测试闸⑨：目标与副本脚本相同 → 仍走 npm test（不回归
     assert.equal(calls.length, 1, 'npm test 被跑了一次');
     assert.equal(calls[0].command, 'npm test', `脚本相同时不该改跑原文：${calls[0].command}`);
     // #208：npm test 路径现在也注 env —— 但只为把 homedir() 的落点挪进一次性目录（#147 会写生产状态）。
+    // #365：再多注一个 `CONCERTO_SHARD_DURATIONS=off` —— 闸只跑不校准（spawn 风暴下量到的耗时会把全仓装箱带歪）。
     const home = calls[0].opts.env ?? {};
     assert.ok(home.HOME && home.USERPROFILE, `npm test 路径应隔离 HOME/USERPROFILE：${JSON.stringify(home)}`);
     assert.equal(home.HOME, home.USERPROFILE, 'HOME 与 USERPROFILE 指向同一个一次性目录');
     assert.notEqual(home.HOME, process.env.HOME ?? process.env.USERPROFILE, '不能是开发者的真实 home');
-    assert.equal(Object.keys(home).length, 2, `npm test 路径不注别的 env（保留 npm 生命周期环境）：${JSON.stringify(home)}`);
+    // 具名断言而不是「键数 == N」：键数谁都可以改个数字变绿，这里钉的是「多出来的那个键就是它」。
+    assert.deepEqual(Object.keys(home).sort(), ['CONCERTO_SHARD_DURATIONS', 'HOME', 'USERPROFILE'],
+      `只注闸自己的校准开关，其余保留 npm 生命周期环境：${JSON.stringify(home)}`);
+    assert.equal(home.CONCERTO_SHARD_DURATIONS, 'off', '闸跑测时不读不写耗时表（风暴量级会把装箱带歪）');
     assert.equal(res.ok, true, `应合并成功：${JSON.stringify(res)}`);
     assert.ok((res.note ?? '').includes('npm test 通过'), `回执应带通过注记：${res.note ?? ''}`);
   } finally {
