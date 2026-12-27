@@ -801,21 +801,48 @@ test('#201 真仓现状：lib/concerto-gates-merge.js 当全新增行 → 0 命�
 const PROBE_NAMES = ['worktreeState', 'headShaOf', 'patchIdOf', 'loadIssues', 'readLedger'];
 
 // 只对「名单 ↔ 用例里的第二份名单」对账 = 自我一致：把探针改名后两份名单照样相等、用例照绿。
-// 所以再对一次真代码：名单里的每个名字，lib/ 里必须真有定义或调用点。
-test('#377 名单里的每个名字都必须在 lib/ 里有定义或调用点（改名 / 幽灵名当场红）', () => {
+// 所以再对一次真代码：名单里的每个名字，lib/ 里必须真有**定义或导入**。
+// 只认定义/导入形态（不认 `name(`）：否则改名后残留一行「`headShaOf(x)` 已改名」的注释或
+// 字符串里提到旧名，守卫就被一句话骗过去了（审校实测：加一行注释即转绿，而覆盖已归零）。
+const PROBE_DEF = (name) => new RegExp(
+  '(?:export\\s+)?(?:async\\s+)?function\\s+' + name + '\\s*\\('
+  + '|(?:const|let|var)\\s+' + name + '\\s*='
+  + '|import\\s*\\{[^}]*\\b' + name + '\\b',
+);
+
+/** 名单里在源码中找不到定义/导入的名字。注释与字符串里提到名字不算。 */
+function missingProbeDefs(source, names) {
+  return names.filter((name) => !PROBE_DEF(name).test(source));
+}
+
+test('#377 名单里的每个名字都必须在 lib/ 里有定义或导入（改名 / 幽灵名当场红）', () => {
   const lib = join(HERE, '..', 'lib');
   const files = readdirSync(lib, { recursive: true })
     .map(String)
     .filter((f) => /\.(?:js|mjs)$/.test(f) && !f.split(/[\\/]/).includes('web-dist'));
   assert.ok(files.length > 50, `lib/ 源码文件只扫到 ${files.length} 个，扫描口径坏了`);
   const source = files.map((f) => readFileSync(join(lib, f), 'utf8')).join('\n');
-  for (const name of STATE_PROBES) {
-    assert.match(
-      source,
-      new RegExp('\\b' + name + '\\s*\\('),
-      `STATE_PROBES 里的 ${name} 在 lib/ 里没有定义也没有调用点 —— 探针改名或已被删，名单与真实现脱钩（改名 = 覆盖静默归零，正是 #377）`,
-    );
-  }
+  assert.deepEqual(
+    missingProbeDefs(source, STATE_PROBES),
+    [],
+    'STATE_PROBES 里有名字在 lib/ 中既没有定义也没有导入 —— 探针改名或已被删，名单与真实现脱钩（改名 = 覆盖静默归零，正是 #377）',
+  );
+});
+
+// 反证：这条守卫的敌人是「改名后残留一行提到旧名的注释/字符串」。夹具先证明它确实能骗过
+// 旧的匹配口径（`\bname\s*\(`），再要求新口径判缺 —— 否则这条用例只是重复「改名会红」。
+test('#377 反证：改名后残留提到旧名的注释 / 字符串 → 仍然判缺（一句话骗不过守卫）', () => {
+  const source = [
+    '// legacy: headShaOf(x) 已改名 headShaRenamed，这行只是历史说明',
+    "const HELP = 'setTimeout(headShaOf(x)) 是旧写法';",
+    'export function headShaRenamed(worktree) { return null; }',
+  ].join('\n');
+  assert.match(source, /\bheadShaOf\s*\(/, '夹具必须含旧口径能命中的 `name(` 文本，否则证明不了什么');
+  assert.deepEqual(missingProbeDefs(source, ['headShaOf']), ['headShaOf']);
+  // 定义形态、赋值形态、导入形态都算「在」——出口没被堵死。
+  assert.deepEqual(missingProbeDefs('export function a(x) {}', ['a']), []);
+  assert.deepEqual(missingProbeDefs('const a = (x) => x;', ['a']), []);
+  assert.deepEqual(missingProbeDefs("import { a } from './a.js';", ['a']), []);
 });
 
 test('#377 探针名单 / 判据文案 / 实际覆盖面三者一致：每个名字 fail-open 必红', () => {
