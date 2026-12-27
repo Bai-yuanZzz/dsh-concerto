@@ -62,6 +62,13 @@ test('sha 相同 → 放行，不依赖 patch-id（patchId 对不上也照放）
     assert.equal(rec.ok, true, JSON.stringify(rec));
     const row = await getIssue(dir, ID);
     assert.match(String(row.review.patchId), /^[0-9a-f]{40}$/, '审校时记下了 patchId');
+    // #379：基线名必须跟着指纹一起落账 —— 闸侧只读这个字段决定拿哪个 ref 重算，
+    // 不写就等于让闸自己再挑一次（PR base 不是 main 时两侧基不同 → 永久 REVIEW_STALE）。
+    assert.match(String(row.review.patchBase ?? ''), /^(refs|origin)\//, '审校时记下了 patchBase（带来源的引用形态）');
+    assert.equal(
+      row.review.patchId, patchIdOf(prepared.worktree, row.review.patchBase).patchId,
+      '落账的基线拿回去重算必须得到同一个指纹（否则「记的基线」和「用的基线」不是同一个）',
+    );
     // 故意把 patchId 改成另一个值：sha 相同这条路径不该去看它。
     await upsertIssue(dir, { id: ID, review: { ...row.review, patchId: 'a'.repeat(40) } });
 
