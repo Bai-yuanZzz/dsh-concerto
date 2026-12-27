@@ -38,6 +38,19 @@ export const REPO = dirname(dirname(fileURLToPath(import.meta.url)));
 /** 被体检的表所在文件 —— 锚体检的默认输入。 */
 export const STATE_FILE = 'lib/concerto-state.js';
 
+/**
+ * 读表源码。读不到 = **搞错了树**（`root` / `anchorRoot` 指到没有 `lib/` 的目录），不是一条锚结论：
+ * 直接抛带路径的错，别让它退化成「41 行全通过」的假绿，也别抛裸 `ENOENT` 让人猜是哪棵树。
+ */
+function readStateText(root) {
+  const abs = join(root, STATE_FILE);
+  try {
+    return readFileSync(abs, 'utf8');
+  } catch {
+    throw new Error(`锚体检读不到表：${abs}（root/anchorRoot 指到了没有 ${STATE_FILE} 的树？）`);
+  }
+}
+
 const PASS = { verdict: 'PASS' };
 
 /** 部分覆盖的审校报告（`parseTestCoverage` 只认 `TEST-COVERAGE: executed=x/y` 这一行）。 */
@@ -322,6 +335,10 @@ function dedupeAnchors(list) {
  *   - `锚处无码`（WARN）：锚的 ±3 行（符号锚：定义的整个区间）内没有该码，但码还在 lib/ 里（锚多半
  *     指着谓词/上限说明，不是 return 那行）。
  *     附「最近一次出现」，人是照着它决定要不要改注释的，机器不替你判这是错；
+ *     **偏离施工单（#370 第 2 步，写明在此与 changelog.d/370.md）**：施工单写「区间里不出现该码 → 记
+ *     `码不存在`」，实现里 `码不存在`（FAIL）只留给「整份 `lib/*.js` 都 grep 不到」—— 那是码真的改名/删了；
+ *     「符号在、码只是不在这个区间」记 WARN，因为同一条码常在同一函数的另一分支里，把它算 FAIL 会把
+ *     区间口径（块级、非语句级）的粗糙当成事实错误报红。
  *   - `行号锚`（WARN）：命中了，但用的是旧写法 `path:line` —— 行号随主干漂移，仍接受、逐行点出来，
  *     让人把它换成 `path#符号`（#370 的整件事就是消灭这一类）；
  *   - `无锚`（WARN）：带码行一个锚（`path#符号` 或 `path:line`）都没有 —— 有码却指不回现场；
@@ -343,8 +360,10 @@ function dedupeAnchors(list) {
  * @returns {Array<{code:string|null, rowLine:number, verdict:'ok'|'锚失效'|'码不存在'|'锚处无码'|'无锚'|'无锚（不计）', anchors:Array, detail:string}>}
  */
 export function checkAnchors({ sourceText, root = REPO, rows } = {}) {
-  const text = rows ? null : (sourceText ?? readFileSync(join(root, STATE_FILE), 'utf8'));
-  const list = rows ?? parseAnchors(text);
+  const text = rows ? null : (sourceText ?? readStateText(root));
+  // 符号区间必须按**同一棵** `root` 树解析：只把「读文件」接上 root、解析仍用本仓，
+  // 换树（夹具/临时树）时会拿真仓行号去量另一棵树，判据全错（#370 审校实测：shift 200 → 31 行误判）。
+  const list = rows ?? parseAnchors(text, { root });
   const cache = new Map();
   const fileLines = (file) => {
     if (!cache.has(file)) {
@@ -398,8 +417,11 @@ export function checkAnchors({ sourceText, root = REPO, rows } = {}) {
       if (a.kind === 'symbol') {
         // 符号锚：解析期已经算好了区间；解析不出来就是「符号不存在」（改名/删除），比行号越界严重。
         if (a.missing) { broken.push(`${label(a)}：${a.missing}`); continue; }
+        const lines = fileLines(a.file);
+        // 锚由调用方注入（`rows`）时解析期没跑过，文件可能根本不在 `root` 里：报锚失效，不许 `.slice` 崩。
+        if (!lines) { broken.push(`${a.file} 不存在`); continue; }
         if (row.code === null) continue; // 无码行只验符号还在
-        if (has(fileLines(a.file).slice(a.line - 1, a.end), row.code)) hit = a;
+        if (has(lines.slice(a.line - 1, a.end), row.code)) hit = a;
         continue;
       }
       const lines = fileLines(a.file);
@@ -634,11 +656,23 @@ function countAnchors(rows) {
   return `符号锚 ${all.length - line} 条 / 行号锚 ${line} 条`;
 }
 
-/** 体检入口：跑完三块，返回结构化结果（脚本与用例共用）。 */
-export async function audit({ root, cases, tableOf = deriveState, transitionOf = transitionTo, sourceText } = {}) {
+/**
+ * 体检入口：跑完三块，返回结构化结果（脚本与用例共用）。
+ *
+ * `root` 与 `anchorRoot` 是**两棵树**：`root` 只放合并闸夹具（`buildCases` 在里面建空目录 + `package.json`，
+ * 跑完即删），`anchorRoot` 是被锚文件（`lib/*.js`）所在的树 —— 默认本仓。别把两者并成一个：`main()` 的
+ * `root` 是 mkdtemp 出来的空目录，拿它当锚树会立刻「文件不存在」，而反过来让夹具往真仓里写又破了只读纪律。
+ * 结论里带 `anchors.root`，报出来的是哪棵树一目了然（此前 `root` 在这一层被整个丢掉，锚体检恒读本仓，
+ * 换树的用例因此假绿 —— #370 审校实测）。
+ * @param {object} [opts]
+ * @param {string} [opts.root] 合并闸夹具根（临时目录）
+ * @param {string} [opts.anchorRoot] 锚体检的树，默认本仓
+ * @param {string} [opts.sourceText] 表源码，默认读 `<anchorRoot>/lib/concerto-state.js`
+ */
+export async function audit({ root, cases, tableOf = deriveState, transitionOf = transitionTo, sourceText, anchorRoot = REPO } = {}) {
   const write = diffWriteGuard({ transitionOf });
   const gate = await runAudit({ root, cases: cases ?? buildCases(root), tableOf });
-  const anchors = checkAnchors({ sourceText });
+  const anchors = checkAnchors({ sourceText, root: anchorRoot });
   const writeBad = write.filter((r) => !r.agree);
   const gateBad = gate.filter((r) => !r.agree);
   const anchorBad = anchors.filter((r) => ANCHOR_FAIL.has(r.verdict));
@@ -648,6 +682,7 @@ export async function audit({ root, cases, tableOf = deriveState, transitionOf =
     gate: { total: gate.length, mismatches: gateBad, rows: gate },
     anchors: {
       total: anchors.length,
+      root: anchorRoot,
       withCode: anchors.filter((r) => r.code !== null).length,
       withoutCode: anchors.filter((r) => r.code === null).length,
       failures: anchorBad,
@@ -665,7 +700,8 @@ async function main() {
   const asJson = process.argv.includes('--json');
   const root = mkdtempSync(join(tmpdir(), 'cs-state-audit-'));
   try {
-    const result = await audit({ root });
+    // 两棵树分开给：root 是夹具临时目录，锚体检读本仓（`anchorRoot` 默认值，这里写出来防误改）。
+    const result = await audit({ root, anchorRoot: REPO });
     if (asJson) {
       console.log(JSON.stringify({
         ok: result.ok,
@@ -689,7 +725,7 @@ async function main() {
       console.log('\n## 3. 合并闸差分（表 `blocker` vs 真 `mergeWorkspace` 的 `code`）\n');
       console.log(renderGate(result.gate.rows));
       console.log(`\n对账 ${result.gate.total} 条：一致 ${result.gate.total - result.gate.mismatches.length}，不一致 ${result.gate.mismatches.length}。`);
-      console.log('\n## 4. 锚体检（`STATE_ROWS` 尾注 `path#符号`，旧的 `path:line` 仍接受）\n');
+      console.log(`\n## 4. 锚体检（取自 ${result.anchors.root}；\`STATE_ROWS\` 尾注 \`path#符号\`，旧的 \`path:line\` 仍接受）\n`);
       console.log(renderAnchors(result.anchors.rows));
     }
     if (!result.ok) process.exitCode = 1;
