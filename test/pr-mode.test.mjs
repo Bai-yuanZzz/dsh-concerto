@@ -811,3 +811,85 @@ test('#375 auto-merge：update-branch 换掉 head 后立刻给新 head 补盖 ga
   assert.equal(restamped[0].repo, repoSlug);
   assert.equal(String(restamped[0].issue.id), '296', '补盖时带上台账（要靠 prGateSha / 四闸记录判断）');
 });
+/** 本地 main 落后 origin/main 的夹具：clone 出来的 repo + 一个 rebase 到新基线的 PR 头。 */
+async function makeDivergedFixture(root) {
+  const server = join(root, 'server');
+  const repo = join(root, 'repo');
+  const wt = join(root, 'wt');
+  const g = async (cmd) => {
+    const r = await rc(cmd, { timeoutMs: 60000 });
+    if (r.code !== 0) throw new Error(`${cmd} => ${r.stderr}`);
+    return r;
+  };
+  await g(`git init -q -b main "${server}"`);
+  writeFileSync(join(server, 'base.txt'), 'BASE\n');
+  await g(`git -C "${server}" add -A`);
+  await g(`git -C "${server}" -c user.name=t -c user.email=t@t commit -q -m base`);
+  await g(`git clone -q "${server}" "${repo}"`);
+  await g(`git -C "${repo}" worktree add -q -b issue-296 "${wt}"`);
+  writeFileSync(join(wt, 'src.txt'), 'CHANGED\n');
+  await g(`git -C "${wt}" add -A`);
+  await g(`git -C "${wt}" -c user.name=t -c user.email=t@t commit -q -m pr-change`);
+  const reviewedSha = await headSha(wt);
+  const reviewedPatch = patchIdOf(wt).patchId;
+  // 上游前进；PR 头 rebase 到新基线（gh pr update-branch 的效果），本地 main 此刻还停在旧提交
+  writeFileSync(join(server, 'upstream.txt'), 'UPSTREAM\n');
+  await g(`git -C "${server}" add -A`);
+  await g(`git -C "${server}" -c user.name=t -c user.email=t@t commit -q -m upstream`);
+  await g(`git -C "${repo}" fetch -q origin`);
+  await g(`git -C "${wt}" -c user.name=t -c user.email=t@t rebase -q origin/main`);
+  const rebased = await headSha(wt);
+  return { server, repo, wt, reviewedSha, reviewedPatch, rebased, g };
+}
+
+/** 一份可记命令的 run：gh 走假数据，git 真跑（fetch 抓 refs/pull 会失败，抓 refs/heads/main 会成功）。 */
+function makeDivergedRun({ commands, rebased }) {
+  return async (command) => {
+    commands.push(command);
+    if (command[0] === 'gh' && command[1] === 'pr' && command[2] === 'view') {
+      return { code: 0, stderr: '', stdout: JSON.stringify({ state: 'OPEN', headRefOid: rebased, url: 'https://github.com/acme/app/pull/11' }) };
+    }
+    if (command[0] === 'gh') return { code: 0, stdout: '{"state":"success"}', stderr: '' };
+    return rc(command, { timeoutMs: 60000 });
+  };
+}
+
+// 一对对照（同一个夹具，省一次 clone）：本地 main 落后 → 追平，两种状态下同一份内容都必须算出同一个
+// patch-id 并加盖。落后那侧同时断言「拿本地 main 当基线」会误判 —— 那正是四审 FAIL 的复现。
+test('#375 prHeadPatchId 基线用 origin/<base>：本地 main 落后/追平两种状态下，rebase 到新基线都算出同一份指纹', async () => {
+  const root = tempRepo('diverged');
+  try {
+    const { repo, wt, reviewedSha, reviewedPatch, rebased, g } = await makeDivergedFixture(root);
+    assert.ok(reviewedPatch, '夹具前提：能算出审校当时那份内容的 patch-id');
+    assert.notEqual(rebased, reviewedSha, '夹具前提：rebase 必须换掉 head');
+    assert.notEqual(await headSha(repo, 'main'), await headSha(repo, 'origin/main'), '夹具前提：本地 main 必须落后 origin/main');
+
+    const stampOnce = async (label) => {
+      const stored = [];
+      const store = async (dir, patch) => { stored.push(patch); return { ok: true }; };
+      const commands = [];
+      const run = makeDivergedRun({ commands, rebased });
+      const gated = { id: '296', prNumber: '11', prGateSha: 'oldsha0000000000', review: { verdict: 'PASS', headSha: reviewedSha, patchId: reviewedPatch } };
+      const res = await restampIfHeadMoved({ dir: wt, issue: gated, run, store });
+      assert.equal(res.ok, true, `${label}: ${JSON.stringify(res)}`);
+      assert.equal(res.restamped, true, `${label}: rebase 到新基线属于「内容没变」，必须照盖（否则武装后 PR 永远 Expected）`);
+      const posts = commands.filter((c) => Array.isArray(c) && c[0] === 'gh' && c.includes('POST'));
+      assert.equal(posts.length, 1, `${label}: ${JSON.stringify(posts)}`);
+      assert.ok(posts[0].includes(`repos/acme/app/statuses/${rebased}`), `${label}: 盖章对象是 rebase 后的新 head`);
+      assert.equal(stored.at(-1).prGateSha, rebased, label);
+      assert.equal(stored.at(-1).prGatePatchId, reviewedPatch, `${label}: 内容指纹不变，写回的是同一份`);
+    };
+
+    // ① 本地 main 落后（prMode 的常态）：旧口径在这份夹具上必然误判 → 正是四审 FAIL 的成因
+    assert.notEqual(patchIdOf(wt, undefined, rebased).patchId, reviewedPatch, '夹具必须能复现旧口径的误判（本地 main 落后时）');
+    await stampOnce('本地 main 落后');
+
+    // ② 本地手动追平（fetch + ff）之后：旧口径也能算对 —— 反证误判来自过期基线，不是 patch-id 本身
+    await g(`git -C "${repo}" merge -q --ff-only origin/main`);
+    assert.equal(await headSha(repo, 'main'), await headSha(repo, 'origin/main'), '夹具前提：追平后本地 main == origin/main');
+    assert.equal(patchIdOf(wt, undefined, rebased).patchId, reviewedPatch, '追平之后旧口径也能算对');
+    await stampOnce('本地 main 追平');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
