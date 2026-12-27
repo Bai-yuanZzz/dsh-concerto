@@ -16,6 +16,7 @@ import { reconcile } from '../lib/remote-sync.js';
 import { applyRemoteActions } from '../lib/watcher-remote.js';
 import { cleanupMergedPrCopies, runGithubSync } from '../lib/watcher-sync.js';
 import { runCommand as rc } from '../lib/runner.js';
+import { patchIdOf } from '../lib/concerto-worktree.js';
 import { bindRepository } from '../lib/remote-store.js';
 
 const isConstraintCli = (command) => Array.isArray(command) && String(command[1] ?? '').includes('constraint-cli');
@@ -677,45 +678,70 @@ test('#375 postGateStatus：状态落在 gh pr view 给的 headRefOid 上（不�
   assert.equal(closed.code, 'PR_NOT_OPEN', '非 OPEN 不发状态（发了也挂在没人看的 PR 上）');
 });
 
-test('#375 restampIfHeadMoved：head 变了才补盖并写回 prGateSha，head 没变一次 gh 写都不发', async () => {
-  const head = 'aaaabbbbccccdddd';
-  const stored = [];
-  const store = async (dir, patch) => { stored.push(patch); return { ok: true }; };
-  const makeRun = (value) => {
-    const commands = [];
-    const run = async (command) => {
-      commands.push(command);
-      if (command[1] === 'pr' && command[2] === 'view') {
-        return { code: 0, stderr: '', stdout: JSON.stringify({ state: 'OPEN', headRefOid: value, url: 'https://github.com/acme/app/pull/11' }) };
-      }
-      return { code: 0, stdout: '{"state":"success"}', stderr: '' };
+test('#375 restampIfHeadMoved：绑内容指纹 —— head 换了但内容等价才补盖，被追加提交就是 REVIEW_STALE 零状态', async () => {
+  const { repo, wt } = await makeRepo('restamp-bind');
+  try {
+    const reviewedSha = await headSha(wt);
+    const reviewedPatch = patchIdOf(wt).patchId;
+    assert.ok(reviewedPatch, '夹具前提：main..wt 有 diff，能算出 patch-id');
+    const stored = [];
+    const store = async (dir, patch) => { stored.push(patch); return { ok: true }; };
+    const makeRun = (value) => {
+      const commands = [];
+      const run = async (command) => {
+        commands.push(command);
+        if (command[0] === 'gh' && command[1] === 'pr' && command[2] === 'view') {
+          return { code: 0, stderr: '', stdout: JSON.stringify({ state: 'OPEN', headRefOid: value, url: 'https://github.com/acme/app/pull/11' }) };
+        }
+        if (command[0] === 'gh') return { code: 0, stdout: '{"state":"success"}', stderr: '' };
+        return { code: 1, stdout: '', stderr: 'no remote in fixture' };
+      };
+      return { run, commands };
     };
-    return { run, commands };
-  };
-  const gated = { id: '296', prNumber: '11', prGateSha: 'oldsha0000000000', review: { verdict: 'PASS' } };
-  const posts = (commands) => commands.filter((c) => Array.isArray(c) && c.includes('POST'));
+    const posts = (commands) => commands.filter((c) => Array.isArray(c) && c[0] === 'gh' && c.includes('POST'));
+    const gated = { id: '296', prNumber: '11', prGateSha: 'oldsha0000000000', review: { verdict: 'PASS', headSha: reviewedSha, patchId: reviewedPatch } };
 
-  const moved = makeRun(head);
-  const res = await restampIfHeadMoved({ dir: process.cwd(), issue: gated, run: moved.run, store });
-  assert.equal(res.ok, true, JSON.stringify(res));
-  assert.equal(res.restamped, true, 'head 变了要重盖');
-  assert.equal(res.sha, head);
-  assert.equal(posts(moved.commands).length, 1, `应补盖一次：${JSON.stringify(posts(moved.commands))}`);
-  assert.ok(posts(moved.commands)[0].includes(`repos/acme/app/statuses/${head}`), '盖章对象是新 head');
-  assert.equal(stored.at(-1).prGateSha, head, '新 sha 要写回台账');
+    // ① 同一份内容、head 换了（rebase / amend / update-branch）：patch-id 相等 → 恰好一次盖章，新 sha 与指纹一起写回
+    const amen = await rc(`git -C "${wt}" -c user.name=t -c user.email=t@t commit -q --amend --no-edit`, { timeoutMs: 60000 });
+    assert.equal(amen.code, 0, amen.stderr);
+    const rebased = await headSha(wt);
+    assert.notEqual(rebased, reviewedSha, '夹具前提：amend 之后 sha 必须变');
+    const sameContent = makeRun(rebased);
+    const stamped = await restampIfHeadMoved({ dir: wt, issue: gated, run: sameContent.run, store });
+    assert.equal(stamped.ok, true, JSON.stringify(stamped));
+    assert.equal(stamped.restamped, true, '内容等价（patch-id 相同）才允许补盖');
+    assert.equal(posts(sameContent.commands).length, 1, `应补盖一次：${JSON.stringify(posts(sameContent.commands))}`);
+    assert.ok(posts(sameContent.commands)[0].includes(`repos/acme/app/statuses/${rebased}`), '盖章对象是 PR 现在的 head');
+    assert.equal(stored.at(-1).prGateSha, rebased, '新 sha 要写回台账');
+    assert.equal(stored.at(-1).prGatePatchId, reviewedPatch, '内容指纹一起记，下次比对两个都看');
 
-  const same = makeRun(head);
-  const again = await restampIfHeadMoved({ dir: process.cwd(), issue: { ...gated, prGateSha: head }, run: same.run, store });
-  assert.equal(again.unchanged, true, 'head 没变就是不变更');
-  assert.equal(posts(same.commands).length, 0, 'head 没变不许重复盖章（会把状态史刷成噪音）');
+    // ② head 没变：一次 gh 写都不发
+    const idle = makeRun(rebased);
+    const again = await restampIfHeadMoved({ dir: wt, issue: { ...gated, prGateSha: rebased }, run: idle.run, store });
+    assert.equal(again.unchanged, true, 'head 没变就是不变更');
+    assert.equal(posts(idle.commands).length, 0, 'head 没变不许重复盖章（会把状态史刷成噪音）');
 
-  const notGated = makeRun(head);
-  const refused = await restampIfHeadMoved({ dir: process.cwd(), issue: { ...gated, review: { verdict: 'FAIL' } }, run: notGated.run, store });
-  assert.equal(refused.ok, false);
-  assert.equal(refused.code, 'NOT_GATED', '审校不是 PASS 不给新 head 盖章：那是替没审过的提交背书');
-  assert.equal(posts(notGated.commands).length, 0);
+    // ③ 审校之后又被追加了提交：patch-id 不等 → REVIEW_STALE 且零 status（HIGH：不许给没审过的内容背书）
+    writeFileSync(join(wt, 'src.txt'), 'AFTER REVIEW\n');
+    const add = await rc(`git -C "${wt}" add -A && git -C "${wt}" -c user.name=t -c user.email=t@t commit -q -m after-review`, { timeoutMs: 60000 });
+    assert.equal(add.code, 0, add.stderr);
+    const appended = await headSha(wt);
+    const staleRun = makeRun(appended);
+    const stale = await restampIfHeadMoved({ dir: wt, issue: { ...gated, prGateSha: rebased }, run: staleRun.run, store });
+    assert.equal(stale.ok, false, JSON.stringify(stale));
+    assert.equal(stale.code, 'REVIEW_STALE', '审校后被追加提交不许盖章');
+    assert.equal(posts(staleRun.commands).length, 0, '判 STALE 时一个字的状态都不发');
+
+    // ④ 审校不是 PASS：比 STALE 更早的一道，零写
+    const notGated = makeRun(appended);
+    const refused = await restampIfHeadMoved({ dir: wt, issue: { ...gated, review: { verdict: 'FAIL' } }, run: notGated.run, store });
+    assert.equal(refused.ok, false);
+    assert.equal(refused.code, 'NOT_GATED', '审校不是 PASS 不给新 head 盖章：那是替没审过的提交背书');
+    assert.equal(posts(notGated.commands).length, 0);
+  } finally {
+    cleanup(repo);
+  }
 });
-
 test('#375 postGateStatus：gh 侧失败重试一次，仍失败才报错', async () => {
   let attempts = 0;
   const run = async (command) => {

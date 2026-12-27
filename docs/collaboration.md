@@ -309,14 +309,24 @@ PR 模式里首次 PASS 落账时 PR 尚未创建，建 PR 落账后会补触发
   提交背书。非 OPEN 的 PR 不发。
 - **head 一变就要补盖**（否则「可绕过」变成「卡死」）：`gh pr update-branch`、外部往 PR 追提交、rebase 都会换掉
   `headRefOid`，而盖章只有建 PR 那一处。`restampIfHeadMoved` 读当前 head 与台账 `prGateSha` 比对：**相同就一次
-  gh 写都不发**（幂等，别把状态史刷成噪音），不同且台账审校仍是 PASS、审计非 FAIL 才重盖并更新 `prGateSha`。
-  两个调用点：`auto-merge.js` 在 `update-branch` 成功后立刻补，`code_merge` 进合并前先补一次（覆盖外部追提交）。
+  gh 写都不发**（幂等，别把状态史刷成噪音）；不同则先绑**内容指纹** —— PR 现头就是 `review.headSha` 就直接盖，
+  否则用合并闸同一套 `patchIdOf`（`git patch-id --stable`）算 PR 现头的指纹，与审校当时记的 patch-id 比对：
+  相等（`update-branch` 的 rebase、amend 这类内容等价的换头）才重盖并写回 `prGateSha` + `prGatePatchId`；
+  **不等就是 `REVIEW_STALE`，一个字的状态都不发** —— 否则「审校之后又往分支追提交」会被盖成绿的，而
+  `code_merge` 随后拒绝，人却能在网页上直接合，绕过依旧留着。同一道绑定长在 `postGateStatus` 里，所以
+  `submitPrForIssue` 那条入口也自动受约束，没有只信 `review.verdict` 的旁路。
+  两个调用点都在闸判定**之后**：`auto-merge.js` 在 `update-branch` 成功后立刻补，`code_merge` 要等
+  `mergeWorkspace` 返回 ok 且 prMode 才补（闸没过绝不对外背书）。
 - 另外两个建 PR 入口（`concerto pr`、`/concerto-watch pr`）**不走四道闸，所以不许盖章**；回执会明说「本 PR 不会有
   `gate/concerto`，必需检查生效后将无法合并，要能合并请走 `code_merge`」。
 - 状态描述要说实话：没 skip 写 `review+audit+constraints passed`；这次 `code_merge` 用了 `skipReview` /
   `skipAudit` / `skipTest` 就写 `passed with skips: skipReview, skipTest` —— GitHub 上那句话不能比实际更硬。
 - 发状态失败（`PR_READ_FAILED` / `STATUS_POST_FAILED`）自动重试一次，再失败才留 warning 与手工补发命令，不阻断开 PR。
 - 手工 `gh pr create` 的 PR 走不到这个入口 → 永远拿不到 `gate/concerto` → 分支保护直接挡住。
+- **机制天花板（说清楚，别当它更硬）**：这条状态由本机 `gh` 身份发出，所以**能 `gh pr create` 的同一个身份
+  也能 `gh api -X POST …/statuses/<sha>` 自己伪造**。它挡的是「忘了走 `code_merge`」（手工建 PR、脚本漏了闸），
+  挡不住蓄意伪造凭据的同一身份。要更强只有两条路：换成只有 CI 能写的 GitHub App / OIDC 签发身份，或把人工
+  身份与自动化身份拆开、只给后者 `statuses:write`。在那之前 `gate/concerto` 是**流程闸**，不是**信任锚**。
 
 **分支保护**（现状 vs 目标态，别把目标态写成现状）：
 
