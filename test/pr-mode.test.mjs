@@ -738,6 +738,14 @@ test('#375 restampIfHeadMoved：绑内容指纹 —— head 换了但内容等�
     assert.equal(refused.ok, false);
     assert.equal(refused.code, 'NOT_GATED', '审校不是 PASS 不给新 head 盖章：那是替没审过的提交背书');
     assert.equal(posts(notGated.commands).length, 0);
+
+    // ⑤ 台账有 headSha 但**没有** patchId：不许回落到「本地副本现头」当期望值（三审 LOW #1，二轮 HIGH 的窄口）
+    //    回落等价于拿没被审过的内容当真值 —— 本地闸（gates-merge 无 patchId 一律 STALE）随后拒合，又是「GitHub 绿、本地拒」。
+    const unbound = makeRun(appended);
+    const noPatch = await restampIfHeadMoved({ dir: wt, issue: { ...gated, review: { verdict: 'PASS', headSha: reviewedSha } }, run: unbound.run, store });
+    assert.equal(noPatch.ok, false, JSON.stringify(noPatch));
+    assert.equal(noPatch.code, 'REVIEW_STALE', '台账没记 patch-id 就证明不了审过，必须 STALE（与合并闸同口径）');
+    assert.equal(posts(unbound.commands).length, 0, '判 STALE 时一个字的状态都不发');
   } finally {
     cleanup(repo);
   }
