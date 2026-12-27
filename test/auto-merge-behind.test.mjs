@@ -144,7 +144,7 @@ test('merge 失败但 head 已落盘：下一轮仍认得这个 head（不漏成
   assert.equal(round1.reason, 'merge-command-failed');
   const persisted = spy.patches.find((patch) => patch.autoMergeHeadSha === 'def');
   assert.ok(persisted, `新 head 必须在 merge 之前落盘，实际 patches=${JSON.stringify(spy.patches)}`);
-  assert.equal(persisted.autoMergeUpdates, 1, '同一 attempt 的 update 次数要一起记');
+  assert.equal(persisted.autoMergeUpdates, 0, '看见新 head 就算这次 attempt 的盲区结束，预算归零');
 
   // 第二轮：PR head 已经是 def（我们造的），台账里有它 → 不再 identity-mismatch
   const issue = { ...ISSUE, ...persisted };
@@ -156,7 +156,7 @@ test('merge 失败但 head 已落盘：下一轮仍认得这个 head（不漏成
   assert.equal(updates, 0);
 });
 
-test('update 后重读发现真冲突：回 MERGE_CONFLICT（不是 update-branch-failed），head 照样落盘', async () => {
+test('update 后重读发现真冲突：回 MERGE_CONFLICT（不是 update-branch-failed），pending 留着等下一轮再读', async () => {
   const gh = ghDouble({ view: { code: 0, stdout: JSON.stringify({ headRefOid: 'def', mergeStateStatus: 'DIRTY', mergeable: 'CONFLICTING' }) } });
   const spy = storeSpy();
   const result = await requestAutoMerge('/repo', ISSUE, { ...PR, mergeStateStatus: 'BEHIND' },
@@ -164,7 +164,7 @@ test('update 后重读发现真冲突：回 MERGE_CONFLICT（不是 update-branc
 
   assert.equal(result.ok, false);
   assert.equal(result.reason, 'MERGE_CONFLICT');
-  assert.ok(spy.patches.some((patch) => patch.autoMergeHeadSha === 'def'), '冲突也要先认下这个 head');
+  assert.equal(spy.patches[0].autoMergePendingHead, true, '命令之前就把「我们有一棵看不见的 head」写盘');
   assert.equal(gh.calls.length, 2, 'update + 一次重读即停，不发 merge');
 });
 
@@ -180,20 +180,20 @@ test('per-attempt update 上限：已用满 2 次就回 update-limit，零命令
   assert.deepEqual(spy.patches, [], '被预算挡住时不写台账');
 });
 
-test('预算按 head 重开：作者推了新提交（head 回到 headSha）时旧计数不生效', async () => {
-  const issue = { ...ISSUE, autoMergeUpdates: 5 };
-  let updates = 0;
+test('预算归零：pending 恢复时读到了新 head，旧计数不生效（不会变成终生 2 次）', async () => {
+  const issue = { ...ISSUE, autoMergeUpdates: 2, autoMergePendingHead: true };
   const spy = storeSpy(issue);
+  const gh = ghDouble({ view: { code: 0, stdout: JSON.stringify({ headRefOid: 'def', mergeStateStatus: 'CLEAN', mergeable: 'MERGEABLE' }) } });
   const result = await requestAutoMerge('/repo', issue, { ...PR, mergeStateStatus: 'BEHIND' },
-    { ...OPTIONS, runCommand: mergeOnlyDouble('def').run, store: spy.store,
-      updateBranch: async () => { updates += 1; return { ok: true, headRefOid: 'def' }; } });
+    { ...OPTIONS, runCommand: gh.run, store: spy.store,
+      updateBranch: async () => { throw new Error('认领 head 后已是 CLEAN，不该再 update'); } });
 
-  assert.equal(result.ok, true, '新 head 是新链条，旧计数必须归零');
-  assert.equal(updates, 1);
-  assert.equal(spy.patches.find((patch) => patch.autoMergeHeadSha === 'def').autoMergeUpdates, 1);
+  assert.equal(result.ok, true, '用过 2 次也不该永远挡住：看见新 head 就是新链条');
+  assert.equal(spy.patches[0].autoMergeUpdates, 0, '看见新 head 时预算归零');
+  assert.equal(spy.patches.at(-1).autoMergeUpdates, 0);
 });
 
-test('update-branch 失败：update-branch-failed + stderr 尾巴，不排队也不写台账', async () => {
+test('update-branch 失败：update-branch-failed + stderr 尾巴，不排队；pending 留在台账上', async () => {
   const spy = storeSpy();
   const gh = ghDouble({ update: { code: 128, stderr: 'remote: Permission to acme/app denied to token' } });
   const result = await requestAutoMerge('/repo', ISSUE, { ...PR, mergeStateStatus: 'BEHIND' },
@@ -203,7 +203,7 @@ test('update-branch 失败：update-branch-failed + stderr 尾巴，不排队也
   assert.equal(result.reason, 'update-branch-failed');
   assert.match(result.stderrTail, /Permission to acme\/app denied/);
   assert.deepEqual(gh.calls, ['gh pr update-branch 7 --repo acme/app'], '失败后不该再跑 merge');
-  assert.deepEqual(spy.patches, [], '失败不写 queued');
+  assert.deepEqual(spy.patches, [{ id: '4', autoMergeUpdates: 1, autoMergePendingHead: true }], '只在命令之前写 pending，不写 queued');
 });
 
 test('回读失败：reread-failed（与 update-branch-failed 区分）+ stderr 尾巴，重读有上限', async () => {
@@ -217,7 +217,36 @@ test('回读失败：reread-failed（与 update-branch-failed 区分）+ stderr 
   assert.match(result.stderrTail, /502/);
   assert.equal(gh.calls.length, 4, '1 次 update + 3 次重读（REREAD_ATTEMPTS），然后停');
   assert.equal(gh.calls.filter((cmd) => cmd === VIEW_CMD).length, 3);
-  assert.deepEqual(spy.patches, []);
+  assert.equal(spy.patches[0].autoMergePendingHead, true, '半步也必须留痕（上一轮审校的中危就是这里漏的）');
+});
+
+test('半步：update 成功但重读连续失败 → 下一轮认领 head 再排队，不 fallback 成 identity-mismatch', async () => {
+  // 第一轮：update-branch 成功（GitHub 侧 head 已变 def），但重读三次全失败 —— 这是「我们改了但还看不见」。
+  const round1 = ghDouble({ view: { code: 1, stderr: 'HTTP 502' } });
+  const spy1 = storeSpy();
+  const r1 = await requestAutoMerge('/repo', ISSUE, { ...PR, mergeStateStatus: 'BEHIND' },
+    { ...OPTIONS, runCommand: round1.run, store: spy1.store });
+  assert.equal(r1.reason, 'reread-failed');
+  const pendingPatch = spy1.patches.find((patch) => patch.autoMergePendingHead === true);
+  assert.ok(pendingPatch, `命令之前必须落盘 pending，实际 ${JSON.stringify(spy1.patches)}`);
+  assert.equal(pendingPatch.autoMergeUpdates, 1);
+
+  // 台账读回：head 仍是快照里的 abc（我们看不见 def），pending 挂着。
+  const persisted = { ...ISSUE, ...pendingPatch };
+  assert.equal(persisted.autoMergeHeadSha, undefined);
+
+  // 第二轮：pr 快照仍说 head=abc/BEHIND，但 GitHub 上已经是 def —— pending 要能继续走这条路。
+  const gh2 = ghDouble({ view: { code: 0, stdout: JSON.stringify({ headRefOid: 'def', mergeStateStatus: 'CLEAN', mergeable: 'MERGEABLE' }) } });
+  const spy2 = storeSpy(persisted);
+  const r2 = await requestAutoMerge('/repo', persisted, { ...PR, mergeStateStatus: 'BEHIND' },
+    { ...OPTIONS, runCommand: gh2.run, store: spy2.store });
+
+  assert.equal(r2.ok, true, 'pending 放行到「重读 + 认领」，所以这一轮不是 identity-mismatch');
+  assert.deepEqual(gh2.calls, [VIEW_CMD, 'gh pr merge 7 --auto --squash --repo acme/app --match-head-commit def'],
+    'pending 只放行重读，绝不拿快照里的旧 sha 直接 merge');
+  assert.equal(spy2.patches[0].autoMergeHeadSha, 'def');
+  assert.equal(spy2.patches[0].autoMergePendingHead, false, '读回 head 才结束 pending');
+  assert.equal(spy2.patches.at(-1).autoMergeHeadSha, 'def');
 });
 
 test('默认 updateBranch：update-branch 一次 → 重读 headRefOid/mergeable → 用新 sha 合并', async () => {
