@@ -156,9 +156,12 @@ test('锚体检不是自证：裸锚的段落归属猜错时按同一行号跨�
 
   const rows = checkAnchors({ sourceText: text });
   // 旧写法：只拿段落归属文件（gates-merge）当搜索空间 → 判「码不存在」假 FAIL。
-  assert.equal(rows[0].verdict, 'ok', `裸锚应跨文件命中 concerto-store.js:${line}，实得 ${rows[0].verdict}（${rows[0].detail}）`);
+  // #370：行号锚仍是行号锚 —— 跨文件定位照样要找得到（detail 点名现场），但结论降级成逐行 WARN。
+  assert.equal(rows[0].verdict, '行号锚', `裸锚应跨文件命中但记 WARN，实得 ${rows[0].verdict}（${rows[0].detail}）`);
   assert.ok(rows[0].detail?.includes(`lib/concerto-store.js:${line}`),
     `detail 应点名跨文件现场 lib/concerto-store.js:${line}，实得 ${rows[0].detail}`);
+  assert.ok(rows[0].detail?.includes('换成 path#符号'),
+    `行号锚的 detail 应提示换成符号锚，实得 ${rows[0].detail}`);
 });
 
 test('体检结果带分母口径：total / withCode / withoutCode / noAnchorNotCounted', async (t) => {

@@ -1,6 +1,7 @@
 // #296 PR 模式：仓库级 prMode 开关、code_merge 过闸后 push + 建 PR（不本地合 main）、
 // 失败留 REVIEW、重复 open PR 幂等复用、PR 合并后转 DONE + 拆副本。
 import test from 'node:test';
+import { overrideGithubFetch } from '../lib/concerto-gh-http.js';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, rmSync, existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -438,7 +439,6 @@ test('createPr 直接调用：OPEN PR 落后于本地新提交 → push 并回�
 
 test('本地自建单按 prUrl 归属轮询：PR 合并后转 DONE，脏副本不拆，下轮重试清理', async () => {
   const { repo, wt } = await makeRepo('localpr');
-  const prevFetch = globalThis.fetch;
   try {
     await bindRepository(repo, { repoId: 101, fullName: 'acme/app', defaultBranch: 'main' });
     const prMerged = {
@@ -453,11 +453,11 @@ test('本地自建单按 prUrl 归属轮询：PR 合并后转 DONE，脏副本�
       }
       return rc(command, opts);
     };
-    globalThis.fetch = async () => ({
+    overrideGithubFetch(async () => ({
       ok: true, status: 200,
       headers: { get: () => undefined },
       json: async () => [],
-    });
+    }));
     await upsertIssue(repo, {
       id: '296', prNumber: '42', prAttempt: 1,
       prUrl: 'https://github.com/acme/app/pull/42', tags: ['local-tag'],
@@ -488,7 +488,7 @@ test('本地自建单按 prUrl 归属轮询：PR 合并后转 DONE，脏副本�
     const br = await rc(['git', '-C', repo, 'show-ref', '--verify', '--quiet', 'refs/heads/issue-296'], { timeoutMs: 30000 });
     assert.notEqual(br.code, 0, '脏副本清干净后重试：本地分支已删');
   } finally {
-    globalThis.fetch = prevFetch;
+    overrideGithubFetch(null);
     cleanup(repo);
   }
 });

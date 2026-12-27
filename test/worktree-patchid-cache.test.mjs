@@ -5,18 +5,21 @@
  * ③ 写路径之后旧值失效；④ 缓存值与「关掉缓存」的参考实现逐字节同值 —— 第 ④ 条是前三条的
  * 护栏：记忆化把结果抄近路，抄错了只有对比能看出来。
  *
+ * #367：原来被记忆化的「工作区状态」已收窄成 `headShaOf`（只回 sha，不缓存）—— 见下方 ⑤/⑥ 与
+ * 本文件末尾的 linked worktree 用例。
+ *
  * 参考实现就是 #366 之前的原样（probe → merge-base → diff → patch-id），照抄在这里当对照组：
  * 不 import 被测模块，免得「两边一起改」把对照变成自证。
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, appendFileSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, appendFileSync, mkdirSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { runCommand } from '../lib/runner.js';
 import {
-  patchIdOf, worktreeState, worktreeStateCached, dropGitCache, gitSpawnCountNow, resetGitSpawnCount,
+  patchIdOf, worktreeState, headShaOf, dropGitCache, gitSpawnCountNow, resetGitSpawnCount,
 } from '../lib/concerto-worktree.js';
 import { commitWorktreePending } from '../lib/concerto-dispatch.js';
 
@@ -126,9 +129,8 @@ test('③ 写操作之后旧值失效（commitWorktreePending 的清缓存点）
   const { dir, base, head, git } = await makeRepo('write');
   try {
     writeFileSync(join(dir, 'lib', 'pending.js'), 'export const p = 3;\n');
-    const dirty = worktreeStateCached(dir);
-    assert.equal(dirty.clean, false, '写了一个文件，worktreeState 必须判脏');
-    assert.equal(worktreeStateCached(dir).clean, false, '第二次同键命中缓存，仍应判脏');
+    assert.equal(worktreeState(dir).clean, false, '写了一个文件，worktreeState 必须判脏');
+    assert.equal(headShaOf(dir).sha, head, '还没提交，HEAD 不该动');
 
     const committed = await commitWorktreePending(dir, '1', runCommand, { write_scope: ['lib/**'] });
     assert.equal(committed.ok, true, `提交副本改动失败：${committed.reason ?? ''}`);
@@ -136,9 +138,8 @@ test('③ 写操作之后旧值失效（commitWorktreePending 的清缓存点）
     const head2 = git('rev-parse', 'HEAD').trim();
     assert.notEqual(head2, head, '提交之后 HEAD 必须变');
 
-    const now = worktreeStateCached(dir);
-    assert.equal(now.sha, head2, 'worktreeState 读到的必须是新的 HEAD');
-    assert.equal(now.clean, true, '提交完之后工作区该是干净的（不许复用提交前的脏状态）');
+    assert.equal(headShaOf(dir).sha, head2, 'headShaOf 读到的必须是新的 HEAD');
+    assert.equal(worktreeState(dir).clean, true, '提交完之后工作区该是干净的');
 
     const patch = patchIdOf(dir, base, head2);
     const reference = patchIdUncached(dir, base, head2);
@@ -162,32 +163,28 @@ test('③b dropGitCache 清掉的条目必须重算', async () => {
     assert.ok(afterDrop.spawns > 0, 'dropGitCache 之后必须重算，不许还拿旧条目');
     assert.equal(afterDrop.value.patchId, cold.patchId, '重算出来的值必须与清缓存前一致（缓存没有改变语义）');
 
-    // 同一处清理也要清掉 worktreeState 的条目（一张表猜错就成了另一个洞）。
-    withTrace(() => worktreeStateCached(dir)); // 热身
-    // 命中时只剩读 HEAD 的那一次 rev-parse（sha 必须现读，否则缓存键无从谈起）。
-    assert.equal(withTrace(() => { worktreeStateCached(dir); return gitSpawnCountNow(); }), 1,
-      '热过之后 worktreeState 应只剩 1 个 rev-parse');
+    // headShaOf 没有缓存表：问一次就是一条 rev-parse，热不热身、清不清缓存都一样。
+    assert.equal(withTrace(() => { headShaOf(dir); return gitSpawnCountNow(); }), 1,
+      'headShaOf 每次固定 1 个 rev-parse（不缓存，也就不需要「热身」）');
     dropGitCache(dir);
-    assert.ok(withTrace(() => { worktreeStateCached(dir); return gitSpawnCountNow(); }) > 1,
-      'dropGitCache 之后 worktreeState 也要重算（rev-parse + status）');
+    assert.equal(withTrace(() => { headShaOf(dir); return gitSpawnCountNow(); }), 1,
+      'dropGitCache 不影响 headShaOf —— 它本来就不缓存');
 
     // 大小写不同的同一条路径也算同一棵树（#360 的 C:/D: 混用）：清理点不该因为写法不同漏掉条目。
     dropGitCache(dir.replace(/^[A-Za-z]:/, (d) => d.toUpperCase()));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('⑤ 脏树闸不吃缓存：读 clean 的路径必须走不缓存的 worktreeState', async () => {
+test('⑤ 形状级护栏：只读 sha 的入口读不到 clean，脏树真值走 worktreeState', async () => {
   const { dir } = await makeRepo('gate');
   try {
-    assert.equal(worktreeStateCached(dir).clean, true, '夹具初始应当干净');
-    // 改一个**已存在**的文件（不是新建）：根目录 mtime 与 index 都不动 —— 这正是缓存键看不见的改动。
+    assert.equal(worktreeState(dir).clean, true, '夹具初始应当干净');
+    // 改一个**已存在**的文件（不是新建）：根目录 mtime 与 index 都不动 —— 旧缓存键看不见的那种改动。
     appendFileSync(join(dir, 'lib', 'a.js'), 'export const a2 = 4;\n');
-    assert.equal(worktreeState(dir).clean, false, '闸这条路径必须看见刚改的文件（缓存版此时可能还说 clean）');
-    // 源码级护栏：把脏树闸换成缓存版的那一刻，这条就红 —— 那等于用一条闸换一次 spawn。
-    const src = readFileSync(new URL('../lib/concerto-review-record.js', import.meta.url), 'utf8');
-    assert.ok(!src.includes('worktreeStateCached'), 'concerto-review-record.js 的 REVIEW_DIRTY_COPY 闸不许用缓存版');
-    const merge = readFileSync(new URL('../lib/concerto-gates-merge.js', import.meta.url), 'utf8');
-    assert.ok(merge.includes('worktreeStateCached'), '合并闸只用 sha，应当走缓存版（改回不缓存会白丢这点收益）');
+    assert.equal(worktreeState(dir).clean, false, '闸这条路径必须看见刚改的文件');
+    // 行为断言（#367 换掉原来的源码字符串断言）：只读 sha 的入口返回对象里**没有** clean 键。
+    // 仓里已经不存在能返回 clean 的缓存版，所以不必再去匹配源码字符串 —— 形状本身就否掉了这次误用。
+    assert.deepEqual(Object.keys(headShaOf(dir)), ['sha'], 'headShaOf 只许回 sha，不许带 clean/dirty');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -234,5 +231,36 @@ test('④ 缓存值与未缓存实现逐字节同值', async () => {
     }
   } finally {
     for (const repo of [a, b, c]) rmSync(repo.dir, { recursive: true, force: true });
+  }
+});
+
+test('⑥ linked worktree（`.git` 是文件）：改文件判得脏、sha 每次现读', async () => {
+  const { dir, head, git } = await makeRepo('linked');
+  // 生产副本全是 linked worktree；索引指纹那条老路在这里走的是 `gitdir: …` 分支，最容易只测到主仓就漏掉。
+  const linked = mkdtempSync(join(tmpdir(), 'cs-linked-wt-'));
+  const lgit = (...args) => execFileSync('git', ['-C', linked, ...args], {
+    encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  try {
+    git('worktree', 'add', '-q', '-b', 'linked-wt', linked);
+    assert.ok(statSync(join(linked, '.git')).isFile(), '夹具必须是 linked worktree（.git 是个文件）');
+
+    // 改一个**已存在**的文件再 add：根目录 mtime 不动、改动落在已有子目录里。
+    appendFileSync(join(linked, 'lib', 'a.js'), 'export const a2 = 4;\n');
+    lgit('add', '-A');
+    assert.equal(worktreeState(linked).clean, false, 'linked worktree 里改过文件，必须判脏');
+    assert.equal(headShaOf(linked).sha, head, '还没提交，HEAD 应与建副本时那个 commit 相同');
+
+    lgit('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'linked work');
+    const linkedHead = lgit('rev-parse', 'HEAD').trim();
+    assert.notEqual(linkedHead, head, '夹具必须真的换了 HEAD');
+    // 旧实现要等 dropGitCache 才会看到新 sha；现在每次真读 —— 这条钉住「不许退回缓存」。
+    assert.equal(headShaOf(linked).sha, linkedHead, 'headShaOf 必须现读到 linked worktree 的新提交');
+
+    // 反证：非 git 目录 / 不存在的路径不许假装读到 sha（判不了 ≠ 通过）。
+    assert.equal(headShaOf(join(linked, 'nope')), null, '目录不存在时必须回 null');
+  } finally {
+    rmSync(linked, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true });
   }
 });
