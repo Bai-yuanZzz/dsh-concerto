@@ -62,8 +62,13 @@ jobs:
     timeout-minutes: 40
     strategy:
       fail-fast: false
+      # 分片数只影响墙钟，不影响「谁跑哪些文件」：选文件用稳定哈希 % 片数，
+      # 片数由这里决定，脚本经 ${{ strategy.job-total }} 收到。
+      # 为什么是 6 而不是 3：稳定哈希按文件数均分，而 160 个文件的耗时差 2–5 倍，
+      # 实测 3 片 = 255.7s/410.5s/180.9s，最慢一片把墙钟顶到 8m20s；6 片时单件最多
+      # 33 个文件，稳定哈希下最慢片约 4min（实测见 changelog.d/373.md）。
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@v4
         with:
