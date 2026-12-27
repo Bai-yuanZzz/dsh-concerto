@@ -30,7 +30,10 @@ async function makeRepo(tag) {
   assert.equal(init.code, 0, `git 不可用：${init.stderr}`);
   // gate: safe dir 是 mkdtempSync 现建的临时目录
   // #358：建仓这几行改 argv（shell:false）；历史调用点仍传字符串，照原样过 shell。
-  const git = (args) => runCommand(Array.isArray(args) ? ['git', '-C', dir, ...args] : `git -C "${dir}" ${args}`, { cwd: dir, timeoutMs: 60000 });
+  const git = (args) => {
+    assert(Array.isArray(args), 'git 只接 argv 数组：字符串形状要过 shell，正是本单要拆掉的东西');
+    return runCommand(['git', '-C', dir, ...args], { cwd: dir, timeoutMs: 60000 });
+  };
   writeFileSync(join(dir, '.gitignore'), '.Concerto/\n');
   writeFileSync(join(dir, 'README.md'), 'BASE\n');
   await git(['add', '-A']);
