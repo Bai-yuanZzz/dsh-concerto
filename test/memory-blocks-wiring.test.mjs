@@ -19,6 +19,7 @@ import { resolveArchiveRoot } from '../lib/memory-blocks.js';
 import { loadArchive, queryMemoryBlocks, readEventBySeq } from '../lib/memory-blocks-read.js';
 import { projectHostSessionLog, readSessionLog, rebuild, sessionProjectionNeeded, writeProjection } from '../lib/memory-blocks-store.js';
 import { createTools } from '../lib/tools.js';
+import { realpathNative } from '../lib/path-canonical.js';
 
 const SECRET = '机密正文_绝不落盘_318w';
 
@@ -141,7 +142,7 @@ test('① 结算自动投影：plain 宿主日志落进 archive/index（I1 无�
       assert.equal(sessionProjectionNeeded(dir, logPath), false, '投影后未过期');
 
       // 写侧在副本 cwd、读侧主仓 root 仍同根
-      assert.equal(resolveArchiveRoot(worktree), archiveRoot, 'worktree cwd 剪回主仓同根');
+      assert.equal(realpathNative(resolveArchiveRoot(worktree)), realpathNative(archiveRoot), 'worktree cwd 剪回主仓同根');
       const fromCopy = projectHostSessionLog(worktree, workerId);
       assert.equal(fromCopy.root, archiveRoot, '副本 cwd 写侧落主仓 archive');
       const q = queryMemoryBlocks(dir, { q: 'auto' });

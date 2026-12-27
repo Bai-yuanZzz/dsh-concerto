@@ -22,6 +22,7 @@ import { runCommand } from '../lib/runner.js';
 import { dispatchIssue, prepareIssue } from '../lib/concerto-dispatch.js';
 import { getIssue, upsertIssue } from '../lib/concerto-store.js';
 import { clearMarks, markChild } from '../lib/session-roles.js';
+import { realpathNative } from '../lib/path-canonical.js';
 
 async function git(cwd, args) {
   // gate: safe cwd 是 mkdtempSync 现建的临时仓库；args 全是本文件硬编码串
@@ -174,7 +175,7 @@ test('#220 ④ 副本目录在、但挂在别的分支上 → 仍判不可用并
     assert.equal(r.ok, true, JSON.stringify(r));
     assert.equal(r.copyCode, 'COPY_REBUILT', `挂在别的分支上的副本不算可用：${JSON.stringify(r)}`);
     const own = join(dir, '.Concerto', 'worktrees', `issue-${id}`);
-    assert.equal(r.worktree, own, '重建回本单自己的路径');
+    assert.equal(realpathNative(r.worktree), realpathNative(own), '重建回本单自己的路径');
     assert.ok(existsSync(join(own, '.git')));
     const row = await getIssue(dir, id);
     assert.equal(row.worktree, own, '台账指针已改回本单副本');
