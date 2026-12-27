@@ -335,6 +335,19 @@ test('DIRTY：判 conflicts，连 update-branch 都不跑', async () => {
   assert.deepEqual(spy.patches, []);
 });
 
+test('mergeable=UNKNOWN：判 mergeable-unknown（不是 conflicts），零命令零 update', async () => {
+  const spy = storeSpy();
+  let updates = 0;
+  const run = async (argv) => { throw new Error(`不该跑命令：${argv.join(' ')}`); };
+  const result = await requestAutoMerge('/repo', ISSUE, { ...PR, mergeable: 'UNKNOWN', mergeStateStatus: 'BEHIND' },
+    { ...OPTIONS, runCommand: run, store: spy.store, updateBranch: async () => { updates += 1; return { ok: true, headRefOid: 'def' }; } });
+
+  assert.equal(result.ok, false);
+  assert.equal(result.reason, 'mergeable-unknown', 'GitHub 还在算的时候说「冲突」是假话');
+  assert.equal(updates, 0);
+  assert.deepEqual(spy.patches, [], 'UNKNOWN 不算我们的 head，也不写台账');
+});
+
 test('读 PR 必带 mergeStateStatus：少了它 BEHIND 分支永远走不到', async () => {
   const argv = [];
   const read = await fetchPrByNumber('acme/app', 7, async (args) => {
