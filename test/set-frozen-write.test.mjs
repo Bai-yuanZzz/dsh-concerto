@@ -143,3 +143,41 @@ test('正常态换绑（正例）不受影响：台账真换、真置 RUNNING，
     unmarkChild(newChild, { issue: '400f3' });
   }
 });
+
+// #400 合并 main（#396）后的串联反证：两段守卫按**字段类别**各判各的，同一笔里谁都不放行。
+// 删掉 store 的 writeScopeGate 身份判断 ⇒ 第一段变绿；把 isFrozenStatus 换回不判 ⇒ 第二段变绿。
+test('写域闸与冻结闸串起来：子会话一笔改 status+write_scope 两段都拒，主管各走各的才落盘', async () => {
+  const dir = await makeRepo('400f4', 'TRIAGING');
+  const deps = makeDeps();
+  // 子会话（会话头是 subagent 派生）：两段守卫都不认它。
+  const CHILD = { agent: { id: 'cs-400-chain', session: { header: { id: 'cs-400-chain', parentSession: 'root-400', origin: 'subagent' } } } };
+  try {
+    // 先由主管给一个基线写域，否则 `[]` → 非空是「收紧」，写域闸按设计放行。
+    const base = await set(dir, deps, '400f4', { write_scope: ['lib/**'] }, { agent: ROOT_AGENT });
+    assert.notEqual(base.ok, false, JSON.stringify(base));
+    const before = await getIssue(dir, '400f4');
+    assert.deepEqual(before.write_scope, ['lib/**']);
+
+    const wide = await set(dir, deps, '400f4', { status: 'RUNNING', write_scope: ['**'] }, CHILD);
+    const afterWide = await getIssue(dir, '400f4');
+    assert.equal(wide.ok, false, `子会话扩写域必须拒：${JSON.stringify(wide)}`);
+    assert.equal(wide.code, 'WRITE_SCOPE_IDENTITY_UNKNOWN', JSON.stringify(wide));
+    assert.deepEqual(afterWide.write_scope, ['lib/**'], '被拒的写域一个字都不许改');
+    assert.equal(afterWide.status, 'TRIAGING', '同一笔里的 status 也不许跟着落');
+
+    // 第二段单独反证：只改 status（不碰写域）也该被冻结闸拦下。
+    const exit = await set(dir, deps, '400f4', { status: 'RUNNING' }, CHILD);
+    assert.equal(exit.ok, false, `冻结态出边只认主 Agent：${JSON.stringify(exit)}`);
+    assert.equal(exit.code, 'REOPEN_APPROVAL_REQUIRED', JSON.stringify(exit));
+    assert.equal((await getIssue(dir, '400f4')).status, 'TRIAGING');
+
+    // 主管两段都过：证明两段守卫各看自己的字段类别，没有互相顶掉。
+    const mainExit = await set(dir, deps, '400f4', { status: 'RUNNING' }, { agent: ROOT_AGENT });
+    assert.notEqual(mainExit.ok, false, JSON.stringify(mainExit));
+    assert.equal((await getIssue(dir, '400f4')).status, 'RUNNING');
+    const audit = (await getIssue(dir, '400f4')).writeScopeAudit;
+    assert.ok(Array.isArray(audit) && audit.length >= 1, '主管改写域要留痕（#396 的 writeScopeAudit）');
+  } finally {
+    unmarkChild('cs-400-chain', { issue: '400f4' });
+  }
+});
