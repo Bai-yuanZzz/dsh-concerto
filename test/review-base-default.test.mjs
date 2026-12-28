@@ -206,3 +206,24 @@ test('#383 (b) 判定引擎基线：origin/HEAD→develop 时给 develop 的 mer
     rmSync(fx.root, { recursive: true, force: true });
   }
 });
+
+test('#383 origin/HEAD 悬空（远端删过默认分支 / fetch --prune 清过跟踪分支）→ 回落 origin/main，不是 BASE_NOT_FOUND', async () => {
+  const fx = await makeDevelopRepo('dangling-head');
+  try {
+    // 悬空 symref：头名指着一条远端已经不存在的分支。旧版（只留 headName）在这里报 BASE_NOT_FOUND，
+    // 写侧恒落 UNKNOWN: → 闸侧恒 REVIEW_UNVERIFIED → 整仓拒合并，而 main 其实好好地在。
+    // gate: safe repo 是 mkdtempSync 现建的临时目录
+    await fx.g('symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/gone', fx.repo);
+    assert.equal((await fx.g('symbolic-ref --short refs/remotes/origin/HEAD', fx.repo)).trim(), 'origin/gone');
+    assert.equal((await fx.g('branch -r --list origin/gone', fx.repo)).trim(), '', '夹具前提：origin/gone 是悬空的（没有这条分支）');
+    assert.notEqual((await fx.g('branch -r --list origin/main', fx.repo)).trim(), '', '夹具前提：origin/main 在');
+
+    dropGitCache(fx.repo);
+    const resolved = reviewBaseRef(fx.repo, {});
+    assert.equal(resolved.ok, true, '悬空 symref 必须回落，不能整仓拒合并：' + JSON.stringify(resolved));
+    assert.equal(resolved.ref, 'origin/main', 'origin/HEAD 探不到时回落 main / master，与 #383 之前一致');
+    assert.equal(resolved.baseNote, undefined, '悬空的头名不是这条基线的由来，不能写成 baseNote');
+  } finally {
+    rmSync(fx.root, { recursive: true, force: true });
+  }
+});
