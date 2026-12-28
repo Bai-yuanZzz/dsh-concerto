@@ -67,28 +67,40 @@ async function settleReviewer(issueId, { seedStart, status = 'REVIEW', seedRevie
   }
   clearMarks();
   const reviewerId = `rev-${issueId}`;
-  // issue 字段必须显式给：否则 markChild 会从 cwd（...\worktrees\issue-187）回推出 187，
-  // unmarkSettled 按归属校验会对不上而拒绝抹除，测试就变成在测别的规则了。
-  markChild(reviewerId, { role: 'reviewer', issue: issueId, parentId: `p-${issueId}`, label: `issue:${issueId}` });
   const settles = [];
+  const children = new Map();
   const { handleChildEnd } = createChildEnd({
     ctx: { get: () => undefined, logger: { info() {}, debug() {}, warn() {} } },
     config: { autoMerge: false },
-    CONCERTO_CHILDREN: new Map([[reviewerId, { dir, issueIds: [issueId] }]]),
+    CONCERTO_CHILDREN: children,
     trackConcertoChild: () => {},
     executorFor: () => ({ adapter: 'fake', caps: {}, start: async () => ({ childId: 'x' }), send: async () => {}, list: async () => [], isLive: () => false }),
     makeMemoryFor: () => (async () => ''),
     autoMergeAfterPass: async (...args) => { settles.push(args); },
     ...(getIssueImpl ? { getIssue: getIssueImpl } : {}),
   });
-  let settleError = null;
-  const settle = handleChildEnd({
-    childId: reviewerId,
-    lastAssistantMessage: `审校完毕，全文见下。\n\nVERDICT: ${verdict}`,
-    stopReason: 'end_turn',
-  }).catch((error) => { settleError = error; });
-  await settle;
-  return { dir, row: await getIssue(dir, issueId), settleError, reviewerId, autoMerged: settles.length };
+  // issue 字段必须显式给：否则 markChild 会从 cwd（...\worktrees\issue-187）回推出 187，
+  // unmarkSettled 按归属校验会对不上而拒绝抹除，测试就变成在测别的规则了。
+  // worktree 与生产派单一致（tools-concerto-dispatch 传 result.worktree）：#402 的二次结算
+  // 要靠登记重建 (dir, issue)，没有 worktree 就重建不出台账目录。
+  const attach = (childId) => {
+    markChild(childId, {
+      role: 'reviewer', issue: issueId, parentId: `p-${issueId}`, label: `issue:${issueId}`, worktree: prepared.worktree,
+    });
+    children.set(childId, { dir, issueIds: [issueId] });
+  };
+  const settleAs = async (childId, text) => {
+    let error = null;
+    await handleChildEnd({ childId, lastAssistantMessage: text, stopReason: 'end_turn' })
+      .catch((e) => { error = e; });
+    return error;
+  };
+  attach(reviewerId);
+  const settleError = await settleAs(reviewerId, `审校完毕，全文见下。\n\nVERDICT: ${verdict}`);
+  return {
+    dir, issueId, row: await getIssue(dir, issueId), settleError, reviewerId, autoMerged: settles.length,
+    settleAs, attach,
+  };
 }
 
 function cleanup(dir) {
@@ -116,10 +128,11 @@ test('#187 VERDICT 解析出来了但 issue.review 没落账 → 结算失败，
     assert.match(String(row?.reviewNote ?? ''), /审校结论未落账/, 'reviewNote 仍要提示（#194 的可见性不许回退）');
     const progress = (Array.isArray(row?.progress) ? row.progress : []).map((p) => String(p?.text ?? '')).join('\n');
     assert.match(progress, /审校结论未落账（REVIEW_UNBOUND）/, `progress 也要留痕：${progress}`);
-    // 清理不能被跳过：登记还在盘上会让下一轮换绑判成 LIVE 冲突。
-    assert.equal(markOf(reviewerId) ?? null, null, '会话登记必须已抹掉');
-    // 抹除成功就不该有墓碑：墓碑是「抹不掉」时的覆盖层，两者不该同时出现。
-    assert.equal(isTombstoned(reviewerId), false, '抹掉了就不许再留墓碑');
+    // #402：元角色结算后登记改「留档」不再抹除（留档才判得出这份结论是谁写的、二次结算才重建得出目录）。
+    // 「清理不能被跳过」这条要求没变 —— 只是从「键消失」变成「键带上 settledAt 且仍挡复用」。
+    assert.ok(markOf(reviewerId)?.settledAt, '元角色登记要留档（settledAt），不许再无痕抹掉');
+    // 正常留档就不该有墓碑：墓碑是「连留档都失败」时的覆盖层，两者不该同时出现。
+    assert.equal(isTombstoned(reviewerId), false, '正常留档就不许再留墓碑');
   } finally {
     cleanup(dir);
   }
@@ -154,7 +167,7 @@ test('#330 审校结算读台账失败 → 不当成非 REVIEW，走 REVIEW_WRIT
     assert.equal(row?.review?.verdict, undefined, '没读到台账不许乱写 review 结论（既有的 startedAt 事实保留）');
     const progress = (Array.isArray(row?.progress) ? row.progress : []).map((p) => String(p?.text ?? '')).join('\n');
     assert.match(progress, /审校结论未落账（REVIEW_WRITE_FAILED）/, `progress 也要留痕：${progress}`);
-    assert.equal(markOf(reviewerId) ?? null, null, '会话登记必须已抹掉（清理不能被跳过）');
+    assert.ok(markOf(reviewerId)?.settledAt, '会话登记必须留档结算（清理不能被跳过，#402）');
   } finally {
     cleanup(dir);
   }
@@ -240,6 +253,66 @@ test('#376 同一棵树上的 FAIL 同样推翻放行（放行只因看到 PASS 
     assert.equal(row?.review?.verdict, 'FAIL', JSON.stringify(row?.review));
     assert.equal(row?.status, 'REVIEW', `FAIL 必须把放行打掉、回到可返工的位置：${row?.status}`);
     assert.match(progressText(row), /推翻此前的放行/, '要说清是谁推翻了放行');
+  } finally {
+    cleanup(dir);
+  }
+});
+
+// #402 现场：审校会话结算完，主管回头补一句 `TEST-COVERAGE: executed=…` 让它再结算一次（回冲机制的
+// 第二条腿）。旧实现第二次结算时在飞表已删、登记也已被 unmarkSettled 抹掉，
+// `entryFromMark` 判不出 (issue, dir) → 整轮「本轮结算跳过」，报告进了对话却永远进不了台账。
+test('#402 同一审校会话二次结算 → 覆盖 review.report，上一轮报告留进 history', async () => {
+  const { dir, row: first, reviewerId, settleAs, issueId } = await settleReviewer('402a', { seedStart: true });
+  try {
+    assert.equal(first?.review?.verdict, 'PASS', JSON.stringify(first?.review));
+    assert.doesNotMatch(String(first?.review?.report ?? ''), /TEST-COVERAGE/, '第一轮故意不带覆盖率声明');
+    assert.equal(first?.review?.rounds, 1, '第一轮记 round 1');
+    // 第二次结算：同一个会话、同一张单、同一棵树。
+    const settleError = await settleAs(reviewerId, `补上覆盖率声明：\n\nTEST-COVERAGE: executed=3/3\n\nVERDICT: PASS`);
+        const row = await getIssue(dir, issueId);
+    assert.equal(settleError, null, `二次结算不该失败：${settleError?.message}`);
+    assert.match(String(row?.review?.report ?? ''), /TEST-COVERAGE: executed=3\/3/, `新报告必须覆盖旧报告：${row?.review?.report}`);
+    assert.equal(row?.review?.verdict, 'PASS');
+    assert.equal(row?.review?.by, reviewerId, '作者身份保持同一个审校会话');
+    assert.equal(row?.review?.rounds, 2, `轮次要往上记：${row?.review?.rounds}`);
+    // 覆盖不是丢弃：上一轮的结论原文必须还在台账里（谁说过什么，事后要查得到）。
+    assert.equal(row?.review?.history?.length, 1, JSON.stringify(row?.review?.history));
+    assert.equal(row.review.history[0].report, first.review.report, '历史里是第一轮原文');
+    assert.equal(row?.reviewWriteFailed, undefined, '成功的二次结算不许留失败档');
+  } finally {
+    cleanup(dir);
+  }
+});
+
+// 护栏②：已结算的审校结论只许**它自己**补写。换一个审校会话去覆盖 = 冒写别人的结论。
+test('#402 换一个审校会话覆盖已结算的结论 → 拒 REVIEW_OWNED_BY_OTHER', async () => {
+  const { dir, row: first, reviewerId, settleAs, attach, issueId } = await settleReviewer('402b', { seedStart: true });
+  try {
+    assert.equal(first?.review?.by, reviewerId);
+    attach('rev-402b-other');
+    const settleError = await settleAs('rev-402b-other', '我审了，\n\nVERDICT: FAIL');
+    const row = await getIssue(dir, issueId);
+    assert.equal(row?.review?.by, reviewerId, `结论作者不许被别会话顶掉：${row?.review?.by}`);
+    assert.equal(row?.review?.verdict, 'PASS', '别人的 FAIL 不许覆盖已结算的 PASS');
+    assert.match(String(row?.reviewWriteFailed?.reason ?? ''), /REVIEW_OWNED_BY_OTHER/, `拒因要写明归属：${row?.reviewWriteFailed?.reason}`);
+    assert.equal(settleError?.code, 'REVIEW_WRITE_FAILED', '没写进台账这一轮就算失败（#187 同一条纪律）');
+  } finally {
+    cleanup(dir);
+  }
+});
+
+// 护栏③：台账上那份结论绑的不是现在这棵树 → 同一个会话也不许把新结论盖上去。
+test('#402 上一份结论绑的不是这棵树 → 拒 REVIEW_STALE', async () => {
+  const { dir, row, settleError } = await settleReviewer('402c', {
+    seedStart: true,
+    // 起点 sha 与现在 HEAD 一致（区间没漂），但上一份结论自称审的是另一棵树。
+    seedReview: () => ({ verdict: 'PASS', by: 'rev-402c', at: new Date().toISOString(), headSha: 'b'.repeat(40) }),
+  });
+  try {
+    assert.equal(row?.review?.verdict, 'PASS');
+    assert.equal(row?.review?.headSha, 'b'.repeat(40), '没落账就不许改绑到新树');
+    assert.match(String(row?.reviewWriteFailed?.reason ?? ''), /REVIEW_STALE/, `拒因要写明是换树：${row?.reviewWriteFailed?.reason}`);
+    assert.equal(settleError?.code, 'REVIEW_WRITE_FAILED', '没写进台账这一轮就算失败');
   } finally {
     cleanup(dir);
   }
