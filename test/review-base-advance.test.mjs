@@ -32,17 +32,18 @@ async function fixture(tag, branchEdit = (s) => s.replace('2\n', '')) {
   const dir = mkdtempSync(join(tmpdir(), `cs-base-adv-${tag}-`));
   const remote = mkdtempSync(join(tmpdir(), `cs-base-adv-${tag}-remote-`));
   const git = async (args, cwd = dir) => {
-    const r = await runCommand(`git -C "${cwd}" ${args}`, { cwd, timeoutMs: 60000 });
-    assert.equal(r.code, 0, `git ${args} 失败（exit ${r.code}）：${r.stderr || r.stdout}`);
+    const argv = Array.isArray(args) ? args : String(args).trim().split(/\s+/);
+    const r = await runCommand(['git', '-C', cwd, ...argv], { cwd, timeoutMs: 60000 });
+    assert.equal(r.code, 0, `git ${argv.join(' ')} 失败（exit ${r.code}）：${r.stderr || r.stdout}`);
     return String(r.stdout ?? '');
   };
-  assert.equal((await runCommand(`git init -q -b main "${dir}"`, { cwd: tmpdir(), timeoutMs: 60000 })).code, 0);
-  assert.equal((await runCommand(`git init -q --bare "${remote}"`, { cwd: tmpdir(), timeoutMs: 60000 })).code, 0);
+  assert.equal((await runCommand(['git', 'init', '-q', '-b', 'main', dir], { cwd: tmpdir(), timeoutMs: 60000 })).code, 0);
+  assert.equal((await runCommand(['git', 'init', '-q', '--bare', remote], { cwd: tmpdir(), timeoutMs: 60000 })).code, 0);
   writeFileSync(join(dir, '.gitignore'), '.Concerto/\n');
   writeFileSync(join(dir, 'doc.txt'), BASE);
   await git('add -A');
   await git('-c user.name=t -c user.email=t@t commit -q -m base');
-  await git(`remote add origin "${remote}"`);
+  await git(['remote', 'add', 'origin', remote]);
   await git('push -q -u origin main');
 
   const prepared = await prepareIssue({ dir, issue: { id: '9393', title: 'x', folders: ['src'] }, runCommand });
@@ -94,7 +95,7 @@ test('副本 origin/main 引用比实际并入的主干旧 → 抓新基线后�
     // 只在副本里把远端跟踪分支回滚到主干前进之前：模拟「GitHub 那边 update-branch 并了主干，本地还没 fetch」。
     const before = (await f.git('rev-parse origin/main~1')).trim();
     assert.notEqual(before, fresh, '夹具前提：主干确实前进了一次');
-    await f.git(`update-ref refs/remotes/origin/main ${before}`, f.wt);
+    await f.git(['update-ref', 'refs/remotes/origin/main', before], f.wt);
     const stale = patchIdOf(f.wt, f.reviewed.review.patchBase);
     assert.notEqual(stale.patchId, f.reviewed.review.patchId, '引用旧了，patch-id 确实被别人的改动带偏');
 
