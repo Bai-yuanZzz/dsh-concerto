@@ -17,13 +17,24 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { writeFileAtomic } from '../lib/fs-lock.js';
-import { applyEntries } from '../lib/codex-config-toml.js';
+import { applyEntries, tablePathOf } from '../lib/codex-config-toml.js';
 
 const SERVER = 'mcp_servers.concerto';
 const HEADERS = `${SERVER}.http_headers`;
 const DEFAULT_URL = 'http://127.0.0.1:18777/mcp';
 /** codex-cli 0.178 的合法值（本机 `codex mcp get` 读非法值时回显枚举）。 */
 const APPROVAL_MODES = ['auto', 'prompt', 'writes', 'approve'];
+
+/**
+ * 取旗标后面的值。缺值（末尾、空串、后面紧跟另一个旗标）当场报错 —— 否则 `undefined` 会被当成
+ * 真值往上走：`--token` 写出字面 `Bearer undefined`（还被 mask() 打成 `****`，日志像是成功），
+ * `--file` 静默回落去改用户的全局配置。
+ */
+function takeValue(argv, i, flag) {
+  const value = argv[i + 1];
+  if (value === undefined || value === '' || value.startsWith('--')) throw new Error(`${flag} 缺少取值`);
+  return value;
+}
 
 function parseArgs(argv) {
   const opts = {
@@ -38,15 +49,15 @@ function parseArgs(argv) {
   };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
-    if (a === '--url') opts.url = argv[++i];
-    else if (a === '--token-env') opts.tokenEnv = argv[++i];
-    else if (a === '--token') opts.token = argv[++i];
-    else if (a === '--agent') opts.agent = argv[++i];
-    else if (a === '--approval-mode') opts.approvalMode = argv[++i];
-    else if (a === '--file') opts.file = argv[++i];
-    else if (a === '--dry') opts.dry = true;
+    if (a === '--dry') opts.dry = true;
     else if (a === '--force') opts.force = true;
     else if (a === '--help' || a === '-h') opts.help = true;
+    else if (a === '--url') { opts.url = takeValue(argv, i, a); i += 1; }
+    else if (a === '--token-env') { opts.tokenEnv = takeValue(argv, i, a); i += 1; }
+    else if (a === '--token') { opts.token = takeValue(argv, i, a); i += 1; }
+    else if (a === '--agent') { opts.agent = takeValue(argv, i, a); i += 1; }
+    else if (a === '--approval-mode') { opts.approvalMode = takeValue(argv, i, a); i += 1; }
+    else if (a === '--file') { opts.file = takeValue(argv, i, a); i += 1; }
     else throw new Error(`未知参数：${a}`);
   }
   if (opts.help) return opts;
@@ -87,19 +98,19 @@ function printPlan(plan) {
   for (const item of plan.conflicts) console.log(`! [${item.table}] ${item.key}: 现有 ${mask(item.from)} ≠ 期望 ${mask(item.to)}`);
 }
 
-/** 只用环境变量供 token 时，旧的字面 Authorization 会让两处口径并存 —— 提示由人来删。 */
-function staleLiteralAuthorization(before) {
-  const lines = before.split(/\r?\n/);
+/** 换 token 口径时，旧口径那个键本模块删不掉（模块没有删键能力）—— 提示由人来删，别让两处并存。 */
+function staleTokenKey(before, opts) {
+  const [table, key] = opts.token !== null ? [SERVER, 'bearer_token_env_var'] : [HEADERS, 'Authorization'];
   let inTable = false;
-  for (const line of lines) {
-    const header = /^\s*\[([^[\]]+)\]\s*(?:#.*)?$/.exec(line);
-    if (header) {
-      inTable = header[1].replace(/["'\s]/g, '') === HEADERS;
+  for (const line of before.split(/\r?\n/)) {
+    const path = tablePathOf(line);
+    if (path !== null) {
+      inTable = path === table;
       continue;
     }
-    if (inTable && /^\s*"?'?Authorization"?'?\s*=/.test(line)) return true;
+    if (inTable && new RegExp(`^\\s*"?'?${key}"?'?\\s*=`).test(line)) return { table, key };
   }
-  return false;
+  return null;
 }
 
 function printNextSteps(opts) {
@@ -134,8 +145,9 @@ async function main() {
     process.exitCode = 1;
     return;
   }
-  if (opts.token === null && staleLiteralAuthorization(before)) {
-    console.log(`提示：[${HEADERS}] 里已有字面 Authorization（本次不改它）；若已改用环境变量，请手工删掉那行，别让两处口径并存。`);
+  const stale = staleTokenKey(before, opts);
+  if (stale) {
+    console.log(`提示：[${stale.table}] 里仍有 ${stale.key}（本次不改它，本工具不删键）；若已换 token 口径请手工删掉那行，别让两处并存。`);
   }
   if (!plan.changed) {
     console.log(`already configured: ${file}`);

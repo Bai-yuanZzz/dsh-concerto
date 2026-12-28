@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -103,4 +103,45 @@ test('CLI（真实进程）：写盘 → already configured → 冲突拒写 →
 
   const badMode = run('--approval-mode', 'never');
   assert.equal(badMode.status, 1, '非法 --approval-mode 应被拒');
+});
+
+test('父表缺失、旧写法子表在：新表插在子表之前（TOML 不许子表之后再声明父表）', () => {
+  const source = '[mcp_servers.concerto.http_headers]\nAuthorization = "Bearer old"\n';
+  const plan = applyEntries(source, ENTRIES);
+  assert.equal(plan.changed, true);
+  const parent = plan.text.indexOf('[mcp_servers.concerto]\n');
+  const child = plan.text.indexOf('[mcp_servers.concerto.http_headers]');
+  assert.ok(parent >= 0 && parent < child, `父表不在子表之前：\n${plan.text}`);
+  assert.ok(plan.text.startsWith('[mcp_servers.concerto]\n'), `父表没落在最前：\n${plan.text}`);
+  assert.match(plan.text, /\n\n\[mcp_servers\.concerto\.http_headers\]/, '父表块与子表头之间没有空行');
+  assert.ok(plan.text.endsWith('Authorization = "Bearer old"\n'), '旧子表内容被动过');
+});
+
+test('CLI（真实进程）：旗标缺值当场非零退出，既不写盘也不回落全局配置', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'codex-config-'));
+  const file = join(dir, 'config.toml');
+
+  // --token 末尾缺值：曾经写出字面 `Bearer undefined` 且 exit 0（日志里还被 mask() 打成 Bearer ****）。
+  const noToken = spawnSync(process.execPath, [SCRIPT, '--file', file, '--token'], { encoding: 'utf8' });
+  assert.equal(noToken.status, 1, `--token 缺值应当非零退出，实际 ${noToken.status}：${noToken.stdout}`);
+  assert.match(noToken.stderr, /--token 缺少取值/);
+  assert.equal(existsSync(file), false, '--token 缺值仍写了盘');
+
+  // --file 末尾缺值：曾经静默回落到 $CODEX_HOME/config.toml，等于偷偷改用户的全局配置。
+  const noFile = spawnSync(process.execPath, [SCRIPT, '--dry', '--file'], { encoding: 'utf8', cwd: dir });
+  assert.equal(noFile.status, 1, `--file 缺值应当非零退出，实际 ${noFile.status}`);
+  assert.match(noFile.stderr, /--file 缺少取值/);
+  assert.equal(existsSync(join(dir, 'config.toml')), false, '--file 缺值回落到了默认路径');
+});
+
+test('CLI（真实进程）：换 token 口径时提示旧键仍在（不静默留下两处并存）', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'codex-config-'));
+  const file = join(dir, 'config.toml');
+  const seeded = spawnSync(process.execPath, [SCRIPT, '--file', file], { encoding: 'utf8' });
+  assert.equal(seeded.status, 0, seeded.stderr);
+
+  const switched = spawnSync(process.execPath, [SCRIPT, '--file', file, '--token', 'sk-literal', '--force'], { encoding: 'utf8' });
+  assert.equal(switched.status, 0, switched.stderr);
+  assert.match(switched.stdout, /提示：\[mcp_servers\.concerto\] 里仍有 bearer_token_env_var/, switched.stdout);
+  assert.match(readFileSync(file, 'utf8'), /Authorization = "Bearer sk-literal"/);
 });
