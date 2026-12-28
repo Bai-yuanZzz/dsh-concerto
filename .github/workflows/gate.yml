@@ -1,0 +1,54 @@
+name: gate
+
+# #393：把 `gate/concerto` 从「本地插件 POST 到 PR 头的 commit status」改成「每次都按 PR 头重算的 job」。
+#
+# 背景：那条 status 跟着 head 走 —— `gh pr update-branch`、追主干、rebase 之后旧 head 上的章不跟过去，
+# ruleset 的必需检查就永远停在 Expected，`gh pr merge` 报 "base branch policy prohibits the merge"，
+# 人只能每让 main 走一步就回本地重盖一次章。job 名必须逐字是 `gate/concerto`（ruleset 的 context 不在
+# 本单改动范围内，名字变了等于把必需检查换掉）。
+#
+# 判据不在这里写：`scripts/ci-gate.mjs` 直接 import `lib/constraint-engine.js` 的 checkDiff/formatReport，
+# 与 `code_constraints check` 同一函数、同一份判据表。yaml 只负责把参数（base / PR 正文）用 env 递进去
+# （用户可控文本一律走 env 或 context，不拼进 run 正文）。
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+# 同一个 PR 只留最新一次：新提交进来，旧的判定已经没意义，取消掉省 runner。
+concurrency:
+  group: gate-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    name: gate/concerto
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # 判 PR 头，不是 PR 的合成合并提交：闸要判的树与真合进去的那棵树一致。
+          ref: ${{ github.event.pull_request.head.sha }}
+          # 判据要 merge-base 与 base 分支历史，浅克隆拿不到。
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      # 不需要 npm ci：判据引擎只用 node 内建模块与 dist 里的常量表，不装依赖也能跑；
+      # 装了反而给「PR 改 package.json 让判据跑不起来」留了口子。
+      - name: Fetch base branch
+        shell: bash
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin "+refs/heads/$BASE_REF:refs/remotes/origin/$BASE_REF"
+      - name: Run constraint gate
+        env:
+          GATE_BASE: origin/${{ github.base_ref }}
+          # PR 正文里的机器可读写域标记（lib/concerto-pr-create.js 的 prBodyForIssue 写入）。
+          # 走 env 而不是拼进 run：正文是用户可控文本。
+          CONCERTO_PR_BODY: ${{ github.event.pull_request.body }}
+        run: node scripts/ci-gate.mjs

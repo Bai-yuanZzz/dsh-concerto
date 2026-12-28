@@ -356,10 +356,38 @@ PR 模式里首次 PASS 落账时 PR 尚未创建，建 PR 落账后会补触发
   挡不住蓄意伪造凭据的同一身份。要更强只有两条路：换成只有 CI 能写的 GitHub App / OIDC 签发身份，或把人工
   身份与自动化身份拆开、只给后者 `statuses:write`。在那之前 `gate/concerto` 是**流程闸**，不是**信任锚**。
 
+**#393：闸搬进 workflow —— `gate/concerto` 每次 PR 头重算**。commit status 挂在某一个 sha 上，PR 头
+一变（`gh pr update-branch`、追主干、rebase）旧状态就跟着旧 sha 作废，必需检查永远停在 `Expected`，
+`gh pr merge` 回一句 "base branch policy prohibits the merge" —— 人只能每让 main 走一步就重盖一次章，而「重盖」
+本身又要先 update-branch，于是同一个回执里能同时读出「失败」和「已补盖」。改法：闸由 CI 按 PR 头重算。
+
+- `.github/workflows/gate.yml`：`on: pull_request`，job id `gate` / **`name: gate/concerto`**（ruleset 的
+  context 必须逐字一致），checkout **PR 头**（`ref: …pull_request.head.sha`，不是那个合成合并提交）、
+  `fetch-depth: 0`，`concurrency` 按 PR 号 cancel-in-progress（新头取消旧判定）。不跑 `npm ci`：闸只读 git。
+- `scripts/ci-gate.mjs`：**判据表只有一份** —— 直接 import `lib/concerto-constraints.js` 的
+  `checkDiff` / `formatReport`，与 `code_constraints check` 跑的是同一个函数、同一份 `lib/constraint-defs*.js`。
+  base=`origin/<github.base_ref>`、head=HEAD；`PASS|WARN`→退出码 0，`FAIL|UNKNOWN`→1（UNKNOWN 是「判不了」，
+  与合并闸 `CONSTRAINT_UNVERIFIED` 同口径，必须红）。
+- 写域怎么到 CI：台账不进版本库，所以 `prBodyForIssue` 把 `issue.write_scope` 写进 PR 正文的机器可读标记
+  `<!-- concerto-write-scope: lib/**, docs/** -->`，CI 从 `github.event.pull_request.body` 取（`GATE_SCOPE` 可覆盖）。
+  没有标记就跳过 `outside-write-scope` 并在 stderr 说明「跳过，不是通过」。
+- 反过来：仓库里一旦有同名 job，本地**不再** POST 同 context 的 status（`gateWorkflowOf` 扫
+  `.github/workflows/*.ya?ml` 的 `name:` 行）。两个来源盖同一个 context 只会互相覆盖 —— 这正是「已补盖」
+  与 `PUSH_FAILED` 同框的来源。`restampIfHeadMoved` 直接返回 `{covered:'workflow'}`，回执不再出现「已补盖」。
+- push 前先本地并一次远端：`syncBranchForPr` 分别 `fetch` `origin/<branch>` 与 `origin/<base>`，落后就
+  `git merge`（已经是祖先就跳过，最常见的路径零成本）。non-fast-forward 这一类于是不再出现；真冲突老实报
+  `MERGE_CONFLICT`（副本留作现场，解完 `code_merge rebased=true`）。
+- 审校 PASS 的「假过期」：patch-id 的口径是 `git diff ${merge-base base HEAD} HEAD`，**base 自己不进哈希** ——
+  干净并一次主干，patch-id 不变。真正让指纹变味的是副本里 `origin/<base>` 这条引用比 PR 实际并进来的主干**旧**
+  （别人的提交被算成「本分支带了什么」）。所以比对前 `refreshReviewBase` 抓新一次并留「已刷新基线」痕迹；
+  `baseAdvanceOnly` 兜另一类（主干已落了同一处改动：合并干净、树等价，但 `base...HEAD` 什么都不剩）。
+
 **分支保护**（现状 vs 目标态，别把目标态写成现状）：
 
 - **现状**（写完这份文档、还没合 #375 时）：ruleset 的 `required_status_checks` 只有 `test`（`strict=true`，
   分支必须最新），`required_approving_review_count=0`（不用人工批准的理由见上一段）。
+- **#393 之后**：`gate/concerto` 由仓库自带的 workflow 出（check run，不是 commit status），**每个 PR 头都重算**，
+  所以「update-branch 之后检查消失」这类卡死不必再靠人工补盖。ruleset 里的 context 名一个字都不用改。
 - **目标态**（#375 合进 main、插件能在 PR 上发状态之后）：`test` + `gate/concerto` 两条必需检查都必须绿、
   分支必须最新（strict）、squash-only、linear history、无冲突。这条改动不在代码里 —— 合并后由人工对 ruleset
   做一次整份 PUT（下一次接手的人先 `gh api …/rulesets/29699797` 确认当前值，别以为跑一遍插件就自动开好了）。

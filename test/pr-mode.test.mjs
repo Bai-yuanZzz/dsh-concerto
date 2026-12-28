@@ -776,10 +776,13 @@ test('#375 postGateStatus：gh 侧失败重试一次，仍失败才报错', asyn
   assert.equal(dead.code, 'STATUS_POST_FAILED');
 });
 
-test('#375 不走四道闸的建 PR 入口：回执明说拿不到 gate/concerto', () => {
+test('#375/#393 不走四道闸的建 PR 入口：说清本地不盖章、配了同名 job 时由 CI 判', () => {
   const note = ungatedPrNote('296');
   assert.match(note, /gate\/concerto/);
-  assert.match(note, /无法合并/);
+  // #393 之前这里断言的是「它将无法合并」；闸挪进 workflow 后这句不再成立，改成两种情形分开说。
+  assert.match(note, /本地不会给 gate\/concerto 盖章/);
+  assert.match(note, /仍可合并/);
+  assert.match(note, /分支保护会卡住它/);
   assert.match(note, /code_merge id=296/);
 });
 test('#375 auto-merge：update-branch 换掉 head 后立刻给新 head 补盖 gate/concerto', async () => {
