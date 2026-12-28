@@ -1,0 +1,136 @@
+// #403：路径比较未归一做成判据（P1 形状扫）+ 短路名/长名夹具（P2 语义级反证）。
+//
+// 事故：test/git-double.mjs 里 `line.includes(dir)` 的 dir 是 `<tmp>\...\issue-397z` 前缀，
+// 替身收到的命令串在开发机是长名、在 CI 是 8.3 短名（RUNNER~1），字符串前缀相同纯属巧合 ——
+// CI 恒红、本地全绿。#397 就是这么红掉的。
+//
+// ①x.includes(os.tmpdir()) 命中 ②归一后放行 ③字面量放行 ④行级豁免放行 ⑤path.relative 放行
+// ⑥一侧路径前缀 + 另一侧整串命令：仍命中（这是事故形态本身）
+// ⑦dir === process.cwd() 命中；两个同源路径变量比较不命中（收窄的误报面）
+// ⑧P2：assertPathAgnostic 必须能在未归一的比较上红、在归一的比较上绿
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+
+import { BUILTIN } from '../lib/constraint-defs.js';
+import { checkDiff } from '../lib/constraint-engine.js';
+import { GIT_STDIO } from '../lib/constraint-util.js';
+import { assertPathAgnostic } from './fixtures/path-forms.mjs';
+
+const sh = (dir, ...args) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', stdio: GIT_STDIO });
+
+/** 真 git 仓（空基线提交）：写进去的文件在 checkDiff 里就是「全新增行」。 */
+function makeRepo(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'cs-path-cmp-'));
+  sh(dir, 'init', '-q', '-b', 'main');
+  sh(dir, 'config', 'user.email', 'pcmp@example.com');
+  sh(dir, 'config', 'user.name', 'pcmp');
+  sh(dir, 'commit', '-q', '--allow-empty', '-m', 'base');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function put(dir, path, text) {
+  mkdirSync(dirname(join(dir, path)), { recursive: true });
+  writeFileSync(join(dir, path), text, 'utf8');
+}
+
+/** 真跑一次 checkDiff，只取 path-cmp-unnormalized 命中（path:line 形式，好断言行号）。 */
+function cmpHits(dir) {
+  return checkDiff(dir, { scope: ['**'], constraints: BUILTIN }).hits
+    .filter((h) => h.id === 'path-cmp-unnormalized')
+    .map((h) => `${h.path}:${h.line}`);
+}
+
+test('① 一侧是 os.tmpdir()、另一侧整串命令 → 命中', (t) => {
+  const dir = makeRepo(t);
+  put(dir, 'lib/a.js', [
+    "import os from 'node:os';",
+    'export const hit = (line) => line.includes(os.tmpdir());',
+    '',
+  ].join('\n'));
+  assert.deepEqual(cmpHits(dir), ['lib/a.js:2']);
+});
+
+test('② 归一后（path.resolve）放行', (t) => {
+  const dir = makeRepo(t);
+  put(dir, 'lib/a.js', [
+    "import os from 'node:os';",
+    "import path from 'node:path';",
+    'export const ok = (line) => line.includes(path.resolve(os.tmpdir()));',
+    '',
+  ].join('\n'));
+  assert.deepEqual(cmpHits(dir), []);
+});
+
+test('③ 另一侧是字符串字面量 → 放行（与路径无关）', (t) => {
+  const dir = makeRepo(t);
+  put(dir, 'lib/a.js', [
+    'export const isHook = (mode) => mode === "preToolUse";',
+    'export const hasSlash = (line) => line.startsWith("/");',
+    '',
+  ].join('\n'));
+  assert.deepEqual(cmpHits(dir), []);
+});
+
+test('④ 行级豁免注释 // path-cmp: literal 放行', (t) => {
+  const dir = makeRepo(t);
+  put(dir, 'lib/a.js', [
+    'export function f(line, dir) {',
+    '  return line.includes(dir); // path-cmp: literal —— 另一侧确实是字面量',
+    '}',
+    '',
+  ].join('\n'));
+  assert.deepEqual(cmpHits(dir), []);
+});
+
+test('⑤ path.relative(a, b) === "" 放行（这正是不写 path.resolve 的正解）', (t) => {
+  const dir = makeRepo(t);
+  put(dir, 'lib/a.js', [
+    "import path from 'node:path';",
+    'export const same = (a, b) => path.relative(a, b) === "";',
+    '',
+  ].join('\n'));
+  assert.deepEqual(cmpHits(dir), []);
+});
+
+test('⑥ #397 事故形态：一侧是路径前缀、另一侧整串命令 → 仍命中', (t) => {
+  const dir = makeRepo(t);
+  put(dir, 'test/git-double.mjs', [
+    'export const double = async (cmd, dir, branch) => {',
+    '  const line = Array.isArray(cmd) ? cmd.join(" ") : String(cmd);',
+    '  assert.ok(line.includes(dir), "替身收到的命令没点名该目录：" + line);',
+    '  return line;',
+    '};',
+    '',
+  ].join('\n'));
+  assert.deepEqual(cmpHits(dir), ['test/git-double.mjs:3']);
+});
+
+test('⑦ 路径取用调用做 === 命中；两个同源路径变量比较不命中（误报面已收窄）', (t) => {
+  const repo = makeRepo(t);
+  put(repo, 'lib/b.js', [
+    'export const inCwd = (dir) => dir === process.cwd();',
+    'export const samePath = (a, b) => a.path === b.path;',
+    '',
+  ].join('\n'));
+  assert.deepEqual(cmpHits(repo), ['lib/b.js:1']);
+});
+
+test('⑧ P2 夹具：未归一的比较必须在异体写法上红，归一后必须绿', () => {
+  // 命令串由真实路径拼出来（就像 git-double 收到的 `git -C <dir> ...`）。
+  const command = (primary) => 'git -C ' + primary + ' status --porcelain';
+  // 旧实现（#397 的写法）：一侧整串当 needle、另一侧路径前缀直接 includes。参数名不参与判定。
+  assert.throws(
+    () => assertPathAgnostic((alt, real) => command(real).includes(alt), '#397 形态'),
+    /结论不同/,
+    '未归一的比较居然通过了 —— 夹具失去了反证能力',
+  );
+  // 正解：两侧都按文件系统真实身份归一（realpath 展开 8.3 短名 / `..` / 分隔符，大小写归一）。
+  const canon = (p) => realpathSync.native(p).replace(/\\/g, '/').toLowerCase();
+  const got = assertPathAgnostic((dir, primary) => command(canon(primary)).includes(canon(dir)), '#397 形态');
+  assert.equal(got.value, true);
+});
