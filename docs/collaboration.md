@@ -449,9 +449,11 @@ ruleset 的 `bypass_actors` 为空、`current_user_can_bypass="never"`：谁都�
 
 **审校可以再结算一次（#402）**：审校会话结过一次账后再结算（典型是主管回头补报告末尾的
 `TEST-COVERAGE: executed=<n>/<m>`，把 `REVIEW_NO_COVERAGE` 那条闸补上），现在会**覆盖**台账里那一份结论而不是被丢掉：
-`recordReview` 把旧结论压进 `review.history`（只留最近 `MAX_REVIEW_HISTORY = 5` 条）、`review.rounds` 累加，
+`recordReview` 把旧结论压进 `review.history`（只留最近 `MAX_REVIEW_HISTORY = 5` 条）、`review.settles` 累加
+（结算次数；台账里的 `issue.reviewRounds` 是另一回事 —— 那是返工轮次），
 `verdict`/`report`/`sha`/`by` 取最新一版。两条护栏防「拿别人的结论顶账」：上一份结论出自**已结算会话**（登记带
-`settledAt`）而上报的 `by` 是别的会话 → `REVIEW_OWNED_BY_OTHER`；同一会话在**换了一批提交之后**再盖结论 →
+`settledAt`）而上报的 `by` 是别的会话 → `REVIEW_OWNED_BY_OTHER`（例外：会话就是台账 `reviewerChildId` 登记的那个 ——
+dispatch 每轮审校都新建会话，所以「FAIL → 返工 → 重派审校」的第二轮必须认它）；同一会话在**换了一批提交之后**再盖结论 →
 `REVIEW_STALE`（因为没派新一轮，不像 `REVIEW_STALE_SHA` 有 `review.startedAtSha` 作起点）。人工替审（写结论的会话
 查不到登记）与老台账（`by` 不是会话 id）都不受这两条约束 —— 它们本来就没有「哪一轮」可言。
 

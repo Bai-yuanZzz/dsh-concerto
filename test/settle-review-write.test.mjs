@@ -42,7 +42,7 @@ async function makeRepo() {
  * 起一套最小宿主环境，跑一次 reviewer 结算。@returns {{dir, row, reviewerId, settleError, autoMerged}}
  * `status` 是结算前单子的状态；`seedReview` 是上一轮留下的 review（函数形式可拿到副本 HEAD）。
  */
-async function settleReviewer(issueId, { seedStart, status = 'REVIEW', seedReview, verdict = 'PASS', getIssue: getIssueImpl, rawText }) {
+async function settleReviewer(issueId, { seedStart, status = 'REVIEW', seedReview, verdict = 'PASS', getIssue: getIssueImpl, rawText, reviewerChildId }) {
   const dir = await makeRepo();
   const prepared = await prepareIssue({ dir, issue: { id: issueId, title: 't', folders: ['src'] }, runCommand });
   assert.equal(prepared.ok, true, JSON.stringify(prepared));
@@ -50,6 +50,8 @@ async function settleReviewer(issueId, { seedStart, status = 'REVIEW', seedRevie
   // （面板 web/src/App.jsx:1002 按数组展开，对象会让报告视图 TypeError）。
   await upsertIssue(dir, {
     id: issueId, title: 't', status, worktree: prepared.worktree, reviewUnverified: ['deadbeef'],
+    // 台账上「这一轮被派来审的会话」（dispatch 自己写的归属，tools-concerto-dispatch.js:277）。
+    ...(reviewerChildId ? { reviewerChildId } : {}),
     // APPROVING 是闸写出来的：连 approving{at,reason,risks} 一起种上，才测得到「放行作废要连记录一起清」。
     ...(status === 'APPROVING'
       ? { approving: { at: new Date().toISOString(), reason: 'APPROVAL_REQUIRED', risks: ['旧告警'] } }
@@ -275,7 +277,7 @@ test('#402 同一审校会话二次结算 → 覆盖 review.report，上一轮�
   try {
     assert.equal(first?.review?.verdict, 'PASS', JSON.stringify(first?.review));
     assert.doesNotMatch(String(first?.review?.report ?? ''), /TEST-COVERAGE/, '第一轮故意不带覆盖率声明');
-    assert.equal(first?.review?.rounds, 1, '第一轮记 round 1');
+    assert.equal(first?.review?.settles, 1, '第一轮记第 1 次结算');
     // 第二次结算：同一个会话、同一张单、同一棵树。
     const settleError = await settleAs(reviewerId, `补上覆盖率声明：\n\nTEST-COVERAGE: executed=3/3\n\nVERDICT: PASS`);
         const row = await getIssue(dir, issueId);
@@ -283,7 +285,7 @@ test('#402 同一审校会话二次结算 → 覆盖 review.report，上一轮�
     assert.match(String(row?.review?.report ?? ''), /TEST-COVERAGE: executed=3\/3/, `新报告必须覆盖旧报告：${row?.review?.report}`);
     assert.equal(row?.review?.verdict, 'PASS');
     assert.equal(row?.review?.by, reviewerId, '作者身份保持同一个审校会话');
-    assert.equal(row?.review?.rounds, 2, `轮次要往上记：${row?.review?.rounds}`);
+    assert.equal(row?.review?.settles, 2, `结算次数要往上记：${row?.review?.settles}`);
     // 覆盖不是丢弃：上一轮的结论原文必须还在台账里（谁说过什么，事后要查得到）。
     assert.equal(row?.review?.history?.length, 1, JSON.stringify(row?.review?.history));
     assert.equal(row.review.history[0].report, first.review.report, '历史里是第一轮原文');
@@ -372,6 +374,53 @@ test('#402 盘 → 内存冷加载不丢 settledAt/provenance：登记只在盘�
     const row = await getIssue(dir, issueId);
     assert.equal(row?.review?.by, owner, `结论作者不许被别会话顶掉：${row?.review?.by}`);
     assert.equal(row?.review?.verdict, 'PASS');
+  } finally {
+    cleanup(dir);
+  }
+});
+
+// 审校一审的主缺陷：护栏① 原来只认「登记里带 settledAt 的那个会话」，而 dispatch 每轮审校都新建会话
+// （`lib/concerto-dispatch-run.js` 元角色不复用），第 2 轮 reviewer 的 childId 必然 ≠ 第 1 轮 →
+// 「FAIL → 返工 → 重派审校 → 第 2 轮 PASS」会被判成冒写、整轮不落账，合并闸永远等不到 PASS。
+// 归属的**权威**是台账：dispatch 派审校时自己写 `reviewerChildId`（tools-concerto-dispatch.js），
+// 所以登记的会话放行。反证：去掉那条 `dispatchedNow` 豁免，这条必红（settleError.code === REVIEW_WRITE_FAILED）。
+test('#402 返工后重派审校：第 2 轮 PASS 必须落账（它正是台账登记的审校会话）', async () => {
+  const first = await settleReviewer('402e', { seedStart: true, verdict: 'FAIL' });
+  const { dir, settleAs, attach, issueId } = first;
+  try {
+    assert.equal(first.row?.review?.verdict, 'FAIL', JSON.stringify(first.row?.review));
+    assert.equal(first.row?.review?.by, first.reviewerId);
+    // 派第 2 轮审校时 dispatch 写的那一行归属；上一轮结论留在台账上（护栏① 判的正是这个现场）。
+    const next = 'rev-402e-2';
+    await upsertIssue(dir, { id: issueId, reviewerChildId: next });
+    attach(next);
+    const settleError = await settleAs(next, '返工改完，重审通过。\n\nTEST-COVERAGE: executed=3/3\nVERDICT: PASS');
+    const row = await getIssue(dir, issueId);
+    assert.equal(settleError, null, `重派审校的第 2 轮被拒了：${settleError?.message}`);
+    assert.equal(row?.review?.verdict, 'PASS', JSON.stringify(row?.review));
+    assert.equal(row?.review?.by, next, '结论作者换成第 2 轮的审校会话');
+    assert.equal(row?.review?.settles, 2, `两次结算要数上来：${row?.review?.settles}`);
+    assert.equal(row?.review?.history?.[0]?.verdict, 'FAIL', '上一轮 FAIL 要进 history（覆盖不是丢弃）');
+    assert.equal(row?.status, 'REVIEW', 'PASS 之后仍在待合并区');
+  } finally {
+    cleanup(dir);
+  }
+});
+
+// 同一道护栏的边界：豁免只给「台账登记的那个会话」。台账登记的是**另一轮**审校、第三方会话来盖 → 照旧拒。
+test('#402 台账登记的是另一轮审校：第三方会话冒写仍拒 REVIEW_OWNED_BY_OTHER', async () => {
+  const { dir, row: first, reviewerId, settleAs, attach, issueId } = await settleReviewer('402f', {
+    seedStart: true, reviewerChildId: 'rev-402f-dispatched',
+  });
+  try {
+    assert.equal(first?.review?.by, reviewerId);
+    attach('rev-402f-intruder');
+    const settleError = await settleAs('rev-402f-intruder', '我看过了，\n\nVERDICT: FAIL');
+    const row = await getIssue(dir, issueId);
+    assert.equal(row?.review?.by, reviewerId, `结论作者不许被第三方顶掉：${row?.review?.by}`);
+    assert.equal(row?.review?.verdict, 'PASS', '第三方的 FAIL 不许覆盖已结算的 PASS');
+    assert.match(String(row?.reviewWriteFailed?.reason ?? ''), /REVIEW_OWNED_BY_OTHER/, `拒因要写明归属：${row?.reviewWriteFailed?.reason}`);
+    assert.equal(settleError?.code, 'REVIEW_WRITE_FAILED', '没写进台账这一轮就算失败（#187 同一条纪律）');
   } finally {
     cleanup(dir);
   }
