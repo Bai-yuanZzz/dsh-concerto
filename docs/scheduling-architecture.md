@@ -404,7 +404,7 @@ export function resume?(childId)       // 可选：dsh 有（常驻会话按 id 
 
 **人怎么参与**：不懂技术的用户只维护 `constraints.md` 里的话术条目，甚至不写也行（内置集先兜底）；想加约束就说一句话，主管把它转成条目。审计者不判断「这个功能是否合理」——那是主管的活，审计只判「是否踩了已知红线」。
 
-**附录 A：内置默认判据集（v1，41 条）**
+**附录 A：内置默认判据集（v1，42 条）**
 
 | id | 层级 | 判据 | 动作 |
 |---|---|---|---|
@@ -443,6 +443,7 @@ export function resume?(childId)       // 可选：dsh 有（常驻会话按 id 
 | `plugin-name-threeway` | WARN | 新增行命中三处真实形态（`insert name:` / `dependencies`·`dsh.bundles` 键 / `junction` 路径片段），叙述性文字不算（档②规则 14，#280） | 记录并三同步 |
 | `plan-deviation-declared` | WARN | 报告存在偏离却未写「偏离第 N 步」（档②规则 19，#280） | 记录并显式声明偏离 |
 | `report-line-ref-live` | WARN | 报告/任务书里的坐标按 diff 偏移或记忆推算（档②规则 21，#280） | 记录并当场 `grep -n` 重取 |
+| `path-cmp-unnormalized` | FAIL | 新增行把可追溯到路径来源的值直接 `includes` / `startsWith` / `indexOf`（或与路径取用调用做 `===` / `!==`），而该侧没先归一。只扫 `+` 行、只看 JS 系文件（`.js` / `.mjs` / `.cjs` / `.ts` / `.tsx` / `.jsx`）。先抹字符串内容与行注释（模板串里的 `${…}` 表达式保留），再按来源判：① 出现 `resolve` / `normalize` / `relative` / `basename` / `dirname` / `realpath` / `toPosix`（含 `import { resolve }` 之后的裸调用）＝已归一，放行；② 字面量、数字、`[...]` 数组字面量、模块级常量、全大写常量名＝与路径无关，放行；③ 路径侧只认**最外层**取用（`tmpdir()` / `process.cwd()` / `env.TMP*` / `path.join` / `path.resolve` / `mkdtemp` / `realpath`）与它在本函数内（向前 40 行、遇函数头即停）的赋值、`for (const X of 常量数组)`，外面还套一层（`canonicalKey(tmpdir())`）算已经过处理；④ 其余看名字：没有调用括号的标识符/成员访问含整词 `dir|path|tmp|cwd|worktree|tmpdir|dirname|basename`（按 camelCase 与分隔符切词，`redirects` / `dirty` 不算）＝路径侧，带括号的（`foo(x)`、`x.replace(...)`）＝本地拼出来的串，成员访问跟着根标识符走（`occupied.path` 里的 occupied 来自函数调用，是 TOML 表路径）。模板串按 `${…}` 内的值判。`===` / `!==` 只认「有一侧是路径取用调用」。行级豁免是在该行写成**注释**的 `// path-cmp: literal`（字符串里的同名字串不算）。已知上限：跨函数不追（归一写在 helper 里再回调用点比较追不到），接收者是下标或调用结果时（`files[0].includes(dir)`）取不到左侧，块注释与正则字面量不剥离；仍会误伤名字带 `path`/`dir` 但非文件系统路径的标识符（`routePath`、`criticalPath`）与比数组/集合成员的 `includes`——这类写 `// path-cmp: literal` 并在报告里说明即可放行（#403） | 打回：两侧先 `path.resolve` / `realpath` 归一，或改用 `path.relative(a, b) === ""` 再比较；确实与路径无关就在该行写 `// path-cmp: literal` 并在报告里说明理由 |
 | `stamp-receiver-side` | WARN | 跨会话模板里拼调用方传入的身份字段（档②规则 23，#280） | 记录并由收到投递那侧盖章 |
 | `docs-exit-run-verified` | WARN | 文档承诺面写「出口」但无对应错误场景用例（档②规则 25，#280） | 记录并真跑一遍出口 |
 | `review-coverage-denominator` | WARN | 审校报告 TEST-COVERAGE 出现 `executed=0` 的分母口径（档②规则 31，#280） | 记录并复核分母 |
@@ -565,7 +566,7 @@ export function resume?(childId)       // 可选：dsh 有（常驻会话按 id 
 
 **仍待定**
 - **实施阶段计划**：本节偏设计稿，落地需要一份可执行的阶段计划（依赖排序、每阶段的验收物、可回滚点）。待设计稿定稿后单独出 `docs/implementation-plan.md`。
-- ~~安全审计判据从哪来~~ → **已定**：三层判据（内置 41 条 + `docs/constraints.md` + `rules.json` 派生），格式与判定顺序见 §6.7，用户不需要懂技术，内置集先兜底。
+- ~~安全审计判据从哪来~~ → **已定**：三层判据（内置 42 条 + `docs/constraints.md` + `rules.json` 派生），格式与判定顺序见 §6.7，用户不需要懂技术，内置集先兜底。
 - ~~信使角色卡是否单独成节~~ → **已定**：§6.8 独立成卡，含禁则与最小工具集。
 
 ## 11. 约束反推

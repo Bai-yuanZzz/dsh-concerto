@@ -39,7 +39,14 @@ const CONSTRAINT_CLI = join(HERE, '..', 'lib', 'constraint-cli.mjs');
 const INJECTION_ID = 'shell-template-injection';
 const DOC_LINE_REF_ID = 'doc-line-ref-basis';
 const DOC_LINE_REF_TARGETS_ID = 'doc-line-ref-targets';
-const COUNT_TEXT = /内置\s*(\d+)\s*条/g;
+// 「内置 N 条」与「内置默认判据集（v1，N 条）」两种写法都要认：附录 A 的标题用的是后者，
+// 它停在 40 条而引擎已 41 条时旧正则扫不到 —— selfcheck 绿着、文档已经 stale（#403 审校实测）。
+// 第二种只认「默认判据集」这个短语：模块头「内置判据（…，N 条）」说的是本模块 N 条，不是总数。
+const COUNT_TEXT = /内置\s*(\d+)\s*条|内置默认判据集[^\n]{0,10}?(\d+)\s*条/g;
+// 附录 A 是「当前状态」表：一条判据一行。条数写对了表里少一行，读者照样拿不到那条判据，
+// 所以数据行数也要跟内置条数对齐（#403）。
+const APPENDIX_HEAD = /^\*\*附录 A：内置默认判据集/m;
+const APPENDIX_ROW = /^\|\s*`[a-z0-9][a-z0-9-]*`\s*\|/gm;
 // 与 lib/concerto-constraints.js 的 GATE_SAFE 同形，但**锚在注释开头**：真豁免是一条只有
 // `// gate: safe <理由>` 的注释；而「文档里提到这个语法」的句子（判据自己的 check/action
 // 描述、本文件的说明）不算出口。判据那边不锚是因为它要认整行任意位置，这里统计的是「谁在用」。
@@ -276,9 +283,18 @@ export function countDriftIn(path, text, want) {
   const problems = [];
   COUNT_TEXT.lastIndex = 0;
   for (let m = COUNT_TEXT.exec(text); m; m = COUNT_TEXT.exec(text)) {
-    const got = Number(m[1]);
+    const got = Number(m[1] ?? m[2]);
     if (got !== want) {
       problems.push({ path, line: lineOf(text, m.index), text: m[0], got, want });
+    }
+  }
+  // #403：附录 A 的表格数据行数也要与内置条数对齐（只认标题起、下一个加粗小节止的那张表）。
+  const head = APPENDIX_HEAD.exec(text);
+  if (head) {
+    const table = text.slice(head.index).split(/\n\n(?=\*\*)/)[0];
+    const rows = [...table.matchAll(APPENDIX_ROW)].length;
+    if (rows !== want) {
+      problems.push({ path, line: lineOf(text, head.index), text: `附录 A 表格数据行 ${rows} 行`, got: rows, want });
     }
   }
   return problems;

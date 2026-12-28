@@ -17,8 +17,11 @@
 // `realpathSync.native` 存进台账的那份）、junction 与真身、`a/../b`；命令串里那份和夹具
 // 手里那份常常不是同一种，字面 `includes` 会把「指的就是这个仓库」判成「指了别处」。
 import assert from 'node:assert/strict';
-import { realpathSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { isAbsolute, resolve, sep } from 'node:path';
+
+import { assertPathAgnostic } from './fixtures/path-forms.mjs';
 
 const done = (stdout = '') => ({ code: 0, stdout, stderr: '' });
 const failed = (code = 1, stderr = '') => ({ code, stdout: '', stderr: '' });
@@ -115,4 +118,45 @@ export function gitDouble({
     }
     return hit.answer(line);
   };
+}
+
+// #403 示范：本文件的 `must` 断言就是 #397 在 CI 上红掉的那处路径比较（8.3 短名 vs 长名）。
+// 替身逻辑不动，这里用 P2 夹具钉住它的「无视写法」性质 —— 但**两侧取值必须真的不同**：
+// 夹具手里的目录与命令串里那份目录是同一个目录的两种写法（`..` 绕一圈 / 正斜杠 / 8.3 短名），
+// 两个方向各喂一遍。两侧同值的话（`git -C ${dir} ...` + `dir`）`includes` 恒真，那段示范
+// 对任何写法都会绿、永远不会红 —— 比没有更坏。下面用 `literalOnly` 把这件事反过来钉死：
+// 至少有一处是字面 `includes` 会判「没点名」的，说明这段示范真的能抓到未归一实现。
+//   node test/git-double.mjs
+//
+// 写法说明：runCommand 替身是 async，而 assertPathAgnostic 按同步函数比较返回值，所以 fn 返回
+// 同一个冻结核（写法无关的常量），真正的断言在替身内部执行，失败收集起来在这次调用后统一报。
+// 只在「被直接运行」时跑：别的用例 import 本文件时不该有副作用。测试进程两个信号都看 ——
+// `--test-isolation=none` 下 NODE_TEST_CONTEXT 不设，只剩 execArgv 能认出来。
+const directlyRun = process.argv[1]
+  && existsSync(process.argv[1])
+  && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))
+  && !process.execArgv.some((arg) => arg.startsWith('--test'))
+  && !process.env.NODE_TEST_CONTEXT;
+if (directlyRun) {
+  const failures = [];
+  let literalOnly = 0; // 字面 includes 会判「没点名」的处数 —— 它是这段示范的阴性对照
+  const SAME = Object.freeze({ ok: true });
+  const { forms } = assertPathAgnostic((variant, primary) => {
+    // 两个方向都过：夹具拿真实路径/命令串拿异体写法，以及反过来。
+    for (const [dir, cmd] of [
+      [primary, `git -C ${variant} merge-base --is-ancestor issue-403 main`],
+      [variant, `git -C ${primary} merge-base --is-ancestor issue-403 main`],
+    ]) {
+      // 这一行**故意**是未归一的字面比较：它就是这段示范要证明会红的那种写法（阴性对照）。
+      // 判据扫新增行时会命中它，故按判据自己的约定在本行豁免，理由同上。
+      if (!cmd.includes(dir)) literalOnly += 1; // path-cmp: literal
+      gitDouble({ issueId: '403', dir })(cmd).catch((err) => failures.push(err.message));
+    }
+    return SAME; // 写法不同但「替身接受了这条命令」这件事必须相同
+  }, 'gitDouble 的点名断言');
+  // 替身没有真 I/O，rejection 在微任务里就落了；等一个宏任务再收。
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(failures, [], `替身的 must 断言在部分路径写法上失败：\n${failures.join('\n')}`);
+  assert.ok(literalOnly > 0, '所有写法都字面相等：这段示范恒真，证明不了归一');
+  console.log(`git-double: ${forms.join(' / ')} 两个方向结论一致 ✔（其中 ${literalOnly} 处字面 includes 会误判）`);
 }

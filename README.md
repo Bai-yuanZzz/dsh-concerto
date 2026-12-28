@@ -38,7 +38,7 @@
 | `code_brief` | 组装实现任务上下文包：目标、相关文件摘录、契约、约束、验收标准。 |
 | `code_check` | 自动机器门：按给定命令逐条跑（默认每条超时 600000ms），全过才 PASS；门自身异常报 ERROR。 |
 | `code_review` | 静态审校扫描：待办标记、调试输出残留（console.log/debug 等）、debugger、显式 `any`、空 catch、疑似密钥（AWS key / 私钥块 / 硬编码密码 / API key / GitHub token）、超长文件、超长函数。 |
-| `code_constraints` | 判据引擎：`action=list` 列三层合并后的判据（内置 41 条 + `docs/constraints.md` + `rules.json` 派生）；`action=check` 按 diff 跑出 `VERDICT: PASS|FAIL|WARN|UNKNOWN`。UNKNOWN 是「判不了」，合并闸按 `CONSTRAINT_UNVERIFIED` 拒。合并闸每次起 `lib/constraint-cli.mjs` 子进程现读盘上代码；判据规则只从合并目标读，副本内改规则只算 `constraint-rules-modified` 告警。 |
+| `code_constraints` | 判据引擎：`action=list` 列三层合并后的判据（内置 42 条 + `docs/constraints.md` + `rules.json` 派生）；`action=check` 按 diff 跑出 `VERDICT: PASS|FAIL|WARN|UNKNOWN`。UNKNOWN 是「判不了」，合并闸按 `CONSTRAINT_UNVERIFIED` 拒。合并闸每次起 `lib/constraint-cli.mjs` 子进程现读盘上代码；判据规则只从合并目标读，副本内改规则只算 `constraint-rules-modified` 告警。 |
 | `code_map` | 依赖图：扫各包清单（package.json / go.mod / Cargo.toml / pyproject.toml / requirements.txt / pom.xml）建内部依赖图、列外部依赖、找循环依赖。 |
 | `code_kb` | 代码范例库：`status` / `add` / `fill` / `search`，存 `<repo>/.Concerto/kb/index.json`。`search` 优先用本机 ollama 的 `bge-m3` 向量检索（`http://127.0.0.1:11434/api/embeddings`，1024 维），失败退词法。 |
 | `code_memory` | 记忆索引：`recent` 读事件热层尾部；`query` 有块索引走 recall（默认 L1，`layer:2` / `expand` 显式 L2，`hops` 最多 1），无索引或给了 `repos` 回落线性扫热冷两层；`knowledge` 列知识条目；省略 action 则列各层记忆文件。层：workspace / session / agent / region（已休眠）/ legacy。 |

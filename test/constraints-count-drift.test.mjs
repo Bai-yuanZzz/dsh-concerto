@@ -92,6 +92,27 @@ test('#165 分类条数注释：模块头部与 lib/constraint-defs.js 汇总层
   }
 });
 
+test('#403 附录 A 写法「（v1，N 条）」也认作条数：旧正则只认「内置 N 条」，扫不到它', () => {
+  const text = '**附录 A：内置默认判据集（v1，40 条）**\n\n| id | 层级 |\n|---|---|\n| `a` | FAIL |\n';
+  // 反引号字面量：夹具路径不是真实文件，单/双引号会被 #168 互锁当扫描清单抽走。
+  const problems = countDriftIn(`docs/x.md`, text, 41);
+  // 条数（40）与表格数据行数（1）两处都漂，各报一条。
+  assert.deepEqual(problems.map((p) => p.got), [40, 1]);
+});
+
+test('#403 附录 A：条数写对、表格少一行 → 仍必红（表行数必须等于内置条数）', () => {
+  const text = '**附录 A：内置默认判据集（v1，41 条）**\n\n| id | 层级 |\n|---|---|\n| `a` | FAIL |\n';
+  const problems = countDriftIn(`docs/x.md`, text, 41);
+  assert.equal(problems.length, 1);
+  assert.equal(problems[0].got, 1);
+  assert.equal(problems[0].want, 41);
+});
+
+test('#403 附录 A：条数与表格行数都对 → 不报', () => {
+  const text = '**附录 A：内置默认判据集（v2，2 条）**\n\n| id | 层级 |\n|---|---|\n| `a` | FAIL |\n| `b` | WARN |\n\n**下一节**\n';
+  assert.deepEqual(countDriftIn(`docs/x.md`, text, 2), []);
+});
+
 test('#98 口径表：HISTORICAL_COUNT_DOCS 就这两个，白名单不许无声膨胀', () => {
   assert.deepEqual([...HISTORICAL_COUNT_DOCS].sort(), ['CHANGELOG.md', 'docs/implementation-plan.md']);
 });
