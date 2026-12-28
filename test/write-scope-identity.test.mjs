@@ -1,9 +1,13 @@
-// #396：`code_op set` 的 write_scope / folders 只能由主 Agent（根会话）改，且每次改动留痕。
+// #396：写域（write_scope / folders）只能由主 Agent（根会话）改，且每次改动留痕。
 //
 // 为什么这是个洞（#393 实测）：写域是 `outside-write-scope` 判据的**判据范围**。实现者被拦下之后
 // 自己 `code_op set write_scope=[...,那个文件]` 再合，就绿了 —— 台账里连一行写入方痕迹都没有，
-// 是事后追认的。反证：把 `lib/tools-concerto-set.js` 里的身份闸去掉，第 1、2 条必须红；
-// 把 writeScopeAudit 的追加去掉，第 3 条必须红。
+// 是事后追认的。二审又抓到更狠的一层：写域有**四个**写入口（set / submit 的 prepareIssue /
+// dispatch 的 recordLedger / 远端重放），只在 `set` 那一扇门上拦，换 `submit` 原样活着。
+// 所以闸在台账的唯一落盘入口（`applyIssuePatch` 的 `writeScopeGate`），本文件的 ① ② 两条
+// 就是「换一扇门再来」的反证。
+// 反证映射：删掉 store 的 `writeScopeGate` 身份判断 ⇒ 第 1、2、①、② 条红；
+// 删掉 `body.writeScopeAudit = …` 那一行 ⇒ 第 3、④ 条红；去掉 `MAX_WRITE_SCOPE_AUDIT` 的 slice ⇒ ④ 红。
 import './helpers/coordinate-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -13,6 +17,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setAction, writeScopeNotLanded } from '../lib/tools-concerto-set.js';
 import { prepareIssue } from '../lib/concerto-dispatch.js';
+import { recordLedger } from '../lib/concerto-dispatch-send.js';
 import { getIssue } from '../lib/concerto-store.js';
 import { markChild, unmarkChild } from '../lib/session-roles.js';
 import { runCommand } from '../lib/runner.js';
@@ -129,4 +134,83 @@ test('字段没落盘就不许说已更新：逐字段核盘上那行（#396 报
   assert.equal(writeScopeNotLanded({ patch: { folders: ['docs'] }, row: { folders: ['lib'] } }), 'folders');
   assert.equal(writeScopeNotLanded({ patch, row: { write_scope: ['lib/**'] } }), 'writeScopeAudit', '改了却没留痕也算没落');
   assert.equal(writeScopeNotLanded({ patch, row: { write_scope: ['docs/**'] }, refused: true }), '', '状态守卫拒的那条路自己如实回报');
+});
+
+// #396 二审高危的反证：上一轮只给 `set` 加了闸，同一攻击链换 `submit` / `dispatch` 原样活着
+// （审校实测：子会话 `submit write_scope=['lib/**','lib/evil.js']` 备单成功、台账真写进去、无留痕）。
+// 这两条钉的就是「换一扇门再来」：闸在台账唯一落盘入口，所以每条门都拦得住。
+test('换一扇门再来①：submit 的落账路径（prepareIssue）拦子会话扩写域，台账一字不动', async () => {
+  const dir = await makeRepo();
+  try {
+    const before = await getIssue(dir, '3961');
+    const evil = ['lib/**', 'lib/evil.js'];
+    const out = await prepareIssue({
+      dir, runCommand, agent: CHILD.agent,
+      issue: { id: '3961', title: 't', body: '', folders: ['lib'], write_scope: evil },
+    });
+    assert.equal(out.ok, false, JSON.stringify(out));
+    assert.equal(out.code, 'WRITE_SCOPE_IDENTITY_UNKNOWN');
+    const after = await getIssue(dir, '3961');
+    assert.deepEqual(after.write_scope, before.write_scope, '写域必须原样留着');
+    assert.equal(after.writeScopeAudit, undefined, '被拒的那笔不留痕');
+    // 正例：同一调用换成根会话身份 ⇒ 真落盘并留痕（证明拒的是身份，不是这一笔本身写不了）。
+    const ok = await prepareIssue({
+      dir, runCommand, agent: ROOT.agent,
+      issue: { id: '3961', title: 't', body: '', folders: ['lib'], write_scope: evil },
+    });
+    assert.notEqual(ok.ok, false, JSON.stringify(ok));
+    const row = await getIssue(dir, '3961');
+    assert.deepEqual(row.write_scope, evil);
+    assert.equal(row.writeScopeAudit.length, 1);
+    assert.equal(row.writeScopeAudit[0].role, 'main');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('换一扇门再来②：dispatch 的落账路径（recordLedger）拦子会话扩写域，且炸出来不静默', async () => {
+  const dir = await makeRepo();
+  const childId = 'cs-396-dispatch';
+  try {
+    const before = await getIssue(dir, '3961');
+    await assert.rejects(
+      () => recordLedger({
+        dir, issueId: '3961', childId, mode: 'reuse', role: 'worker', folders: ['lib'], tags: [], worktree: dir,
+        known: before, agent: CHILD.agent,
+        issue: { id: '3961', write_scope: ['lib/**', 'lib/evil.js'] },
+      }),
+      (error) => error.code === 'WRITE_SCOPE_IDENTITY_UNKNOWN',
+      '派单落账被写域闸拒时必须抛出来 —— 静默就等于回执说「已落账」',
+    );
+    const after = await getIssue(dir, '3961');
+    assert.deepEqual(after.write_scope, before.write_scope);
+    assert.equal(after.writeScopeAudit, undefined);
+  } finally {
+    unmarkChild(childId, { issue: '3961' });
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('同值改写不留痕（消噪声）；显式理由允许不改值只补记；trail 上限 20 条', async () => {
+  const dir = await makeRepo();
+  try {
+    const start = await getIssue(dir, '3961');
+    // 同值改写：常见于 set 整批重传字段 —— 不许每次都留一条「from==to」的噪声。
+    await setAction({ deps, dir, exec: ROOT, args: { id: '3961', write_scope: start.write_scope, folders: start.folders } });
+    assert.equal((await getIssue(dir, '3961')).writeScopeAudit, undefined, '同值改写不留痕');
+    // 存量单补记：不改值、只写一句理由（主管补 #393 那种现场用的就是这条路）。
+    await setAction({ deps, dir, exec: ROOT, args: { id: '3961', write_scope: start.write_scope, writeScopeReason: '补记 #393' } });
+    const backfilled = await getIssue(dir, '3961');
+    assert.equal(backfilled.writeScopeAudit.length, 1, '给了理由才补一条');
+    assert.deepEqual(backfilled.writeScopeAudit[0].from, backfilled.writeScopeAudit[0].to);
+    // 条数上限对齐 progress：21 次真改动只留最近 20 条。
+    for (let i = 0; i < 21; i += 1) {
+      await setAction({ deps, dir, exec: ROOT, args: { id: '3961', write_scope: [`lib${i}/**`] } });
+    }
+    const capped = await getIssue(dir, '3961');
+    assert.equal(capped.writeScopeAudit.length, 20, `trail 要有上限，实际 ${capped.writeScopeAudit.length}`);
+    assert.deepEqual(capped.writeScopeAudit.at(-1).to, ['lib20/**'], '丢的是最旧的，留的是最近一次');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

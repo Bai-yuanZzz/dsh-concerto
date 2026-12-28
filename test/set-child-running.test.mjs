@@ -129,6 +129,8 @@ test('#190 recordLedger（worker 落账）→ 排队中的 REVIEW 不降级，�
       dir, issueId: '988', issue: { id: '988', folders: ['lib'] }, known,
       childId: 'cs-190-ledger', mode: 'create', role: 'worker',
       folders: ['lib'], tags: [], worktree: known.worktree, pendingCommit: null, declaredCaps: [],
+      // #396：落账会写 write_scope，那是判据范围 —— 以主 Agent（根会话）身份派单才允许。
+      agent: { id: 'root-scr', session: { header: { id: 'root-scr', parentSession: null, origin: 'user' } } },
     });
     assert.equal(out.reviewKept, true, '落账守卫保住 REVIEW 时要透出，回执才不谎报 RUNNING');
     const row = await getIssue(dir, '988');
