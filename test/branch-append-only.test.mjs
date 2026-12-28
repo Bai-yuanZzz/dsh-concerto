@@ -28,13 +28,13 @@ import { markChild, unmarkChild } from '../lib/session-roles.js';
 const BRANCH = 'issue-401';
 
 async function git(cwd, args) {
-  const r = await runCommand(`git -C "${cwd}" ${args}`, { timeoutMs: 60000 });
-  if (r.code !== 0) throw new Error(`git ${args} => ${r.code} ${r.stderr}`);
+  const r = await runCommand(["git", "-C", cwd, ...args], { timeoutMs: 60000 });
+  if (r.code !== 0) throw new Error(`git ${args.join(" ")} => ${r.code} ${r.stderr}`);
   return r;
 }
 
-const commit = (cwd, message) => git(cwd, `-c user.name=t -c user.email=t@t commit -q --allow-empty -m "${message}"`);
-const headOf = async (cwd) => String((await git(cwd, 'rev-parse HEAD')).stdout).trim();
+const commit = (cwd, message) => git(cwd, ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", message]);
+const headOf = async (cwd) => String((await git(cwd, ['rev-parse', 'HEAD'])).stdout).trim();
 
 /** 裸仓 origin + 两个克隆：work 停在 c1，other 把 c2 推到同一条 issue 分支上。 */
 async function makeOrigin() {
@@ -42,15 +42,15 @@ async function makeOrigin() {
   const origin = join(root, 'origin.git');
   const work = join(root, 'work');
   const other = join(root, 'other');
-  await runCommand(`git init --bare -q -b main "${origin}"`, { timeoutMs: 60000 });
-  await runCommand(`git clone -q "${origin}" "${work}"`, { timeoutMs: 60000 });
+  await runCommand(["git", "init", "--bare", "-q", "-b", "main", origin], { timeoutMs: 60000 });
+  await runCommand(["git", "clone", "-q", origin, work], { timeoutMs: 60000 });
   await commit(work, 'base');
-  await git(work, `checkout -q -b ${BRANCH}`);
-  await git(work, `push -q -u origin ${BRANCH}`);
-  await runCommand(`git clone -q "${origin}" "${other}"`, { timeoutMs: 60000 });
-  await git(other, `checkout -q ${BRANCH}`);
+  await git(work, ["checkout", "-q", "-b", BRANCH]);
+  await git(work, ["push", "-q", "-u", "origin", BRANCH]);
+  await runCommand(["git", "clone", "-q", origin, other], { timeoutMs: 60000 });
+  await git(other, ["checkout", "-q", BRANCH]);
   await commit(other, '远端先行');
-  await git(other, `push -q origin ${BRANCH}`);
+  await git(other, ["push", "-q", "origin", BRANCH]);
   return { origin, work, other, remoteSha: await headOf(other) };
 }
 
@@ -73,14 +73,14 @@ test('#401-1 远端领先 → 拒 BRANCH_NOT_FAST_FORWARD，并列出远端独�
   assert.match(out.reason, new RegExp(remoteSha.slice(0, 7)), '回执必须点名远端独有的提交');
   assert.match(out.reason, /git merge/);
   // 拒的时候一个字都没推上去：远端仍是 other 推的那一版。
-  const remote = String((await git(origin, `rev-parse refs/heads/${BRANCH}`)).stdout).trim();
+  const remote = String((await git(origin, ["rev-parse", "refs/heads/" + BRANCH])).stdout).trim();
   assert.equal(remote, remoteSha);
 });
 
 test('#401-2 本地领先 → 放行（普通追加提交不受影响）', async () => {
   const { work } = await makeOrigin();
-  await git(work, 'fetch -q origin');
-  await git(work, `merge -q --ff-only origin/${BRANCH}`);
+  await git(work, ['fetch', '-q', 'origin']);
+  await git(work, ["merge", "-q", "--ff-only", "origin/" + BRANCH]);
   await commit(work, '本地追一条');
   const out = await assertAppendOnlyPush({ dir: work, branch: BRANCH, run: runMixed(work) });
   assert.equal(out.ok, true, JSON.stringify(out));
@@ -91,7 +91,7 @@ test('#401-3 createPr 的推送入口真接上了推侧闸（远端领先 → �
   const out = await createPr({ dir: work, issue: { id: '401', title: 't' }, branch: BRANCH, run: runMixed(work) });
   assert.equal(out.ok, false, JSON.stringify(out));
   assert.equal(out.code, 'BRANCH_NOT_FAST_FORWARD');
-  const remote = String((await git(origin, `rev-parse refs/heads/${BRANCH}`)).stdout).trim();
+  const remote = String((await git(origin, ["rev-parse", "refs/heads/" + BRANCH])).stdout).trim();
   assert.equal(remote, remoteSha, '被拒时远端不许被改写');
 });
 
@@ -112,15 +112,15 @@ function gateFor(dir) {
 
 test('#401-4 写侧闸：强推/reset --hard/rebase/已推送的 amend 拒，同步基线与普通 push 放行', async () => {
   const pushed = await mkdtemp(join(tmpdir(), 'branch-append-gate-'));
-  const remote = `${pushed}-remote.git`;
-  await runCommand(`git init --bare -q -b main "${remote}"`, { timeoutMs: 60000 });
-  await git(pushed, 'init -q -b main');
+  const remote = pushed + "-remote.git";
+  await runCommand(["git", "init", "--bare", "-q", "-b", "main", remote], { timeoutMs: 60000 });
+  await git(pushed, ['init', '-q', '-b', 'main']);
   await commit(pushed, 'base');
-  await git(pushed, `remote add origin "${remote}"`);
-  await git(pushed, 'push -q -u origin main');
+  await git(pushed, ["remote", "add", "origin", remote]);
+  await git(pushed, ['push', '-q', '-u', 'origin', 'main']);
 
   const unpushed = await mkdtemp(join(tmpdir(), 'branch-append-new-'));
-  await git(unpushed, 'init -q -b main');
+  await git(unpushed, ['init', '-q', '-b', 'main']);
   await commit(unpushed, 'base');
 
   markChild('cs-401-writer', { role: 'worker', label: 'issue:401', issue: '401', worktree: pushed });
