@@ -222,3 +222,51 @@ codex exec --approve-for-me "调 session_inbox 读出我的信，逐封摘要"
   `unknown` 时 `session_status` 的回执带 `reason`（发信回执不带，见 8.4 形状③），别按「活着」处理 —— `dead`/`unknown` 都只落信箱、不调 `adapter.send`。
 - win32 上 `.cmd/.bat/.ps1` 不是可执行文件：`--codex-bin`/`CONCERTO_CODEX_BIN` 指到脚本会被明确拒绝（`CODEX_CMD_NOT_EXECUTABLE`），
   请指向 `codex.exe`。
+
+### 8.6 按工作区发现并登记（threadId 从落盘 rollout 来，#387）
+
+`session_spawn` 的 `kind:"codex"` 需要 `threadId`（`THREAD_ID_REQUIRED`），以前只能人工去 app-server 现开线程。
+其实每个 codex 会话都已落盘：
+
+```
+~/.codex/sessions/YYYY/MM/DD/rollout-<ISO>-<uuid>.jsonl
+```
+
+**首行**是 `session_meta`，其中 `payload.id` 就是 threadId、`payload.cwd` 是会话的工作区。于是「按工作区找会话再登记」不必猜：
+
+- `lib/codex-session-discovery.js`：`discoverCodexThreads({ root, workspace, limit })` 递归扫 `rollout-*.jsonl`，**只读首行**（按 64KB 块读到换行为止，最多 1MB —— 首行带 `base_instructions` 时会很长，别按 64KB 截断）；
+  坏行/非 `session_meta`/缺 `payload.id` 或 `payload.cwd` 的文件一律跳过；`cwd` 与目标工作区先 `resolve` 再比（win32 折大小写，尾斜杠等价），结果按文件 mtime 新→旧。
+  `pickCodexThread(...)` 取最新一条，没有则 `null`。`root` 缺省 `$CODEX_HOME/sessions`（无 `CODEX_HOME` 即 `~/.codex/sessions`）。
+- `scripts/concerto-hub-codex-register.mjs`：发现 + 登记一条命令，走 hub 的 MCP `initialize → session_spawn`。
+
+```bash
+# 只看会登记谁：不发任何网络请求
+node scripts/concerto-hub-codex-register.mjs --workspace <工作区> --dry
+
+# 真登记（token 只从环境变量读，不写文件、不进日志）
+CONCERTO_HUB_TOKEN=<token> node scripts/concerto-hub-codex-register.mjs \
+  --workspace <工作区> --hub-url http://127.0.0.1:<port>
+```
+
+`--dry` 的输出形状（本机 2026-12-28 实测，`<工作区>` 为仓库根）：
+
+```
+将登记 threadId=01a2bb29-7d26-77e3-aa16-75160acc0bd1
+  workspace=D:\DSH\dsh-agent-team-autonomy
+  rollout=C:\Users\White\.codex\sessions\2026\12\28\rollout-2026-12-28T13-39-48-01a2bb29-...-bd1.jsonl
+  同工作区命中 6 条，取 mtime 最新一条；--dry 不发请求
+```
+
+真登记的输出（同机 hub + 该脚本，全程本机 HTTP）：
+
+```
+已登记 threadId=01a2bb29-7d26-77e3-aa16-75160acc0bd1
+  address=agent://localhost/dsh-agent-team-autonomy/57183755-77c0-4d2a-be6f-81fcecabeb1a
+  kind=codex mode=persistent agent=codex
+  workspace=D:\DSH\dsh-agent-team-autonomy
+```
+
+- `address` 的第三段是 hub 生成的会话 id（每次登记都不同），**不是** threadId：向它 `session_send` 才是投信，
+  `agent` 是 hub 侧 `--codex-agent` 决定的收件方（缺省 `codex`，信落 `mailboxes/codex.json`）。
+- 显式给 `--thread <id>` 可跳过发现（该 thread 没有落盘文件、或在别的工作区用过时）；`--root` 可换 sessions 根（夹具/多 profile）。
+- 只做登记，不做会话复活、不解析 rollout 后续行；同工作区命中多条的取舍口径就是 mtime 最新 —— 要别的口径请显式 `--thread`。
