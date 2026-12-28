@@ -86,6 +86,9 @@ test('CLI（真实进程）：写盘 → already configured → 冲突拒写 →
   assert.equal(second.status, 0);
   assert.match(second.stdout, /already configured/);
   assert.equal(readFileSync(file, 'utf8'), written, 'already configured 却写了盘');
+  // 建议命令要能真跑：`--approvals-reviewer` 在 codex-cli 0.180.0-alpha.5.1 上不存在（报 unexpected argument）。
+  assert.match(second.stdout, /--approve-for-me/, 'next-steps 的建议命令没带真实存在的旗标');
+  assert.ok(!second.stdout.includes('--approvals-reviewer'), `next-steps 又出现不存在的旗标：${second.stdout}`);
 
   const blocked = run('--url', 'http://127.0.0.1:19999/mcp');
   assert.equal(blocked.status, 1);
@@ -112,7 +115,7 @@ test('CLI（真实进程）：写盘 → already configured → 冲突拒写 →
   assert.equal(badMode.status, 1, '非法 --approval-mode 应被拒');
 });
 
-test('父表缺失、旧写法子表在：新表插在子表之前（TOML 不许子表之后再声明父表）', () => {
+test('父表缺失、旧写法子表在：新表插在子表之前（TOML 允许之后显式声明父表，插在前面只是让父子挨着）', () => {
   const source = '[mcp_servers.concerto.http_headers]\nAuthorization = "Bearer old"\n';
   const plan = applyEntries(source, ENTRIES);
   assert.equal(plan.changed, true);
@@ -209,6 +212,24 @@ test('认不出但合法的写法一律拒写：点号键 / 内联表 / 把表�
   assert.equal(applyEntries(unrelated, ENTRIES).createdTables.length, 1, '无关的内联表被误拒');
 });
 
+test('拒写回执带命中行与行号，但不带明文 token（点号键 / 内联表两种形态）', () => {
+  const seeds = [
+    'mcp_servers.concerto.http_headers.Authorization = "Bearer sk-live-SECRET123"\n',
+    '[mcp_servers]\nconcerto = { url = "http://127.0.0.1:18777/mcp", http_headers = { Authorization = "Bearer sk-live-SECRET456" } }\n',
+  ];
+  const refused = seeds.map((seed) => {
+    try { applyEntries(seed, ENTRIES); return ''; } catch (error) { return String(error.message); }
+  });
+  refused.forEach((message, i) => {
+    assert.ok(message, `应当拒写：${seeds[i]}`);
+    assert.ok(!message.includes('sk-live-SECRET'), `回执把明文 token 打进日志：${message}`);
+    assert.match(message, /Bearer \*\*\*\*/, message);
+    assert.match(message, /第 \d+ 行/, '回执没给行号，人找不到该删哪行');
+  });
+  // 不整行打码：认得出是哪个 server、该删哪一行，用户才敢动手。
+  assert.match(refused[1], /http:\/\/127\.0\.0\.1:18777\/mcp/, '把整行都打码了，认不出该删哪行');
+});
+
 test('CLI（真实进程）：单引号键文件写得进且只留一份；点号键 / 内联表拒写且文件字节不变', () => {
   const dir = mkdtempSync(join(tmpdir(), 'codex-config-'));
   const sha = (path) => createHash('sha256').update(readFileSync(path)).digest('hex');
@@ -225,6 +246,9 @@ test('CLI（真实进程）：单引号键文件写得进且只留一份；点�
   for (const [name, seed, form] of [
     ['dot', 'mcp_servers.concerto.url = "http://127.0.0.1:18777/mcp"\n', /检测到点号键/],
     ['inline', '[mcp_servers]\nconcerto = { url = "http://127.0.0.1:18777/mcp" }\n', /检测到内联表/],
+    // 命中行常常就是凭据所在：回执进日志，明文 token 不能跟着进。
+    ['dot-token', 'mcp_servers.concerto.http_headers.Authorization = "Bearer sk-live-SECRET123"\n', /检测到点号键/],
+    ['inline-token', '[mcp_servers]\nconcerto = { url = "http://127.0.0.1:18777/mcp", http_headers = { Authorization = "Bearer sk-live-SECRET456" } }\n', /检测到内联表/],
   ]) {
     const file = join(dir, `${name}.toml`);
     writeFileSync(file, seed);
@@ -233,6 +257,7 @@ test('CLI（真实进程）：单引号键文件写得进且只留一份；点�
     assert.notEqual(refused.status, 0, `${name} 形态应当拒写：${refused.stdout}`);
     assert.match(refused.stderr, form, refused.stderr);
     assert.match(refused.stderr, /本工具只支持 \[table\] \+ k = v/, refused.stderr);
+    assert.ok(!refused.stderr.includes('sk-live-'), `${name} 把明文 token 打进 stderr：${refused.stderr}`);
     assert.equal(sha(file), before, `${name} 形态被改写了`);
   }
 });

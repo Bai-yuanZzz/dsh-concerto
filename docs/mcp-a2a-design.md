@@ -154,9 +154,12 @@ bearer_token_env_var = "CONCERTO_HUB_TOKEN"
   真正打通的是运行时三件套 —— 日志出现 `mcp: concerto/session_send started`，hub 侧收到调用：
 
   ```bash
-  codex -c 'approval_policy="on-request"' --approvals-reviewer auto-review -s workspace-write
+  codex -c 'approval_policy="on-request"' --approve-for-me -s workspace-write
   ```
 
+  旗标名以 `codex --help` 为准（本机 codex-cli 0.180.0-alpha.5.1 实测有 `--approve-for-me`：
+  「Route approval requests through automatic review using the workspace-write sandbox」；
+  没有 `--approvals-reviewer`，写了会 `error: unexpected argument`）。
   脚本只写 server 级这个键并打印上面这行建议，**不动用户的全局 `approval_policy`**（那是用户级策略）。
 - 写完重启 Codex 会话，`codex mcp list` 能看到 `concerto`。
 

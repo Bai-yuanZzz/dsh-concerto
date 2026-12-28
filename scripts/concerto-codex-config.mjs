@@ -148,7 +148,7 @@ function printNextSteps(opts) {
   console.log('');
   console.log('重启 Codex 会话后 `codex mcp list` 应看到 concerto。');
   console.log('headless / 自动批准（不动你的全局 approval_policy）：');
-  console.log("  codex -c 'approval_policy=\"on-request\"' --approvals-reviewer auto-review -s workspace-write");
+  console.log("  codex -c 'approval_policy=\"on-request\"' --approve-for-me -s workspace-write");
   // 提示要跟实际写入形态走：`--token` 口径写的是明文 Authorization，盘上没有 bearer_token_env_var
   // 这个键，照旧提示「<CONCERTO_HUB_TOKEN 的值>」会让人去设一个根本没被读的环境变量，连上就 401。
   if (opts.token !== null) {
@@ -162,7 +162,8 @@ async function main() {
   const opts = parseArgs(process.argv.slice(2));
   if (opts.help) {
     console.log('用法：node scripts/concerto-codex-config.mjs [--url <mcp-url>] [--token-env <ENV>|--token <token>]');
-    console.log('       [--agent <principal>] [--approval-mode auto|prompt|writes|approve] [--file <path>] [--dry] [--force]');
+    console.log('       [--agent <principal>（只改提示里的 --client 文案，不写进配置）] [--approval-mode auto|prompt|writes|approve]');
+    console.log('       [--file <path>] [--dry] [--force]');
     return;
   }
 
