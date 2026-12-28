@@ -21,11 +21,17 @@ test('parseTestCoverage：标准行 / 加粗 / 引号 / 取最后一次出现 / 
   assert.deepEqual(parseTestCoverage('**TEST-COVERAGE: executed=2/9**'), { executed: 2, total: 9 });
   assert.deepEqual(parseTestCoverage('> `TEST-COVERAGE: executed=0/3`'), { executed: 0, total: 3 });
   assert.deepEqual(parseTestCoverage('验证: executed=1/1'), null, '不是 TEST-COVERAGE 行不认');
-  // 取最后一次：正文引用旧结论在前（行首不是锚定前缀，不匹配），自己的声明在后
+  // 取最后一次：正文里引用旧结论在前、自己的声明在后 —— 两处都能匹配，取后面那处（#409 起不再锚行首）
   assert.deepEqual(
     parseTestCoverage('上一轮结论是 TEST-COVERAGE: executed=1/1\nTEST-COVERAGE: executed=9/9'),
     { executed: 9, total: 9 },
   );
+  // #409：声明接在正文同一行后面照样认（#402 的现场形状），全角冒号也认
+  assert.deepEqual(
+    parseTestCoverage('复审 PASS：副本工作区干净。TEST-COVERAGE: executed=16/18（未跑成两条，沙箱起不了子进程）'),
+    { executed: 16, total: 18 },
+  );
+  assert.deepEqual(parseTestCoverage('结论：全跑过。TEST-COVERAGE：executed=4/4'), { executed: 4, total: 4 });
   assert.equal(parseTestCoverage('没有这行'), null);
   assert.equal(parseTestCoverage(null), null);
 });
@@ -71,6 +77,25 @@ test('executed==total → 不拦，走完后续闸正常合并', async (t) => {
   const issue = { id: '173b', worktree: wt, write_scope: ['**'], review: reviewWith('全跑过\nTEST-COVERAGE: executed=9/9'), status: 'REVIEW' };
   const res = await mergeWorkspace({ issue, dir, runCommand: run(issue), skipAudit: true });
   assert.equal(res.ok, true, `全覆盖应放行：${JSON.stringify(res)}`);
+});
+
+// #409 反证①：声明接在正文同一行后面（#402 的现场形状）必须放行 —— 排版不该决定放行。
+// 反证②是上面 187a：真的没有这串仍判 REVIEW_NO_COVERAGE（放宽不等于取消这条硬要求）。
+test('#409 覆盖率声明接在正文后面（非行首）→ 照常放行，不再判「报告没这行」', async (t) => {
+  const { dir, wt, run } = setupRepo(t);
+  const report = '复审 PASS：改的是写侧白名单，副本工作区干净。TEST-COVERAGE: executed=9/9';
+  const issue = { id: '409a', worktree: wt, write_scope: ['**'], review: reviewWith(report), status: 'REVIEW' };
+  const res = await mergeWorkspace({ issue, dir, runCommand: run(issue), skipAudit: true });
+  assert.equal(res.ok, true, `同一行的声明也是声明，不该判 REVIEW_NO_COVERAGE：${JSON.stringify(res)}`);
+});
+
+test('#409 放宽后覆盖率数字仍照判：正文后面的 16/18 依旧 REVIEW_PARTIAL', async (t) => {
+  const { dir, wt, run } = setupRepo(t);
+  const report = '复审 PASS：副本工作区干净。TEST-COVERAGE: executed=16/18（未跑成两条，沙箱起不了子进程）';
+  const issue = { id: '409b', worktree: wt, write_scope: ['**'], review: reviewWith(report), status: 'REVIEW' };
+  const res = await mergeWorkspace({ issue, dir, runCommand: run(issue), skipAudit: true });
+  assert.equal(res.ok, false, `部分覆盖不得因排版放宽而放行：${JSON.stringify(res)}`);
+  assert.equal(res.code, 'REVIEW_PARTIAL');
 });
 
 test('没有 TEST-COVERAGE 行的**历史**报告（review.at 早于判据生效）→ legacy 放行，回执带提示', async (t) => {
