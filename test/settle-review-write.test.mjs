@@ -84,7 +84,8 @@ async function settleReviewer(issueId, { seedStart, status = 'REVIEW', seedRevie
   let settleError = null;
   const settle = handleChildEnd({
     childId: reviewerId,
-    lastAssistantMessage: `审校完毕，全文见下。\n\nVERDICT: ${verdict}`,
+    // #397 起：完整报告要带覆盖率声明，否则结算侧会先回冲一次（那是另一条用例的事）。
+    lastAssistantMessage: `审校完毕，全文见下。\n\nTEST-COVERAGE: executed=2/2\nVERDICT: ${verdict}`,
     stopReason: 'end_turn',
   }).catch((error) => { settleError = error; });
   await settle;
@@ -105,7 +106,7 @@ test('#187 VERDICT 解析出来了但 issue.review 没落账 → 结算失败，
     assert.equal(settleError.code, 'REVIEW_WRITE_FAILED', `要带明确错误码：${settleError.code}`);
     assert.match(settleError.message, /REVIEW_UNBOUND/, '错误里要写清真实拒因');
     // 原文必须留档：没有它，「它当时写了什么 PASS」永远查不回来。
-    assert.equal(row?.reviewWriteFailed?.text, '审校完毕，全文见下。\n\nVERDICT: PASS', '报告正文原样落账');
+    assert.equal(row?.reviewWriteFailed?.text, '审校完毕，全文见下。\n\nTEST-COVERAGE: executed=2/2\nVERDICT: PASS', '报告正文原样落账');
     assert.match(String(row?.reviewWriteFailed?.reason ?? ''), /REVIEW_UNBOUND/, '留档要说清为什么没写进去');
     assert.ok(row?.reviewWriteFailed?.at, '留档要有时刻');
     assert.equal(Array.isArray(row?.reviewWriteFailed), false, '留档是对象，不是数组字段');
@@ -149,7 +150,7 @@ test('#330 审校结算读台账失败 → 不当成非 REVIEW，走 REVIEW_WRIT
     assert.ok(settleError, '读台账失败必须让这一轮结算失败（旧实现静默忽略结论、settleError=null）');
     assert.equal(settleError.code, 'REVIEW_WRITE_FAILED', `要带明确错误码：${settleError.code}`);
     assert.match(settleError.message, /读取台账失败|ledger 瞬时读失败/, '错误里要写清真实拒因');
-    assert.equal(row?.reviewWriteFailed?.text, '审校完毕，全文见下。\n\nVERDICT: PASS', '审校原文必须留档');
+    assert.equal(row?.reviewWriteFailed?.text, '审校完毕，全文见下。\n\nTEST-COVERAGE: executed=2/2\nVERDICT: PASS', '审校原文必须留档');
     assert.match(String(row?.reviewWriteFailed?.reason ?? ''), /读取台账失败/, '留档要说清为什么没写进去');
     assert.equal(row?.review?.verdict, undefined, '没读到台账不许乱写 review 结论（既有的 startedAt 事实保留）');
     const progress = (Array.isArray(row?.progress) ? row.progress : []).map((p) => String(p?.text ?? '')).join('\n');

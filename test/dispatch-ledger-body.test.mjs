@@ -5,7 +5,7 @@
 // 本文件钉：meta 角色（reviewer/auditor）不落 title/body；worker 仍按「非空才写」维护台账。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -59,6 +59,16 @@ test('派 reviewer 带提示 body：台账计划原文不被覆盖，任务书�
   const { repo, dispatch, capture, cleanup } = await makeRepo('reviewer');
   try {
     await upsertIssue(repo, { id: '1041', title: '原标题', folders: ['lib'], body: PLAN, status: 'READY' });
+
+    // #399：派审校前插件断言「被审对象真的存在」—— 先有一轮实现者，副本里真有一条提交。
+    const w = await dispatch({ issue: { id: '1041', title: '原标题', folders: ['lib'], body: PLAN }, prompt: '实现' });
+    assert.equal(w.ok, true, `worker 派单成功：${JSON.stringify(w)}`);
+    mkdirSync(join(w.worktree, 'lib'), { recursive: true });
+    writeFileSync(join(w.worktree, 'lib', 'x.js'), '// WORK\n');
+    for (const cmd of ['add -A', '-c user.name=t -c user.email=t@t commit -q -m issue-1041-work']) {
+      const c = await rc(`git -C "${w.worktree}" ${cmd}`, { timeoutMs: 60000 });
+      assert.equal(c.code, 0, `git ${cmd}：${c.stderr}`);
+    }
 
     const rv = await dispatch({
       issue: { id: '1041', title: '新标题', folders: ['lib'], body: '重点看 X' },
