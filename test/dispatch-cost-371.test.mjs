@@ -40,8 +40,9 @@ function makeRepo({ role = 'worker' } = {}) {
   const agent = { session: { header: { id: childId } } };
   if (role) markChild(childId, { role, issue: ISSUE, taskId: ISSUE, label: `issue:${ISSUE}`, worktree, repo: dir });
   const run = (args, who = agent) => handler({ name: 'bash', arguments: args, agent: who }, () => ({ kind: 'allow' }));
+  const runTool = (tool, args, who = agent) => handler({ name: tool, arguments: args, agent: who }, () => ({ kind: 'allow' }));
   const cleanup = () => { try { unmarkChild(childId); } catch { /* 没登记也算干净 */ } rmSync(dir, { recursive: true, force: true }); };
-  return { dir, worktree, childId, run, cleanup };
+  return { dir, worktree, childId, run, runTool, cleanup };
 }
 
 test('任务书注入三条成本纪律', () => {
@@ -76,6 +77,9 @@ test('主 Agent / reviewer / 只有 node 自己吃筛选参数 → 放行；npm 
     // node 自己认 `--test-name-pattern`：同一个开关钉对了执行者，就真·只跑一部分。
     const nodePattern = await worker.run({ command: 'node --test test/a.test.mjs --test-name-pattern=结算' });
     assert.notEqual(nodePattern.kind, 'deny');
+    // 加个输出重定向不该变成全量 —— 这条正是 deny 回执自己推荐的命令（#371 审校：`2>&1` 的残留 `2>` 被当目标）。
+    assert.notEqual((await worker.run({ command: 'node --test test/a.test.mjs 2>&1' })).kind, 'deny');
+    assert.notEqual((await worker.run({ command: 'node --test test/a.test.mjs > .out.txt 2>&1' })).kind, 'deny');
     // 引号里的 `npm test` 是字符串，不是命令。
     assert.notEqual((await worker.run({ command: 'echo "npm test"' })).kind, 'deny');
     // 主 Agent（没有副本登记）不拦。
@@ -86,6 +90,25 @@ test('主 Agent / reviewer / 只有 node 自己吃筛选参数 → 放行；npm 
   const reviewer = makeRepo({ role: 'reviewer' });
   try {
     assert.notEqual((await reviewer.run({ command: 'npm test' })).kind, 'deny');
+  } finally { reviewer.cleanup(); }
+});
+
+test('code_check 也跑命令：commands 里有全量同样 deny，单文件放行（#371 审校 MEDIUM-2）', async () => {
+  const repo = makeRepo();
+  try {
+    const deny = await repo.runTool('code_check', { commands: ['npm run lint', 'npm test'] });
+    assert.equal(deny.kind, 'deny', 'code_check 跑 npm test 同样要拦，别从旁边绕过去');
+    assert.equal(deny.info?.code, 'FULL_TEST_IN_COPY', JSON.stringify(deny.info));
+    const ok = await repo.runTool('code_check', { commands: ['npm run lint', 'node --test test/a.test.mjs'] });
+    assert.notEqual(ok.kind, 'deny', '只跑本单相关测试不拦');
+    // 同一口径：只拦副本 worker，主 Agent 的 code_check 不判。
+    const main = await repo.runTool('code_check', { commands: ['npm test'] }, {});
+    assert.notEqual(main.kind, 'deny');
+  } finally { repo.cleanup(); }
+
+  const reviewer = makeRepo({ role: 'reviewer' });
+  try {
+    assert.notEqual((await reviewer.runTool('code_check', { commands: ['npm test'] })).kind, 'deny');
   } finally { reviewer.cleanup(); }
 });
 
@@ -108,6 +131,15 @@ test('fullTestSegment 分段判 argv：不误伤引号，筛选参数只认 node
   assert.equal(fullTestSegment('node --test test/a.test.mjs --test-name-pattern=y'), '');
   assert.equal(fullTestSegment('node scripts/run-tests-sharded.mjs --test-name-pattern=y'),
     'node scripts/run-tests-sharded.mjs --test-name-pattern=y');
+  // 重定向残留不是测试目标（#371 审校：`2>&1` 留 `2>`、`> .out.txt` 留文件名，都会被当目录判成全量）。
+  assert.equal(fullTestSegment('node --test test/a.test.mjs 2>&1'), '');
+  assert.equal(fullTestSegment('node --test test/a.test.mjs > .out.txt 2>&1'), '');
+  assert.equal(fullTestSegment('node --test test/a.test.mjs 2>/dev/null'), '');
+  // 重定向不改变「这是全量」那一半判定。
+  assert.ok(fullTestSegment('node --test test/ 2>&1'));
+  // `--dry` 只跑到装箱阶段打印计划（scripts/run-tests-sharded.mjs 的 DRY），一条测试都不跑。
+  assert.equal(fullTestSegment('node scripts/run-tests-sharded.mjs --dry'), '');
+  assert.equal(fullTestSegment('node scripts/run-tests-sharded.mjs'), 'node scripts/run-tests-sharded.mjs');
 });
 
 /** 写一份会话日志夹具（明文 jsonl 与宿主同目录同格式）。 */
@@ -163,6 +195,8 @@ test('结算把会话度量写进报告尾部（取不到时三个字段都写�
     const row = await getIssue(dir, ISSUE);
     assert.equal(row.status, 'REVIEW');
     assert.match(row.report, /- 会话度量：steps=1｜durationMs=2000｜tokens=900/);
+    // 口径写进行内（#371 审校）：tokens 含缓存读与输出，durationMs 是含等待的墙钟跨度。
+    assert.match(row.report, /tokens=Σ usage\.totalTokens，含缓存读与输出/);
 
     // 没有会话日志（sessionId 编的 / 日志已清理）：仍写这一行，但三个字段都是「未知」。
     await upsertIssue(dir, { id: '372', status: 'RUNNING', title: '无日志' });
