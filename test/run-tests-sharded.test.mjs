@@ -305,12 +305,12 @@ test('实测余量 < 20% 时 console.warn（真跑，按 r.ms 判）', () => {
 });
 
 /*
- * 可信度的分子（#384）：判的是**合并后**的记忆够不够，不是任何一层的大小。
+ * 可信度的分子（#384）：判的是**本地实测缓存**覆盖多少文件，不是种子表也不是合并表的大小。
  * 旧式 `seedCount * 2 >= files.length` 把分子钉死在种子表规模上 —— 种子随仓库走、本仓恒 24 条，
  * 48 < 162 永远不成立，于是 162 个文件全量注满 cache 也照打「首次运行」，那条预估告警是死分支。
  * 这里造出「种子只有 1 条、cache 覆盖全部 6 个文件」的形状：旧式判不可信（2 < 6），新式判可信（6 >= 3）。
  */
-test('预估可信度按合并后覆盖判：cache 注满就算种子很少也可信', () => {
+test('预估可信度按实测缓存覆盖判：cache 注满就算种子很少也可信', () => {
   const names = Array.from({ length: 6 }, (_, index) => `t${index}.test.mjs`);
   const seed = JSON.stringify({ 'test/t0.test.mjs': 92 });
   // cache 覆盖全部 6 个文件 = 本地实测把表补满，种子那 1 条被覆盖，合并表 6 条。
@@ -335,30 +335,52 @@ test('预估可信度按合并后覆盖判：cache 注满就算种子很少也�
 });
 
 /*
+ * 分子只数**实测层**的另一半（#384 三审）：种子一旦扩到过半，只要 1 条 cache 就能把整份过期先验
+ * 顶成「可信」—— 合并表当分子时 6 >= 3 成立，于是 #378 要防的那条「过期种子喊 7.5%」原样回来。
+ * 形状：6 个文件种子全覆盖（合并表 6 条），cache 只有 1 条（实测覆盖 1/6）→ 必须仍走「首次运行」。
+ */
+test('可信度只数实测缓存：种子覆盖 100% + cache 只有 1 条仍须降级', () => {
+  const names = Array.from({ length: 6 }, (_, index) => `s${index}.test.mjs`);
+  const seed = JSON.stringify(Object.fromEntries(names.map((name) => [`test/${name}`, 92])));
+  const cache = JSON.stringify({ 'test/s0.test.mjs': 92 });
+  const dir = makeProject({ files: names, seed, cache });
+  try {
+    // 6 x 92s 装 3 片 → 最慢片 184s；上限压到 200s → 若被判可信就会喊 8.0%。
+    const { out } = runScript(dir, ['--dry'], { CONCERTO_TEST_SHARDS: '3', CONCERTO_TEST_SHARD_TIMEOUT_MS: '200000' });
+    assert.match(out, /耗时来源：seed 6 条 \/ cache 1 条（cache 优先逐文件合并）→ 合并 6 条/, out);
+    assert.doesNotMatch(out, /余量仅/, `种子过半 + 1 条 cache 被当成可信（过期先验顶替实测）：${out}`);
+    assert.match(out, /\[shard\] 首次运行：/, out);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+/*
  * 默认值的回归守护（#384）：`DEFAULT_TIMEOUT_MS` 是「片数 x 每片上限」那一对里的另一半，
  * 改回 900_000（原 bug 的取值）会让裸 `npm test` 每片被砍。此前没有任何用例看它 —— #378 三审把
  * 默认改回 900_000，13/13 照样全绿。
  *
- * 判据从**仓库里的种子表现算**，不写字面量 2000000：种子更新（#365）后这条会自己跟着走。
- * 取种子表里那些文件当 test 目录（全部有实测记录，不掺中位数推定），跑 `--dry` 读最慢片估值，
- * 要求默认上限 >= 最慢片 x 1.4。已知上限：种子是**冷启动先验**，它只保证「第一跑」够用，
- * 不证明预热后（实测 892s）也够 —— 那一档由跑完的自证行与实测余量告警守。
+ * 基准取**整仓实测最慢片**，不是种子合成小项目：`test/shard-durations.json` 只有 24 条重货，
+ * 拿它们当 test 目录跑出来的是「重货下界」700s，×1.4 = 980s —— 那个下限会让 1_000_000 也过关，
+ * 而整仓 162 个文件的第一跑实测最慢片是 1327.9s（1327.9 × 1.4 = 1859s）。所以基准写成**实测常量**，
+ * 出处 `changelog.d/378.md`：3 片 `1327.9 / 631.1 / 667.6s`、6 片最慢 1092.7s（2026-12-28 同一台机器）。
+ * 换机器 / 测试集明显变重后要重测并更新这张表，否则这条守的是一个过期的事实。
+ * 已知上限：它只保证「第一跑」够用，不证明预热后（实测 892s）也够 —— 那一档由跑完的自证行守。
  */
-test('默认超时守护：DEFAULT_TIMEOUT_MS >= 种子最慢片估值 x 1.4（改回 900_000 必红）', () => {
-  const seedText = readFileSync(new URL('../test/shard-durations.json', import.meta.url), 'utf8');
-  const seedNames = Object.keys(JSON.parse(seedText)).map((key) => key.replace(/^test[/\\]/, ''));
-  const dir = makeProject({ files: seedNames, seed: seedText });
-  try {
-    const { out } = runScript(dir, ['--dry'], {});          // 不设片数 = 用脚本的 DEFAULT_SHARDS
-    const slowest = Math.max(...estimates(out));
-    assert.ok(slowest > 0, `种子表没参与装箱，读不到最慢片估值：${out}`);
-    const declared = /const DEFAULT_TIMEOUT_MS = ([\d_]+)/.exec(readFileSync(SCRIPT, 'utf8'));
-    assert.ok(declared, '脚本里找不到 DEFAULT_TIMEOUT_MS 的字面声明');
-    const defaultMs = Number(declared[1].replace(/_/g, ''));
-    assert.ok(defaultMs >= slowest * 1000 * 1.4,
-      `默认上限 ${defaultMs}ms 撑不住种子最慢片 ${slowest}s x 1.4（= ${(slowest * 1400).toFixed(0)}ms）：`
-      + '改小默认值前先看 scripts/run-tests-sharded.mjs 文件头那对「片数 x 超时」的取舍依据');
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+test('默认超时守护：DEFAULT_TIMEOUT_MS >= 整仓实测最慢片 x 1.4（改回 900_000 或 1_000_000 必红）', () => {
+  // 实测最慢片（秒），按脚本默认片数取。改 DEFAULT_SHARDS 会移动基准 —— 新片数没实测值就红，
+  // 逼你补一行实测（不然这条会拿 3 片的 1327.9 去衡量 6 片的运行，守错对象）。
+  const MEASURED_SLOWEST_SHARD_S = { 3: 1327.9, 6: 1092.7 };
+  const src = readFileSync(SCRIPT, 'utf8');
+  const shardsDecl = /const DEFAULT_SHARDS = (\d+)/.exec(src);
+  assert.ok(shardsDecl, '脚本里找不到 DEFAULT_SHARDS 的字面声明');
+  const shards = Number(shardsDecl[1]);
+  const slowest = MEASURED_SLOWEST_SHARD_S[shards];
+  assert.ok(slowest, `DEFAULT_SHARDS=${shards} 没有实测最慢片基准：先跑一遍整仓 3/6 片把实测填进 MEASURED_SLOWEST_SHARD_S`);
+  const declared = /const DEFAULT_TIMEOUT_MS = ([\d_]+)/.exec(src);
+  assert.ok(declared, '脚本里找不到 DEFAULT_TIMEOUT_MS 的字面声明');
+  const defaultMs = Number(declared[1].replace(/_/g, ''));
+  assert.ok(defaultMs >= slowest * 1000 * 1.4,
+    `默认上限 ${defaultMs}ms 撑不住整仓实测最慢片 ${slowest}s x 1.4（= ${(slowest * 1400).toFixed(0)}ms）：`
+    + '改小默认值前先看 scripts/run-tests-sharded.mjs 文件头那对「片数 x 超时」的取舍依据');
 });
 
 /*
