@@ -16,11 +16,6 @@ import assert from 'node:assert/strict';
 const done = (stdout = '') => ({ code: 0, stdout, stderr: '' });
 const failed = (code = 1, stderr = '') => ({ code, stdout: '', stderr: '' });
 
-// #403 示范（不改替身的作答逻辑）：路径比较先归一。命令串里的目录可能写成 8.3 短名、
-// 反斜杠或正斜杠，与夹具给的 dir 串面不同 —— 归一后再判包含，断言才不会因「同一目录的
-// 另一种写法」而假红（#397 的 CI 就是这么红掉的）。语义级证明见 test/fixtures/path-forms.mjs。
-const normPath = (s) => String(s).replace(/\\/g, '/').toLowerCase();
-
 /**
  * @param {object} opts
  * @param {string} opts.issueId  夹具的单号 —— 断言命令里真的出现 `issue-<id>`
@@ -75,8 +70,7 @@ export function gitDouble({
     // 默认分支抛错 —— 「一律成功」正是这批假绿的来源，不许在这里兜底成 exit 0。
     if (!hit) assert.fail(`替身没准备这条命令 ${line}`);
     for (const needle of hit.must) {
-      // #403：两侧都归一后再判包含（见上面 normPath 的说明）。
-      assert.ok(normPath(line).includes(normPath(needle)), `替身收到的命令没点名 ${needle}：${line}`);
+      assert.ok(line.includes(needle), `替身收到的命令没点名 ${needle}：${line}`);
     }
     return hit.answer(line);
   };

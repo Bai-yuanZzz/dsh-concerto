@@ -8,6 +8,7 @@
 // ⑥一侧路径前缀 + 另一侧整串命令：仍命中（这是事故形态本身）
 // ⑦dir === process.cwd() 命中；两个同源路径变量比较不命中（收窄的误报面）
 // ⑧P2：assertPathAgnostic 必须能在未归一的比较上红、在归一的比较上绿
+// ⑨名字只有「词」才算路径：redirects / dirty 不误伤（#403 审校实测的误报）
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -118,6 +119,18 @@ test('⑦ 路径取用调用做 === 命中；两个同源路径变量比较不�
     '',
   ].join('\n'));
   assert.deepEqual(cmpHits(repo), ['lib/b.js:1']);
+});
+
+test('⑨ 名字只有「词」才算路径：redirects / dirty 不误伤，camelCase 的 tmpDir 仍命中', (t) => {
+  const dir = makeRepo(t);
+  put(dir, 'lib/c.js', [
+    'export const hasRedirect = (redirects, entry) => redirects.includes(entry);',
+    'export const isDirty = (dirty, key) => dirty.includes(key);',
+    'export const inName = (tmpDir, name) => tmpDir.includes(name);',
+    '',
+  ].join('\n'));
+  // 前两行只是字符串数组的包含判断；第三行才是路径前缀比较（切词后 dir 独立成词）。
+  assert.deepEqual(cmpHits(dir), ['lib/c.js:3']);
 });
 
 test('⑧ P2 夹具：未归一的比较必须在异体写法上红，归一后必须绿', () => {

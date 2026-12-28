@@ -404,7 +404,7 @@ export function resume?(childId)       // 可选：dsh 有（常驻会话按 id 
 
 **人怎么参与**：不懂技术的用户只维护 `constraints.md` 里的话术条目，甚至不写也行（内置集先兜底）；想加约束就说一句话，主管把它转成条目。审计者不判断「这个功能是否合理」——那是主管的活，审计只判「是否踩了已知红线」。
 
-**附录 A：内置默认判据集（v1，40 条）**
+**附录 A：内置默认判据集（v1，41 条）**
 
 | id | 层级 | 判据 | 动作 |
 |---|---|---|---|
@@ -442,6 +442,7 @@ export function resume?(childId)       // 可选：dsh 有（常驻会话按 id 
 | `plugin-name-threeway` | WARN | 新增行命中三处真实形态（`insert name:` / `dependencies`·`dsh.bundles` 键 / `junction` 路径片段），叙述性文字不算（档②规则 14，#280） | 记录并三同步 |
 | `plan-deviation-declared` | WARN | 报告存在偏离却未写「偏离第 N 步」（档②规则 19，#280） | 记录并显式声明偏离 |
 | `report-line-ref-live` | WARN | 报告/任务书里的坐标按 diff 偏移或记忆推算（档②规则 21，#280） | 记录并当场 `grep -n` 重取 |
+| `path-cmp-unnormalized` | FAIL | 新增行把可追溯到路径来源的值直接 `includes` / `startsWith` / `indexOf`（或与路径取用调用做 `===` / `!==`），而该侧没先归一。只扫 `+` 行、只看 JS 系文件（`.js` / `.mjs` / `.cjs` / `.ts` / `.tsx` / `.jsx`）。路径侧 = 来自 `tmpdir()` / `process.cwd()` / `env.TMP*` / `path.join` / `path.resolve` / `mkdtemp` / `realpath`，或名字里有一个词是 `dir` / `path` / `tmp` / `cwd` / `worktree`（按 camelCase 与分隔符切词，`redirects` / `dirty` 不算）。已归一 = 该侧出现 `resolve` / `normalize` / `relative` / `realpath` / `toPosix`；另一侧是字符串字面量则与路径无关。`===` / `!==` 只认「有一侧是路径取用调用」（两个同源路径变量比较太常见）。行级豁免 `// path-cmp: literal`。已知上限：接收者是下标或调用结果时（`files[0].includes(dir)`）取不到左侧，块注释与正则字面量不剥离；仍会误伤名字带 `path`/`dir` 但非文件系统路径的标识符（`routePath`、`criticalPath`）与比数组成员的 `includes`——这类写 `// path-cmp: literal` 并在报告里说明即可放行（#403） | 打回：两侧先 `path.resolve` / `realpath` 归一，或改用 `path.relative(a, b) === ""` 再比较；确实与路径无关就在该行写 `// path-cmp: literal` 并在报告里说明理由 |
 | `stamp-receiver-side` | WARN | 跨会话模板里拼调用方传入的身份字段（档②规则 23，#280） | 记录并由收到投递那侧盖章 |
 | `docs-exit-run-verified` | WARN | 文档承诺面写「出口」但无对应错误场景用例（档②规则 25，#280） | 记录并真跑一遍出口 |
 | `review-coverage-denominator` | WARN | 审校报告 TEST-COVERAGE 出现 `executed=0` 的分母口径（档②规则 31，#280） | 记录并复核分母 |
