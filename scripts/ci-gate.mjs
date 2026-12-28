@@ -21,14 +21,50 @@
  * 用法：
  *   node scripts/ci-gate.mjs [--base origin/main] [--head HEAD] [--scope "a/**,b/**"]
  * 环境变量（workflow 用 env 传，避免把用户可控文本拼进 shell）：
- *   GATE_BASE / GATE_SCOPE / CONCERTO_PR_BODY / GITHUB_STEP_SUMMARY
+ *   GATE_BASE / GATE_SCOPE / CONCERTO_PR_BODY / GATE_RULES_ROOT / GITHUB_STEP_SUMMARY
  */
 import { execFileSync } from 'node:child_process';
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, existsSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { checkDiff, formatReport, loadConstraints } from '../lib/concerto-constraints.js';
+import * as localEngine from '../lib/concerto-constraints.js';
+
+/**
+ * 审校④：判据引擎与规则表从**可信根**（目标分支的检出）现 import —— 合并闸的纪律是「规则取主仓、
+ * 不从副本读」（lib/concerto-gates-merge.js 的 runConstraintGate 传 rulesRoot=合并目标）：PR 里改
+ * docs/constraints.md、或删掉一条内置判据，就能给自己降级，那是自证循环。CI 里 `GATE_RULES_ROOT`
+ * 指向 base 分支的第二个检出；本地自检/临时仓没有 lib/ 时退回本文件旁那一份，并把来源写进报告。
+ */
+async function loadEngine(rulesRoot) {
+  const root = String(rulesRoot ?? '').trim();
+  if (root) {
+    const trusted = resolve(root);
+    const p = resolve(trusted, 'lib', 'concerto-constraints.js');
+    if (existsSync(p)) {
+      try {
+        const mod = await import(pathToFileURL(p).href);
+        if (typeof mod.checkDiff === 'function' && typeof mod.loadConstraints === 'function') {
+          return { mod: { ...localEngine, ...mod }, source: p, rulesRoot: trusted, fallbackReason: '' };
+        }
+        return { mod: localEngine, source: '', rulesRoot: trusted, fallbackReason: 'engine-incomplete' };
+      } catch {
+        return { mod: localEngine, source: '', rulesRoot: trusted, fallbackReason: 'engine-unloadable' };
+      }
+    }
+    // 规则表来源仍是可信根（docs/constraints.md），只是那份树里没有 lib/（本地自检、临时仓），
+    // 引擎用本文件旁这份 —— 报告里必须分开写，别让人以为整份判据都来自 PR 头。
+    return { mod: localEngine, source: '', rulesRoot: trusted, fallbackReason: 'engine-missing' };
+  }
+  return { mod: localEngine, source: '', rulesRoot: '', fallbackReason: 'no-rules-root' };
+}
+
+/** 目标分支那份引擎没接上时的说明：规则表仍是可信根，但判定代码来自 PR 头，得说清楚。 */
+const ENGINE_FALLBACK = {
+  'engine-missing': '该树没有 lib/concerto-constraints.js',
+  'engine-incomplete': '该树的 lib/concerto-constraints.js 导出不全',
+  'engine-unloadable': '该树的 lib/concerto-constraints.js 加载失败',
+};
 
 /** `a/** b/**` / `a/**,b/**` / 数组 → 去空的字符串数组。 */
 export function parseScope(value) {
@@ -42,6 +78,15 @@ export function parseScope(value) {
  */
 export function scopeFromPrBody(body) {
   const m = /<!--\s*concerto-write-scope:\s*([^>]*?)\s*-->/.exec(String(body ?? ''));
+  return m ? parseScope(m[1]) : [];
+}
+
+/**
+ * 审校③：声明删除的正文标记，与写域同一条通道（由 `prBodyForIssue` 写入）。
+ * 不认它，声明删除的单在 CI 侧就成了「写域外未声明删除」= FAIL，同一个 context 两个来源结论相反。
+ */
+export function declaredDeletesFromPrBody(body) {
+  const m = /<!--\s*concerto-declared-deletes:\s*([^>]*?)\s*-->/.exec(String(body ?? ''));
   return m ? parseScope(m[1]) : [];
 }
 
@@ -80,14 +125,24 @@ function mergeBaseOf(dir, base, head) {
  * 跑一次判定并给出退出码。导出给测试直接驱动（测试用真 git 仓，不起子进程也能验越界会红；
  * 但 test/ci-gate.test.mjs 仍以**新进程**跑本文件，验证的正是 CI 里那条边界）。
  */
-export function runGate({ dir, base, head = 'HEAD', scope = [], declaredDeletes = [], env = process.env, write = true } = {}) {
-  const loaded = loadConstraints(dir);
+export async function runGate({ dir, base, head = 'HEAD', scope = [], declaredDeletes = [], rulesRoot = '', env = process.env, write = true } = {}) {
+  const engine = await loadEngine(rulesRoot);
+  // 规则（内置判据 + docs/constraints.md）也取自可信根；没给就退回 PR 头并在报告里明写，不静默。
+  const loaded = engine.mod.loadConstraints(String(rulesRoot ?? '').trim() || dir);
   const effectiveBase = mergeBaseOf(dir, base, head) || base;
-  const result = checkDiff(dir, { base: effectiveBase, head, scope, declaredDeletes, constraints: loaded.items });
-  const report = formatReport(result);
+  const result = engine.mod.checkDiff(dir, { base: effectiveBase, head, scope, declaredDeletes, constraints: loaded.items });
+  // 归因：判据表也可能自我降级（WARN）—— 规则来源必须留在报告里，否则事后看不出用的是哪份表。
+  const fallback = ENGINE_FALLBACK[engine.fallbackReason];
+  const origin = engine.source
+    ? `规则源（目标分支）：${engine.source}`
+    : engine.rulesRoot
+      // 规则表仍是可信根，但判定代码来自 PR 头 —— 措辞不能让人以为判据整体可信。
+      ? `规则源（目标分支）：${engine.rulesRoot}；⚠ ${fallback}，判定引擎用 PR 头那份：本次结论不能当作「不可自降级」的保证`
+      : `⚠ 规则源=PR 头（${resolve(dir)}）：没给 --rules-root / GATE_RULES_ROOT，改判据表可能给自己降级`;
+  const report = `${engine.mod.formatReport(result)}\n${origin}\n`;
   if (write) emit(report, env);
   const verdict = String(result?.verdict ?? 'UNKNOWN').toUpperCase();
-  return { ok: verdict === 'PASS' || verdict === 'WARN', verdict, report, result, base: effectiveBase };
+  return { ok: verdict === 'PASS' || verdict === 'WARN', verdict, report, result, base: effectiveBase, engine: { source: engine.source, rulesRoot: engine.rulesRoot, fallbackReason: engine.fallbackReason } };
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))) {
@@ -100,11 +155,16 @@ if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import
     const head = (argOf(argv, '--head') || process.env.GATE_HEAD || 'HEAD').trim();
     const scope = parseScope(argOf(argv, '--scope') || process.env.GATE_SCOPE || '');
     const finalScope = scope.length ? scope : scopeFromPrBody(process.env.CONCERTO_PR_BODY ?? '');
-    const out = runGate({ dir: cwd, base, head, scope: finalScope });
+    const rulesRoot = (argOf(argv, '--rules-root') || process.env.GATE_RULES_ROOT || process.env.CONSTRAINTS_ROOT || '').trim();
+    const declaredDeletes = declaredDeletesFromPrBody(process.env.CONCERTO_PR_BODY ?? '');
+    const out = await runGate({ dir: cwd, base, head, scope: finalScope, declaredDeletes, rulesRoot });
     if (!finalScope.length) {
       process.stderr.write('gate/concerto: 没有 write_scope（PR 正文无标记、GATE_SCOPE 也没给）→ 跳过 outside-write-scope\n');
     }
-    process.stderr.write(`gate/concerto: base=${base} head=${head} verdict=${out.verdict}\n`);
+    if (out.engine.rulesRoot && out.engine.fallbackReason) {
+      process.stderr.write(`gate/concerto: ⚠ 判定引擎没从可信根加载（${ENGINE_FALLBACK[out.engine.fallbackReason]}）→ 结论不能当作「不可自降级」的保证\n`);
+    }
+    process.stderr.write(`gate/concerto: base=${base} head=${head} rulesRoot=${rulesRoot || '(PR 头)'} verdict=${out.verdict}\n`);
     process.exitCode = out.ok ? 0 : 1;
   }
 }
@@ -123,5 +183,8 @@ export function selfTest() {
   const scoped = scopeFromPrBody('body\n<!-- concerto-write-scope: lib/**, docs/** -->\n');
   if (JSON.stringify(scoped) !== JSON.stringify(['lib/**', 'docs/**'])) throw new Error(`scopeFromPrBody = ${JSON.stringify(scoped)}`);
   if (scopeFromPrBody('no marker').length) throw new Error('无标记时应返回空（跳过该条）');
+  const deletes = declaredDeletesFromPrBody('body\n<!-- concerto-declared-deletes: lib/old.js, docs/x.md -->\n');
+  if (JSON.stringify(deletes) !== JSON.stringify(['lib/old.js', 'docs/x.md'])) throw new Error(`declaredDeletesFromPrBody = ${JSON.stringify(deletes)}`);
+  if (declaredDeletesFromPrBody('no marker').length) throw new Error('无声明删除标记时应返回空');
   return 'ci-gate self-test PASS';
 }

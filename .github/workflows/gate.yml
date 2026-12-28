@@ -7,7 +7,7 @@ name: gate
 # 人只能每让 main 走一步就回本地重盖一次章。job 名必须逐字是 `gate/concerto`（ruleset 的 context 不在
 # 本单改动范围内，名字变了等于把必需检查换掉）。
 #
-# 判据不在这里写：`scripts/ci-gate.mjs` 直接 import `lib/constraint-engine.js` 的 checkDiff/formatReport，
+# 判据不在这里写：`scripts/ci-gate.mjs` 直接 import `lib/concerto-constraints.js` 的 checkDiff/formatReport，
 # 与 `code_constraints check` 同一函数、同一份判据表。yaml 只负责把参数（base / PR 正文）用 env 递进去
 # （用户可控文本一律走 env 或 context，不拼进 run 正文）。
 on:
@@ -33,6 +33,15 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
           # 判据要 merge-base 与 base 分支历史，浅克隆拿不到。
           fetch-depth: 0
+      # 判据表取**目标分支**那一版（合并闸的「规则取主仓、不从副本读」纪律）：PR 里改
+      # docs/constraints.md 或删一条内置判据不能给自己降级。只取 lib 与 docs，省带宽。
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: .gate-base
+          sparse-checkout: |
+            lib
+            docs
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
@@ -48,6 +57,8 @@ jobs:
       - name: Run constraint gate
         env:
           GATE_BASE: origin/${{ github.base_ref }}
+          # 判据引擎与规则表从这份 base 检出加载（scripts/ci-gate.mjs 的 loadEngine）。
+          GATE_RULES_ROOT: .gate-base
           # PR 正文里的机器可读写域标记（lib/concerto-pr-create.js 的 prBodyForIssue 写入）。
           # 走 env 而不是拼进 run：正文是用户可控文本。
           CONCERTO_PR_BODY: ${{ github.event.pull_request.body }}
