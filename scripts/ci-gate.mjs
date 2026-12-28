@@ -95,13 +95,18 @@ function argOf(argv, name) {
   return i >= 0 ? String(argv[i + 1] ?? '') : '';
 }
 
-/** 把结果写进 CI 的 step summary（本地跑没有这个文件就打到 stdout）。 */
+/**
+ * 报告进 step summary，**同时**打到 stdout。
+ *
+ * 只进 summary 是个坑：CI 里 red 的时候人看的是 job 日志，日志上只剩结算那一行；更要命的是
+ * 「跳过 outside-write-scope」这类明细原本只随报告走，一进 summary，stdout/stderr 就什么都不剩，
+ * 判据看得见、人看不见。summary 是给 PR 页面加注解的，不是取日志的替代品。
+ */
 function emit(report, env = process.env) {
   const summary = String(env.GITHUB_STEP_SUMMARY ?? '').trim();
   const text = `## gate/concerto\n\n${report}\n`;
-  if (summary) {
-    try { appendFileSync(summary, text); return; } catch { /* 写不进 summary 就退回 stdout，不影响判定 */ }
-  }
+  // summary 写不进（只读/不存在）不影响判定，报告照样在 stdout 上。
+  if (summary) { try { appendFileSync(summary, text); } catch { /* 见上 */ } }
   process.stdout.write(text);
 }
 
@@ -164,8 +169,8 @@ if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import
     if (out.engine.rulesRoot && out.engine.fallbackReason) {
       process.stderr.write(`gate/concerto: ⚠ 判定引擎没从可信根加载（${ENGINE_FALLBACK[out.engine.fallbackReason]}）→ 结论不能当作「不可自降级」的保证\n`);
     }
-    // 这一行是 CI 日志里唯一一定可见的东西（报告本身可能整段进了 GITHUB_STEP_SUMMARY）：
-    // 只吐一个 verdict=FAIL，读日志的人就不知道是哪条判据、判不了还是越界 —— 判据明细必须留在日志里。
+    // 日志里的一行结论（完整报告在 stdout 上、也进 step summary，那是段落，一个 grep 抓不到结论）：
+    // 只吐一个 verdict=FAIL，读日志的人就不知道是哪条判据、判不了还是越界 —— 判据明细必须留在这一行里。
     process.stderr.write(`gate/concerto: base=${base} head=${head} rulesRoot=${rulesRoot || '(PR 头)'} verdict=${out.verdict}${verdictDetail(out)}\n`);
     process.exitCode = out.ok ? 0 : 1;
   }

@@ -5,7 +5,7 @@
 //   3. 仓库里已有同名 job 时，本地不再 POST status / 不再报「已补盖」。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -71,19 +71,16 @@ test('#393 workflow 入口：写域从 PR 正文标记来，越界时退出码 1
     assert.match(body, /<!-- concerto-write-scope: lib\/\*\* -->/, '正文必须带机器可读写域');
 
     // 脚本本身在仓库里，不在夹具仓里：用绝对路径跑它、cwd 指夹具（CI 里两者是同一个工作目录）。
+    // out = stdout + stderr，两种退出码都收：`execFileSync` 成功时只回 stdout，于是「stderr 必须说清」这类
+    // 断言会意外变成「stdout 里有就行」—— 而 CI 里报告可能整段进了 step summary，stdout 就空了。
+    // 这个坑真实红过一次（runs/52296981339，shard5），所以合流是这里必须做的事，不是口味。
     const script = fileURLToPath(new URL('../scripts/ci-gate.mjs', import.meta.url));
     const run = (env) => {
-      try {
-        return {
-          code: 0,
-          out: execFileSync(process.execPath, [script], {
-            cwd: f.dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
-            env: { ...process.env, GATE_BASE: f.base, CONCERTO_PR_BODY: '', ...env },
-          }),
-        };
-      } catch (error) {
-        return { code: error.status ?? 1, out: `${error.stdout ?? ''}${error.stderr ?? ''}` };
-      }
+      const r = spawnSync(process.execPath, [script], {
+        cwd: f.dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
+        env: { ...process.env, GATE_BASE: f.base, CONCERTO_PR_BODY: '', ...env },
+      });
+      return { code: r.status ?? 1, out: `${r.stdout ?? ''}${r.stderr ?? ''}` };
     };
 
     const bad = run({ CONCERTO_PR_BODY: body });
