@@ -37,7 +37,17 @@ for (const path of files) {
   if (path === APPENDIX_DOC) {
     const rows = appendMissingRows(text, BUILTIN);
     text = rows.text;
-    if (rows.added.length) console.log(`  ${path}：附录 A 补 ${rows.added.length} 行（${rows.added.join('、')}）`);
+    if (rows.added.length && CHECK) {
+      // --check 不写盘，但缺行必须算问题：否则 self-check 第 2 项会在附录缺行时照样 PASS。
+      const line = before.split('\n').findIndex((l) => l.includes('附录 A')) + 1;
+      problems.push({
+        path,
+        line,
+        message: `附录 A 缺 ${rows.added.length} 行（${rows.added.join('、')}）—— 运行 \`${SYNC_COMMAND}\``,
+      });
+    } else if (rows.added.length) {
+      console.log(`  ${path}：附录 A 补 ${rows.added.length} 行（${rows.added.join('、')}）`);
+    }
   }
 
   const applied = applyCounts(text, COUNT_SOURCES);
