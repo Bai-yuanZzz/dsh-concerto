@@ -70,6 +70,15 @@
   （`CHILD_ID_UNRESOLVED` / `CHILD_ID_FOREIGN`）都收成结构化回执，不再以裸异常逃出。
 - **工具闸是已知不完整的**：主 Agent / 未登记会话的 shell、CLI 执行器的会话（不过工具钩子）都拦不到，
   命令内部落了什么盘它更看不见。那两层归沙箱与合并闸；别把工具闸当唯一防线。
+- **副本里不跑全量测试（#371）**：登记了 `worktree` 且角色不是 reviewer/auditor 的会话，`bash`/`pwsh`
+  命令命中 `npm test` / `npm run test:single` / `node scripts/run-tests-sharded.mjs` / `node --test`
+  带通配或目录（或什么都不带）时一律拒 `FULL_TEST_IN_COPY`（`lib/concerto-tool-gate.js` R1b，
+  判据在 `lib/concerto-gates-npm.js` 的 `fullTestSegment`）。改动还在副本里、没进主干，跑全量换不来结论
+  —— 合并闸会在合并树上按 diff 影响面选测（§7 的测试闸）。副本里该跑的是 `node --test test/<本单相关>.mjs`
+  （`--test-name-pattern` 只对真执行者 `node --test` 豁免，`npm test -- …` 传不到分片脚本、仍算全量）、
+  `npm run selfcheck`（秒级）、以及 `node scripts/run-tests-sharded.mjs --dry`（只打印装箱计划，不跑测试）。
+  主 Agent 与审校/审计会话走不到这条分支；`sh -c "npm test"`、`bash scripts/x.sh` 这类外层包装看不见 ——
+  与上面那条「工具闸已知不完整」同一口径。
 
 ## 1. 真源与同步机（双向对账）
 
