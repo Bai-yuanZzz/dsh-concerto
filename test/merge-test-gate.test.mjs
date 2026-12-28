@@ -4,6 +4,7 @@
 // 钉住：闸序在判据闸之后、USER_DRIFT 之前；TEST_FAILED 带输出尾与失败用例名 / 无 test 脚本跳过（TEST_SKIPPED）/
 // skipTest=true 账本留痕 testSkip 且 gate.test.ranOn=null / 超时与 spawn 失败判 TEST_UNVERIFIED（判不了 ≠ 通过）/
 // 合并树红时 abort 且工作区复核干净。
+import './helpers/coordinate-home.mjs'; // #405：必须第一个 import，把用户级台账落点挪出生产目录
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from 'node:fs';

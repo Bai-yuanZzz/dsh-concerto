@@ -1,6 +1,7 @@
 // #135：mergeWorkspace 成功回执缺 mergedTree —— landMerge 的 fallback 与 tools-merge 文案都在读一个
 // 不存在的字段。钉住：(a) 回执 mergedTree 就是 mergeCommit 的 tree（全长 sha，同一次 rev-parse）；
 // (b) mergeCommit 是主干 HEAD；(c) code_merge 成功文案带 tree 前缀，不再落到「（分支 …）」兜底。
+import './helpers/coordinate-home.mjs'; // #405：必须第一个 import，把用户级台账落点挪出生产目录
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';

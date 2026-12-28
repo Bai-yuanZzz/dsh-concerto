@@ -1,6 +1,7 @@
 // #92 教训归因：blame 记「谁在哪个阶段犯的错」，与 source[].role（谁说的）分开。
 // 钉住（lead 变更版）：解析优先级 asserted > signal 查表 > implied > unknown（不许猜）；
 // asserted 证据必填；lead/gate/unknown 不许升格；audit 报 unknownShare 与 byBlame。
+import './helpers/coordinate-home.mjs'; // #405：必须第一个 import，把用户级台账落点挪出生产目录
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';

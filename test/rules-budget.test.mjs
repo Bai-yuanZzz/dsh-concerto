@@ -1,5 +1,6 @@
 // #180 注入预算：自动规则超 1/3（或让注入块溢出）在**写入期**就拒；已超额的老数据由回填降级并逐条开待办。
 // 全部性质断言：不硬编码「几条几字」，条数/字数都从现场算。
+import './helpers/coordinate-home.mjs'; // #405：必须第一个 import，把用户级台账落点挪出生产目录
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, rmSync, readFileSync, existsSync } from 'node:fs';

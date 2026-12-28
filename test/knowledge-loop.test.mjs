@@ -1,4 +1,5 @@
 // #325 知识闭环：schema 白名单、验证执行器（唯一 VerifyRecord）、统一检索层序、负结果缓存、公开知识库与投影、外搜权限。
+import './helpers/coordinate-home.mjs'; // #405：必须第一个 import，把用户级台账落点挪出生产目录
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';

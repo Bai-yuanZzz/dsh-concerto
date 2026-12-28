@@ -1,4 +1,5 @@
 // #339：S4 一次性迁移与切换验收用例（设计稿 §4.2.1 / §4.3.3 / §7 / §8 S4）。
+import './helpers/coordinate-home.mjs'; // #405：必须第一个 import，把用户级台账落点挪出生产目录
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
