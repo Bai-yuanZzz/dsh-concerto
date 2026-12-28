@@ -457,6 +457,13 @@ dispatch 每轮审校都新建会话，所以「FAIL → 返工 → 重派审校
 `REVIEW_STALE`（因为没派新一轮，不像 `REVIEW_STALE_SHA` 有 `review.startedAtSha` 作起点）。人工替审（写结论的会话
 查不到登记）与老台账（`by` 不是会话 id）都不受这两条约束 —— 它们本来就没有「哪一轮」可言。
 
+**重派审校会清掉本轮 verdict，但上一轮结论进 `review.history`（#412）**：派审校时的写入是
+「新派一轮 = 新对象」，`review.verdict` 因此消失（合并闸随即按 `REVIEW_REQUIRED` 拒，这是要的语义），
+但那一笔会先把上一轮的 `{verdict, by, at, sha, report}` 并进 `review.history` 再写新起点 ——
+所以「FAIL → 返工 → 重派 → PASS」的返工轮次在台账里查得到，上限与 `recordReview` 共用同一个
+`MAX_REVIEW_HISTORY = 5`。少了这一步，#402 的累加只在「同一会话二次结算」时生效，
+生产序列上（每轮都是新会话）`history` 恒为空。
+
 | 闸 | 拒绝码 | 怎么过 |
 |---|---|---|
 | 审校结论 PASS | `REVIEW_REQUIRED` | `code_op dispatch id=N role=reviewer`（或 `skipReview=true` 留痕）。结论只能由审校会话在副本上写出：没有起点（没派过审校 / 老账手写）→ `REVIEW_UNBOUND`；副本读不出 HEAD → `REVIEW_UNVERIFIED`；副本有未提交改动 → `REVIEW_DIRTY_COPY`，回执点名待提交文件 |
