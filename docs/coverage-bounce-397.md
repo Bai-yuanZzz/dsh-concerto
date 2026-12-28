@@ -13,12 +13,21 @@
 - **结算侧识别**（`lib/index-child-end.js` 的 reviewer 分支）：解析出 verdict 之后，用
   `lib/concerto-review-parse.js` 的 `parseTestCoverage` 取覆盖率行。命中「PASS + 有报告正文 +
   没有这行 + 台账上没有 `review.bounce`」时，这一轮**不落 verdict**，改落
-  `review.bounce = { at, reason: 'NO_COVERAGE_LINE' }`，并经宿主的 `subagents.sendMessage`
-  （父→子，与压缩守望同一条通道）向**同一审校会话**发一条补行请求：只补这一行，结论与其余正文不要改。
+  `review.bounce = { at, reason, issue, dir, reviewerChildId, parentId, verdict, report }`，并经宿主的
+  `subagents.sendMessage`（父→子，与压缩守望同一条通道）向**同一审校会话**发一条补行请求：
+  只补这一行，结论与其余正文不要改。
+- **归属落在台账里，不靠会话登记**：第一轮结算末尾 `unmarkSettled` 会抹掉 reviewer 登记（那是清工位），
+  此后 `entryFromMark` 判不出「这是谁、哪张单、哪个主管」。所以 `review.bounce` 自己记下
+  `reviewerChildId` / `issue` / `dir` / `parentId`，结算找不到归属时按 childId 回查台账
+  （`findBouncingReviewer`：遍历授权工作区清单逐个读台账，只认还没收敛的回冲记录）。
+  第一轮的结论与正文也一并存进 `bounce.report`：第二轮哪怕连 `VERDICT:` 都没带回，也按它入账。
 - **只回冲一次**：台账上已有 `review.bounce` 就不再发第二遍。
-- **第二次结算**：补上了就按普通 PASS 入账，并把 `bounce` 补回成
+- **第二次结算**（登记已被抹掉也能接住）：补上了就按普通 PASS 入账，并把 `bounce` 补回成
   `{ at, reason, resolvedAt, secondPass: true }`（`recordReview` 走的 `normalizeReview` 是白名单，
   会把 `bounce` 摊平，所以痕迹在写入后补回去）；仍缺行就按现行为落 verdict 并记 `unresolved: true`。
+- **回冲发不出去时行为等同改动前**：没有 `parentId`、没有 `subagents.sendMessage`、或回冲痕迹没落账时，
+  请求根本没发出去 —— 这一轮照常按普通 PASS 入账，缺行留给合并闸按 `REVIEW_NO_COVERAGE` 拒（可
+  `skipReview` 放行）。把一份 PASS 变成「没审过」（`REVIEW_REQUIRED`）是最坏的结果，那条路上不许出现。
 - **回冲后没拿到结论**（会话被中断、报告没写 `VERDICT:`）在无结论那条路上把 `bounce` 标成
   `unresolved`，否则那条痕迹永远挂在「等第二次结算」上。
 - **合并闸只加一句文案**（`lib/concerto-gates-merge.js` 的 `REVIEW_NO_COVERAGE` 分支）：
@@ -34,11 +43,19 @@
 ## 已知上限
 
 - 回冲要真发出去，得宿主给了 `subagents.sendMessage` 且 mark 上有 `parentId`；拿不到通道时只发不出去、
-  如实写一条进度（`回冲未发出（无可用通道）`），下一次合并仍按 `REVIEW_NO_COVERAGE` 走人工。
+  如实写一条进度（`回冲未发出（无可用通道）`），这一轮按普通 PASS 入账，下一次合并仍按
+  `REVIEW_NO_COVERAGE` 走人工。
+- 第二轮的归属靠「台账 + 授权工作区清单」找回：仓库不在 `workspaces.json` 里（没授过权）就找不到那张单，
+  第二轮会退化成「登记判不出归属，本轮结算跳过」，于是第一轮那份 PASS 停在没有 verdict 的状态里，
+  要人工重派审校才能补上。这条路径是 O(授权工作区数) 次台账读取。
+- `bounce.report` 走 `trimReport`（截断到 8000 字符）：`VERDICT:` 行落在截断之外时救不回来，
+  第二轮会落到「审校未完成」那条路并标 `unresolved`。
 - `bounce` 不是指纹：它记录「回冲过一次」，不绑定报告哈希；第二次结算的报告若是另一份仍然缺行的
   正文，会被当成同一轮的第二次。
 
 ## 验证
 
-`node --test test/coverage-bounce-397.test.mjs`（4 条：回冲 / 补上入账 / 仍缺记 unresolved / 正常路径零变化）
-与关联面回归 151 条全绿；`npm run selfcheck` PASS；`node -e "import('./lib/index.js')"` smoke ok。
+`node --test test/coverage-bounce-397.test.mjs`（6 条：回冲 / **第二轮接住并 resolvedAt** /
+仍缺记 unresolved / **第二轮无 VERDICT 时按第一轮入账** / **无通道时照常入账** / 正常路径零变化）。
+用例按生产形状跑：`CONCERTO_CHILDREN` 恒空、登记只在派单时写一次 —— 把实现换回改动前，其中 5 条立即变红
+（只有「正常路径零变化」那条照旧绿）。
