@@ -164,9 +164,21 @@ if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import
     if (out.engine.rulesRoot && out.engine.fallbackReason) {
       process.stderr.write(`gate/concerto: ⚠ 判定引擎没从可信根加载（${ENGINE_FALLBACK[out.engine.fallbackReason]}）→ 结论不能当作「不可自降级」的保证\n`);
     }
-    process.stderr.write(`gate/concerto: base=${base} head=${head} rulesRoot=${rulesRoot || '(PR 头)'} verdict=${out.verdict}\n`);
+    // 这一行是 CI 日志里唯一一定可见的东西（报告本身可能整段进了 GITHUB_STEP_SUMMARY）：
+    // 只吐一个 verdict=FAIL，读日志的人就不知道是哪条判据、判不了还是越界 —— 判据明细必须留在日志里。
+    process.stderr.write(`gate/concerto: base=${base} head=${head} rulesRoot=${rulesRoot || '(PR 头)'} verdict=${out.verdict}${verdictDetail(out)}\n`);
     process.exitCode = out.ok ? 0 : 1;
   }
+}
+
+/** 给 stderr 那行附上「为什么」：判不了的原因 + 命中判据（id:level）。PASS 时为空。 */
+function verdictDetail(out) {
+  if (out?.ok) return '';
+  // 压平换行：这条是日志的一行，多行 reason（git 的 fatal 常常带两行）会把后续行从 grep 里切碎。
+  const reason = String(out?.result?.reason ?? '').replace(/\s+/g, ' ').trim();
+  const hits = Array.isArray(out?.result?.hits) ? out.result.hits : [];
+  const ids = [...new Set(hits.map((hit) => `${hit.id}:${hit.level}`))];
+  return `${reason ? ` reason=${reason}` : ''}${ids.length ? ` 命中=${ids.join(',')}` : ' 命中=(无)'}`;
 }
 
 /** 只读自检：`node scripts/ci-gate.mjs --self-test` 不需要真 PR。 */
