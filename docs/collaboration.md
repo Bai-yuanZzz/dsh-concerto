@@ -35,6 +35,13 @@
   每次都往 `runtime/marks-sweep-<executor>.jsonl` 留一条 `{at, basis, removed, kept}`。
   `MARK_TTL_MS` 的数值只是**清理宽限期**，不是有效期。守这条形状的是判据 `marks-ttl-in-write-path`（FAIL）；
   它只认 `updateMarksFile` 函数体内新增的时间判定（不追被调函数），所以别以为「包一层 helper」就绕得过审校。
+- **审校/审计结算不删登记，改写 `settledAt`（#402）**：审校会话（reviewer/auditor）结算时**不再**把登记抹掉，
+  而是把 `settledAt` 写进那条登记（`markChild(childId, {…, settledAt})`，`lib/index-child-end.js` 的 `unmarkSettled`）。
+  原代码用 `unmarkChild` 删键，结果是审校结过一次账后再结算（主管回头补 `TEST-COVERAGE`）就判不出归属，
+  报告被整轮丢弃（只进对话）。留着 `settledAt` 让「这轮结算属于谁」一直可判；清理照旧只认「过期 且 有判死证据」，
+  判死证据因此有两条：结算墓碑，或登记自己的 `settledAt`（`lib/session-roles.js` 的 `sweepSettledMarks`），
+  `basis` 记的是这一轮的判据原文 `expired>24h && (settledAt || settled-tombstone)`（`MARK_TTL_MS` 变则跟着变）。**`settledAt` 只管清理，不管写闸**：工具闸仍只认墓碑 `MARK_SETTLED`，
+  审校会话能再结算正是靠这一点。`index.js` 的审计在飞判定、`index-compaction.js` 的会话诊断都跳过带 `settledAt` 的登记。
 - **判不出归属的登记用 `adopt=true` 接管（#218）**：`code_op {op:"unmark", id:N, sessionId:"<键>", adopt:true}`
   只放行「登记自身判不出 `(repo, issue)`」的键（没有 `issue` 字段、没有 `issue:<N>` label、也没有 `issue-<N>`
   副本路径）—— 正是过去三个入口一起抛 `MARK_OWNERSHIP_UNKNOWN` 的那批。有归属的键照旧逐条比对，所以 `adopt`
@@ -439,6 +446,16 @@ ruleset 的 `bypass_actors` 为空、`current_user_can_bypass="never"`：谁都�
 **本地 `code_merge` 的合并前置条件**（顺序即闸门顺序，任一不过不落地、改动留在副本）：
 
 `skipReview` / `skipAudit` / `skipTest` 只认主 Agent（根会话）；实现者/子会话传入会被拒 `SKIP_APPROVAL_REQUIRED` 且不写台账。
+
+**审校可以再结算一次（#402）**：审校会话结过一次账后再结算（典型是主管回头补报告末尾的
+`TEST-COVERAGE: executed=<n>/<m>`，把 `REVIEW_NO_COVERAGE` 那条闸补上），现在会**覆盖**台账里那一份结论而不是被丢掉：
+`recordReview` 把旧结论压进 `review.history`（只留最近 `MAX_REVIEW_HISTORY = 5` 条）、`review.settles` 累加
+（结算次数；台账里的 `issue.reviewRounds` 是另一回事 —— 那是返工轮次），
+`verdict`/`report`/`sha`/`by` 取最新一版。两条护栏防「拿别人的结论顶账」：上一份结论出自**已结算会话**（登记带
+`settledAt`）而上报的 `by` 是别的会话 → `REVIEW_OWNED_BY_OTHER`（例外：会话就是台账 `reviewerChildId` 登记的那个 ——
+dispatch 每轮审校都新建会话，所以「FAIL → 返工 → 重派审校」的第二轮必须认它）；同一会话在**换了一批提交之后**再盖结论 →
+`REVIEW_STALE`（因为没派新一轮，不像 `REVIEW_STALE_SHA` 有 `review.startedAtSha` 作起点）。人工替审（写结论的会话
+查不到登记）与老台账（`by` 不是会话 id）都不受这两条约束 —— 它们本来就没有「哪一轮」可言。
 
 | 闸 | 拒绝码 | 怎么过 |
 |---|---|---|
