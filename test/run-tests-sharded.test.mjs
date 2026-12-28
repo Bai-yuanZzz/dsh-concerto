@@ -291,25 +291,65 @@ test('预估余量：估值可信时 < 20% 才 warn', () => {
 
 /*
  * 跑完按实测判的那条（#378 二审 LOW 1）：整段删掉它上面的用例全绿，说明这条告警此前无人守护。
- * 造法：小片里塞一个真睡 7200ms 的测试文件，上限给 8000ms —— 实测吃掉 90% 上限，
- * 要么余量 <20% 报 warn，要么被砍（负余量照样报 warn），两条路径都命中，不依赖毫秒级稳定。
  *
- * 预算必须是上限的**比例**，不是贴着「node 启动 + 加载脚本」的绝对毫秒（#390）：旧写法塞 300ms 的
- * 文件、上限压到 500ms，等于假设启动免费 —— 本机冷启动 150–250ms 就已经把余量吃到 -7.6%，2 核共享的
- * CI runner 光启动就 >500ms，分片在跑第一个用例之前就被砍掉，实测耗时这条判据根本没机会产出，
- * 于是这条用例在慢机器上恒假红，而它是必需检查 `test` 的一部分。7200/8000 留出 800ms 启动预算，
- * 启动再慢也只是走「负余量」那条路，不会因为跑得太慢而红。
+ * 但 fixture 里绝不能把「本机启动多快」写死 —— 这是 #390 判反了方向、#392 修正的地方。
+ * 一段分片的墙钟是 `base + 睡眠`（base = 脚本 + node --test 冷启），判据是 `(limit - used)/limit < 20%`
+ * 才报，于是报不报只取决于 base/limit，跟睡眠本身没关系。实测（同一台机、同一份 300ms 睡眠文件，
+ * 只改上限）：500ms → -10.0% 报、1000ms → 43.7% 不报、2000ms → 73.0% 不报。
+ * 边界是 limit = base / 0.2 = 1.5s（本机 base≈0.3s）：旧 fixture 给 500ms，等于把边界钉在 base=100ms 上，
+ * 于是**启动越快越容易红**（Linux CI 热容器 node --test 冷启 40–80ms 几乎恒红），慢机器反而是唯一绿的那档。
+ * 所以「慢 runner 把 node 启动压死」是反的；#390 把预算抬到 7200/8000 只是把边界挪到 base=1600ms
+ * （本机 7.1% 勉强过），机器依赖没消掉，还让这条检查白跑 7.5s。
+ *
+ * 现在两半都从**本机实测的启动地板**推出来，used/limit 在任何机器上落在同一比例：
+ *   base  = 空壳文件跑一次（脚本 + node --test 冷启），既是「启动免费」的实价，也顺手当「余量充足」对照组；
+ *   睡眠  = SLEEP_MULTIPLE × base；
+ *   上限  = LIMIT_SAFETY × (base + 睡眠)，1.1 是「别被超时砍掉」的保险 —— used ≈ 0.91 × limit ≈ 9% 余量。
+ * 8 倍是容差解出来的不是手感：判据要报得成立需 used > 0.8 × limit，即 0.12 × 睡眠 + base' > 0.88 × base，
+ * 取 base' 最坏 = base/3（冷启动地板比热跑贵 3 倍）解得 睡眠 > 4.6 × base；8 × 留一倍余量，最坏 15.9% 仍在线内。
+ * 机器快 10 倍（base 0.3→0.03s）：睡眠 0.24s、上限 0.33s，used≈0.3s → 9% 照样报，墙钟 0.3s；
+ * 机器慢 10 倍（base→3s）：睡眠 24s、上限 30s，used≈27s → 9% 照样报，代价是这条检查慢到 30s。
+ * 判据与机器速度无关，代价可预测。
  */
-test('实测余量 < 20% 时 console.warn（真跑，按 r.ms 判）', () => {
-  const dir = makeProject({ files: ['slow.test.mjs'] });
+const SLEEP_MULTIPLE = 8;      // 睡眠 / 启动地板：下限由「base' 最坏 = base/3 时仍须 > 0.8 × limit」解出（4.6）
+const LIMIT_SAFETY = 1.1;      // 上限 / (地板 + 睡眠)：只保证不被超时砍掉，不参与判据
+const ROOMY_MULTIPLE = 4;      // 宽上限 = ROOMY_MULTIPLE × (地板 + 睡眠) → 余量 75%，用来钉「充足时不误报」
+
+test('实测余量：充足时不误报、不足时必报，且判据不吃本机启动速度', () => {
+  const floor = makeProject({ files: ['base.test.mjs'] });   // 只有启动地板，余量 ~99%
+  const dir = makeProject({ files: [] });
   try {
+    const roomy = runScript(floor, [], { CONCERTO_TEST_SHARDS: '1', CONCERTO_TEST_SHARD_TIMEOUT_MS: '30000' });
+    assert.equal(roomy.code, 0, roomy.out);
+    assert.doesNotMatch(roomy.out, /余量仅/, `余量 99% 还报：${roomy.out}`);
+    const baseMs = Math.round(Number(/shard 1\/1: ([\d.]+)s/.exec(roomy.out)?.[1]) * 1000);
+    assert.ok(baseMs > 0, `自证行读不到本机启动地板（格式变了？）：${roomy.out}`);
+
+    const sleepMs = baseMs * SLEEP_MULTIPLE;
+    const tightLimitMs = Math.ceil((baseMs + sleepMs) * LIMIT_SAFETY);
     writeFileSync(join(dir, 'test', 'slow.test.mjs'),
-      "import test from 'node:test';\ntest('slow', async () => { await new Promise((r) => setTimeout(r, 7200)); });\n");
-    const { out } = runScript(dir, [], { CONCERTO_TEST_SHARDS: '1', CONCERTO_TEST_SHARD_TIMEOUT_MS: '8000' });
-    assert.match(out, /\[shard\] 余量仅 -?[\d.]+%（shard 1\/1 耗时 [\d.]+s \/ limit 8s \/ 实测）/,
-      '没看到实测余量告警：先查分片是不是在跑第一个用例之前就被上限砍了 —— 预算是上限的比例，'
-      + `别贴着 node 启动耗时给（旧写法 500ms 就这么假红过，见 #390）。实际输出：${out}`);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+      `import test from 'node:test';\ntest('slow', async () => { await new Promise((r) => setTimeout(r, ${sleepMs})); });\n`);
+
+    // 方向一：余量不足 —— 上限只比「地板 + 睡眠」高 10%，吃掉 90% 就必须报。
+    const tight = runScript(dir, [], { CONCERTO_TEST_SHARDS: '1', CONCERTO_TEST_SHARD_TIMEOUT_MS: String(tightLimitMs) });
+    assert.equal(tight.code, 0, `分片在地板 ${baseMs}ms + 睡眠 ${sleepMs}ms 下被上限 ${tightLimitMs}ms 砍了（保险不够）：${tight.out}`);
+    const hit = /\[shard\] 余量仅 (-?[\d.]+)%（shard 1\/1 耗时 ([\d.]+)s \/ limit ([\d.]+)s \/ 实测）/.exec(tight.out);
+    assert.ok(hit, `没看到实测余量告警（本机地板 ${baseMs}ms / 睡眠 ${sleepMs}ms / 上限 ${tightLimitMs}ms）：${tight.out}`);
+    assert.ok(Number(hit[1]) > 0 && Number(hit[1]) < 20,
+      `告警落在「被砍」那条路（余量 ${hit[1]}%）：本 fixture 要守的是按实测算的 20% 线，不是超时路径：${tight.out}`);
+    assert.ok(Number(hit[2]) * 1000 > sleepMs, `分片耗时 ${hit[2]}s 比睡眠还短，睡眠没真跑起来：${tight.out}`);
+
+    // 方向二：同一份重文件、只把上限放宽到 4 倍 —— 余量 ~75%，一行都不许报（防「总是报」的退化）。
+    const wideLimitMs = Math.ceil((baseMs + sleepMs) * ROOMY_MULTIPLE);
+    const wide = runScript(dir, [], { CONCERTO_TEST_SHARDS: '1', CONCERTO_TEST_SHARD_TIMEOUT_MS: String(wideLimitMs) });
+    assert.equal(wide.code, 0, wide.out);
+    assert.doesNotMatch(wide.out, /余量仅/, `余量 75% 还报：${wide.out}`);
+    const self = /shard 1\/1: [\d.]+s \(limit [\d.]+s, headroom -?[\d.]+s = (-?[\d.]+)%\)/.exec(wide.out);
+    assert.ok(self && Number(self[1]) > 50, `宽上限下的自证行余量不对（${self?.[1]}%）：${wide.out}`);
+  } finally {
+    rmSync(floor, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 /*
