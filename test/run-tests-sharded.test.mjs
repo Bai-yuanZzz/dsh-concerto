@@ -321,6 +321,28 @@ const SLEEP_MULTIPLE = 8;      // 睡眠 / 启动地板：下限由「base' 最�
 const LIMIT_SAFETY = 1.1;      // 上限 / (地板 + 睡眠)：只保证不被超时砍掉，不参与判据
 const ROOMY_MULTIPLE = 4;      // 宽上限 = ROOMY_MULTIPLE × (地板 + 睡眠) → 余量 75%，用来钉「充足时不误报」
 const PARSE_FLOOR_MS = 50;     // 自证行只印到 0.1s，回读不到地板时按 50ms 兜底（见用例内推导）
+const PARSE_TICK_MS = 100;     // 自证行耗时是 `toFixed(1)`（0.1s 一格，最多印小 50ms），回读比对整格容差
+
+/*
+ * 回读自证行的**耗时**（`scripts/run-tests-sharded.mjs` 用 `toFixed(1)` 印）与睡眠时长比对，必须带量化容差。
+ * 裸 `>` 比 `sleepMs` 等于留零余量（#392 审校中①残余）：地板档 `sleepMs = 8 × 50 = 400` 时真机
+ * `used ≈ base' + 400 < 450ms` 印成 `0.4s`（`400 > 400` 假），base 落在 50–55ms 舍入边界同样假红
+ * （`sleepMs = 424`、`used = 434ms` 也印 `0.4s`）—— 正是这条地板要救的那档机器。
+ * 容差取一整格：真跑了则 `used ≥ sleepMs`，最多被骗小 50ms；「睡眠没跑起来」仍抓得住（那时只剩启动地板，
+ * 印 0.0–0.2s，离 `sleepMs - 100 ≥ 300` 差得远）。
+ */
+function assertSleptEnough(printedSeconds, sleepMs) {
+  return Number(printedSeconds) * 1000 >= sleepMs - PARSE_TICK_MS;
+}
+
+test('自证行耗时回读：地板档与 50–55ms 舍入边界不再假红，睡眠没跑仍红', () => {
+  assert.equal(assertSleptEnough('0.4', 400), true, '地板档 baseMs=50 → 睡 400ms，印 0.4s');
+  assert.equal(assertSleptEnough('0.4', 424), true, 'base=53 → 睡 424ms 也印 0.4s（舍入边界）');
+  assert.equal(assertSleptEnough('0.8', 800), true, 'base=100 → 睡 800ms');
+  assert.equal(assertSleptEnough('1.0', 900), true, 'base=113 → 睡 904ms');
+  assert.equal(assertSleptEnough('0.0', 400), false, '睡眠没跑起来（只剩启动地板）必须红');
+  assert.equal(assertSleptEnough('0.3', 800), false, '慢机上没睡：0.3s 远小于 800ms');
+});
 
 test('实测余量：充足时不误报、不足时必报，且判据不吃本机启动速度', () => {
   const floor = makeProject({ files: ['base.test.mjs'] });   // 只有启动地板，余量 ~99%
@@ -349,7 +371,7 @@ test('实测余量：充足时不误报、不足时必报，且判据不吃本�
     assert.ok(hit, `没看到实测余量告警（本机地板 ${baseMs}ms / 睡眠 ${sleepMs}ms / 上限 ${tightLimitMs}ms）：${tight.out}`);
     assert.ok(Number(hit[1]) > 0 && Number(hit[1]) < 20,
       `告警落在「被砍」那条路（余量 ${hit[1]}%）：本 fixture 要守的是按实测算的 20% 线，不是超时路径：${tight.out}`);
-    assert.ok(Number(hit[2]) * 1000 > sleepMs, `分片耗时 ${hit[2]}s 比睡眠还短，睡眠没真跑起来：${tight.out}`);
+    assert.ok(assertSleptEnough(hit[2], sleepMs), `分片耗时 ${hit[2]}s 比睡眠 ${sleepMs}ms 还短，睡眠没真跑起来：${tight.out}`);
 
     // 方向二：同一份重文件、只把上限放宽到 4 倍 —— 余量 ~75%，一行都不许报（防「总是报」的退化）。
     const wideLimitMs = Math.ceil((baseMs + sleepMs) * ROOMY_MULTIPLE);
