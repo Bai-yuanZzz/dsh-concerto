@@ -54,7 +54,8 @@ test('任务书注入三条成本纪律', () => {
 test('副本 worker 的裸全量测试 → deny，回执给 node --test / selfcheck 替代', async () => {
   const repo = makeRepo();
   try {
-    for (const cmd of ['npm test', 'npm run test', 'npm run test:single', 'node scripts/run-tests-sharded.mjs']) {
+    for (const cmd of ['npm test', 'npm run test', 'npm run test:single', 'node scripts/run-tests-sharded.mjs',
+      'npm --silent test', 'npm run --silent test', 'node --test test/*.test.mjs', 'node --test test/']) {
       const out = await repo.run({ command: cmd });
       assert.equal(out.kind, 'deny', `${cmd} 应被拒`);
       assert.equal(out.info?.code, 'FULL_TEST_IN_COPY', JSON.stringify(out.info));
@@ -88,6 +89,14 @@ test('fullTestSegment 分段判 argv：不误伤引号与筛选参数', () => {
   assert.equal(fullTestSegment('echo "npm test"'), '');
   assert.equal(fullTestSegment('npm run selfcheck'), '');
   assert.equal(fullTestSegment('node --test test/a.test.mjs'), '');
+  // 换个写法不许绕开：同仓另一处（merge-test-gate 测试闸⓪）就把 `npm --silent test` 当 npm test。
+  assert.equal(fullTestSegment('npm --silent test'), 'npm --silent test');
+  assert.equal(fullTestSegment('npm run --silent test'), 'npm run --silent test');
+  // `node --test` 跟通配/目录 = 全量（正是 `test:single` 去掉 selfcheck 后的原文）；跟明确文件是部分跑。
+  assert.equal(fullTestSegment('node --test test/*.test.mjs'), 'node --test test/*.test.mjs');
+  assert.equal(fullTestSegment('node --test test/'), 'node --test test/');
+  assert.equal(fullTestSegment('node --test test/a.test.mjs test/b.test.mjs'), '');
+  assert.equal(fullTestSegment('node --test --test-name-pattern=x test/*.test.mjs'), '');
 });
 
 /** 写一份会话日志夹具（明文 jsonl 与宿主同目录同格式）。 */
@@ -98,18 +107,21 @@ function writeSessionLog(root, sid, events) {
   return file;
 }
 
-test('sessionMetrics 读真字段：steps=tool/call 数、durationMs=最后一轮、tokens=usage 求和', () => {
+test('sessionMetrics 读真字段：steps=tool/call 数、durationMs=整段会话（首个 turn/start 起）、tokens=usage 求和', () => {
   const root = mkdtempSync(join(tmpdir(), 'cs-371-metrics-'));
   try {
     writeSessionLog(root, 'cs-371-a', [
       { seq: 1, type: 'turn/start', time: 1000 },
       { seq: 2, type: 'tool/call', time: 1100, data: { turn: 1, step: 1 } },
-      { seq: 3, type: 'tool/call', time: 1200, data: { turn: 1, step: 2 } },
-      { seq: 4, type: 'assistant/message', time: 1400, data: { usage: { inputTokens: 100, outputTokens: 20, totalTokens: 500 } } },
-      { seq: 5, type: 'turn/end', time: 6000, data: { reason: { kind: 'stop' } } },
+      { seq: 3, type: 'turn/end', time: 2000, data: { reason: { kind: 'stop' } } },
+      { seq: 4, type: 'turn/start', time: 3000 },
+      { seq: 5, type: 'tool/call', time: 3200, data: { turn: 2, step: 1 } },
+      { seq: 6, type: 'assistant/message', time: 4000, data: { usage: { inputTokens: 100, outputTokens: 20, totalTokens: 500 } } },
+      { seq: 7, type: 'turn/end', time: 6000, data: { reason: { kind: 'stop' } } },
     ]);
     const got = sessionMetrics('cs-371-a', { sessionRoot: join(root, 'sessions') });
     assert.equal(got.steps, 2);
+    // 两轮：整段会话 = 首个 turn/start(1000) → 末事件(6000)。只量最后一轮会得 3000 —— 与 steps/tokens 口径不一致。
     assert.equal(got.durationMs, 5000);
     assert.equal(got.tokens, 500);
 
