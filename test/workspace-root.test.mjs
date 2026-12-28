@@ -124,3 +124,30 @@ test('resolveMemoryRootDir：受控盘根 .Concerto 不吞临时子树；找不�
     assert.equal(resolveMemoryRootDir(null), null, '异常入参原样返回');
   });
 });
+
+test('#388 临时沙箱边界：沙箱之上的 .Concerto 不吞沙箱子树（win32 的 TEMP 就挂在用户目录里）', () => {
+  inTemp('cs-memroot-sandbox-', (home) => {
+    // home 模拟用户目录：它下面的 .Concerto 是**真实用户库**，不是某个临时目录的工作区
+    mkdirSync(join(home, '.Concerto', 'memory'), { recursive: true });
+    // sandbox 模拟 TEMP：win32 上 `C:\Users\<u>\AppData\Local\Temp` 正是 HOME 的子孙
+    const sandbox = join(home, 'AppData', 'Local', 'Temp');
+    const loose = join(sandbox, 'cs-demo-loose', 'sub');
+    const ws = join(sandbox, 'cs-ws');
+    mkdirSync(loose, { recursive: true });
+    mkdirSync(join(ws, '.Concerto'), { recursive: true });
+    mkdirSync(join(ws, 'sub'), { recursive: true });
+
+    // ① 沙箱内没有自己 .Concerto 的目录：不许上溯到沙箱之外（旧实现返回 home → demo 写进真实用户库）
+    assert.equal(resolve(resolveMemoryRootDir(loose, { tempRoot: sandbox })), resolve(loose));
+    // ② 沙箱**之内**的真工作区仍照旧归一（边界只挡沙箱之上，不挡沙箱之内）
+    assert.equal(resolve(resolveMemoryRootDir(join(ws, 'sub'), { tempRoot: sandbox })), resolve(ws));
+    // ③ 不传 tempRoot 时也生效：真 os.tmpdir() 下的 mkdtemp 必须留在 tmpdir 里
+    const real = mkdtempSync(join(tmpdir(), 'cs-memroot-real-'));
+    try {
+      const out = resolve(resolveMemoryRootDir(real));
+      assert.equal(out, resolve(real), `临时根逃出了沙箱：${out}（本机 ${join(process.env.HOME ?? '', '.Concerto')} 会被当成工作区）`);
+    } finally {
+      rmSync(real, { recursive: true, force: true });
+    }
+  });
+});
