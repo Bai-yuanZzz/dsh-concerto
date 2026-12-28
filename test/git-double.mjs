@@ -147,7 +147,9 @@ if (directlyRun) {
       [primary, `git -C ${variant} merge-base --is-ancestor issue-403 main`],
       [variant, `git -C ${primary} merge-base --is-ancestor issue-403 main`],
     ]) {
-      if (!cmd.includes(dir)) literalOnly += 1;
+      // 这一行**故意**是未归一的字面比较：它就是这段示范要证明会红的那种写法（阴性对照）。
+      // 判据扫新增行时会命中它，故按判据自己的约定在本行豁免，理由同上。
+      if (!cmd.includes(dir)) literalOnly += 1; // path-cmp: literal
       gitDouble({ issueId: '403', dir })(cmd).catch((err) => failures.push(err.message));
     }
     return SAME; // 写法不同但「替身接受了这条命令」这件事必须相同
