@@ -14,6 +14,7 @@
 // ⑫codeOnly 行注释按行复位（多行文本不再整段抹空）
 // ⑬已知上限：事故**原文**（路径藏在 `rules.find(...).must` 这类数组字段里、经 for…of 绑给一个
 //    名字看不出是路径的变量）不命中 —— 上限声明，不是漏报待补
+// ⑭豁免只认注释形态：字符串里抄一遍 `// path-cmp: literal` 不能静音同一行的真命中
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -264,4 +265,17 @@ test('⑬ 已知上限：路径藏在数组字段里经 for…of 绑定再比较
     '',
   ].join('\n'));
   assert.deepEqual(cmpHits(dir), []);
+});
+
+// ⑭ 豁免只认注释形态（#403 审校）：判据原先按原始行文本 includes 这个串，字符串内容里抄一遍
+// 就能把同一行的真命中静音。这里钉死「字符串不算豁免、注释才算」——④ 是注释形态的放行侧。
+test('⑭ 字符串里带豁免串不是豁免：同一行仍然命中', (t) => {
+  const dir = makeRepo(t);
+  put(dir, 'lib/a.js', [
+    'export const byQuote = (line, dir) => line.includes(dir) || "// path-cmp: literal";',
+    'export const byTemplate = (line, dir) => line.includes(dir) ? `// path-cmp: literal` : "";',
+    'export const byComment = (line, dir) => line.includes(dir); // path-cmp: literal —— 真注释仍豁免',
+    '',
+  ].join('\n'));
+  assert.deepEqual(cmpHits(dir), ['lib/a.js:1', 'lib/a.js:2']);
 });
