@@ -18,7 +18,7 @@
  * 退出码：PASS / WARN → 0；FAIL / UNKNOWN → 1。UNKNOWN 是「判不了」（git 跑不动、基线取不到），
  * 不是通过 —— 与合并闸 CONSTRAINT_UNVERIFIED 同口径，这里必须红。
  *
- * 用法：
+ * 用法（本地；CI 跑的是**目标分支那份**：`node .gate-base/scripts/ci-gate.mjs`，见 gate.yml）：
  *   node scripts/ci-gate.mjs [--base origin/main] [--head HEAD] [--scope "a/**,b/**"]
  * 环境变量（workflow 用 env 传，避免把用户可控文本拼进 shell）：
  *   GATE_BASE / GATE_SCOPE / CONCERTO_PR_BODY / GATE_RULES_ROOT / GITHUB_STEP_SUMMARY
