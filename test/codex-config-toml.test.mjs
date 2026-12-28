@@ -277,6 +277,50 @@ test('多行字符串不吞后续表头：真实表照样认得出，键落在�
   assert.ok(!plan.text.includes('"""\nstartup_timeout_sec'), '键写进了字符串里');
 });
 
+test('多行字符串的收尾行带注释不算表尾注释：键插在字符串之后，且第二遍幂等', () => {
+  // `"""  # done` 的代码视图只剩 `  # done`，与普通表尾注释一模一样：曾经被跳过，两个键插进
+  // `abc` 与 `"""` 之间 —— 键被吞成字符串内容、表实际一条都没写上，脚本还打印「已写入」，
+  // 且每跑一遍再追加一遍。
+  const source = '[mcp_servers.concerto]\nnote = """\nabc\n"""  # done\n';
+  const plan = applyEntries(source, ENTRIES);
+  assert.deepEqual(plan.createdTables, []);
+  assert.ok(
+    plan.text.includes('"""  # done\nurl = "http://127.0.0.1:18777/mcp"'),
+    `键写进了字符串里：\n${plan.text}`,
+  );
+  assert.equal((plan.text.match(/^url = /gm) || []).length, 1, `多写了一遍键：\n${plan.text}`);
+  const again = applyEntries(plan.text, ENTRIES);
+  assert.equal(again.changed, false, `第二遍又追加了一遍（幂等破裂）：\n${again.text}`);
+});
+
+test('基本字符串里的 \\" 不算收尾引号：不假 already configured、force 不写出非法 TOML', () => {
+  const seed = '[mcp_servers.concerto.http_headers]\nAuthorization = "Bearer a\\"b"\n';
+  const entry = (token) => [{
+    table: 'mcp_servers.concerto.http_headers',
+    key: 'Authorization',
+    value: JSON.stringify(`Bearer ${token}`),
+  }];
+  assert.equal(applyEntries(seed, entry('a"b')).changed, false, '同值应当零写入');
+
+  const other = applyEntries(seed, entry('a"c'));
+  assert.equal(other.changed, false);
+  assert.equal(other.conflicts.length, 1, '两个不同 token 都被截成 `Bearer a\\`，判成同值');
+
+  const forced = applyEntries(seed, entry('c'), { force: true });
+  assert.equal(
+    forced.text,
+    '[mcp_servers.concerto.http_headers]\nAuthorization = "Bearer c"\n',
+    `覆盖后把旧值尾段当注释接了回去：\n${forced.text}`,
+  );
+});
+
+test('键的值本身是多行字符串：拒写（整行改写会把 `"""` 收尾留在原地）', () => {
+  assert.throws(
+    () => applyEntries('[mcp_servers.concerto]\nurl = """\nmulti\n"""\n', ENTRIES, { force: true }),
+    /值跨行/,
+  );
+});
+
 test('目标表内的无关内联表放行，点号键仍拒写（子树被占住）', () => {
   const envInTable = '[mcp_servers.concerto]\nurl = "http://127.0.0.1:18777/mcp"\nenv = { FOO = "1" }\n';
   const plan = applyEntries(envInTable, ENTRIES);
