@@ -25,6 +25,7 @@ import { getIssue, upsertIssue } from '../lib/concerto-store.js';
 import { clearMarks, markChild } from '../lib/session-roles.js';
 import { authorizeWorkspace, unauthorizeWorkspace } from '../lib/concerto-workspaces.js';
 import { createChildEnd } from '../lib/index-child-end.js';
+import { parseTestCoverage } from '../lib/concerto-review-parse.js';
 
 const REPORT_NO_COVERAGE = '问题：无\n做法：看过 diff\nVERDICT: PASS';
 const REPORT_WITH_COVERAGE = '问题：无\n做法：看过 diff\nTEST-COVERAGE: executed=2/2\nVERDICT: PASS';
@@ -213,6 +214,30 @@ test('#397 第二轮没带回 VERDICT：按回冲记录里第一轮的 PASS 入�
     // 那一行仍然缺：标未收敛，合并闸照旧拒（行为等同改动前），而不是变成「没审过」。
     assert.equal(row?.review?.bounce?.unresolved, true, '没补上这一行要标未收敛');
     assert.match(progressText(row), /按回冲记录里第一轮的 PASS 入账/, `progress 要说明救了哪一轮：${progressText(row)}`);
+    assert.equal(sent.length, 1, `回冲次数恒为 1：${JSON.stringify(sent)}`);
+  } finally {
+    await cleanup(dir);
+  }
+});
+
+test('#397 第二轮只回了那一行（没重发正文、不带 VERDICT）：补件要生效，不记 unresolved', async () => {
+  const dir = await makeRepo();
+  const issueId = '397g';
+  const reviewerId = `rev-${issueId}`;
+  const sent = [];
+  try {
+    const worktree = await seedIssue(dir, issueId);
+    dispatchReviewer({ issueId, reviewerId, worktree });
+    await settle({ dir, issueId, reviewerId, report: REPORT_NO_COVERAGE, sent });
+    // 回冲文案最省力的读法就是「只回这一行」：不重发正文、因而也没有 VERDICT。
+    // 这一行必须并进救回的那份报告，否则结论救回来了、补件被丢掉，那一轮白烧。
+    const row = await settle({ dir, issueId, reviewerId, report: 'TEST-COVERAGE: executed=2/2', sent });
+
+    assert.equal(row?.review?.verdict, 'PASS', `第一轮的结论要救回来：${JSON.stringify(row?.review)}`);
+    assert.ok(row?.review?.bounce?.resolvedAt, `只回那一行也算补上了：${JSON.stringify(row?.review?.bounce)}`);
+    assert.equal(row?.review?.bounce?.unresolved, undefined, '补件生效就不许记未收敛');
+    assert.deepEqual(parseTestCoverage(row?.review?.report), { executed: 2, total: 2 },
+      `落账的正文里要带这行：${row?.review?.report}`);
     assert.equal(sent.length, 1, `回冲次数恒为 1：${JSON.stringify(sent)}`);
   } finally {
     await cleanup(dir);
