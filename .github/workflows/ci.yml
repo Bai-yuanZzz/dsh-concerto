@@ -57,8 +57,8 @@ jobs:
     if: needs.detect.outputs.docs_only != 'true'
     runs-on: windows-latest
     # 【止血，不是终局】#365：一片 25min 上限，job 40min 兜住（GitHub runner 2 核、本仓并发退化系数
-    # 4.4–5.3×，脚本默认 900s 在这台机器上未必够）。测试架构改造（拆 git 夹具、减子进程 spawn）落地后
-    # 这两个值都要降回去。
+    # 4.4–5.3×，脚本本地默认 2000s 在这台机器上不够用，见下面的 CONCERTO_TEST_SHARD_TIMEOUT_MS）。
+    # 测试架构改造（拆 git 夹具、减子进程 spawn）落地后这两个值都要降回去。
     timeout-minutes: 40
     strategy:
       fail-fast: false
