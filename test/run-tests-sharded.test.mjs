@@ -303,3 +303,60 @@ test('实测余量 < 20% 时 console.warn（真跑，按 r.ms 判）', () => {
     assert.match(out, /\[shard\] 余量仅 -?[\d.]+%（shard 1\/1 耗时 [\d.]+s \/ limit 0\.5s \/ 实测）/, out);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+/*
+ * 可信度的分子（#384）：判的是**合并后**的记忆够不够，不是任何一层的大小。
+ * 旧式 `seedCount * 2 >= files.length` 把分子钉死在种子表规模上 —— 种子随仓库走、本仓恒 24 条，
+ * 48 < 162 永远不成立，于是 162 个文件全量注满 cache 也照打「首次运行」，那条预估告警是死分支。
+ * 这里造出「种子只有 1 条、cache 覆盖全部 6 个文件」的形状：旧式判不可信（2 < 6），新式判可信（6 >= 3）。
+ */
+test('预估可信度按合并后覆盖判：cache 注满就算种子很少也可信', () => {
+  const names = Array.from({ length: 6 }, (_, index) => `t${index}.test.mjs`);
+  const seed = JSON.stringify({ 'test/t0.test.mjs': 92 });
+  // cache 覆盖全部 6 个文件 = 本地实测把表补满，种子那 1 条被覆盖，合并表 6 条。
+  const cache = JSON.stringify(Object.fromEntries(names.map((name) => [`test/${name}`, 92])));
+  const full = makeProject({ files: names, seed, cache });
+  const cold = makeProject({ files: names, seed });          // 同一形状的冷启动（无 cache），仍降级
+  try {
+    // 6 x 92s 装 3 片 → 最慢片 184s；上限压到 200s → 余量 8.0%，必须 warn。
+    const env = { CONCERTO_TEST_SHARDS: '3', CONCERTO_TEST_SHARD_TIMEOUT_MS: '200000' };
+    const trusted = runScript(full, ['--dry'], env);
+    assert.doesNotMatch(trusted.out, /首次运行/, `cache 已注满还按不可信降级（分子用了种子规模）：${trusted.out}`);
+    assert.match(trusted.out, /\[shard\] 余量仅 8\.0%（预估最慢片 184s \/ limit 200s \/ 估值）/, trusted.out);
+
+    // 冷启动降级语义保留：cache 为 0 时估值仍只提示一行，绝不 warn。
+    const draft = runScript(cold, ['--dry'], env);
+    assert.doesNotMatch(draft.out, /余量仅/, `冷启动不该 warn：${draft.out}`);
+    assert.match(draft.out, /\[shard\] 首次运行：按种子估值最慢片 184s（8\.0%），跑完会用实测复核/, draft.out);
+  } finally {
+    rmSync(full, { recursive: true, force: true });
+    rmSync(cold, { recursive: true, force: true });
+  }
+});
+
+/*
+ * 默认值的回归守护（#384）：`DEFAULT_TIMEOUT_MS` 是「片数 x 每片上限」那一对里的另一半，
+ * 改回 900_000（原 bug 的取值）会让裸 `npm test` 每片被砍。此前没有任何用例看它 —— #378 三审把
+ * 默认改回 900_000，13/13 照样全绿。
+ *
+ * 判据从**仓库里的种子表现算**，不写字面量 2000000：种子更新（#365）后这条会自己跟着走。
+ * 取种子表里那些文件当 test 目录（全部有实测记录，不掺中位数推定），跑 `--dry` 读最慢片估值，
+ * 要求默认上限 >= 最慢片 x 1.4。已知上限：种子是**冷启动先验**，它只保证「第一跑」够用，
+ * 不证明预热后（实测 892s）也够 —— 那一档由跑完的自证行与实测余量告警守。
+ */
+test('默认超时守护：DEFAULT_TIMEOUT_MS >= 种子最慢片估值 x 1.4（改回 900_000 必红）', () => {
+  const seedText = readFileSync(new URL('../test/shard-durations.json', import.meta.url), 'utf8');
+  const seedNames = Object.keys(JSON.parse(seedText)).map((key) => key.replace(/^test[/\\]/, ''));
+  const dir = makeProject({ files: seedNames, seed: seedText });
+  try {
+    const { out } = runScript(dir, ['--dry'], {});          // 不设片数 = 用脚本的 DEFAULT_SHARDS
+    const slowest = Math.max(...estimates(out));
+    assert.ok(slowest > 0, `种子表没参与装箱，读不到最慢片估值：${out}`);
+    const declared = /const DEFAULT_TIMEOUT_MS = ([\d_]+)/.exec(readFileSync(SCRIPT, 'utf8'));
+    assert.ok(declared, '脚本里找不到 DEFAULT_TIMEOUT_MS 的字面声明');
+    const defaultMs = Number(declared[1].replace(/_/g, ''));
+    assert.ok(defaultMs >= slowest * 1000 * 1.4,
+      `默认上限 ${defaultMs}ms 撑不住种子最慢片 ${slowest}s x 1.4（= ${(slowest * 1400).toFixed(0)}ms）：`
+      + '改小默认值前先看 scripts/run-tests-sharded.mjs 文件头那对「片数 x 超时」的取舍依据');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

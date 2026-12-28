@@ -269,13 +269,11 @@ function readTable(path, label) {
  * 先验全丢掉（PR #49 实测过）。两份都没有就返回 null（调用方退回按文件数均分，绝不因此不跑）。
  * 日志要把两层各自的条数打出来：CI 上「到底有没有拿到 cache」只能靠这行自证，合并后的总数看不出来。
  */
-let seedCount = 0;    // 种子表条目数（仓库里那份先验）
-let cacheCount = 0;   // 本地实测缓存条目数（冷启动为 0）
+let cacheCount = 0;   // 本地实测缓存条目数（冷启动为 0）—— 可信度还要求它是正的，见 estimateTrusted
 function loadDurations() {
   if (!durationsEnabled) { console.log('[plan] CONCERTO_SHARD_DURATIONS=off：不读不写耗时表'); return null; }
   const seeded = readTable(SEED_FILE, 'test/shard-durations.json');
   const cached = readTable(CACHE_FILE, '.Concerto/cache/shard-durations.json');
-  seedCount = seeded?.size ?? 0;
   cacheCount = cached?.size ?? 0;
   if (!seeded && !cached) {
     console.log('[plan] 没有可用耗时表（首次运行），先按文件数均分，跑完把实测耗时写回 .Concerto/cache');
@@ -290,10 +288,19 @@ function loadDurations() {
 const table = loadDurations();
 const fallbackEstimate = table ? median([...table.values()]) : 0;
 /*
- * 预估的可信度（#378 二审）：种子表覆盖过半 **且** 有本地实测缓存，估值才算「有依据」。
- * 只满足一半就只有猜的成分 —— 24 条过期种子配 138 个中位数推定，估出来的数比实测高 40%。
+ * 预估的可信度（#378 二审，口径 #384 收口）：**合并后**的耗时表覆盖过半 **且** 有本地实测缓存，
+ * 估值才算「有依据」。只满足一半就只有猜的成分 —— 24 条过期种子配 138 个中位数推定，估出来的
+ * 数比实测高 40%。
+ *
+ * 分子必须是 `table.size`（已验证的合并结果），不能是任何一层的规模：
+ *   · 用种子的 `seedCount`（#378 原式 `seedCount * 2 >= files.length`）是死分支 —— 种子表随仓库走，
+ *     本仓恒 24 条，48 < 162 永远不成立，就算 cache 把 162 个文件全量注满也照打「首次运行」；
+ *   · 用 `cacheCount + seedCount` 会重复计两层都有的文件（本仓 seed 与 cache 全重叠时虚高 15%），
+ *     判「记忆够不够」要的是去重后的覆盖数，`table` 就是 cache 覆盖 seed 之后的合并表。
+ * 阈值 0.5：一半以上是实测/先验的真值，中位数推定只剩少数派，估出来的最慢片才有参考价值。
  */
-const estimateTrusted = cacheCount > 0 && seedCount * 2 >= files.length;
+const MERGED_COVERAGE_TRUST_RATIO = 0.5;
+const estimateTrusted = cacheCount > 0 && (table?.size ?? 0) >= files.length * MERGED_COVERAGE_TRUST_RATIO;
 /** 有记录用记录，没有用「已记录文件的中位数」（见文件头）。 */
 const weightOf = (file) => (table ? (table.get(file) ?? fallbackEstimate) : 1);
 
