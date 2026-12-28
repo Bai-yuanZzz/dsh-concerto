@@ -19,7 +19,8 @@ import { fileURLToPath } from 'node:url';
 
 import { BUILTIN, COUNT_SOURCES } from '../lib/constraint-defs.js';
 import {
-  APPENDIX_DOC, COUNT_KEYS, SYNC_COMMAND, appendMissingRows, applyCounts, countFiles, countProblems,
+  APPENDIX_DOC, COUNT_KEYS, SYNC_COMMAND, appendMissingRows, appendixAnchorLine, applyCounts,
+  countFiles, countProblems,
 } from '../lib/constraint-count-sync.js';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -39,10 +40,9 @@ for (const path of files) {
     text = rows.text;
     if (rows.added.length && CHECK) {
       // --check 不写盘，但缺行必须算问题：否则 self-check 第 2 项会在附录缺行时照样 PASS。
-      const line = before.split('\n').findIndex((l) => l.includes('附录 A')) + 1;
       problems.push({
         path,
-        line,
+        line: appendixAnchorLine(before), // 指标题行，不指正文里那句「本文件附录 A」
         message: `附录 A 缺 ${rows.added.length} 行（${rows.added.join('、')}）—— 运行 \`${SYNC_COMMAND}\``,
       });
     } else if (rows.added.length) {

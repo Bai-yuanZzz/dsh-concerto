@@ -5,7 +5,8 @@
 //      判据扫自己就 FAIL，靠人工发现）。做法：把 lib/**/*.js 全量当「新增行」跑一遍
 //      shell-template-injection，命中集合必须等于 scripts/constraint-self-allow.json。
 //      新增命中 → 失败；白名单条目不再命中 → 也失败（白名单会腐烂，得有人删）。
-//   2. 条数漂移：全仓 .md 与 lib/tools*.js 里的「内置 N 条」必须等于 BUILTIN.length。
+//   2. 条数漂移：全仓 .md 与 lib/**/*.js 里的标记区间必须等于 BUILTIN.length，标记之外不许再有
+//      手抄的「内置/判据 …… N 条」。判定整个交给 `scripts/sync-constraint-count.mjs --check` 子进程。
 //   3. gate: safe 台账：把生产代码里的 `// gate: safe` 出口全量列出并计数，只统计不判定。
 //   4. 文档行号基准（#235）：在临时仓里对 docs/*.md 真跑一次引擎子进程 —— 加一条判据必须
 //      证明它真被引擎调用过；注册漏接线、run() 被 try 吞掉，都只有这里看得见。
@@ -28,7 +29,9 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { GIT_STDIO } from '../lib/concerto-constraints.js';
-import { HISTORICAL_COUNT_DOCS, SKIP_DIRS, repoFiles } from '../lib/constraint-count-sync.js';
+import {
+  HISTORICAL_COUNT_DOCS, SKIP_DIRS, SYNC_COMMAND, driftItems, repoFiles,
+} from '../lib/constraint-count-sync.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, '..');
@@ -462,12 +465,16 @@ function main() {
   console.log('\n== 2. 条数标记（唯一来源 COUNT_SOURCES；标记之外的条数文本也算漂移）==');
   const sync = scanCountSync();
   if (sync.output.trim()) console.log(sync.output.trim());
-  if (sync.error) {
-    problems.push(failSelf(sync.error, '第 2 项跑不动（条数同步脚本没跑通）'));
-  } else {
-    for (const line of sync.output.split('\n')) {
-      if (/^\s*-\s/.test(line)) problems.push(`条数漂移：${line.replace(/^\s*-\s*/, '').trim()}`);
+  // `--check` 在漂移时也 exit 1，`execFileSync` 必抛 —— 只看 error 会把主失败路径报成
+  // 「条数同步脚本没跑通」（环境问题）。分流靠 stdout 的 `- ` 条目：有条目 = 判到了漂移，
+  // 没有条目（spawn 失败 / 脚本自己崩）才是真的「判不了」。
+  const drift = sync.error?.status === 1 ? driftItems(sync.output) : [];
+  if (drift.length) {
+    for (const item of drift) {
+      problems.push(`条数漂移：${item}${item.includes(SYNC_COMMAND) ? '' : `\n    → 运行 \`${SYNC_COMMAND}\``}`);
     }
+  } else if (sync.error) {
+    problems.push(failSelf(sync.error, '第 2 项跑不动（条数同步脚本没跑通）'));
   }
 
   console.log('\n== 3. gate: safe 台账（lib/ + scripts/，只统计）==');

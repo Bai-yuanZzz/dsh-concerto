@@ -15,7 +15,8 @@ import { fileURLToPath } from 'node:url';
 import { BUILTIN, COUNT_SOURCES } from '../lib/constraint-defs.js';
 import {
   APPENDIX_DOC, COUNT_KEYS, HISTORICAL_COUNT_DOCS, SKIP_DIRS, SYNC_COMMAND,
-  appendMissingRows, appendixIds, applyCounts, countProblems, findUnmarkedCounts, markersIn, scanCounts,
+  appendMissingRows, appendixAnchorLine, appendixIds, applyCounts, countProblems, driftItems,
+  findUnmarkedCounts, markersIn, scanCounts,
 } from '../lib/constraint-count-sync.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -134,6 +135,41 @@ test('#165 分类条数：模块头部与汇总层的标记值 == 该模块真�
     assert.ok(marks.length >= 1, `lib/constraint-defs.js 汇总层缺 ${key} 标记`);
     for (const m of marks) assert.equal(m.value, COUNT_SOURCES[key], `lib/constraint-defs.js:${m.line} 的 ${key} 条数标记`);
   }
+});
+
+test('#407 附录 A 只扫到自己那张表：后面的表不算，缺行报告指标题行', () => {
+  const doc = [
+    '正文里提到本文件附录 A（这是交叉引用，不是标题）。',
+    '',
+    '**附录 A：内置默认判据集（v1，<!-- constraints:count -->40<!-- /constraints:count --> 条）**',
+    '',
+    '| id | 层级 | 判据 | 动作 |',
+    '|---|---|---|---|',
+    '| `a` | FAIL | x | 打回 |',
+    '| `b` | WARN | y | 记录 |',
+    '',
+    '| 场景 | 处理 |',
+    '|---|---|',
+    '| `c` | 另一张表，首列也是反引号 id，但不能被算进附录 A |',
+  ].join('\n');
+  assert.deepEqual(appendixIds(doc), ['a', 'b']);
+  assert.equal(appendixAnchorLine(doc), 3, '缺行报告要指标题行，不指正文里那句交叉引用');
+});
+
+test('#407 --check 漂移与「跑不动」分开：判「判到了坏」看 stdout 条目，不看退出码', () => {
+  const drift = [
+    'BUILTIN.length = 40（total=40）',
+    '扫描 264 个文件；应改写 1 个；问题 1 处',
+    '- README.md:12 标记区间的条数写的是 13，真实条数是 40 —— 运行 `npm run sync:constraints`',
+    '',
+    'FAIL：条数没对上。修法：`npm run sync:constraints` 之后再跑一遍。',
+  ].join('\n');
+  assert.deepEqual(driftItems(drift), [
+    'README.md:12 标记区间的条数写的是 13，真实条数是 40 —— 运行 `npm run sync:constraints`',
+  ]);
+  // spawn 失败 / 脚本自己崩：只有 stack、没有条目 —— 那种才是「判不了」，走 failSelf。
+  assert.deepEqual(driftItems(''), []);
+  assert.deepEqual(driftItems('Error: spawn ENOENT'), []);
 });
 
 test('#407 附录 A：判据行集合 == BUILTIN，缺行由脚本补、已有行不动', () => {

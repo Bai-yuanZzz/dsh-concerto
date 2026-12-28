@@ -201,7 +201,7 @@ test('⑪ #284 folders 当 tag 归一：docs/ 与 lib/** 分别命中 [docs] / [
 test('⑫ #324 规则层不再派生 constraint：自定义 id 的 @gate 同样拒收，判据引擎不出现 rule 来源', async () => {
   const ws = tmpWs();
   try {
-    // 项目层判据：docs/constraints.md 表格里的自定义 id（不在 DEF_BY_ID 的 40 条内置里）。
+    // 项目层判据：docs/constraints.md 表格里的自定义 id（不在 DEF_BY_ID 的内置集里）。
     mkdirSync(join(ws, 'docs'), { recursive: true });
     writeFileSync(join(ws, 'docs', 'constraints.md'), [
       '| id | level | when | check | action |',
@@ -218,7 +218,7 @@ test('⑫ #324 规则层不再派生 constraint：自定义 id 的 @gate 同样�
       }],
       updatedAt: '',
     }));
-    assert.ok(!DEF_BY_ID.has('project-no-console') && !DEF_BY_ID.has('custom-todo-check'), '前置：两条自定义 id 都不在内置 40 条里');
+    assert.ok(!DEF_BY_ID.has('project-no-console') && !DEF_BY_ID.has('custom-todo-check'), '前置：两条自定义 id 都不在 DEF_BY_ID（内置集）里');
     assert.ok(loadConstraints(ws).items.some((d) => d.id === 'project-no-console'), '前置：项目层判据仍从 docs/constraints.md 加载');
     assert.ok(!loadConstraints(ws).items.some((d) => d.source === 'rule'), '规则层不再派生 constraint');
     const fromProject = await addRule(ws, { answers: { blocks: '测试', without: '测试', machine: '测试' },  text: '调试输出按判据收口 @gate:project-no-console' });
