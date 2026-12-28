@@ -17,7 +17,7 @@ import { reconcile } from '../lib/remote-sync.js';
 import { applyRemoteActions } from '../lib/watcher-remote.js';
 import { cleanupMergedPrCopies, runGithubSync } from '../lib/watcher-sync.js';
 import { runCommand as rc } from '../lib/runner.js';
-import { patchIdOf, reviewBaseRef } from '../lib/concerto-worktree.js';
+import { patchIdOf, reviewBaseRef, defaultBaseNamesOf, dropGitCache } from '../lib/concerto-worktree.js';
 import { bindRepository } from '../lib/remote-store.js';
 
 const isConstraintCli = (command) => Array.isArray(command) && String(command[1] ?? '').includes('constraint-cli');
@@ -1019,6 +1019,90 @@ test('#379 (b) 反证：写侧基线改回本地 refs/heads/main → 同一夹�
   }
 });
 
+/**
+ * #382（同一根因的另一半）：缺省基线由 `refs/remotes/origin/HEAD` 决定（develop 系仓库）时，
+ * 闸侧「先去 origin 抓哪个分支」的清单若还写死 `['main','master']`，被刷新的就只有 `origin/main`，
+ * 而算指纹用的 `origin/develop` 还是**过期**的 —— 同一份内容，写侧按新 develop 算、闸侧按旧 develop 算。
+ *
+ * 夹具把「闸侧那只克隆从没 fetch 过」做出来：先把 `origin/develop` 指回上游前进前的提交（缓存一并清掉），
+ * 于是「抓没抓 develop」这件事在结果上必然可见。
+ */
+async function makeStaleDefaultFixture(root) {
+  const server = join(root, 'server');
+  const repo = join(root, 'repo');
+  const wt = join(root, 'wt');
+  const g = async (cmd) => {
+    const r = await rc(cmd, { timeoutMs: 60000 });
+    if (r.code !== 0) throw new Error(`${cmd} => ${r.stderr}`);
+    return r;
+  };
+  await g(`git init -q -b main "${server}"`);
+  writeFileSync(join(server, 'base.txt'), 'BASE\n');
+  await g(`git -C "${server}" add -A`);
+  await g(`git -C "${server}" -c user.name=t -c user.email=t@t commit -q -m base`);
+  await g(`git -C "${server}" checkout -q -b develop`);
+  writeFileSync(join(server, 'dev.txt'), 'DEV\n');
+  await g(`git -C "${server}" add -A`);
+  await g(`git -C "${server}" -c user.name=t -c user.email=t@t commit -q -m dev1`);
+  // 远端默认分支就是 develop → clone 出来的 refs/remotes/origin/HEAD 指向 origin/develop
+  await g(`git -C "${server}" symbolic-ref HEAD refs/heads/develop`);
+  await g(`git clone -q "${server}" "${repo}"`);
+  await g(`git -C "${repo}" worktree add -q -b issue-382 "${wt}" origin/develop`);
+  writeFileSync(join(wt, 'src.txt'), 'CHANGED\n');
+  await g(`git -C "${wt}" add -A`);
+  await g(`git -C "${wt}" -c user.name=t -c user.email=t@t commit -q -m pr-change`);
+  const reviewedSha = await headSha(wt);
+  // 审校那一刻：远端跟踪分支是新的，写侧算出来的就是这份
+  const reviewedPatch = patchIdOf(wt, 'origin/develop').patchId;
+  // 上游前进，分支并过它 —— head 换掉，但「本分支带了什么」没变
+  writeFileSync(join(server, 'dev2.txt'), 'DEV2\n');
+  await g(`git -C "${server}" add -A`);
+  await g(`git -C "${server}" -c user.name=t -c user.email=t@t commit -q -m dev2`);
+  await g(`git -C "${repo}" fetch -q origin`);
+  const dev2 = await headSha(repo, 'origin/develop');
+  const staleDevelop = await headSha(repo, 'origin/develop~1');
+  await g(`git -C "${wt}" -c user.name=t -c user.email=t@t merge -q --no-edit origin/develop`);
+  const merged = await headSha(wt);
+  const freshPatch = patchIdOf(wt, 'origin/develop', merged).patchId;
+  // 模拟「这只克隆从没 fetch 过」：远端跟踪分支退回上游前进前，解析/指纹缓存一并清掉
+  await g(`git -C "${repo}" update-ref refs/remotes/origin/develop ${staleDevelop}`);
+  dropGitCache(wt);
+  dropGitCache(repo);
+  return { repo, wt, reviewedSha, reviewedPatch, merged, freshPatch, dev2, g };
+}
+
+test('#382 缺省基线由 origin/HEAD 决定（develop）：抓取清单与解析同源，先刷新 develop 再算指纹', async () => {
+  const root = tempRepo('stale-default');
+  try {
+    const fx = await makeStaleDefaultFixture(root);
+    assert.equal(fx.freshPatch, fx.reviewedPatch, '夹具前提：并过上游后内容等价（换的是 head，不是改动）');
+    assert.equal(defaultBaseNamesOf(fx.wt).names[0], 'develop', '夹具前提：缺省基线由 origin/HEAD 指名 develop');
+    assert.notEqual(await headSha(fx.wt, 'origin/develop'), fx.dev2, '夹具前提：闸侧那个 origin/develop 是过期的');
+
+    const commands = [];
+    const stored = [];
+    // 老台账（没有 review.patchBase）且 PR 读不出 baseRefName → 闸侧只能用缺省基线
+    const gated = {
+      id: '382', prNumber: '14', prGateSha: 'oldsha0000000000',
+      review: { verdict: 'PASS', headSha: fx.reviewedSha, patchId: fx.reviewedPatch },
+    };
+    const res = await restampIfHeadMoved({
+      dir: fx.wt, issue: gated, run: makeMergedRun({ commands, head: fx.merged, base: '' }),
+      store: async (_dir, patch) => { stored.push(patch); return { ok: true }; },
+    });
+    // 抓取清单写死 ['main','master'] 时只刷新 origin/main，origin/develop 仍是旧提交 →
+    // 闸侧 diff(旧 develop..head) 把上游 dev2 也算了进去 → REVIEW_STALE 拒盖。
+    assert.equal(res.ok, true, `缺省基线 develop 必须先被刷新：${JSON.stringify(res)}`);
+    assert.equal(res.restamped, true, '内容等价就要照盖，不许因为抓错了分支而拒');
+    assert.equal(await headSha(fx.wt, 'origin/develop'), fx.dev2, '抓取清单必须落在 develop：远端跟踪分支已刷新');
+    const posts = commands.filter((c) => Array.isArray(c) && c[0] === 'gh' && c.includes('POST'));
+    assert.equal(posts.length, 1, `只盖一次：${JSON.stringify(posts)}`);
+    assert.equal(stored.at(-1).prGatePatchId, fx.reviewedPatch, '写回的是写侧那份指纹');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('#379 基线解析：origin 没这条分支=BASE_NOT_FOUND，没有远端=NO_ORIGIN（不许塌成一个码）', async () => {
   const root = tempRepo('base-codes');
   try {
@@ -1221,6 +1305,114 @@ test('#379 (e) 老台账没有 patchBase：回落 PR 的 baseRefName，并在回
     assert.equal(res.restamped, true, '老记录按 PR base 算得出等价 → 照盖（不能把旧单永久卡死）');
     assert.match(String(res.baseNote ?? ''), /patchBase/, '回落必须留说明');
     assert.equal(stored.at(-1).prGatePatchId, onDevelop);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+/**
+ * #382 夹具：写侧落账的是**回落形态 `refs/heads/trunk`** —— 仓有 origin，但 origin 上没有 `trunk`
+ * （`reviewBaseRef` 在 origin 找不到同名分支时会回落到本地同名分支并记 `refs/heads/<name>`）。
+ *
+ * trunk 比分支起点多一个**只有本机有**的提交，所以：
+ * ① 审校时 `diff(merge-base(trunk, head1)=base .. head1)` = c1；
+ * ② rebase 到 trunk 之后 `diff(trunk .. head2)` = 同一份内容 → patch-id 相等、sha 不同 ——
+ *    「换头但内容等价」，正是闸侧必须走真算一遍的那条路径（sha 相同会被短路，咬不住这条洞）。
+ */
+async function makeLocalBaseFixture(root) {
+  const server = join(root, 'server');
+  const repo = join(root, 'repo');
+  const wt = join(root, 'wt');
+  const g = async (cmd) => {
+    const r = await rc(cmd, { timeoutMs: 60000 });
+    if (r.code !== 0) throw new Error(`${cmd} => ${r.stderr}`);
+    return r;
+  };
+  await g(`git init -q -b main "${server}"`);
+  writeFileSync(join(server, 'base.txt'), 'BASE\n');
+  await g(`git -C "${server}" add -A`);
+  await g(`git -C "${server}" -c user.name=t -c user.email=t@t commit -q -m base`);
+  await g(`git clone -q "${server}" "${repo}"`);
+  // 本地独有基线：trunk 在 base 之上多一个提交，且**不推到 origin**
+  await g(`git -C "${repo}" checkout -q -b trunk`);
+  writeFileSync(join(repo, 'trunk-only.txt'), 'TRUNK\n');
+  await g(`git -C "${repo}" add -A`);
+  await g(`git -C "${repo}" -c user.name=t -c user.email=t@t commit -q -m trunk-only`);
+  // 被审分支从 origin/main（= base）切出，不走 trunk —— 之后才 rebase 到 trunk 上
+  await g(`git -C "${repo}" checkout -q --detach origin/main`);
+  await g(`git -C "${repo}" branch --no-track issue-382`);
+  await g(`git -C "${repo}" worktree add -q "${wt}" issue-382`);
+  writeFileSync(join(wt, 'src.txt'), 'CHANGED\n');
+  await g(`git -C "${wt}" add -A`);
+  await g(`git -C "${wt}" -c user.name=t -c user.email=t@t commit -q -m pr-change`);
+  const reviewedSha = await headSha(wt);
+  // 写侧：`patchIdOf(wt, 'trunk')` 经 reviewBaseRef 回落到本地 refs/heads/trunk，落账的就是这个形态
+  const reviewedPatch = patchIdOf(wt, 'trunk').patchId;
+  const baseRef = reviewBaseRef(wt, { base: 'trunk' });
+  await g(`git -C "${wt}" -c user.name=t -c user.email=t@t rebase -q trunk`);
+  const rebased = await headSha(wt);
+  return { repo, wt, reviewedSha, reviewedPatch, baseRef, rebased, g };
+}
+
+test('#382 账里基线是回落形态 refs/heads/trunk（origin 无同名分支）：不许 fetch → 照盖一次', async () => {
+  const root = tempRepo('local-base');
+  try {
+    const { wt, reviewedSha, reviewedPatch, baseRef, rebased } = await makeLocalBaseFixture(root);
+    // 夹具前提：写侧确实落的是**本地**引用（origin 没有 trunk），且换头之后内容指纹不变
+    assert.equal(baseRef.ok, true, `夹具前提：${JSON.stringify(baseRef)}`);
+    assert.equal(baseRef.ref, 'refs/heads/trunk', `夹具前提：origin 没有 trunk → 回落本地同名分支：${JSON.stringify(baseRef)}`);
+    assert.match(String(baseRef.baseNote ?? ''), /回落/, '回落必须带 baseNote');
+    assert.ok(reviewedPatch, '夹具前提：能算出审校那一刻的内容指纹');
+    assert.notEqual(rebased, reviewedSha, '夹具前提：rebase 换掉了 head');
+    assert.equal(
+      patchIdOf(wt, 'refs/heads/trunk', rebased).patchId, reviewedPatch,
+      '夹具前提：rebase 到 trunk 之后内容等价（同一份 patch-id）',
+    );
+
+    const commands = [];
+    const stored = [];
+    const gated = {
+      id: '382', prNumber: '13', prGateSha: 'oldsha0000000000',
+      review: { verdict: 'PASS', headSha: reviewedSha, patchId: reviewedPatch, patchBase: 'refs/heads/trunk' },
+    };
+    const res = await restampIfHeadMoved({
+      dir: wt, issue: gated, run: makeMergedRun({ commands, head: rebased, base: 'trunk' }),
+      store: async (_dir, patch) => { stored.push(patch); return { ok: true }; },
+    });
+    // 旧口径在这里返回 { ok:false, code:'REVIEW_STALE', cause:'BASE_FETCH_FAILED' }：它拿 refs/heads/trunk
+    // 去 `git fetch origin refs/heads/trunk`，origin 上没有 → 一单都盖不了，而结论本来就算得出来。
+    assert.equal(res.ok, true, `本地基线不许再判 BASE_FETCH_FAILED：${JSON.stringify(res)}`);
+    assert.equal(res.restamped, true, '内容等价就必须照盖（否则 gate/concerto 武装后 PR 永远 Expected）');
+    const posts = commands.filter((c) => Array.isArray(c) && c[0] === 'gh' && c.includes('POST'));
+    assert.equal(posts.length, 1, `只盖一次：${JSON.stringify(posts)}`);
+    assert.ok(posts[0].includes(`repos/acme/app/statuses/${rebased}`), '盖章对象是换头后的新 sha');
+    assert.equal(stored.at(-1).prGatePatchId, reviewedPatch, '写回的是账里那份指纹');
+    assert.match(String(res.baseNote ?? ''), /本地/, `回执要写明这是本地基线，别静默当远端：${JSON.stringify(res)}`);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('#382 反证：账里基线是 origin/<origin 上没有的分支> 仍 BASE_FETCH_FAILED，零状态零台账', async () => {
+  const root = tempRepo('ghost-base');
+  try {
+    const { wt, reviewedSha, reviewedPatch, rebased } = await makeLocalBaseFixture(root);
+    const commands = [];
+    const stored = [];
+    const gated = {
+      id: '382', prNumber: '13', prGateSha: 'oldsha0000000000',
+      review: { verdict: 'PASS', headSha: reviewedSha, patchId: reviewedPatch, patchBase: 'origin/ghost' },
+    };
+    const res = await restampIfHeadMoved({
+      dir: wt, issue: gated, run: makeMergedRun({ commands, head: rebased, base: 'trunk' }),
+      store: async (_dir, patch) => { stored.push(patch); return { ok: true }; },
+    });
+    assert.equal(res.ok, false, JSON.stringify(res));
+    assert.equal(res.cause, 'BASE_FETCH_FAILED', `远端引用抓不到仍是 BASE_FETCH_FAILED：${JSON.stringify(res)}`);
+    assert.match(String(res.reason ?? ''), /ghost/, '原因要点名抓不到的分支');
+    const posts = commands.filter((c) => Array.isArray(c) && c[0] === 'gh' && c.includes('POST'));
+    assert.equal(posts.length, 0, `判不了等价就一个字的状态都不发：${JSON.stringify(posts)}`);
+    assert.equal(stored.length, 0, '没盖章就不写台账');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

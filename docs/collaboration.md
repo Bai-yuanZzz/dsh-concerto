@@ -319,7 +319,15 @@ PR 模式里首次 PASS 落账时 PR 尚未创建，建 PR 落账后会补触发
   猜 PR base 是不可能的，而两侧各挑一次就是「同一份内容两个指纹」。`reviewBaseRef`：origin 优先，读不到才回落本地同名分支
   （回落带 `baseNote`）；没有远端记 `NO_ORIGIN`、origin 上没这条分支记 `BASE_NOT_FOUND`、副本目录不在记 `NO_WORKTREE`，
   不许塌成一个码。账里的基线与 PR 的 base 不是同一条、且指纹也对不上时判 `BASE_MISMATCH`（原因里写明两条基线）——
-  要么把 PR base 改回去，要么按这个 base 重审一次，不许混进笼统的 `REVIEW_STALE` 让人猜。别再两边各自挑 `main`/`master`：
+  要么把 PR base 改回去，要么按这个 base 重审一次，不许混进笼统的 `REVIEW_STALE` 让人猜。
+  **回落形态 `refs/heads/*` 不向 origin 抓取**（#382）：那个 ref 就是写侧算指纹时用的本地分支，origin 上有没有同名分支
+  与它无关；旧口径先 `git fetch origin refs/heads/<name>`，抓不到就 `BASE_FETCH_FAILED`，而「origin 没有同名分支」恰恰是
+  回落成 `refs/heads/*` 的原因 —— 于是这类台账一次都盖不了（`REVIEW_STALE` + `cause: BASE_FETCH_FAILED`，永挂）。
+  现在本地引用原地算，回执 `baseNote` 写明「本地基线」；真·远端引用（`origin/…`）抓不到仍判 `BASE_FETCH_FAILED`，
+  不许把「远端没这条分支」也放行。**缺省候选清单与解析同源**（#382：`defaultBaseNamesOf`，先认
+  `refs/remotes/origin/HEAD` 指的那条）：抓取清单若另抄一份 `['main','master']` 就是「改缺省只改一半」—— develop 系仓库
+  解析落到 `origin/develop`、抓取却只刷新 `origin/main`，闸侧拿一条没刷新的远端跟踪分支算指纹 → 误判 `REVIEW_STALE`。
+  别再两边各自挑 `main`/`master`：
   prMode 下 main 只在 GitHub 侧前进，拿本地 `refs/heads/main` 当基线会把上游改动算进 PR —— 而闸自己要求「先 merge
   `origin/main` 再落 REVIEW」，分支并过上游之后两侧指纹必然不等，`REVIEW_STALE` 卡死是必经路径，不是边界情况；
   `review.patchId` 缺失就一律 `REVIEW_STALE`，**不回落本地副本的指纹**（与合并闸同口径）；
