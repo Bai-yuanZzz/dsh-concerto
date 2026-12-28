@@ -64,6 +64,30 @@ function wakeRig(t) {
   return { dir, ws, clock, calls, hub, mailboxFile: join(dir, 'hub', 'mailboxes', 'codex.json') };
 }
 
+// #391 的门铃台架：可控时钟 + 真回 delivered:'started' 的适配器 —— 冷却/预算按「真敲开」走
+function sendRig(t, overrides = {}) {
+  const dir = makeTmp(t);
+  const ws = join(dir, 'workspace');
+  const clock = makeClock();
+  const adapter = makeAdapter(overrides);
+  const hub = createHub({ dir: join(dir, 'hub'), workspaces: [ws], adapters: { fake: adapter }, now: clock.now });
+  return { dir, ws, clock, adapter, hub, mailboxFile: join(dir, 'hub', 'mailboxes', 'alice.json') };
+}
+
+const readPokes = (mailboxFile) => JSON.parse(readFileSync(mailboxFile, 'utf8')).pokes;
+
+/** 门铃坏了：只把信放进队列，不回 delivered:'started'（本机没有 drainer 的常态）。 */
+const brokenSend = (counter) => async () => {
+  if (counter) counter.n += 1;
+  return { ok: true, delivered: 'queued', code: 'NO_DRAINER', reason: '本机没有 drainer（入队不等于已唤醒）' };
+};
+
+/** 门铃修好了：适配器明确回 delivered:'started'。 */
+const workingSend = (counter) => async () => {
+  if (counter) counter.n += 1;
+  return { ok: true, delivered: 'started' };
+};
+
 async function spawnOne(hub, { workspace, kind = 'fake', mode = 'persistent', threadId = 't-1' } = {}) {
   const res = await hub.tools.session_spawn({ kind, mode, workspace, name: 'n', threadId }, 'alice');
   assert.equal(res.ok, true, JSON.stringify(res));
@@ -1039,65 +1063,208 @@ test('#389 ② 只入队不谎报唤醒：awakened:false + queuedOnly:true + wak
 });
 
 test('#389 ③ 冷却期内重复投递不再敲 adapter，冷却期满才放行', async (t) => {
-  const { ws, hub, calls, clock } = wakeRig(t);
-  const { address } = await spawnOne(hub, { workspace: ws, kind: 'codex', threadId: 'th-1' });
+  const { ws, hub, adapter, clock } = sendRig(t);
+  const { address } = await spawnOne(hub, { workspace: ws });
   const first = await hub.tools.session_send({ address, text: 'hi', idempotencyKey: 'k' }, 'alice');
-  assert.equal(calls.length, 1);
+  assert.equal(adapter.calls.send.length, 1);
+  assert.equal(first.awakened, true, '冷却只跟真敲开的那次走');
 
   clock.advance(60_000); // 1min < 第 1 次之后的 5min 冷却
   const second = await hub.tools.session_send({ address, text: 'hi', idempotencyKey: 'k' }, 'alice');
   assert.equal(second.duplicate, true);
   assert.equal(second.messageId, first.messageId);
-  assert.equal(calls.length, 1, '冷却期内第二次不调 adapter');
+  assert.equal(adapter.calls.send.length, 1, '冷却期内第二次不调 adapter');
   assert.equal(second.awakened, false);
   assert.equal(second.queuedOnly, true);
   assert.equal(second.wakeError.code, 'POKE_COOLDOWN');
 
   clock.advance(4 * 60_000 + 1); // 累计 5min01s，过了第 1 次之后的冷却
   const third = await hub.tools.session_send({ address, text: 'hi', idempotencyKey: 'k' }, 'alice');
-  assert.equal(calls.length, 2, '冷却期满后允许再戳一次');
+  assert.equal(adapter.calls.send.length, 2, '冷却期满后允许再戳一次');
   assert.equal(third.duplicate, true);
 });
 
 test('#389 ④ 戳满 4 次后账本 exhausted，之后不再调 adapter', async (t) => {
-  const { ws, hub, calls, clock, mailboxFile } = wakeRig(t);
-  const { address } = await spawnOne(hub, { workspace: ws, kind: 'codex', threadId: 'th-1' });
+  const { ws, hub, adapter, clock, mailboxFile } = sendRig(t);
+  const { address } = await spawnOne(hub, { workspace: ws });
   const first = await hub.tools.session_send({ address, text: 'hi', idempotencyKey: 'k' }, 'alice');
-  assert.equal(calls.length, 1);
+  assert.equal(adapter.calls.send.length, 1);
   // 冷却 1→5min、2→15min、3→60min：每次等满再投，恰好放行第 2/3/4 次
   for (const waitMs of [5 * 60_000, 15 * 60_000, 60 * 60_000]) {
     clock.advance(waitMs);
     const again = await hub.tools.session_send({ address, text: 'hi', idempotencyKey: 'k' }, 'alice');
     assert.equal(again.messageId, first.messageId);
   }
-  assert.equal(calls.length, 4, '第 1–4 次每次都真戳');
-  const entry = JSON.parse(readFileSync(mailboxFile, 'utf8')).pokes[first.messageId];
+  assert.equal(adapter.calls.send.length, 4, '第 1–4 次每次都真戳');
+  const entry = readPokes(mailboxFile)[first.messageId];
   assert.equal(entry.pokeCount, 4);
   assert.equal(entry.exhausted, true, '第 4 次之后账本要标 exhausted');
+  assert.equal(entry.failCount, undefined, '四次都敲开了，不该有失败计数');
 
   clock.advance(61 * 60_000); // 就算冷却早已过，也不该再戳
   const stopped = await hub.tools.session_send({ address, text: 'hi', idempotencyKey: 'k' }, 'alice');
-  assert.equal(calls.length, 4, 'exhausted 之后不该再调 adapter');
+  assert.equal(adapter.calls.send.length, 4, 'exhausted 之后不该再调 adapter');
   assert.equal(stopped.awakened, false);
   assert.equal(stopped.wakeError.code, 'POKE_EXHAUSTED');
 });
 
 test('#389 ⑤ session_inbox 读即 ack：账本落 ackedAt，已读的信不再戳', async (t) => {
-  const { ws, hub, calls, clock, mailboxFile } = wakeRig(t);
-  const { address } = await spawnOne(hub, { workspace: ws, kind: 'codex', threadId: 'th-1' });
+  const { ws, hub, adapter, clock, mailboxFile } = sendRig(t);
+  const { address } = await spawnOne(hub, { workspace: ws });
   const first = await hub.tools.session_send({ address, text: 'hi', idempotencyKey: 'k' }, 'alice');
-  assert.equal(JSON.parse(readFileSync(mailboxFile, 'utf8')).pokes[first.messageId].ackedAt, undefined);
+  assert.equal(readPokes(mailboxFile)[first.messageId].ackedAt, undefined);
 
-  const inbox = await hub.tools.session_inbox({}, 'codex');
+  const inbox = await hub.tools.session_inbox({}, 'alice');
   assert.equal(inbox.messages.length, 1);
-  const entry = JSON.parse(readFileSync(mailboxFile, 'utf8')).pokes[first.messageId];
+  const entry = readPokes(mailboxFile)[first.messageId];
   assert.ok(entry.ackedAt, '读后账本必须记 ackedAt');
   assert.equal(entry.pokeCount, 1, 'ack 不该抹掉戳过的次数');
 
   clock.advance(200 * 60_000);
   const again = await hub.tools.session_send({ address, text: 'hi', idempotencyKey: 'k' }, 'alice');
-  assert.equal(calls.length, 1, '已读的信不再戳');
+  assert.equal(adapter.calls.send.length, 1, '已读的信不再戳');
   assert.equal(again.wakeError.code, 'ALREADY_ACKED');
+});
+
+test('#391 ⑥ 门铃失败不消耗预算但同样冷却：修好之后同一封信仍能戳（failCount 与 pokeCount 分开记）', async (t) => {
+  const { ws, hub, adapter, clock, mailboxFile } = sendRig(t);
+  const { address } = await spawnOne(hub, { workspace: ws });
+  const counter = { n: 0 };
+  adapter.send = brokenSend(counter);
+
+  const broken = await hub.tools.session_send({ address, text: 'hi', idempotencyKey: 'k' }, 'alice');
+  assert.equal(broken.awakened, false);
+  assert.equal(broken.wakeError.code, 'NO_DRAINER');
+  let entry = readPokes(mailboxFile)[broken.messageId];
+  assert.equal(entry.failCount, 1, '失败要单独计数');
+  assert.equal(entry.pokeCount ?? 0, 0, '失败不许烧戳的次数');
+  assert.equal(entry.lastError.code, 'NO_DRAINER', '账本要留当次失败码（回执发出去后只剩它能回答为什么敲不开）');
+  assert.ok(entry.lastFailAt, '失败要留冷却起点：失败也冷却，不许拿成功时间当唯一时钟');
+
+  // 门铃坏着时的同一时刻重投：冷却挡住 —— 不许对着坏门铃连敲。
+  const tooSoon = await hub.tools.session_send({ address, text: 'hi', idempotencyKey: 'k' }, 'alice');
+  assert.equal(counter.n, 1, '冷却期内失败重投不许再调 adapter.send');
+  assert.equal(tooSoon.messageId, broken.messageId);
+  assert.equal(tooSoon.awakened, false);
+  assert.equal(tooSoon.wakeError.code, 'POKE_COOLDOWN');
+
+  // 修好门铃 + 冷却到期：同一封信再投，必须真的再敲一次（首戳失败没烧掉预算）。
+  adapter.send = workingSend(counter);
+  clock.advance(5 * 60_000 + 1);
+  const fixed = await hub.tools.session_send({ address, text: 'hi', idempotencyKey: 'k' }, 'alice');
+  assert.equal(fixed.duplicate, true);
+  assert.equal(fixed.awakened, true, '修好之后必须还能戳，不能被「首戳失败」记成 exhausted');
+  assert.equal(counter.n, 2, '第二次必须真调 adapter.send');
+  entry = readPokes(mailboxFile)[fixed.messageId];
+  assert.equal(entry.pokeCount, 1);
+  assert.equal(entry.failCount, undefined, '成功一次即清零：failCount 数的是连续失败，不是病史');
+  assert.equal(entry.failedOut, undefined);
+  assert.ok(entry.lastFailAt, 'lastFailAt 作为病史保留（但它不参与 failedOut 判定）');
+  assert.equal(entry.exhausted, undefined);
+});
+
+test('#391 ⑦ 门铃连坏 5 次才 POKE_FAILED_OUT：与「戳够了」POKE_EXHAUSTED 分开', async (t) => {
+  const { ws, hub, adapter, clock, mailboxFile } = sendRig(t);
+  const { address } = await spawnOne(hub, { workspace: ws });
+  const counter = { n: 0 };
+  adapter.send = brokenSend(counter);
+
+  const first = await hub.tools.session_send({ address, text: 'hi', idempotencyKey: 'k' }, 'alice');
+  for (let i = 0; i < 4; i += 1) {
+    clock.advance(5 * 60_000 + 1); // 失败也冷却：等满第 1 档（一次都没敲开过）再来
+    const again = await hub.tools.session_send({ address, text: 'hi', idempotencyKey: 'k' }, 'alice');
+    assert.equal(again.messageId, first.messageId);
+    assert.equal(again.awakened, false);
+    assert.equal(again.wakeError.code, 'NO_DRAINER', `第 ${i + 2} 次仍应是门铃坏，不该被冷却挡住`);
+  }
+  assert.equal(counter.n, 5, '五次都要真敲（失败不消耗预算，所以没有被冷却挡住）');
+  const entry = readPokes(mailboxFile)[first.messageId];
+  assert.equal(entry.failCount, 5);
+  assert.equal(entry.lastError.code, 'NO_DRAINER');
+  assert.equal(entry.failedOut, true, '连坏 5 次要标 failedOut');
+  assert.equal(entry.pokeCount ?? 0, 0, '一次都没敲开，预算一分没花');
+
+  clock.advance(5 * 60_000 + 1);
+  const stopped = await hub.tools.session_send({ address, text: 'hi', idempotencyKey: 'k' }, 'alice');
+  assert.equal(stopped.wakeError.code, 'POKE_FAILED_OUT');
+  assert.equal(counter.n, 5, '坏透之后不再敲门铃');
+});
+
+test('#391 ⑩ 成功一次即清零失败链：4 败 + 1 成 + 1 败 不该被判成 POKE_FAILED_OUT', async (t) => {
+  const { ws, hub, adapter, clock, mailboxFile } = sendRig(t);
+  const { address } = await spawnOne(hub, { workspace: ws });
+  const counter = { n: 0 };
+  adapter.send = brokenSend(counter);
+
+  const first = await hub.tools.session_send({ address, text: 'hi', idempotencyKey: 'k' }, 'alice');
+  for (let i = 0; i < 3; i += 1) {
+    clock.advance(5 * 60_000 + 1);
+    await hub.tools.session_send({ address, text: 'hi', idempotencyKey: 'k' }, 'alice');
+  }
+  assert.equal(readPokes(mailboxFile)[first.messageId].failCount, 4);
+
+  // 门铃修好一次：连续失败链就此断掉
+  adapter.send = workingSend(counter);
+  clock.advance(5 * 60_000 + 1);
+  const fixed = await hub.tools.session_send({ address, text: 'hi', idempotencyKey: 'k' }, 'alice');
+  assert.equal(fixed.awakened, true);
+  assert.equal(readPokes(mailboxFile)[first.messageId].failCount, undefined, '成功要清零连续失败计数');
+
+  // 再坏一次：只该重新记 1 次失败；按「累计」口径这里会永久 POKE_FAILED_OUT
+  adapter.send = brokenSend(counter);
+  clock.advance(5 * 60_000 + 1);
+  const relapsed = await hub.tools.session_send({ address, text: 'hi', idempotencyKey: 'k' }, 'alice');
+  assert.equal(relapsed.awakened, false);
+  assert.equal(relapsed.wakeError.code, 'NO_DRAINER', `一次新失败不该被判成门铃坏透：${JSON.stringify(relapsed.wakeError)}`);
+  const entry = readPokes(mailboxFile)[first.messageId];
+  assert.equal(entry.failCount, 1, '失败计数从成功之后重新起算');
+  assert.equal(entry.failedOut, undefined);
+  assert.equal(entry.pokeCount, 1, '成功那一次真占了预算，后来这次失败不许动它');
+});
+
+test('#391 ⑧ 慢 send 期间 session_inbox 不被堵：锁只包信箱快照（<200ms，实测墙钟）', async (t) => {
+  const { ws, hub, adapter } = sendRig(t);
+  const { address } = await spawnOne(hub, { workspace: ws });
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  let entered;
+  const enteredP = new Promise((r) => { entered = r; });
+  // send 桩挂 3s：旧实现里这 3s 全都握着 withMailboxLock，session_inbox 只能排队等
+  adapter.send = async () => { entered(); await gate; return { ok: true, delivered: 'started' }; };
+
+  const pending = hub.tools.session_send({ address, text: 'slow send' }, 'alice');
+  await enteredP;
+  const startedAt = performance.now();
+  const inbox = await hub.tools.session_inbox({}, 'alice');
+  const elapsedMs = performance.now() - startedAt;
+  assert.equal(inbox.messages.length, 1, '信在锁外就已落信箱');
+  assert.ok(elapsedMs < 200, `慢 send 期间 session_inbox 必须 <200ms 返回，实测 ${elapsedMs.toFixed(1)}ms`);
+
+  release();
+  const sent = await pending;
+  assert.equal(sent.awakened, true);
+});
+
+test('#391 ⑨ 重复投递重跑 probe：不复用首投缓存的 idle（死会话不白敲门铃）', async (t) => {
+  const { ws, hub, adapter, clock } = sendRig(t);
+  const { address } = await spawnOne(hub, { workspace: ws });
+  const calls = adapter.calls;
+  // 首投没敲开（预算不花）；失败也冷却，所以第二次投递要等满第 1 档才会真走到敲门铃那一步
+  adapter.send = async () => ({ ok: true, delivered: 'queued', code: 'NO_DRAINER', reason: '本机没有 drainer' });
+  const first = await hub.tools.session_send({ address, text: 'hi', idempotencyKey: 'k' }, 'alice');
+  assert.equal(first.sessionStatus, 'idle');
+  assert.equal(calls.probe.length, 1);
+  clock.advance(5 * 60_000 + 1);
+
+  // 会话死了：首投缓存里的那句 idle 是过去式
+  adapter.probe = async () => { calls.probe.push('dead'); return 'dead'; };
+  const sendCounter = { n: 0 };
+  adapter.send = workingSend(sendCounter);
+  const again = await hub.tools.session_send({ address, text: 'hi', idempotencyKey: 'k' }, 'alice');
+  assert.equal(calls.probe.length, 2, '重复投递必须重新探活');
+  assert.equal(again.sessionStatus, 'dead', '回执要报现探的状态，不是缓存');
+  assert.equal(again.duplicate, true);
+  assert.equal(sendCounter.n, 0, '判不活就不敲 — 缓存里的 idle 会让这里白敲一次');
 });
 
 test('#351/#353 docs: Codex 接入一节含 config.toml、--approve-for-me、--codex-agent、CONCERTO_CODEX_BIN、三种回执形状', () => {
