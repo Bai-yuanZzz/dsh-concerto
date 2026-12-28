@@ -118,7 +118,7 @@ test('#132 set 写 write_scope 到不存在的 id：回执点名「新建了行�
     const { concertoTool } = makeHarness(dir);
     const res = await concertoTool.execute(
       { action: 'set', id: '13299', write_scope: ['lib/x.js'] },
-      { agent: { id: 'root-1' } },
+      { agent: { id: 'root-1', session: { header: { id: 'root-1', parentSession: null, origin: 'user' } } } },
     );
     assert.match(String(res.report ?? ''), /已更新 issue #13299/, JSON.stringify(res));
     assert.match(res.report, /新建了行/);
@@ -139,7 +139,7 @@ test('#132 set 对已有单写 write_scope：status 没变就不写重置提示�
     const { concertoTool } = makeHarness(dir);
     const res = await concertoTool.execute(
       { action: 'set', id: '13203', write_scope: ['lib/x.js'] },
-      { agent: { id: 'root-1' } },
+      { agent: { id: 'root-1', session: { header: { id: 'root-1', parentSession: null, origin: 'user' } } } },
     );
     assert.match(String(res.report ?? ''), /status=REVIEW/, JSON.stringify(res));
     assert.doesNotMatch(res.report, /重置/);
