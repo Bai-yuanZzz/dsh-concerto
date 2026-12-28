@@ -6,6 +6,7 @@
  * 于是「副本是不是空壳」被主仓的受控文件带偏，掉进后面的闸 → MODULE_NOT_FOUND → 假 TEST_FAILED。
  * 本文件把「真仓内部的残留目录」与「有文件的目录」两种现场钉住。
  */
+import './helpers/coordinate-home.mjs'; // #405：必须第一个 import，把用户级台账落点挪出生产目录
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';

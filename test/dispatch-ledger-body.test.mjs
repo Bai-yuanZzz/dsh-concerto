@@ -3,6 +3,7 @@
 // 主 Agent 派审校时顺手传一段提示 body（不带 `## 怎么做`）就会把计划原文整条覆盖掉，
 // 之后审校任务书只读到一句提示，偏离判定再次空转 —— 而且是审校这一步自己造成的。
 // 本文件钉：meta 角色（reviewer/auditor）不落 title/body；worker 仍按「非空才写」维护台账。
+import './helpers/coordinate-home.mjs'; // #405：必须第一个 import，把用户级台账落点挪出生产目录
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';

@@ -1,6 +1,7 @@
 // #299 PR 审校回写：PASS→approve、FAIL→request-changes、幂等重放不重发、
 // 失败不回滚本地 verdict、无 PR 零 gh 调用、报告截断显式注明、分页拉全量 marker、
 // PR 模式首次审校（PASS 时无 PR）在建 PR 落账后补触发回写一次。
+import './helpers/coordinate-home.mjs'; // #405：必须第一个 import，把用户级台账落点挪出生产目录
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';

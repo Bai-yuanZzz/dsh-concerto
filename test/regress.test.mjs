@@ -1,6 +1,7 @@
 // #67：regress op —— 从老单一键开回归单。
 // 钉住：写域/标签照抄老单、title 前缀【回归】#<老单号>、body 四段、git 拿不到 merge commit 不抛、
 // 老单不存在 → NO_ISSUE 且不写台账。
+import './helpers/coordinate-home.mjs'; // #405：必须第一个 import，把用户级台账落点挪出生产目录
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';

@@ -2,6 +2,7 @@
 // 钉住：真 git 时序（建仓→副本提交→审校 PASS→mergeWorkspace→landMerge）里，
 // (a) status DONE；(b) mergeCommit 非空且 git cat-file 查得到；(c) 副本 worktree 已拆；
 // (d) 再跑一次 mergeWorkspace 回 NO_WORKSPACE 且 reason 指向「已合并」而不是空白。
+import './helpers/coordinate-home.mjs'; // #405：必须第一个 import，把用户级台账落点挪出生产目录
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';

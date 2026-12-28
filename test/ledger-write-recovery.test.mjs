@@ -7,6 +7,7 @@
  * 用例直接打写口 `upsertIssue`（saveIssues 的唯一调用者），mock `fs.renameSync`
  * （concerto-store 走 `import fs from 'node:fs'`，是同一份模块对象，改属性即可生效），不需要真磁盘权限。
  */
+import './helpers/coordinate-home.mjs'; // #405：必须第一个 import，把用户级台账落点挪出生产目录
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

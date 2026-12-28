@@ -1,5 +1,6 @@
 // #322 自动规则生命周期：单一生产入口、重复对收敛/防复活、预算拒写候选队列（有界+过期）、
 // 存量 rule-budget 待办只读归档清单、live 缓存标记。全用真实 tmp 目录，固定 now 断言可复现。
+import './helpers/coordinate-home.mjs'; // #405：必须第一个 import，把用户级台账落点挪出生产目录
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, rmSync, readFileSync, existsSync } from 'node:fs';

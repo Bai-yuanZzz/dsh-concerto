@@ -3,6 +3,7 @@
 // 运行中的也在里面 —— 所以「在 durable 里」既证不了活也证不了死。
 // 钉住三态只认两种证据：运行集里有 → alive；在**被判会话自己的**父目录里而运行集里没有 → dead；
 // 其余（目录读不到、没有 parentId、id 不在该目录）一律 unknown，绝不兜成 dead 或 alive。
+import './helpers/coordinate-home.mjs'; // #405：必须第一个 import，把用户级台账落点挪出生产目录
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { makeDshExecutor, makeCliExecutor, childLiveness, sweepStaleLiveness } from '../lib/executor.js';

@@ -7,17 +7,19 @@
  *
  * 这里真建仓、真合并，不 mock git；锁的行为用「排队期间改台账」来观测。
  */
+import './helpers/coordinate-home.mjs'; // #405：必须第一个 import，把用户级台账落点挪出生产目录
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, mkdirSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join, sep } from 'node:path';
 import { runCommand } from '../lib/runner.js';
 import { prepareIssue, commitWorktreePending } from '../lib/concerto-dispatch.js';
 import { recordReview, stampReviewStart } from '../lib/concerto-review-record.js';
 import { getIssue, upsertIssue } from '../lib/concerto-store.js';
 import { buildMergeTool } from '../lib/tools-merge.js';
 import { withMergeLock } from '../lib/concerto-merge-lock.js';
+import { canonicalKey } from '../lib/path-canonical.js';
 import * as pluginRoot from '../lib/index.js';
 
 const ID = '9101';
@@ -79,6 +81,8 @@ test('锁：同根（大小写/尾斜杠不同）串行执行，且 index.js 的
 test('锁：仓根与 .Concerto/worktrees/<id> 必须是同一把锁（否则手动路径仍绕开自动合并）', async () => {
   // lettersRoot 对两种入参返回两种分隔符（根：existsSync 循环 → `\`；副本：正则 cut → `/`），
   // 键不归一就会开出两条队，而手动 code_merge 的 dir 取自会话 cwd —— 在副本里发起正是副本路径。
+  // 夹具故意**不**建 `.git`/`.Concerto`（#408 现场）：它测的正是「仓根还不是工作区边界」这条形状 ——
+  // TEMP 挂在用户目录下，祖先那条 `.Concerto` 不许被当成这个目录的工作区根。
   const dir = mkdtempSync(join(tmpdir(), 'cs-lock-wt-'));
   const order = [];
   let release;
@@ -91,6 +95,58 @@ test('锁：仓根与 .Concerto/worktrees/<id> 必须是同一把锁（否则手
     release();
     await Promise.all([first, second]);
     assert.deepEqual(order, ['root-start', 'root-end', 'wt-start']);
+  } finally {
+    release();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/**
+ * 8.3 短名（`CSLOCK~1`）：8.3 生成被关掉的盘/机器上造不出来，返回 null（那种机器上这条形态跳过）。
+ * 前 6 位按 Win32 的生成规则猜，猜完用 `canonicalKey` 验回同一个物理目录 —— 猜不中就是 null，不会假绿。
+ */
+function shortForm(dir) {
+  if (process.platform !== 'win32') return null;
+  const parent = dirname(dir);
+  const base = basename(dir);
+  const stems = new Set([base.slice(0, 6), base.replace(/[^A-Za-z0-9]/gu, '').slice(0, 6)]);
+  for (const stem of stems) {
+    for (let n = 1; n <= 9; n += 1) {
+      const cand = join(parent, `${stem.toUpperCase()}~${n}`);
+      if (!existsSync(cand)) continue;
+      if (canonicalKey(cand) === canonicalKey(dir)) return cand;
+    }
+  }
+  return null;
+}
+
+test('锁：同一目录的多种写法（长名/短名/正斜杠/`..` 绕一圈）必须是同一把锁', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'cs-lock-forms-'));
+  mkdirSync(join(dir, 'sub'), { recursive: true });
+  const win = process.platform === 'win32';
+  const forms = [
+    ['长名', dir],
+    ['正斜杠+尾斜杠', `${dir.replace(/\\/g, '/')}/`],
+    ['`..` 绕一圈', `${join(dir, 'sub')}${sep}..`],
+    ...(win ? [['扩展长度前缀', `\\\\?\\${dir}`], ['大小写另一种写法', dir.toUpperCase()]] : []),
+  ];
+  const short = shortForm(dir);
+  if (short) forms.push(['8.3 短名', short]);
+  else t.diagnostic('8.3 短名造不出来（该盘关了 8.3 生成），这条形态本机跳过');
+  // 先证明这几种写法**字面确实不同**：否则下面的串行断言什么也没验到。
+  assert.equal(new Set(forms.map(([, p]) => p)).size, forms.length, `写法去重后不足：${JSON.stringify(forms)}`);
+
+  const order = [];
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  try {
+    const held = withMergeLock(forms[0][1], async () => { order.push(forms[0][0]); await gate; order.push('release'); });
+    const waiting = forms.slice(1).map(([label, p]) => withMergeLock(p, async () => { order.push(label); }));
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(order, [forms[0][0]], `同一个目录换了写法就没排到同一条队上（键没归一）：${JSON.stringify(order)}`);
+    release();
+    await Promise.all([held, ...waiting]);
+    assert.deepEqual(order, [forms[0][0], 'release', ...forms.slice(1).map(([label]) => label)]);
   } finally {
     release();
     rmSync(dir, { recursive: true, force: true });
