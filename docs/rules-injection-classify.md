@@ -4,7 +4,7 @@
 
 - 本文与 `docs/rules-injection-design.md` 一样**不写 `path:line` 坐标**，一律按函数/模块名指认，所以没有「按哪棵树重取行号」的歧义；成批坐标引用的纪律由 `lib/constraint-doc-line-ref.js` 管。
 - 表中数字取**当前运行时台账** `C:\Users\White\source\repos\dsh-agent-team-autonomy\.Concerto\memory\rules.json`（不是版本库里的样例文件），经本单副本的 `rulesSectionText` 渲染；台账归主管用 `code_op rule add/remove` 维护，本单只读。
-- 该台账现场：44 条 / `scope.kind='gate'` 28 条 / `constraint` 28 条 / 可注入 16 条 / `code_constraints action=list` 判据 40 条（40 已含 #280 的 17 条，不是 57；写入期校验另取 `loadConstraints` 三层合并集合）。
+- 该台账现场：44 条 / `scope.kind='gate'` 28 条 / `constraint` 28 条 / 可注入 16 条 / `code_constraints action=list` 判据 41 条（41 已含 #280 的 17 条，不是 58；写入期校验另取 `loadConstraints` 三层合并集合）。
 
 ## 三档口径同步（#279 分类 → #280 落地 → 本单收口）
 
