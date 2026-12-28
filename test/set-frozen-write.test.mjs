@@ -175,8 +175,15 @@ test('写域闸与冻结闸串起来：子会话一笔改 status+write_scope 两
     const mainExit = await set(dir, deps, '400f4', { status: 'RUNNING' }, { agent: ROOT_AGENT });
     assert.notEqual(mainExit.ok, false, JSON.stringify(mainExit));
     assert.equal((await getIssue(dir, '400f4')).status, 'RUNNING');
+    // #398：上面那笔是**首次赋值**（盘上三个判据输入全空），主管自己的首次登记按设计不留痕。
+    assert.equal((await getIssue(dir, '400f4')).writeScopeAudit, undefined, '#398：首次赋值不留痕');
+    // 已有判据范围之后再改，才该留痕（#396 的 writeScopeAudit）——主管放行且记 from/to。
+    const widen = await set(dir, deps, '400f4', { write_scope: ['lib/**', 'test/**'] }, { agent: ROOT_AGENT });
+    assert.notEqual(widen.ok, false, JSON.stringify(widen));
     const audit = (await getIssue(dir, '400f4')).writeScopeAudit;
-    assert.ok(Array.isArray(audit) && audit.length >= 1, '主管改写域要留痕（#396 的 writeScopeAudit）');
+    assert.ok(Array.isArray(audit) && audit.length === 1, '主管改写域要留痕（#396 的 writeScopeAudit）');
+    assert.deepEqual(audit[0].from, ['lib/**']);
+    assert.deepEqual(audit[0].to, ['lib/**', 'test/**']);
   } finally {
     unmarkChild('cs-400-chain', { issue: '400f4' });
   }
