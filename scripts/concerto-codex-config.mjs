@@ -149,7 +149,13 @@ function printNextSteps(opts) {
   console.log('重启 Codex 会话后 `codex mcp list` 应看到 concerto。');
   console.log('headless / 自动批准（不动你的全局 approval_policy）：');
   console.log("  codex -c 'approval_policy=\"on-request\"' --approvals-reviewer auto-review -s workspace-write");
-  console.log(`hub 侧要一致：--client <${opts.tokenEnv} 的值>:${opts.agent}`);
+  // 提示要跟实际写入形态走：`--token` 口径写的是明文 Authorization，盘上没有 bearer_token_env_var
+  // 这个键，照旧提示「<CONCERTO_HUB_TOKEN 的值>」会让人去设一个根本没被读的环境变量，连上就 401。
+  if (opts.token !== null) {
+    console.log(`hub 侧要一致：--client <本次 --token 的同一个值>:${opts.agent}（配置里是明文 Authorization，不读 ${opts.tokenEnv}）`);
+  } else {
+    console.log(`hub 侧要一致：--client <${opts.tokenEnv} 的值>:${opts.agent}`);
+  }
 }
 
 async function main() {

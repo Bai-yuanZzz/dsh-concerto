@@ -420,3 +420,62 @@ test('CLI（真实进程）：无 Bearer 前缀的凭据也不明文进日志（
   assert.ok(!clash.stdout.includes('sk-new-bearer'), `新凭据明文进日志：${clash.stdout}`);
   assert.equal(sha(file), before, '冲突时仍写了盘');
 });
+
+test('keysUnder 内联子键与外层键同一前缀口径：别的 server 的内联 Authorization 不算本表凭据', () => {
+  const seed = '[mcp_servers.other]\n'
+    + 'http_headers = { Authorization = "Bearer zzz" }\n'
+    + 'env = { bearer_token_env_var = "OTHER_TOKEN" }\n'
+    + '[mcp_servers.concerto]\n'
+    + 'http_headers = { Authorization = "Bearer mine" }\n';
+  const mine = keysUnder(seed, ['mcp_servers.concerto']).map((entry) => entry.path);
+  assert.deepEqual(mine, [
+    'mcp_servers.concerto.http_headers',
+    'mcp_servers.concerto.http_headers.Authorization',
+  ], `前缀之外的 server 被算进本表：${mine.join(' / ')}`);
+});
+
+test('CLI（真实进程）：别的 server 的内联 Authorization 不是本表的事 —— --dry 放行、零写入、不叫人搬凭据', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'codex-config-'));
+  const file = join(dir, 'other-server.toml');
+  const sha = (path) => createHash('sha256').update(readFileSync(path)).digest('hex');
+  const seed = '[mcp_servers.other]\n'
+    + 'url = "https://example.invalid/mcp"\n'
+    + 'http_headers = { Authorization = "Bearer zzz-other" }\n'
+    + 'env = { bearer_token_env_var = "OTHER_HUB_TOKEN" }\n';
+  writeFileSync(file, seed);
+  const before = sha(file);
+
+  // 曾经内联子键无条件收：别的 server 的明文 token 被当成本表凭据 → exit 1，整条命令对这类配置
+  // 不可用，报错还建议「改成 [mcp_servers.concerto.http_headers] 表」（照做等于把别人的 token 搬进来）。
+  const dry = spawnSync(process.execPath, [SCRIPT, '--file', file, '--dry'], { encoding: 'utf8' });
+  assert.equal(dry.status, 0, `别的 server 的内联 token 把命令打挂了：${dry.stderr}`);
+  assert.equal(sha(file), before, '--dry 写了盘');
+  assert.ok(!/手删|改成 \[mcp_servers/.test(dry.stderr), `仍在建议搬别人家的凭据：${dry.stderr}`);
+
+  // 真写：只加 concerto 表，别人的 server 逐字不动。
+  const real = spawnSync(process.execPath, [SCRIPT, '--file', file], { encoding: 'utf8' });
+  assert.equal(real.status, 0, real.stderr);
+  const written = readFileSync(file, 'utf8');
+  assert.ok(written.startsWith(seed), `别的 server 被动过：\n${written}`);
+  assert.match(written, /\[mcp_servers\.concerto\]/);
+});
+
+test('CLI（真实进程）：--token 明文口径的 next-steps 不叫人去设没被读的环境变量', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'codex-config-'));
+  const file = join(dir, 'literal.toml');
+  const run = (...args) => spawnSync(process.execPath, [SCRIPT, '--file', file, ...args], { encoding: 'utf8' });
+
+  const env = run();
+  assert.equal(env.status, 0, env.stderr);
+  assert.match(env.stdout, /--client <CONCERTO_HUB_TOKEN 的值>:codex/, 'env 口径的提示被改坏了');
+
+  const literal = run('--token', 'sk-literal', '--force');
+  assert.equal(literal.status, 0, literal.stderr);
+  assert.match(readFileSync(file, 'utf8'), /Authorization = "Bearer sk-literal"/);
+  assert.ok(
+    !literal.stdout.includes('--client <CONCERTO_HUB_TOKEN 的值>'),
+    `明文口径仍提示环境变量（连上就 401）：${literal.stdout}`,
+  );
+  assert.match(literal.stdout, /--client <本次 --token 的同一个值>:codex/, literal.stdout);
+  assert.ok(!literal.stdout.includes('sk-literal'), `token 明文进日志：${literal.stdout}`);
+});
