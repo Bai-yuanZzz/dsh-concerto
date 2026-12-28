@@ -87,7 +87,8 @@ test('#283 在飞表为空但登记完好：审校 PASS 仍落账且触发自动
     const { handleChildEnd } = makeChildEnd({ CONCERTO_CHILDREN: new Map(), logs, mergeCalls });
 
     // 旧实现：`if (!entry) return` → 这里什么都不发生，review.verdict 永远缺席（#280–#282 现场）。
-    await handleChildEnd({ childId: REVIEWER, lastAssistantMessage: '审完了。\nVERDICT: PASS', stopReason: 'end_turn' });
+    // 带上 TEST-COVERAGE：#397 起缺这行的 PASS 会被回冲而不是直接落账，这条用例要的是「落账」。
+    await handleChildEnd({ childId: REVIEWER, lastAssistantMessage: '审完了。\nTEST-COVERAGE: executed=1/1\nVERDICT: PASS', stopReason: 'end_turn' });
 
     const row = await getIssue(dir, issueId);
     assert.equal(row?.review?.verdict, 'PASS', `无在飞 entry 也要把 PASS 写进台账：${JSON.stringify(row?.review)}`);
@@ -165,7 +166,7 @@ const { handleChildEnd } = createChildEnd({
   makeMemoryFor: () => (async () => ''),
   autoMergeAfterPass: async () => { merges += 1; },
 });
-await handleChildEnd({ childId, lastAssistantMessage: '审完了。\\nVERDICT: PASS', stopReason: 'end_turn' });
+await handleChildEnd({ childId, lastAssistantMessage: '审完了。\\nTEST-COVERAGE: executed=1/1\\nVERDICT: PASS', stopReason: 'end_turn' });
 const row = await getIssue(dir, issueId);
 console.log(JSON.stringify({ verdict: row?.review?.verdict, merges, logs }));
 `);
