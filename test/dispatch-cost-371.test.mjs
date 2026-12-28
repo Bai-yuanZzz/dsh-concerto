@@ -1,0 +1,165 @@
+// #371 派单成本收口：三件事各一条用例。
+// 1. 任务书注入三条纪律（脚本化批量改动 / 先 commit / 连续两次失败停手）—— 文字纪律是这里唯一来源；
+// 2. 副本 worker 的裸全量测试被工具闸 deny；主 Agent 与 reviewer 同一命令放行，带用例筛选的也放行；
+// 3. 结算把**机器记的**会话度量写进报告尾部：steps/durationMs 有真值，tokens 取不到写「未知」而不是 0。
+// 第 2 条的判据按命令分段逐段 argv 判 —— `echo "npm test"` 与 `npm test -- --test-name-pattern=x` 不许误伤。
+import './helpers/coordinate-home.mjs'; // 必须首 import：把 marks 落点挪出生产目录
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { buildIssuePrompt } from '../lib/watcher-prompt.js';
+import { createToolGate } from '../lib/concerto-tool-gate.js';
+import { markChild, unmarkChild } from '../lib/session-roles.js';
+import { fullTestSegment } from '../lib/concerto-gates-npm.js';
+import { sessionMetrics } from '../lib/session-classify.js';
+import { settleIssue } from '../lib/concerto-dispatch-land.js';
+import { getIssue, upsertIssue } from '../lib/concerto-store.js';
+
+const SID = 'cs-371-worker';
+const ISSUE = '371';
+let seq = 0; // 每个夹具一个新 sid：同名会被 session-roles 的「会话名失窃」守卫拒掉
+
+/** 一个最小仓库 + 副本：闸只认 .Concerto 与 worktree 的存在性，不跑 git。 */
+function makeRepo({ role = 'worker' } = {}) {
+  const childId = `${SID}-${(seq += 1)}`;
+  const dir = mkdtempSync(join(tmpdir(), 'cs-371-gate-'));
+  const worktree = join(dir, '.Concerto', 'worktrees', `issue-${ISSUE}`);
+  mkdirSync(worktree, { recursive: true });
+  mkdirSync(join(dir, '.Concerto'), { recursive: true });
+  const issues = [{ id: ISSUE, title: '成本收口', status: 'RUNNING', childId, write_scope: ['lib/**'] }];
+  let handler;
+  createToolGate({
+    ctx: { on: (name, fn) => { handler = fn; return () => {}; } },
+    listRepos: () => [{ dir }],
+    loadIssues: async () => ({ issues }),
+    repoRoots: () => [tmpdir()],
+  });
+  const agent = { session: { header: { id: childId } } };
+  if (role) markChild(childId, { role, issue: ISSUE, taskId: ISSUE, label: `issue:${ISSUE}`, worktree, repo: dir });
+  const run = (args, who = agent) => handler({ name: 'bash', arguments: args, agent: who }, () => ({ kind: 'allow' }));
+  const cleanup = () => { try { unmarkChild(childId); } catch { /* 没登记也算干净 */ } rmSync(dir, { recursive: true, force: true }); };
+  return { dir, worktree, childId, run, cleanup };
+}
+
+test('任务书注入三条成本纪律', () => {
+  const prompt = buildIssuePrompt({ id: ISSUE, title: '成本收口' });
+  for (const phrase of ['脚本化批量改动', '先 commit', '连续两次失败停手']) {
+    assert.ok(prompt.includes(phrase), `任务书里要有「${phrase}」`);
+  }
+});
+
+test('副本 worker 的裸全量测试 → deny，回执给 node --test / selfcheck 替代', async () => {
+  const repo = makeRepo();
+  try {
+    for (const cmd of ['npm test', 'npm run test', 'npm run test:single', 'node scripts/run-tests-sharded.mjs']) {
+      const out = await repo.run({ command: cmd });
+      assert.equal(out.kind, 'deny', `${cmd} 应被拒`);
+      assert.equal(out.info?.code, 'FULL_TEST_IN_COPY', JSON.stringify(out.info));
+      assert.match(out.reason, /node --test/);
+      assert.match(out.reason, /selfcheck/);
+    }
+  } finally { repo.cleanup(); }
+});
+
+test('主 Agent / reviewer / 带用例筛选的同一命令 → 放行', async () => {
+  const worker = makeRepo();
+  try {
+    // 只跑一部分（`--test-name-pattern`）是合法用法，不许一起拦死。
+    assert.notEqual((await worker.run({ command: 'npm test -- --test-name-pattern=结算' })).kind, 'deny');
+    // 引号里的 `npm test` 是字符串，不是命令。
+    assert.notEqual((await worker.run({ command: 'echo "npm test"' })).kind, 'deny');
+    // 主 Agent（没有副本登记）与 reviewer（副本里只读审校）都不拦。
+    const main = await worker.run({ command: 'npm test' }, {});
+    assert.notEqual(main.kind, 'deny');
+  } finally { worker.cleanup(); }
+
+  const reviewer = makeRepo({ role: 'reviewer' });
+  try {
+    assert.notEqual((await reviewer.run({ command: 'npm test' })).kind, 'deny');
+  } finally { reviewer.cleanup(); }
+});
+
+test('fullTestSegment 分段判 argv：不误伤引号与筛选参数', () => {
+  assert.equal(fullTestSegment('cd lib && npm test'), 'npm test');
+  assert.equal(fullTestSegment('npm test -- --test-name-pattern=abc'), '');
+  assert.equal(fullTestSegment('echo "npm test"'), '');
+  assert.equal(fullTestSegment('npm run selfcheck'), '');
+  assert.equal(fullTestSegment('node --test test/a.test.mjs'), '');
+});
+
+/** 写一份会话日志夹具（明文 jsonl 与宿主同目录同格式）。 */
+function writeSessionLog(root, sid, events) {
+  const file = join(root, 'sessions', 'ws', sid, 'session.v4.jsonl');
+  mkdirSync(join(file, '..'), { recursive: true });
+  writeFileSync(file, `${events.map((ev) => JSON.stringify(ev)).join('\n')}\n`);
+  return file;
+}
+
+test('sessionMetrics 读真字段：steps=tool/call 数、durationMs=最后一轮、tokens=usage 求和', () => {
+  const root = mkdtempSync(join(tmpdir(), 'cs-371-metrics-'));
+  try {
+    writeSessionLog(root, 'cs-371-a', [
+      { seq: 1, type: 'turn/start', time: 1000 },
+      { seq: 2, type: 'tool/call', time: 1100, data: { turn: 1, step: 1 } },
+      { seq: 3, type: 'tool/call', time: 1200, data: { turn: 1, step: 2 } },
+      { seq: 4, type: 'assistant/message', time: 1400, data: { usage: { inputTokens: 100, outputTokens: 20, totalTokens: 500 } } },
+      { seq: 5, type: 'turn/end', time: 6000, data: { reason: { kind: 'stop' } } },
+    ]);
+    const got = sessionMetrics('cs-371-a', { sessionRoot: join(root, 'sessions') });
+    assert.equal(got.steps, 2);
+    assert.equal(got.durationMs, 5000);
+    assert.equal(got.tokens, 500);
+
+    // 没有 usage 记录（旧日志 / 别的执行器）：写「未知」，不许写 0 —— 0 token 的会话是假事实。
+    writeSessionLog(root, 'cs-371-b', [{ seq: 1, type: 'turn/start', time: 1000 }, { seq: 2, type: 'tool/call', time: 1100 }]);
+    const bare = sessionMetrics('cs-371-b', { sessionRoot: join(root, 'sessions') });
+    assert.equal(bare.steps, 1);
+    assert.equal(bare.tokens, '未知');
+
+    // 找不到日志（会话已被清理 / 别的机器跑的）：三个字段全「未知」，不是 0。
+    const none = sessionMetrics('cs-371-missing', { sessionRoot: join(root, 'sessions') });
+    assert.deepEqual([none.steps, none.durationMs, none.tokens], ['未知', '未知', '未知']);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('结算把会话度量写进报告尾部（取不到时三个字段都写「未知」）', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cs-371-settle-'));
+  const savedHome = process.env.DSH_HOME;
+  try {
+    process.env.DSH_HOME = dir;
+    writeSessionLog(dir, SID, [
+      { seq: 1, type: 'turn/start', time: 1000 },
+      { seq: 2, type: 'tool/call', time: 1200 },
+      { seq: 3, type: 'assistant/message', time: 3000, data: { usage: { inputTokens: 10, outputTokens: 5, totalTokens: 900 } } },
+    ]);
+    await upsertIssue(dir, { id: ISSUE, status: 'RUNNING', title: '成本收口' });
+    await settleIssue(dir, ISSUE, { ok: true, sessionId: SID, report: '#371 成本收口\n\n做法：改了三个文件。' });
+    const row = await getIssue(dir, ISSUE);
+    assert.equal(row.status, 'REVIEW');
+    assert.match(row.report, /- 会话度量：steps=1｜durationMs=2000｜tokens=900/);
+
+    // 没有会话日志（sessionId 编的 / 日志已清理）：仍写这一行，但三个字段都是「未知」。
+    await upsertIssue(dir, { id: '372', status: 'RUNNING', title: '无日志' });
+    await settleIssue(dir, '372', { ok: true, sessionId: 'cs-371-ghost', report: '#372 无日志\n\n做法：无。' });
+    const ghost = await getIssue(dir, '372');
+    assert.match(ghost.report, /steps=未知｜durationMs=未知｜tokens=未知/);
+    assert.doesNotMatch(ghost.report, /tokens=0\b/);
+  } finally {
+    if (savedHome === undefined) delete process.env.DSH_HOME; else process.env.DSH_HOME = savedHome;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('没给 sessionId / 没有报告正文时不追加度量行（不凭空造报告）', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cs-371-settle2-'));
+  try {
+    await upsertIssue(dir, { id: '373', status: 'RUNNING', title: 'x' });
+    await settleIssue(dir, '373', { ok: true });
+    const row = await getIssue(dir, '373');
+    assert.equal(row.status, 'REVIEW');
+    assert.equal(String(row.report ?? '').includes('会话度量'), false);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
