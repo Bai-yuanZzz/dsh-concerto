@@ -283,7 +283,8 @@ test('同值改写不留痕（消噪声）；显式理由允许不改值只补�
 // `JUDGE_INPUT_FIELDS`，第一条就红。反证映射：
 //   从 JUDGE_INPUT_FIELDS 删掉 declaredDeletes ⇒ 第 1、2、①、② 条红；
 //   把 writeScopeGate 的 changed 改回只看 write_scope/folders ⇒ ① 条红；
-//   把 `if (!prev) return null` 挪到身份判断**之前** ⇒ ③ 条红；删掉那行 ⇒ ④ 条红（干净新单带 trail）。
+//   把「首次赋值」判据（三个判据输入归一后全空）删掉 ⇒ ③ 条红；首次赋值也给主管留痕 ⇒ ④ 条红
+//   （干净新单带 trail）；首次赋值也给非根身份留痕 ⇒ ③ 条红。
 // =====================================================================================
 test('判据输入清单与引擎入参对账：引擎多读一个 opts 键，这张表不跟上就红（#398）', async () => {
   // 从引擎源码把「它从 opts 里读什么」抄回来 —— 反查锚点是构造处，不是注释、不是记忆。
@@ -359,16 +360,32 @@ test('② 主管加 declaredDeletes ⇒ 放行，留痕 fields 点名它并记 f
   }
 });
 
-test('③ 子会话 submit 新单自带 write_scope:["**"] ⇒ 拒（新行也过闸，#398）', async () => {
+// #398 CI 复审：**首次赋值**不是「改口径」。盘上三个判据输入都还没有值时，这一笔只是把它首次写上，
+// 改之前没有判据范围可改 —— 要求主 Agent 会把正常派单整条拦死（`#244-5` 与 `dispatch role=reviewer`
+// 就是这么红的）。所以任何调用方都能写，但判得出来路的那一笔要留 `kind:'initial'` 的痕；
+// 而同一张单**登记之后**再改就回到「只认主 Agent」——那不是放宽，那是「实现者不能自己开闸」。
+test('③ 非根身份在全新单上首次登记写域 ⇒ 允许且留 kind:"initial"；同一张单随后再改 ⇒ 拒（#398）', async () => {
   const dir = await makeRepo();
+  const worker = 'w-398-initial';
   try {
-    const bad = await prepareIssue({
-      dir, runCommand, agent: CHILD.agent,
-      issue: { id: '3962', title: '自带全放行写域', body: '', write_scope: ['**'] },
+    markChild(worker, { role: 'worker', issue: '3962', repo: dir });
+    const exec = { agent: { id: worker, session: { header: { id: worker, parentSession: 'root-396', origin: 'subagent' } } } };
+    const first = await prepareIssue({
+      dir, runCommand, agent: exec.agent,
+      issue: { id: '3962', title: '首次登记', body: '', write_scope: ['**'] },
     });
-    assert.equal(bad?.ok, false, `新行首次声明也要主 Agent 身份：${JSON.stringify(bad)}`);
-    assert.equal(bad.code, 'WRITE_SCOPE_IDENTITY_UNKNOWN');
-    assert.ok(!(await getIssue(dir, '3962')), '台账里不许留下这单');
+    assert.notEqual(first?.ok, false, `首次赋值谁都能写：${JSON.stringify(first)}`);
+    const row = await getIssue(dir, '3962');
+    assert.deepEqual(row.write_scope, ['**'], '首次赋值的值照盘上落');
+    assert.equal(row.writeScopeAudit?.length, 1, `首次登记要留一条痕，实际 ${JSON.stringify(row.writeScopeAudit)}`);
+    assert.equal(row.writeScopeAudit[0].kind, 'initial', '首次登记与「改口径」不是同一类');
+    assert.equal(row.writeScopeAudit[0].role, 'worker');
+    assert.equal(row.writeScopeAudit[0].by, worker);
+    // 有了判据范围之后，同一个实现者会话再动它就是改口径 ⇒ 拒（这条别为了让 CI 绿而删）。
+    const second = await setAction({ deps, dir, exec, args: { id: '3962', write_scope: ['**', 'lib/evil.js'] } });
+    assert.equal(second.ok, false, `登记之后再扩域必须拒：${JSON.stringify(second)}`);
+    assert.equal(second.code, 'WRITE_SCOPE_IDENTITY_UNKNOWN');
+    assert.deepEqual((await getIssue(dir, '3962')).write_scope, ['**'], '被拒的那笔不许动盘');
     // 反证：主管同样备单照常放行（别把这道闸做成谁都备不了单）。
     const good = await prepareIssue({
       dir, runCommand, agent: ROOT.agent,
@@ -377,6 +394,7 @@ test('③ 子会话 submit 新单自带 write_scope:["**"] ⇒ 拒（新行也�
     assert.notEqual(good?.ok, false, JSON.stringify(good));
     assert.deepEqual((await getIssue(dir, '3963')).write_scope, ['lib/**']);
   } finally {
+    unmarkChild(worker, { issue: '3962' });
     await rm(dir, { recursive: true, force: true });
   }
 });
