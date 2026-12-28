@@ -540,3 +540,18 @@ test('⑭ EEXIST 仍是竞争判据：不耗建目录重试预算，每次抢锁
     cleanup(dir);
   }
 });
+
+// 权限位（#386 审校④）：tmp 按 umask 建出来，rename 会把 0600 的配置放宽成 0644（#386 审校④）。只在 POSIX 上可观察，
+// Windows 两端都是 0666（chmod 只翻只读位），等式照样成立、CI 不会因此红。
+test('writeFileAtomic：重写保留原文件权限位（0600 不被放宽成 umask 默认）', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'fs-lock-mode-'));
+  const file = join(dir, 'config.toml');
+  try {
+    writeFileSync(file, 'a = 1\n');
+    fs.chmodSync(file, 0o600);
+    const before = fs.statSync(file).mode & 0o777;
+    writeFileAtomic(file, 'a = 2\n');
+    assert.equal(readFileSync(file, 'utf8'), 'a = 2\n');
+    assert.equal(fs.statSync(file).mode & 0o777, before, '重写后权限位被放宽');
+  } finally { cleanup(dir); }
+});
