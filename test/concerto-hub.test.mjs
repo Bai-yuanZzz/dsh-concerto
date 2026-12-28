@@ -975,8 +975,11 @@ test('#351/#353 docs: Codex 接入一节含 config.toml、--approve-for-me、--c
   const doc = readFileSync(new URL('../docs/mcp-a2a-design.md', import.meta.url), 'utf8');
   assert.match(doc, /## 八、Codex 接入/);
   assert.match(doc, /\[mcp_servers\.concerto\]/);
-  assert.match(doc, /\[mcp_servers\.concerto\.http_headers\]/);
-  assert.match(doc, /Authorization = "Bearer <CONCERTO_HUB_TOKEN>"/);
+  // #386：token 走 Codex 原生 `bearer_token_env_var`（配置里只有环境变量名，值不落盘）。
+  // 手写 `Authorization` 头只在对比句里作为旧写法保留，并且必须写明它会明文落盘。
+  assert.match(doc, /bearer_token_env_var = "CONCERTO_HUB_TOKEN"/);
+  assert.match(doc, /\[mcp_servers\.concerto\.http_headers\] Authorization = "Bearer <TOKEN>"/);
+  assert.match(doc, /明文落盘/);
   assert.match(doc, /--approve-for-me/);
   assert.match(doc, /--codex-agent/);
   assert.match(doc, /CONCERTO_CODEX_BIN/);
