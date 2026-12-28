@@ -181,7 +181,7 @@ codex exec --approve-for-me "调 session_inbox 读出我的信，逐封摘要"
 本机没有 drainer 去跑它，所以**信到了、人没醒**：`awakened:false` + `queuedOnly:true` + `NO_DRAINER`。
 
 ```json
-{ "ok": true, "messageId": "m-...", "queued": true, "queuedOnly": true, "duplicate": false, "awakened": false, "wakeError": { "code": "NO_DRAINER", "reason": "codex queue 只入队，本机没有 drainer 去跑它" }, "sessionStatus": "idle", "mailbox": { "principal": "codex", "count": 1, "file": "<hub-dir>/mailboxes/codex.json" } }
+{ "ok": true, "messageId": "m-2", "queued": true, "queuedOnly": true, "duplicate": false, "awakened": false, "wakeError": { "code": "NO_DRAINER", "reason": "信已入 codex 队列，但本机没有 drainer（daemon/queue 开跑）—— 入队不等于已唤醒" }, "sessionStatus": "idle", "mailbox": { "principal": "codex", "count": 1, "file": "<hub-dir>/mailboxes/codex.json" } }
 ```
 
 ③ 该不该再敲由账本定 —— 门铃账本随信箱落盘，按 `messageId` 记一行；重复投递先过 `planPoke` 的五道门
@@ -195,7 +195,8 @@ codex exec --approve-for-me "调 session_inbox 读出我的信，逐封摘要"
 | `POKE_IN_FLIGHT` | 上一次敲门还在路上（认领了 `poking`，未超 90s TTL） | 等它回，不要并发重投同一封 |
 | `POKE_COOLDOWN` | 距上次敲门未到档位冷却；成功与失败共用同一张表 | 等；`reason` 写明「距上次敲门 Nms，未到第 k 次之后的冷却 Mms」 |
 
-**两条预算是分开的，按一条算就会算错**：`pokeCount`（真敲开，上限 3 次）管「人一直不来」，
+**两条预算是分开的，按一条算就会算错**：`pokeCount`（真敲开的次数；`MAX_POKES=3` 不是「只敲 3 次」——
+隔过冷却后第 4 次照样敲，敲完 `pokeCount=4` 才置 `exhausted`，之后才停）管「人一直不来」，
 `failCount`（连续敲不开，上限 5 次）管「门铃一直坏」。敲不开**不**消耗 `pokeCount` —— 适配器坏着时
 投 10 次也只烧 `failCount`，修好之后这封信照样还能被敲开；反过来读到 `POKE_EXHAUSTED` 说明信一直没到人手上，
 不是适配器的问题。`failCount` 数的是**连续**失败：成功一次即清零（`lastFailAt` 只留作病史，不参与判定）。
