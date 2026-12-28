@@ -240,3 +240,70 @@ test('CLI（真实进程）：换 token 口径时提示旧键仍在（不静默�
   assert.match(switched.stdout, /提示：\[mcp_servers\.concerto\] 里仍有 bearer_token_env_var/, switched.stdout);
   assert.match(readFileSync(file, 'utf8'), /Authorization = "Bearer sk-literal"/);
 });
+
+test('CLI（真实进程）：多行字符串里的目标表头是陷阱 —— 拒写、字节不变、stderr 说「字符串内」', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'codex-config-'));
+  const sha = (path) => createHash('sha256').update(readFileSync(path)).digest('hex');
+
+  for (const [name, seed] of [
+    ['basic', 'note = """\n[mcp_servers.concerto]\n"""\n'],
+    ['literal', "note = '''\n[mcp_servers.concerto]\n'''\n"],
+  ]) {
+    const file = join(dir, `${name}.toml`);
+    writeFileSync(file, seed);
+    const before = sha(file);
+    const refused = spawnSync(process.execPath, [SCRIPT, '--file', file], { encoding: 'utf8' });
+    assert.notEqual(refused.status, 0, `${name} 陷阱被当真表头，键写进了字符串：${refused.stdout}`);
+    assert.match(refused.stderr, /字符串内/, refused.stderr);
+    assert.equal(sha(file), before, `${name} 陷阱文件被改写`);
+  }
+});
+
+test('多行字符串不吞后续表头：真实表照样认得出，键落在表里、字符串原样', () => {
+  const source = '[mcp_servers.other]\nnote = """\n随便\n"""\n\n[mcp_servers.concerto]\nurl = "http://127.0.0.1:18777/mcp"\n';
+  const plan = applyEntries(source, ENTRIES);
+  assert.deepEqual(plan.createdTables, []);
+  assert.equal((plan.text.match(/^\[mcp_servers\.concerto\]$/gm) || []).length, 1, `重复建表：\n${plan.text}`);
+  assert.ok(plan.text.includes('note = """\n随便\n"""'), '字符串内容被动过');
+  assert.ok(plan.text.includes('startup_timeout_sec = 30'));
+  assert.ok(!plan.text.includes('"""\nstartup_timeout_sec'), '键写进了字符串里');
+});
+
+test('目标表内的无关内联表放行，点号键仍拒写（子树被占住）', () => {
+  const envInTable = '[mcp_servers.concerto]\nurl = "http://127.0.0.1:18777/mcp"\nenv = { FOO = "1" }\n';
+  const plan = applyEntries(envInTable, ENTRIES);
+  assert.deepEqual(plan.createdTables, []);
+  assert.ok(plan.text.includes('env = { FOO = "1" }'), '无关内联表被改/被删');
+  assert.ok(plan.text.includes('startup_timeout_sec = 30'));
+
+  assert.throws(
+    () => applyEntries('mcp_servers.concerto.url = "http://127.0.0.1:18777/mcp"\n', ENTRIES),
+    /检测到点号键/,
+    '点号键占住了请求路径，必须拒写',
+  );
+});
+
+test('表尾紧贴下一个表头的注释归下一个表：新键插在注释之前', () => {
+  const source = '[mcp_servers.concerto]\n'
+    + 'url = "http://127.0.0.1:18777/mcp"\n'
+    + '# 下面这个 server 是新的\n'
+    + '[mcp_servers.fastsh]\ncommand = "x"\n';
+  const plan = applyEntries(source, [{ table: 'mcp_servers.concerto', key: 'startup_timeout_sec', value: '30' }]);
+  assert.ok(
+    plan.text.includes('url = "http://127.0.0.1:18777/mcp"\nstartup_timeout_sec = 30\n# 下面这个 server 是新的\n[mcp_servers.fastsh]'),
+    `注释被新键抢走了：\n${plan.text}`,
+  );
+});
+
+test('CLI（真实进程）：脱敏只抹 token 本体，冲突行里引号成对', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'codex-config-'));
+  const file = join(dir, 'token.toml');
+  const run = (...args) => spawnSync(process.execPath, [SCRIPT, '--file', file, ...args], { encoding: 'utf8' });
+
+  const seeded = run('--token', 'sk-old');
+  assert.equal(seeded.status, 0, seeded.stderr);
+  const clash = run('--token', 'sk-new');
+  assert.equal(clash.status, 1);
+  assert.match(clash.stdout, /现有 "Bearer \*{4}" ≠ 期望 "Bearer \*{4}"/, clash.stdout);
+  assert.ok(!clash.stdout.includes('sk-old') && !clash.stdout.includes('sk-new'), `token 明文进日志：${clash.stdout}`);
+});

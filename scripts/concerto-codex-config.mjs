@@ -91,8 +91,12 @@ function buildEntries(opts) {
   return entries;
 }
 
-/** 脱敏：`Bearer` 之后整段都吃掉。`[^"]+` 只到下一个双引号，token 里带 `"` 时尾段明文进日志。 */
-const mask = (value) => String(value).replace(/(Bearer )[\s\S]*/, '$1****');
+/**
+ * 脱敏：只抹 token 本体，值两端的引号与行内结构原样保留 —— 一起吃掉收尾引号时，
+ * 冲突行会打成 `现有 "Bearer **** ≠ 期望 "Bearer ****`，引号不配对、看不出哪边是日志。
+ * `[\s\S]*?`（而非 `[^"]+`）：token 里带 `"` 时尾段也不会明文进日志。
+ */
+const mask = (value) => String(value).replace(/(Bearer\s+)[\s\S]*?(["']?)$/, '$1****$2');
 
 function printPlan(plan) {
   for (const item of plan.added) console.log(`+ [${item.table}] ${item.key} = ${mask(item.value)}`);
