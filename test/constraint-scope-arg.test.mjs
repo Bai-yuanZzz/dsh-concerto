@@ -24,7 +24,9 @@ import { prepareIssue } from '../lib/concerto-dispatch.js';
 import { getIssue } from '../lib/concerto-store.js';
 import { runCommand } from '../lib/runner.js';
 
-const EXEC = { agent: { id: 'lead' } };
+// #396 起 write_scope / folders 只认主 Agent（根会话）：本文件验的是**入参形状**，
+// 代表的是主管那次调用，所以 exec 带宿主的根会话头（无 parentSession、非 subagent 派生）。
+const EXEC = { agent: { id: 'lead', session: { header: { id: 'lead', parentSession: null, origin: 'user' } } } };
 const deps = { runCommand, resolveIssueDir: (d) => d, trackConcertoChild: () => {}, executorFor: () => null };
 
 /** 临时仓：main 上 lib/x.js=1，分支上改成 2 ⇒ diff 只有 `lib/x.js` 一项。 */

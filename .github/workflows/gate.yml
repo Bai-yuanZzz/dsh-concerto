@@ -1,0 +1,84 @@
+name: gate
+
+# #393：把 `gate/concerto` 从「本地插件 POST 到 PR 头的 commit status」改成「每次都按 PR 头重算的 job」。
+#
+# 背景：那条 status 跟着 head 走 —— `gh pr update-branch`、追主干、rebase 之后旧 head 上的章不跟过去，
+# ruleset 的必需检查就永远停在 Expected，`gh pr merge` 报 "base branch policy prohibits the merge"，
+# 人只能每让 main 走一步就回本地重盖一次章。job 名必须逐字是 `gate/concerto`（ruleset 的 context 不在
+# 本单改动范围内，名字变了等于把必需检查换掉）。
+#
+# 判据不在这里写：`scripts/ci-gate.mjs` 直接 import `lib/concerto-constraints.js` 的 checkDiff/formatReport，
+# 与 `code_constraints check` 同一函数、同一份判据表。yaml 只负责把参数（base / PR 正文）用 env 递进去
+# （用户可控文本一律走 env 或 context，不拼进 run 正文）。
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+# 同一个 PR 只留最新一次：新提交进来，旧的判定已经没意义，取消掉省 runner。
+concurrency:
+  group: gate-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    name: gate/concerto
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # 判 PR 头，不是 PR 的合成合并提交：闸要判的树与真合进去的那棵树一致。
+          ref: ${{ github.event.pull_request.head.sha }}
+          # 判据要 merge-base 与 base 分支历史，浅克隆拿不到。
+          fetch-depth: 0
+      # 判据表取**目标分支**那一版（合并闸的「规则取主仓、不从副本读」纪律）：PR 里改
+      # docs/constraints.md 或删一条内置判据不能给自己降级。只取 lib / docs / scripts，省带宽。
+      #
+      # `scripts` 是 #393 审校④的收口：判定入口本身也必须是目标分支那一份。少了它，下面那个
+      # `-f .gate-base/scripts/ci-gate.mjs` 恒假 → 永远跑 PR 头那份脚本，而 PR 把入口改成
+      # `process.exit(0)` 就能让自己的 gate/concerto 永远绿（必需检查被 PR 自己控制 = 闸不存在）。
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: .gate-base
+          sparse-checkout: |
+            lib
+            docs
+            scripts
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      # 不需要 npm ci：判据引擎只用 node 内建模块，不装依赖也能跑；
+      # 装了反而给「PR 改 package.json 让判据跑不起来」留了口子。
+      - name: Fetch base branch
+        shell: bash
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin "+refs/heads/$BASE_REF:refs/remotes/origin/$BASE_REF"
+      - name: Run constraint gate
+        env:
+          GATE_BASE: origin/${{ github.base_ref }}
+          # 判据引擎与规则表从这份 base 检出加载（scripts/ci-gate.mjs 的 loadEngine）。
+          GATE_RULES_ROOT: .gate-base
+          # PR 正文里的机器可读写域标记（lib/concerto-pr-create.js 的 prBodyForIssue 写入）。
+          # 走 env 而不是拼进 run：正文是用户可控文本。
+          CONCERTO_PR_BODY: ${{ github.event.pull_request.body }}
+        # 入口只认目标分支那一份：脚本里的 `import '../lib/…'` 于是自动落到 `.gate-base/lib`，
+        # 判据表 + 判定代码 + 入口三者同源，PR 改不到自己这次的判定。
+        #
+        # 唯一的例外是引导期（这个 job 第一次被引入的那个 PR）：那一刻 base 上还没有这个文件，
+        # 只能拿 PR 头那份跑一次，且必须在 stderr 与 step summary 里说清「本次结论不可作为
+        # 不可自降级的保证」。这个例外**不可被 PR 操纵**：判的是 base 树里有没有这个文件，
+        # 而把文件从 base 上删掉本身要先过这道闸（那时 base 上有它、跑的就是它）。
+        run: |
+          set -euo pipefail
+          if [ -f .gate-base/scripts/ci-gate.mjs ]; then
+            node .gate-base/scripts/ci-gate.mjs
+          else
+            echo "gate/concerto: ⚠ 目标分支上还没有 scripts/ci-gate.mjs（引导期）→ 用 PR 头那份跑一次；本次结论不能当作「不可自降级」的保证" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}" >&2
+            node scripts/ci-gate.mjs
+          fi

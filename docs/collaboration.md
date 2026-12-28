@@ -238,6 +238,25 @@
 - 判据看不见「同一文件不同 hunk」这类措辞级撞车，也看不见路径是在代码里怎么拼出来的（`join(...)`、变量、模板串）—— 它只认
   patch 里的文件名，所以「写域不重叠 ⇒ 不会冲突」这句话不成立。
 
+**写域只能由主管改，且每次改动留痕**（#396）：`write_scope` / `folders` 是越界判据的**判据范围** —— 改它等于改「什么算越权」。
+闸不在某一个 op 上 —— 写域有四个写入口（`set`、`submit` 的备单落账、`dispatch` 的落账、远端重放），
+闸加在其中任何一扇门上都留下「换一条路径再来一次」的口子（实测：只堵 `set` 时，子会话改用 `submit` 备单照样能扩域）。
+所以闸在**台账的唯一落盘入口**（`lib/concerto-store.js` 的 `applyIssuePatch` → `writeScopeGate`），四条路径都从这儿过，
+将来再加写入路径也自动过闸。改这两项只认主 Agent（根会话），身份从会话标记 + 宿主会话头判（与 approve / skip* 同一套，不看调用方参数），
+实现者/子会话一律拒 `WRITE_SCOPE_IDENTITY_UNKNOWN` 且**整笔不落盘**（同批其它字段也不写）。每次改动追加一条
+`issue.writeScopeAudit: {by, role, at, from, to, reason?}`（`from`/`to` 是**合并闸判越界读的那份 `write_scope`**，不是派生值；`reason` 来自 `writeScopeReason=`），
+历史只追加、不覆盖，最多留最近 20 条；同值改写不记（`set` 常态整批重传字段，那是纯噪声），
+存量单要补记「谁什么时候改过」＝不改值、只给 `writeScopeReason=` 追加一条（补记也是主 Agent 才能写：留痕同样是判据输入）。
+显式 `write_scope: []` 就是**空写域**（不回落 `folders` 派生）—— 工具闸与合并闸看到的是同一个值，
+主管可以清空，但清空也留痕（三审实测：`set write_scope=[]` 曾因派生值相等被判「没改」，一次调用就能关掉整条判据）。
+`code_op issues` 每行带「写域改过几次、最近一次谁从哪儿到哪儿」；`code_merge` 成功回执同样一并打出来 ——
+这次合并的越界判据是按**改后**那份写域判的，事后看 diff 的人必须知道这件事存在。
+
+- 实现者要扩域（判据因 write scope 挡了合并）→ 在报告里写明理由并**停等主管**，不许自己 `set write_scope`；
+  事故现场（#393）：被 `outside-write-scope` 拦住后把那个文件写进写域再合，台账里连一行写入方痕迹都没有。
+- 回执诚实性：set 写完逐字段核对**盘上那行**，写域没落盘就回 `WRITE_SCOPE_NOT_LANDED` 而不是「已更新」——
+  空写域会让 `outside-write-scope` 整条跳过，闸形同不存在，回执说已更新等于让调用方以为扩域成功。
+
 **认知纠正**：PR 管的是「别踩别人」，不是「你没有权限」。
 - 判据 = 权限 + 历史关系：fast-forward 且有权限才能直推；分叉时强推 = 抹掉别人提交（事故）。
 - 「都是主干就能覆盖」不成立：只有单人唯一写作点时直推才永远安全。
@@ -356,10 +375,55 @@ PR 模式里首次 PASS 落账时 PR 尚未创建，建 PR 落账后会补触发
   挡不住蓄意伪造凭据的同一身份。要更强只有两条路：换成只有 CI 能写的 GitHub App / OIDC 签发身份，或把人工
   身份与自动化身份拆开、只给后者 `statuses:write`。在那之前 `gate/concerto` 是**流程闸**，不是**信任锚**。
 
+**#393：闸搬进 workflow —— `gate/concerto` 每次 PR 头重算**。commit status 挂在某一个 sha 上，PR 头
+一变（`gh pr update-branch`、追主干、rebase）旧状态就跟着旧 sha 作废，必需检查永远停在 `Expected`，
+`gh pr merge` 回一句 "base branch policy prohibits the merge" —— 人只能每让 main 走一步就重盖一次章，而「重盖」
+本身又要先 update-branch，于是同一个回执里能同时读出「失败」和「已补盖」。改法：闸由 CI 按 PR 头重算。
+
+- `.github/workflows/gate.yml`：`on: pull_request`，job id `gate` / **`name: gate/concerto`**（ruleset 的
+  context 必须逐字一致），checkout **PR 头**（`ref: …pull_request.head.sha`，不是那个合成合并提交）、
+  `fetch-depth: 0`，`concurrency` 按 PR 号 cancel-in-progress（新头取消旧判定）。不跑 `npm ci`：闸只读 git。
+- `scripts/ci-gate.mjs`：**判据表只有一份** —— 直接 import `lib/concerto-constraints.js` 的
+  `checkDiff` / `formatReport`，与 `code_constraints check` 跑的是同一个函数、同一份 `lib/constraint-defs*.js`。
+  base=`origin/<github.base_ref>`（闸内换成 `git merge-base` —— `git diff A B` 是两棵树的差，直接拿 `origin/main` 当 base 会把
+  main 自己的新提交算成本 PR 反向改了什么，落后于 main 的分支于是必红）、head=HEAD；`PASS|WARN`→退出码 0，`FAIL|UNKNOWN`→1（UNKNOWN 是「判不了」，
+  与合并闸 `CONSTRAINT_UNVERIFIED` 同口径，必须红）。
+- **判定入口也取目标分支那一份**：base 检出的 sparse-checkout 含 `lib` / `docs` / `scripts`，步骤跑
+  `node .gate-base/scripts/ci-gate.mjs`（脚本里的 `import '../lib/…'` 因此落到 `.gate-base/lib`）—— 判据表、
+  判据引擎、判定入口三者同源。入口留在 PR 头那份时，任何 PR 把 `scripts/ci-gate.mjs` 改成 `process.exit(0)`
+  就能让自己的 `gate/concerto` 永远绿，必需检查等于被 PR 自己控制。唯一的回退是引导期（这个 job 第一次被引入
+  的那个 PR，base 上还没有这个文件）：那时才用 PR 头那份跑一次，并在 stderr 与 step summary 里写明「本次结论
+  不能当作不可自降级的保证」；条件判的是 base 树里有没有这个文件，PR 操纵不到（把文件从 base 上删掉要先过这道闸）。
+- 写域怎么到 CI：台账不进版本库，所以 `prBodyForIssue` 把 `issue.write_scope` 写进 PR 正文的机器可读标记
+  `<!-- concerto-write-scope: lib/**, docs/** -->`，CI 从 `github.event.pull_request.body` 取（`GATE_SCOPE` 可覆盖）。
+  没有标记就跳过 `outside-write-scope` 并在 stderr 说明「跳过，不是通过」。
+- 反过来：**让位判据看的是目标分支那一版 workflow** —— `gateWorkflowOnRef({ dir, ref: 'origin/<base>' })`
+  去读 base 上的 `.github/workflows/*.ya?ml`（`on: pull_request` 生效的是 base 那一版），有同名 `name: gate/concerto` 才让位。
+  `dir` 必填、git 命令一律 `-C <dir>`：判据必须钉在**这单的仓库**上。继承命令通道 cwd 会把「进程在哪儿跑」的
+  `gate.yml` 当成本单目标分支的，于是该补盖的 PR 被静默让位（#85 之后 pr-mode 五条 restamp 用例就是这么红的）。
+  `gateWorkflowOf(<本地目录>)` 只扫工作区、**只用来解释为什么回退**（典型：workflow 还只在本分支、base 上还没有
+  → 本地照旧盖章），不参与「让不让位」的判定。两个来源盖同一个 context 只会互相覆盖 —— 这正是「已补盖」
+  与 `PUSH_FAILED` 同框的来源。`restampIfHeadMoved` 直接返回 `{covered:'workflow'}`，回执不再出现「已补盖」。
+- push 前先本地并一次远端：`syncBranchForPr` 分别 `fetch` `origin/<branch>` 与 `origin/<base>`，落后就
+  `git merge`（已经是祖先就跳过，最常见的路径零成本）。non-fast-forward 这一类于是不再出现；真冲突老实报
+  `MERGE_CONFLICT`（副本留作现场，解完 `code_merge rebased=true`）。
+- **偏离声明（有意，不是漏改）**：`code_merge` 的 `BEHIND` 走上面那条本地合并，但 `lib/auto-merge.js` 里
+  `requestAutoMerge` 处理 `BEHIND` 仍是 `gh pr update-branch`。原因是那条路径**纯远端**：它只碰 GitHub 上的 PR
+  （`mergeStateStatus` / `--match-head-commit` / auto-merge 队列），没有「本地副本」这个对象可以合并进 ——
+  副本属于 worker，`code_merge` 才有它的句柄。修 head 变就丢章的那条根因已被 workflow 闸消掉
+  （新 head 自动重算，`restampIfHeadMoved` 返回 `{covered:'workflow'}` 不重复盖章），所以远端换头在这里不再是洞；
+  真要本地合并，等于让 auto-merge 去改写别人手里的副本，那是新的一类问题。
+- 审校 PASS 的「假过期」：patch-id 的口径是 `git diff ${merge-base base HEAD} HEAD`，**base 自己不进哈希** ——
+  干净并一次主干，patch-id 不变。真正让指纹变味的是副本里 `origin/<base>` 这条引用比 PR 实际并进来的主干**旧**
+  （别人的提交被算成「本分支带了什么」）。所以比对前 `refreshReviewBase` 抓新一次并留「已刷新基线」痕迹；
+  `baseAdvanceOnly` 兜另一类（主干已落了同一处改动：合并干净、树等价，但 `base...HEAD` 什么都不剩）。
+
 **分支保护**（现状 vs 目标态，别把目标态写成现状）：
 
 - **现状**（写完这份文档、还没合 #375 时）：ruleset 的 `required_status_checks` 只有 `test`（`strict=true`，
   分支必须最新），`required_approving_review_count=0`（不用人工批准的理由见上一段）。
+- **#393 之后**：`gate/concerto` 由仓库自带的 workflow 出（check run，不是 commit status），**每个 PR 头都重算**，
+  所以「update-branch 之后检查消失」这类卡死不必再靠人工补盖。ruleset 里的 context 名一个字都不用改。
 - **目标态**（#375 合进 main、插件能在 PR 上发状态之后）：`test` + `gate/concerto` 两条必需检查都必须绿、
   分支必须最新（strict）、squash-only、linear history、无冲突。这条改动不在代码里 —— 合并后由人工对 ruleset
   做一次整份 PUT（下一次接手的人先 `gh api …/rulesets/29699797` 确认当前值，别以为跑一遍插件就自动开好了）。
