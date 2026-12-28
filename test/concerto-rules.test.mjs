@@ -201,7 +201,7 @@ test('⑪ #284 folders 当 tag 归一：docs/ 与 lib/** 分别命中 [docs] / [
 test('⑫ #324 规则层不再派生 constraint：自定义 id 的 @gate 同样拒收，判据引擎不出现 rule 来源', async () => {
   const ws = tmpWs();
   try {
-    // 项目层判据：docs/constraints.md 表格里的自定义 id（不在 DEF_BY_ID 的 40 条内置里）。
+    // 项目层判据：docs/constraints.md 表格里的自定义 id（不在 DEF_BY_ID 的 41 条内置里）。
     mkdirSync(join(ws, 'docs'), { recursive: true });
     writeFileSync(join(ws, 'docs', 'constraints.md'), [
       '| id | level | when | check | action |',
