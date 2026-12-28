@@ -18,7 +18,8 @@ import { join } from 'node:path';
 import { setAction, writeScopeNotLanded } from '../lib/tools-concerto-set.js';
 import { prepareIssue } from '../lib/concerto-dispatch.js';
 import { recordLedger } from '../lib/concerto-dispatch-send.js';
-import { getIssue } from '../lib/concerto-store.js';
+import { consumedWriteScope, deriveWriteScope, getIssue } from '../lib/concerto-store.js';
+import { scopesOfIssue } from '../lib/concerto-tool-gate.js';
 import { markChild, unmarkChild } from '../lib/session-roles.js';
 import { runCommand } from '../lib/runner.js';
 
@@ -189,6 +190,66 @@ test('换一扇门再来②：dispatch 的落账路径（recordLedger）拦子�
     unmarkChild(childId, { issue: '3961' });
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+// #396 三审高危：`set write_scope=[]` 一次调用就能关掉整条判据。旧代码拿 `deriveWriteScope` 比
+// 「改没改」，显式空数组回落到 folders 派生 ⇒ from==to ⇒ 判「没改」⇒ 闸整条跳过；而合并闸读原值
+// （`[]` ⇒ `outside-write-scope` 整条不跑）。比扩域更隐蔽：扩域看得见，清空后判据根本不跑。
+test('三审高危反证①：子会话清空写域（write_scope=[]）必须拒，台账一字不动', async () => {
+  const dir = await makeRepo();
+  try {
+    const before = await getIssue(dir, '3961');
+    assert.ok(before.write_scope.length, '前提：备单已派生写域');
+    const out = await setAction({ deps, dir, exec: CHILD, args: { id: '3961', write_scope: [] } });
+    assert.equal(out.ok, false, JSON.stringify(out));
+    assert.equal(out.code, 'WRITE_SCOPE_IDENTITY_UNKNOWN');
+    const after = await getIssue(dir, '3961');
+    assert.deepEqual(after.write_scope, before.write_scope, '清空必须拒，写域原样留着');
+    assert.equal(after.writeScopeAudit, undefined, '被拒的那笔不许留痕');
+    // 正例：主管清空是合法的（`test/constraint-scope-arg.test.mjs` 钉着这条），但**必须留痕** ——
+    // 否则「范围被改成空」在台账里完全没有痕迹，正是三审报的那个洞。
+    const ok = await setAction({ deps, dir, exec: ROOT, args: { id: '3961', write_scope: [] } });
+    assert.match(ok.report ?? '', /已更新 issue #3961/, JSON.stringify(ok));
+    const cleared = await getIssue(dir, '3961');
+    assert.deepEqual(cleared.write_scope, []);
+    assert.deepEqual(cleared.writeScopeAudit.at(-1).to, [], '主管清空要如实记 to=[]');
+    assert.deepEqual(cleared.writeScopeAudit.at(-1).from, before.write_scope);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+// 留痕也是判据输入：`code_op issues` 与合并回执都读这份 writeScopeAudit，
+// 所以「只补一条 reason、不改值」同样是改证据 —— 子会话塞一句就能写进一条 `role:'unknown'` 的假改动。
+test('三审高危反证②：子会话只写 writeScopeReason（不改值）也必须拒，台账不许被塞噪声', async () => {
+  const dir = await makeRepo();
+  try {
+    const before = await getIssue(dir, '3961');
+    const out = await setAction({
+      deps, dir, exec: CHILD,
+      args: { id: '3961', write_scope: before.write_scope, writeScopeReason: '假装主管补记' },
+    });
+    assert.equal(out.ok, false, JSON.stringify(out));
+    assert.equal(out.code, 'WRITE_SCOPE_IDENTITY_UNKNOWN');
+    const after = await getIssue(dir, '3961');
+    assert.deepEqual(after.write_scope, before.write_scope);
+    assert.equal(after.writeScopeAudit, undefined, '补记也要主 Agent：伪造噪声等于污染证据');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+// 三审督办的第 2 条：`deriveWriteScope`（工具闸 / 合并闸共用）不许再把显式 `[]` 当缺省回落 folders ——
+// 否则同一个 `[]`，工具闸判「不认领任何路径」、合并闸判「全放行」，两个结论。
+test('三审高危反证③：显式 [] 就是空写域，工具闸与合并闸看到的是同一个值', () => {
+  const cleared = { write_scope: [], folders: ['lib'] };
+  assert.deepEqual(deriveWriteScope(cleared, cleared.folders), [], '显式空数组不许回落 folders');
+  assert.deepEqual(consumedWriteScope(cleared), [], '合并闸读的那份也是空');
+  assert.deepEqual(scopesOfIssue(cleared), [], '工具闸与合并闸口径一致');
+  // 缺字段（老单）才回落 folders —— 这是既有行为，别顺手改坏。
+  const legacy = { folders: ['lib'] };
+  const legacyScopes = deriveWriteScope(legacy, legacy.folders);
+  assert.ok(legacyScopes.includes('lib/**'), `老单仍按 folders 派生，实际 ${JSON.stringify(legacyScopes)}`);
 });
 
 test('同值改写不留痕（消噪声）；显式理由允许不改值只补记；trail 上限 20 条', async () => {

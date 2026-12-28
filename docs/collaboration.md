@@ -244,9 +244,11 @@
 所以闸在**台账的唯一落盘入口**（`lib/concerto-store.js` 的 `applyIssuePatch` → `writeScopeGate`），四条路径都从这儿过，
 将来再加写入路径也自动过闸。改这两项只认主 Agent（根会话），身份从会话标记 + 宿主会话头判（与 approve / skip* 同一套，不看调用方参数），
 实现者/子会话一律拒 `WRITE_SCOPE_IDENTITY_UNKNOWN` 且**整笔不落盘**（同批其它字段也不写）。每次改动追加一条
-`issue.writeScopeAudit: {by, role, at, from, to, reason?}`（`from`/`to` 是**派生后的生效写域**，`reason` 来自 `writeScopeReason=`），
+`issue.writeScopeAudit: {by, role, at, from, to, reason?}`（`from`/`to` 是**合并闸判越界读的那份 `write_scope`**，不是派生值；`reason` 来自 `writeScopeReason=`），
 历史只追加、不覆盖，最多留最近 20 条；同值改写不记（`set` 常态整批重传字段，那是纯噪声），
-存量单要补记「谁什么时候改过」＝不改值、只给 `writeScopeReason=` 追加一条。
+存量单要补记「谁什么时候改过」＝不改值、只给 `writeScopeReason=` 追加一条（补记也是主 Agent 才能写：留痕同样是判据输入）。
+显式 `write_scope: []` 就是**空写域**（不回落 `folders` 派生）—— 工具闸与合并闸看到的是同一个值，
+主管可以清空，但清空也留痕（三审实测：`set write_scope=[]` 曾因派生值相等被判「没改」，一次调用就能关掉整条判据）。
 `code_op issues` 每行带「写域改过几次、最近一次谁从哪儿到哪儿」；`code_merge` 成功回执同样一并打出来 ——
 这次合并的越界判据是按**改后**那份写域判的，事后看 diff 的人必须知道这件事存在。
 
