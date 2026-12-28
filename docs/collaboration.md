@@ -40,7 +40,7 @@
   原代码用 `unmarkChild` 删键，结果是审校结过一次账后再结算（主管回头补 `TEST-COVERAGE`）就判不出归属，
   报告被整轮丢弃（只进对话）。留着 `settledAt` 让「这轮结算属于谁」一直可判；清理照旧只认「过期 且 有判死证据」，
   判死证据因此有两条：结算墓碑，或登记自己的 `settledAt`（`lib/session-roles.js` 的 `sweepSettledMarks`），
-  `basis` 记 `settledAt` / `settled-tombstone`。**`settledAt` 只管清理，不管写闸**：工具闸仍只认墓碑 `MARK_SETTLED`，
+  `basis` 记的是这一轮的判据原文 `expired>24h && (settledAt || settled-tombstone)`（`MARK_TTL_MS` 变则跟着变）。**`settledAt` 只管清理，不管写闸**：工具闸仍只认墓碑 `MARK_SETTLED`，
   审校会话能再结算正是靠这一点。`index.js` 的审计在飞判定、`index-compaction.js` 的会话诊断都跳过带 `settledAt` 的登记。
 - **判不出归属的登记用 `adopt=true` 接管（#218）**：`code_op {op:"unmark", id:N, sessionId:"<键>", adopt:true}`
   只放行「登记自身判不出 `(repo, issue)`」的键（没有 `issue` 字段、没有 `issue:<N>` label、也没有 `issue-<N>`

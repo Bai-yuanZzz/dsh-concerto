@@ -18,6 +18,10 @@ import { prepareIssue } from '../lib/concerto-dispatch.js';
 import { getIssue, upsertIssue } from '../lib/concerto-store.js';
 import { clearMarks, markChild, markOf, isTombstoned } from '../lib/session-roles.js';
 import { createChildEnd } from '../lib/index-child-end.js';
+import { recordReview } from '../lib/concerto-review-record.js';
+import { COORDINATE_DIR } from './helpers/coordinate-home.mjs';
+
+const MARKS_FILE = join(COORDINATE_DIR, 'marks.json');
 
 async function makeRepo() {
   const dir = mkdtempSync(join(tmpdir(), 'cs-settle-review-'));
@@ -313,6 +317,56 @@ test('#402 上一份结论绑的不是这棵树 → 拒 REVIEW_STALE', async () 
     assert.equal(row?.review?.headSha, 'b'.repeat(40), '没落账就不许改绑到新树');
     assert.match(String(row?.reviewWriteFailed?.reason ?? ''), /REVIEW_STALE/, `拒因要写明是换树：${row?.reviewWriteFailed?.reason}`);
     assert.equal(settleError?.code, 'REVIEW_WRITE_FAILED', '没写进台账这一轮就算失败');
+  } finally {
+    cleanup(dir);
+  }
+});
+
+// #402 返工的根因：`normalizeMark` 是白名单对象字面量，漏了 `settledAt`（以及 `provenance`），
+// 于是盘上写过的值在「磁盘 → 内存」冷加载时被抹掉 —— 上面那几条护栏只在写它的同一个进程内有效，
+// 插件一重载就静默退化回旧行为。反证：把 normalizeMark 里那两行删掉，这条必红。
+test('#402 盘 → 内存冷加载不丢 settledAt/provenance：登记只在盘上时归属护栏照样生效', async () => {
+  const issueId = '402d';
+  const owner = 'rev-402d-owner';   // 上一轮那个已结算的审校会话，只存在于磁盘
+  const dir = await makeRepo();
+  try {
+    const prepared = await prepareIssue({ dir, issue: { id: issueId, title: 't', folders: ['src'] }, runCommand });
+    assert.equal(prepared.ok, true, JSON.stringify(prepared));
+    // gate: safe cwd 是 mkdtemp 现建的仓库；命令是写死字面量
+    const head = await runCommand(`git -C "${prepared.worktree}" rev-parse HEAD`, { cwd: prepared.worktree, timeoutMs: 60000 });
+    assert.equal(head.code, 0, head.stderr);
+    const headSha = String(head.stdout).trim();
+    await upsertIssue(dir, {
+      id: issueId, title: 't', status: 'REVIEW', worktree: prepared.worktree,
+      review: { startedAtSha: headSha, verdict: 'PASS', by: owner, at: new Date().toISOString(), headSha },
+    });
+    // 只写盘、不 markChild：这条登记在本进程的 MARKS 里从来不存在，
+    // 下面每一次 markOf 都必须真的走一遍「读盘 → normalizeMark」。
+    const settledAt = '2026-01-01T00:00:00.000Z';
+    const before = (() => { try { return JSON.parse(readFileSync(MARKS_FILE, 'utf8')); } catch { return {}; } })();
+    writeFileSync(MARKS_FILE, JSON.stringify({
+      ...before,
+      [owner]: {
+        role: 'reviewer', issue: issueId, label: `issue:${issueId}`, worktree: prepared.worktree,
+        settledAt, at: settledAt, provenance: 'typed',
+      },
+    }), 'utf8');
+    // ① 归属护栏：换一个会话去改判已结算的结论 —— 冷加载读不到 settledAt 时这里会放行（旧行为）。
+    const rec = await recordReview(dir, issueId, {
+      verdict: 'FAIL', byRole: 'reviewer', by: 'rev-402d-other', sessionId: 'rev-402d-other',
+      note: '改判', report: '我不同意上一位的结论。\n\nVERDICT: FAIL', runCommand,
+    });
+    assert.equal(rec.ok, false, `冷加载后也必须拒：${JSON.stringify(rec)}`);
+    assert.equal(rec.code, 'REVIEW_OWNED_BY_OTHER', `拒因要写明归属：${rec.code} / ${rec.reason}`);
+    // ② 往返本身：盘上写进去的字段，冷加载读回来一个都不许少。
+    const cold = markOf(owner);
+    assert.equal(cold?.settledAt, settledAt, 'settledAt 必须在盘 → 内存往返里活着');
+    assert.equal(cold?.provenance, 'typed', 'provenance 同样不许在白名单里漏掉（typed 被洗成 host = 采纳的会话被当成宿主起的）');
+    assert.equal(cold?.role, 'reviewer', '其余字段照旧');
+    // 台账里那份结论不许被顶掉。
+    const row = await getIssue(dir, issueId);
+    assert.equal(row?.review?.by, owner, `结论作者不许被别会话顶掉：${row?.review?.by}`);
+    assert.equal(row?.review?.verdict, 'PASS');
   } finally {
     cleanup(dir);
   }
