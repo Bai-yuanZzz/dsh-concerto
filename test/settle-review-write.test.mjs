@@ -42,7 +42,7 @@ async function makeRepo() {
  * 起一套最小宿主环境，跑一次 reviewer 结算。@returns {{dir, row, reviewerId, settleError, autoMerged}}
  * `status` 是结算前单子的状态；`seedReview` 是上一轮留下的 review（函数形式可拿到副本 HEAD）。
  */
-async function settleReviewer(issueId, { seedStart, status = 'REVIEW', seedReview, verdict = 'PASS', getIssue: getIssueImpl }) {
+async function settleReviewer(issueId, { seedStart, status = 'REVIEW', seedReview, verdict = 'PASS', getIssue: getIssueImpl, rawText }) {
   const dir = await makeRepo();
   const prepared = await prepareIssue({ dir, issue: { id: issueId, title: 't', folders: ['src'] }, runCommand });
   assert.equal(prepared.ok, true, JSON.stringify(prepared));
@@ -100,7 +100,9 @@ async function settleReviewer(issueId, { seedStart, status = 'REVIEW', seedRevie
     return error;
   };
   attach(reviewerId);
-  const settleError = await settleAs(reviewerId, `审校完毕，全文见下。\n\nVERDICT: ${verdict}`);
+  // #397 起：完整报告要带覆盖率声明，否则结算侧会先回冲一次（那是另一条用例的事）。
+  // rawText 给「故意不带声明」的用例留口子（#402 的二次结算用例第一轮就不带）。
+  const settleError = await settleAs(reviewerId, rawText ?? `审校完毕，全文见下。\n\nTEST-COVERAGE: executed=2/2\nVERDICT: ${verdict}`);
   return {
     dir, issueId, row: await getIssue(dir, issueId), settleError, reviewerId, autoMerged: settles.length,
     settleAs, attach,
@@ -121,7 +123,7 @@ test('#187 VERDICT 解析出来了但 issue.review 没落账 → 结算失败，
     assert.equal(settleError.code, 'REVIEW_WRITE_FAILED', `要带明确错误码：${settleError.code}`);
     assert.match(settleError.message, /REVIEW_UNBOUND/, '错误里要写清真实拒因');
     // 原文必须留档：没有它，「它当时写了什么 PASS」永远查不回来。
-    assert.equal(row?.reviewWriteFailed?.text, '审校完毕，全文见下。\n\nVERDICT: PASS', '报告正文原样落账');
+    assert.equal(row?.reviewWriteFailed?.text, '审校完毕，全文见下。\n\nTEST-COVERAGE: executed=2/2\nVERDICT: PASS', '报告正文原样落账');
     assert.match(String(row?.reviewWriteFailed?.reason ?? ''), /REVIEW_UNBOUND/, '留档要说清为什么没写进去');
     assert.ok(row?.reviewWriteFailed?.at, '留档要有时刻');
     assert.equal(Array.isArray(row?.reviewWriteFailed), false, '留档是对象，不是数组字段');
@@ -166,7 +168,7 @@ test('#330 审校结算读台账失败 → 不当成非 REVIEW，走 REVIEW_WRIT
     assert.ok(settleError, '读台账失败必须让这一轮结算失败（旧实现静默忽略结论、settleError=null）');
     assert.equal(settleError.code, 'REVIEW_WRITE_FAILED', `要带明确错误码：${settleError.code}`);
     assert.match(settleError.message, /读取台账失败|ledger 瞬时读失败/, '错误里要写清真实拒因');
-    assert.equal(row?.reviewWriteFailed?.text, '审校完毕，全文见下。\n\nVERDICT: PASS', '审校原文必须留档');
+    assert.equal(row?.reviewWriteFailed?.text, '审校完毕，全文见下。\n\nTEST-COVERAGE: executed=2/2\nVERDICT: PASS', '审校原文必须留档');
     assert.match(String(row?.reviewWriteFailed?.reason ?? ''), /读取台账失败/, '留档要说清为什么没写进去');
     assert.equal(row?.review?.verdict, undefined, '没读到台账不许乱写 review 结论（既有的 startedAt 事实保留）');
     const progress = (Array.isArray(row?.progress) ? row.progress : []).map((p) => String(p?.text ?? '')).join('\n');
@@ -266,7 +268,10 @@ test('#376 同一棵树上的 FAIL 同样推翻放行（放行只因看到 PASS 
 // 第二条腿）。旧实现第二次结算时在飞表已删、登记也已被 unmarkSettled 抹掉，
 // `entryFromMark` 判不出 (issue, dir) → 整轮「本轮结算跳过」，报告进了对话却永远进不了台账。
 test('#402 同一审校会话二次结算 → 覆盖 review.report，上一轮报告留进 history', async () => {
-  const { dir, row: first, reviewerId, settleAs, issueId } = await settleReviewer('402a', { seedStart: true });
+  const { dir, row: first, reviewerId, settleAs, issueId } = await settleReviewer('402a', {
+    seedStart: true,
+    rawText: '审校完毕，全文见下。\n\nVERDICT: PASS',
+  });
   try {
     assert.equal(first?.review?.verdict, 'PASS', JSON.stringify(first?.review));
     assert.doesNotMatch(String(first?.review?.report ?? ''), /TEST-COVERAGE/, '第一轮故意不带覆盖率声明');

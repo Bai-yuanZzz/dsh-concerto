@@ -7,7 +7,7 @@
 import './helpers/coordinate-home.mjs'; // 必须第一行：#147 把 marks.json 落盘目录挪到临时目录
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -304,6 +304,17 @@ test('dispatch id=N role=reviewer 不带 body：审校任务书仍含台账里�
       send: async () => {},
     };
     const { concertoTool } = makeHarness(dir, { executorFor: () => executor });
+    // #399：派审校前插件断言「被审对象真的存在」—— 先跑一轮实现者并在副本里留一条真提交，
+    // 否则这条夹具会被 REVIEW_EMPTY_DIFF 拒掉（它要测的是任务书内容，不是空跑）。
+    const w = await concertoTool.execute(
+      { action: 'dispatch', id: '9605', prompt: '实现' },
+      { agent: { id: 'root-1', session: { header: { id: 'root-1' } } } },
+    );
+    assert.match(String(w.report ?? ''), /issue #9605/, `实现者派单应成功：${JSON.stringify(w)}`);
+    const wt = join(dir, '.Concerto', 'worktrees', 'issue-9605');
+    writeFileSync(join(wt, 'lib-x.js'), '// WORK\n');
+    git('-C', wt, 'add', '-A');
+    git('-C', wt, '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '-m', 'issue-9605 work');
     const res = await concertoTool.execute(
       { action: 'dispatch', id: '9605', role: 'reviewer' }, // 不带 body
       { agent: { id: 'root-1', session: { header: { id: 'root-1' } } } },
