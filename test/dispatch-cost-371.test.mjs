@@ -17,6 +17,8 @@ import { fullTestSegment } from '../lib/concerto-gates-npm.js';
 import { sessionMetrics } from '../lib/session-classify.js';
 import { settleIssue } from '../lib/concerto-dispatch-land.js';
 import { getIssue, upsertIssue } from '../lib/concerto-store.js';
+import { createRuntime } from '../lib/runtime.js';
+import { createChildEnd } from '../lib/index-child-end.js';
 
 const SID = 'cs-371-worker';
 const ISSUE = '371';
@@ -80,6 +82,10 @@ test('主 Agent / reviewer / 只有 node 自己吃筛选参数 → 放行；npm 
     // 加个输出重定向不该变成全量 —— 这条正是 deny 回执自己推荐的命令（#371 审校：`2>&1` 的残留 `2>` 被当目标）。
     assert.notEqual((await worker.run({ command: 'node --test test/a.test.mjs 2>&1' })).kind, 'deny');
     assert.notEqual((await worker.run({ command: 'node --test test/a.test.mjs > .out.txt 2>&1' })).kind, 'deny');
+    // `--dry` 只到装箱阶段、一条用例都不跑（实测 37s 只打印计划）→ 与 `…run-tests-sharded.mjs --dry`
+    // 同等待遇；此前 `npm test -- --dry` 被当全量拒，同一件事两种写法一放一拒（#371 审校 LOW）。
+    assert.notEqual((await worker.run({ command: 'npm test -- --dry' })).kind, 'deny');
+    assert.notEqual((await worker.run({ command: 'npm run test:single -- --dry' })).kind, 'deny');
     // 引号里的 `npm test` 是字符串，不是命令。
     assert.notEqual((await worker.run({ command: 'echo "npm test"' })).kind, 'deny');
     // 主 Agent（没有副本登记）不拦。
@@ -140,6 +146,13 @@ test('fullTestSegment 分段判 argv：不误伤引号，筛选参数只认 node
   // `--dry` 只跑到装箱阶段打印计划（scripts/run-tests-sharded.mjs 的 DRY），一条测试都不跑。
   assert.equal(fullTestSegment('node scripts/run-tests-sharded.mjs --dry'), '');
   assert.equal(fullTestSegment('node scripts/run-tests-sharded.mjs'), 'node scripts/run-tests-sharded.mjs');
+  // npm 形态的 `--dry` 转发给同一个脚本，效果相同 ⇒ 同等放行（判据排在「按脚本名认全量」之后）。
+  assert.equal(fullTestSegment('npm test -- --dry'), '');
+  assert.equal(fullTestSegment('npm run test -- --dry'), '');
+  assert.equal(fullTestSegment('npm run test:single -- --dry'), '');
+  // 只放行 --dry：别的转发参数照旧按全量拦 —— 别写成「有 -- 就放」。
+  assert.equal(fullTestSegment('npm test -- --test-name-pattern=x'), 'npm test -- --test-name-pattern=x');
+  assert.equal(fullTestSegment('npm test'), 'npm test');
 });
 
 /** 写一份会话日志夹具（明文 jsonl 与宿主同目录同格式）。 */
@@ -219,4 +232,60 @@ test('没给 sessionId / 没有报告正文时不追加度量行（不凭空造�
     assert.equal(row.status, 'REVIEW');
     assert.equal(String(row.report ?? '').includes('会话度量'), false);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('#371 审校整改：handleChildEnd 真链路结算，度量取 worker 会话（childId）不是派单方（parentId）', async () => {
+  // 审校指出上面那条用例直接把 sid 喂 settleIssue，跳过了「谁把这个 id 交进去」那一段，
+  // 于是 8 条全绿仍漏掉「度量读成主管会话」。这条按生产形状走：
+  // 真 runtime 的 trackConcertoChild（第 4 参=派单方，生产就是这么传的）→ 真 handleChildEnd → settleIssue。
+  const root = mkdtempSync(join(tmpdir(), 'cs-371-wire-home-'));
+  const savedHome = process.env.DSH_HOME;
+  process.env.DSH_HOME = root;
+  const dir = mkdtempSync(join(tmpdir(), 'cs-371-wire-'));
+  const childId = 'cs-371-wire-child';
+  const parentId = 'cs-371-wire-parent';
+  try {
+    // 两份日志的数值刻意不同：度量读错会话立刻在断言里露出来。
+    writeSessionLog(root, childId, [
+      { seq: 1, type: 'turn/start', time: 1000 },
+      { seq: 2, type: 'tool/call', time: 1100 },
+      { seq: 3, type: 'assistant/message', time: 2000, data: { usage: { totalTokens: 900 } } },
+    ]);
+    writeSessionLog(root, parentId, [
+      { seq: 1, type: 'turn/start', time: 1000 },
+      { seq: 2, type: 'tool/call', time: 1100 },
+      { seq: 3, type: 'tool/call', time: 1200 },
+      { seq: 4, type: 'tool/call', time: 1300 },
+      { seq: 5, type: 'assistant/message', time: 1400, data: { usage: { totalTokens: 9999 } } },
+    ]);
+    await upsertIssue(dir, { id: '374', status: 'RUNNING', title: '真实接线' });
+
+    const runtime = createRuntime({ ctx: { get: () => null }, config: {} });
+    // 生产派单点（lib/index-child-end.js bounce / lib/tools-concerto-dispatch.js）传的第 4 参是派单方 id。
+    runtime.trackConcertoChild(childId, dir, '374', parentId);
+    const queued = runtime.CONCERTO_CHILDREN.get(childId);
+    assert.equal(queued?.sessionId, parentId, '前提：在飞表里存的是派单方 id（旧代码正是拿它当度量对象）');
+
+    const { handleChildEnd } = createChildEnd({
+      ctx: { get: () => null, logger: { info() {}, debug() {}, warn() {} } },
+      config: { autoMerge: false },
+      CONCERTO_CHILDREN: runtime.CONCERTO_CHILDREN,
+      trackConcertoChild: runtime.trackConcertoChild,
+      executorFor: () => null,
+      makeMemoryFor: () => (async () => ''),
+      autoMergeAfterPass: async () => {},
+    });
+    await handleChildEnd({ childId, lastAssistantMessage: '做完了。', stopReason: 'end_turn' });
+
+    const row = await getIssue(dir, '374');
+    assert.equal(row.status, 'REVIEW');
+    // steps=1 / tokens=900 / 跨度 1000ms 是 worker 那份；主管那份是 steps=3 / tokens=9999。
+    assert.match(row.report, /- 会话度量：steps=1｜durationMs=1000｜tokens=900/,
+      `度量必须是 worker 自己的会话，实际：${row.report}`);
+    assert.doesNotMatch(row.report, /tokens=9999/, '不许把派单方（主管）的全程数盖到这条报告上');
+  } finally {
+    if (savedHome === undefined) delete process.env.DSH_HOME; else process.env.DSH_HOME = savedHome;
+    rmSync(root, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
