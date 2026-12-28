@@ -18,7 +18,8 @@ import { prepareIssue } from '../lib/concerto-dispatch.js';
 import { getIssue, upsertIssue } from '../lib/concerto-store.js';
 import { clearMarks, markChild, markOf, isTombstoned } from '../lib/session-roles.js';
 import { createChildEnd } from '../lib/index-child-end.js';
-import { recordReview } from '../lib/concerto-review-record.js';
+import { recordReview, buildReviewStart, MAX_REVIEW_HISTORY } from '../lib/concerto-review-record.js';
+import { recordLedger } from '../lib/concerto-dispatch-send.js';
 import { COORDINATE_DIR } from './helpers/coordinate-home.mjs';
 
 const MARKS_FILE = join(COORDINATE_DIR, 'marks.json');
@@ -307,6 +308,89 @@ test('#402 换一个审校会话覆盖已结算的结论 → 拒 REVIEW_OWNED_BY
     assert.equal(row?.review?.verdict, 'PASS', '别人的 FAIL 不许覆盖已结算的 PASS');
     assert.match(String(row?.reviewWriteFailed?.reason ?? ''), /REVIEW_OWNED_BY_OTHER/, `拒因要写明归属：${row?.reviewWriteFailed?.reason}`);
     assert.equal(settleError?.code, 'REVIEW_WRITE_FAILED', '没写进台账这一轮就算失败（#187 同一条纪律）');
+  } finally {
+    cleanup(dir);
+  }
+});
+
+// ── #412：重派审校只清本轮 verdict，不许连上一轮结论一起抹掉 ──────────────────────
+// 走真实派单那一笔（recordLedger 的 reviewer 分支）+ 真实结算那一笔（recordReview）：
+// 手搓一个 review 对象测不到「派单先把 verdict 清掉」这个现场，而洞就在那一步里。
+
+/** 派第 N 轮审校（与生产同一次写入），返回它绑的树 sha。 */
+async function dispatchReview(dir, issueId, sessionId) {
+  const row = await getIssue(dir, issueId);
+  // gate: safe cwd 是 mkdtemp 现建的仓库；命令是写死字面量
+  const head = await runCommand(`git -C "${row.worktree}" rev-parse HEAD`, { cwd: row.worktree, timeoutMs: 60000 });
+  assert.equal(head.code, 0, head.stderr);
+  const sha = String(head.stdout).trim();
+  await recordLedger({
+    dir, issueId, issue: { id: issueId }, known: row, childId: sessionId, mode: 'session',
+    role: 'reviewer', folders: ['src'], tags: [], worktree: row.worktree,
+    reviewStart: buildReviewStart({ sha }),
+  });
+  // 派单链路紧跟着的那一笔归属（lib/tools-concerto-dispatch.js）：护栏① 认台账登记的本轮会话。
+  await upsertIssue(dir, { id: issueId, reviewerChildId: sessionId });
+  return sha;
+}
+
+/** 一张已进待合并区、副本就绪的单。 */
+async function reviewRepo(issueId) {
+  const dir = await makeRepo();
+  const prepared = await prepareIssue({ dir, issue: { id: issueId, title: 't', folders: ['src'] }, runCommand });
+  assert.equal(prepared.ok, true, JSON.stringify(prepared));
+  await upsertIssue(dir, { id: issueId, title: 't', status: 'REVIEW', worktree: prepared.worktree });
+  return dir;
+}
+
+/** 结算一轮（结论盖在副本当前 HEAD 上）。 */
+async function settleOnce(dir, issueId, sessionId, verdict) {
+  const rec = await recordReview(dir, issueId, {
+    verdict, by: sessionId, byRole: 'reviewer', sessionId, report: `${sessionId} 审过了。`, runCommand,
+  });
+  assert.equal(rec.ok, true, `${sessionId} 这一轮没落账：${rec.code} ${rec.reason ?? ''}`);
+}
+
+for (const verdict of ['PASS', 'FAIL']) {
+  test(`#412 第 1 轮 ${verdict} → 重派审校：本轮没结论，上一轮 ${verdict} 留进 history`, async () => {
+    const issueId = `412${verdict === 'PASS' ? 'a' : 'b'}`;
+    const dir = await reviewRepo(issueId);
+    try {
+      const sha = await dispatchReview(dir, issueId, `rev-${issueId}-1`);
+      await settleOnce(dir, issueId, `rev-${issueId}-1`, verdict);
+      assert.equal((await getIssue(dir, issueId))?.review?.verdict, verdict, '第 1 轮结论得先落账，否则这条测的是别的');
+      await dispatchReview(dir, issueId, `rev-${issueId}-2`);
+      const review = (await getIssue(dir, issueId))?.review ?? {};
+      // 半条命：清 verdict 是对的（合并闸按 REVIEW_REQUIRED 拒），错的是顺带把上一轮扔了。
+      assert.equal(review.verdict, undefined, `重派后本轮没有结论：${JSON.stringify(review)}`);
+      assert.equal(review.startedAtSha, sha, '起点是这一轮的树');
+      assert.equal(review.history?.length, 1, JSON.stringify(review.history));
+      assert.equal(review.history[0].verdict, verdict, '上一轮结论留在 history 里');
+      assert.equal(review.history[0].by, `rev-${issueId}-1`, 'history 记的是第 1 轮那个会话');
+      assert.equal(review.history[0].sha, sha, 'history 记着那份结论绑在哪棵树上');
+    } finally {
+      cleanup(dir);
+    }
+  });
+}
+
+test('#412 连派七轮：history 只留最近几条，顺序旧→新', async () => {
+  const issueId = '412c';
+  const dir = await reviewRepo(issueId);
+  try {
+    const settled = [];
+    for (let round = 1; round <= 7; round += 1) {
+      await dispatchReview(dir, issueId, `rev-${issueId}-${round}`);
+      if (round === 7) break; // 第 7 轮只负责「派」，它自己还没有结论
+      const verdict = round % 2 ? 'PASS' : 'FAIL';
+      settled.push({ verdict, by: `rev-${issueId}-${round}` });
+      await settleOnce(dir, issueId, `rev-${issueId}-${round}`, verdict);
+    }
+    const review = (await getIssue(dir, issueId))?.review ?? {};
+    assert.equal(review.verdict, undefined, '重派后没有本轮结论');
+    assert.equal(review.history?.length, MAX_REVIEW_HISTORY, `history 上限 ${MAX_REVIEW_HISTORY}：${JSON.stringify(review.history?.map((h) => h.verdict))}`);
+    assert.deepEqual(review.history.map((h) => h.verdict), settled.slice(-MAX_REVIEW_HISTORY).map((s) => s.verdict), '旧→新，裁掉的是最老的那条');
+    assert.deepEqual(review.history.map((h) => h.by), settled.slice(-MAX_REVIEW_HISTORY).map((s) => s.by), '顺序与作者都要对得上');
   } finally {
     cleanup(dir);
   }
