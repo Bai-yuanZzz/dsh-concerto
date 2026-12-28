@@ -12,6 +12,10 @@
 // 加新预判时：先在这里补一条答案，替身就会如实回答；漏补则用例变红并指出是哪条命令，
 // 不会再出现「实现多一条命令、夹具继续全绿」。
 import assert from 'node:assert/strict';
+import { existsSync, realpathSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
+import { assertPathAgnostic } from './fixtures/path-forms.mjs';
 
 const done = (stdout = '') => ({ code: 0, stdout, stderr: '' });
 const failed = (code = 1, stderr = '') => ({ code, stdout: '', stderr: '' });
@@ -74,4 +78,32 @@ export function gitDouble({
     }
     return hit.answer(line);
   };
+}
+
+// #403 示范：本文件的 `must` 用 `line.includes(dir)` 判命令串点名了哪个仓库 —— 这正是 #397
+// 在 CI 上红掉的那类未归一比较（8.3 短名 vs 长名）。替身逻辑不动，这里用 P2 夹具钉住它的
+// 「无视写法」性质：同一目录换几种写法喂进去，替身的 must 断言都必须通过，答案必须完全一致。
+//   node test/git-double.mjs
+//
+// 写法说明：runCommand 替身是 async，而 assertPathAgnostic 按同步函数比较返回值，所以 fn 返回
+// 同一个冻结核（写法无关的常量），真正的断言在替身内部执行，失败收集起来在这次调用后统一报。
+// 只在「被直接运行」时跑：别的用例 import 本文件时不该有副作用。测试进程两个信号都看 ——
+// `--test-isolation=none` 下 NODE_TEST_CONTEXT 不设，只剩 execArgv 能认出来。
+const directlyRun = process.argv[1]
+  && existsSync(process.argv[1])
+  && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))
+  && !process.execArgv.some((arg) => arg.startsWith('--test'))
+  && !process.env.NODE_TEST_CONTEXT;
+if (directlyRun) {
+  const failures = [];
+  const SAME = Object.freeze({ ok: true });
+  const { forms } = assertPathAgnostic((dir) => {
+    gitDouble({ issueId: '403', dir })(`git -C ${dir} merge-base --is-ancestor issue-403 main`)
+      .catch((err) => failures.push(`${dir}: ${err.message}`));
+    return SAME; // 写法不同但「替身接受了这条命令」这件事必须相同
+  }, 'gitDouble 的点名断言');
+  // 替身没有真 I/O，rejection 在微任务里就落了；等一个宏任务再收。
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(failures, [], `替身的 must 断言在部分路径写法上失败：\n${failures.join('\n')}`);
+  console.log(`git-double: ${forms.join(' / ')} 结论一致 ✔`);
 }

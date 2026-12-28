@@ -9,6 +9,9 @@
 // ⑦dir === process.cwd() 命中；两个同源路径变量比较不命中（收窄的误报面）
 // ⑧P2：assertPathAgnostic 必须能在未归一的比较上红、在归一的比较上绿
 // ⑨名字只有「词」才算路径：redirects / dirty 不误伤（#403 审校实测的误报）
+// ⑩真阳性仍在（6 条）
+// ⑪模板插值里是数据不是代码：`${fn('line.includes(dir);')}` 不命中、`${`b${line.includes(dir)}`}` 命中
+// ⑫codeOnly 行注释按行复位（多行文本不再整段抹空）
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -17,6 +20,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
 import { BUILTIN } from '../lib/constraint-defs.js';
+import { codeOnly } from '../lib/constraint-defs-core.js';
 import { checkDiff } from '../lib/constraint-engine.js';
 import { GIT_STDIO } from '../lib/constraint-util.js';
 import { assertPathAgnostic } from './fixtures/path-forms.mjs';
@@ -207,4 +211,35 @@ test('⑩ 收窄：非路径语义四处历史误伤 → 0，路径路口与模�
     `lib/narrow.js:${at('line.includes(`${dir}`);')}`,
     `lib/narrow.js:${at('line.includes(base);')}`,
   ]);
+});
+
+// ⑪ #403 返工的反证：判据曾在自己的夹具（本文件 src 里的字符串）上误报 FAIL。
+// `${…}` 里的字符串参数是数据，剥成空白；只有真的代码比较才命中，嵌套深度不影响。
+test('⑪ 模板插值里是数据不是代码：字符串参数不命中，嵌套插值里的真比较照样命中', (t) => {
+  const src = [
+    // 插值里是字符串参数 —— 旧单层计数原样复制，把引号里的 includes 当比较扫
+    "export const pick = (fn) => `x${fn('line.includes(dir);')}y`;",
+    // 插值里是真的比较
+    'export const same = (line, dir) => line.includes(`${dir}`);',
+    // 双层嵌套：外层插值里再套一个模板串，里面才是比较
+    'export const deep = (line, dir) => `a${`b${line.includes(dir) ? 1 : 0}`}d`;',
+  ];
+  const lineOf = (needle) => {
+    const i = src.findIndex((l) => l.includes(needle));
+    assert.ok(i >= 0, `夹具里找不到：${needle}`);
+    return i + 1;
+  };
+  const repo = makeRepo(t);
+  put(repo, 'lib/tpl.js', `${src.join('\n')}\n`);
+  assert.deepEqual(cmpHits(repo), [
+    `lib/tpl.js:${lineOf('line.includes(`${dir}`);')}`,
+    `lib/tpl.js:${lineOf('line.includes(dir) ? 1 : 0')}`,
+  ]);
+});
+
+// ⑫ 行注释标志按行复位：引擎一次喂一行，看不出多行文本的漏报，这里直接钉 codeOnly。
+test('⑫ codeOnly 只吃本行的行注释，换行后复位', () => {
+  const [commented, live] = codeOnly('// a.includes(b)\nline.includes(dir)').split('\n');
+  assert.equal(commented.includes('.includes('), false, '行注释里的比较应被剥掉');
+  assert.ok(live.includes('.includes(dir)'), '换行后的真比较被抹掉了：行注释标志没有复位');
 });
