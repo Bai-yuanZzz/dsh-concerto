@@ -57,6 +57,8 @@
 - **敏感/高危放行**：`lib/concerto-gate-policy.js` 的纯函数 `decideRelease` 只喂一份报告：`issue.review.report` 优先，没有审校报告才退回 `issue.audit.report`，两者都没有才用实现者 `issue.report`（两份都有时审计报告文本不参与高危抽取）；报告里有人工级（高/严重/high）表格行，或判据 WARN 命中 `data-migration` / `secret-in-code` / `auth-weakened` 敏感类别 → issue 转 `APPROVING`，拒合并 `APPROVAL_REQUIRED`，主 Agent 确认后 `approve=true` 重试（实现者/子会话调用被拒 `APPROVAL_IDENTITY_UNKNOWN`）。
 - 合并成功才转 `DONE` 并自动清理副本；失败时副本留作现场。
 
+测试闸这条路径的超时与 `npm test` 分片脚本的「每片上限」是**两个独立的数**，别互相推断：合并闸超时是 `lib/concerto-gates-merge.js` 的 `MERGE_TEST_TIMEOUT_DEFAULT_MS = 900000`（15 分钟，`CONCERTO_MERGE_TEST_TIMEOUT_MS` 可调；#361 起闸按 diff 影响面选测而不走分片，选测路径超时默认 5 分钟、`CONCERTO_GATE_TEST_TIMEOUT_MS`），分片脚本的每片上限是 `scripts/run-tests-sharded.mjs` 的 `DEFAULT_TIMEOUT_MS`（见下节「测试」）。所以分片自证行里的余量（`余量仅 N%`）只对**分片脚本**成立，不能拿来推断合并闸那条路径够不够用。
+
 ## 监听 → 派单 → 报告
 
 - **配置**：`<repo>/.Concerto/watch.json`（`enabled`、`repo`（可选，仓库内的子目录）、`inbox` 默认 `.Concerto/inbox`（叠在 `repo` 之上）、`intervalMs` 默认 60000、最小 10000）。
@@ -175,6 +177,7 @@ Content-Type: application/json
 
 - **动态上下文**：插件在 `agent/pre-step` 的第一个 step，把一条独立 user 消息 prepend 到 `decision.messages` 头部（每 turn 只一次，读不到/读坏当空，不打断主流程）；`source` 是 producer-owned 的 `{ kind: "concerto-context", form: "snapshot", sections: [...] }`。内容顺序：本主管记忆 + 工作区记忆 + 规则 → 主管锚点（`state.md` + `live.json` 摘要）→ 未读信摘要 → 记忆块提醒 R0 / R1（首次召回时展开）。
 - **静态副本纪律**：留在 system prompt 的 `prompt.section` 里（`concerto: copy discipline`）。
+- **子会话不注入**：上面那条动态上下文**只在非子会话**注入——`session.header.origin === "subagent"` 的会话跳过它（规则走任务单/静态段），`side` / `rewind` / 无 `origin` 照旧。
 - **记忆层投影**：`lib/memory-blocks*.js` 把事件流投影成块：`<repo>/.Concerto/memory/archive/blocks/<scope>/<period>[-n].jsonl` + `.meta.json`，索引 `index.jsonl`、`terms/index.json`，跨进程锁 `.archive.lock`；可 `--rebuild` 只凭块文件重建，坏索引行拒绝覆盖。
 
 ## 面板外观
@@ -199,7 +202,7 @@ changelog.d/    按 issue 的 changelog 碎片（<id>.md）
 
 ## 测试
 
-- `npm test` = `node scripts/self-check-constraints.mjs && node --import ./test/helpers/coordinate-home.mjs --test test/*.test.mjs`；还有 `npm run selfcheck` / `npm run derive:constraints` / `npm run smoke` / `npm run build:web`。
+- `npm test` = `node scripts/self-check-constraints.mjs && node scripts/run-tests-sharded.mjs`：默认 **3 组并行**（按实测耗时装箱，`test/shard-durations.json` 种子 + `.Concerto/cache/shard-durations.json` 本地实测），每组独立超时 **2000s**（`CONCERTO_TEST_SHARDS` / `CONCERTO_TEST_SHARD_TIMEOUT_MS` 可改，两者是一对）。每片跑完打一行自证 `shard N/M: <耗时>s (limit <上限>s, headroom <余量>s = <余量>%)` —— 怀疑被超时砍就看这行；余量低于 **20%** 时脚本自己 `console.warn` —— 跑完按**实测**判，开跑前按**预估**判；预估只在耗时表可信时（有本地实测缓存且**实测缓存**覆盖过半）才 warn，否则按因由打一行（措辞与脚本字面一致，三档都以「跑完会用实测复核」结尾）：无本地缓存 → `[shard] 首次运行：按种子估值最慢片 Xs（Y%），跑完会用实测复核`（新 clone 第一次裸跑就是这种情形，别让估值把默认值喊成不够用）；有缓存但覆盖不足 → `[shard] 实测缓存只覆盖 N/M 个文件：按耗时表估值最慢片 Xs（Y%），跑完会用实测复核`；`--shard N/M` 模式 → `[shard] 分片模式不判预估余量（覆盖率阈值按整仓定）：按耗时表估值最慢片 Xs（Y%），跑完会用实测复核`（**覆盖过半**这个阈值是按整仓定的，单片里 `files` 早被过滤成本片、覆盖率天然虚高，所以分片模式一律不做预估判据，结论只由跑完的实测给；依据见 `changelog.d/385.md`）。**两档余量口径不同**：本地是 3 组 × **2000s**，最慢片实测 1327.9s（种子冷启动）→ 余量 33.6%，预热耗时表后 3 片约 892s → 余量 55%；CI 是 6 片 matrix × **1500s**（`.github/workflows/ci.yml` 的 `matrix.shard: [1..6]` 与 `CONCERTO_TEST_SHARD_TIMEOUT_MS: '1500000'`，每台 runner 只跑 `--shard N/M`），本机 6 片最慢片 1092.7s → 余量 27.2%（CI runner 2 核更慢，真实余量以 CI 日志里那行自证为准）。同一台机器冷热两态差 32%，所以本地档取「实测 × 1.5」。依据见 `changelog.d/378.md`。还有 `npm run selfcheck` / `npm run derive:constraints` / `npm run smoke` / `npm run build:web`。
 - **进程隔离**：每个测试文件各跑一个进程，由 helper `coordinate-home.mjs` 预加载，把 `DSH_COORDINATE_DIR` 指到 `mkdtemp` 临时根并占位空 `marks.json`；根被污染时报「测试污染」。要同进程语义用 `node --test-isolation=none --test "test/*.test.mjs"`，此时测试自己 `mkdtemp` + 设临时 `DSH_COORDINATE_DIR`，别占共享根。
 - 回归测试在 `test/*.test.mjs`，含真 git 全生命周期 `test/e2e-lifecycle.test.mjs`；直接 `node lib/concerto-*.js` 跑 demo 只对仍带 `demo()` 的模块成立，没 demo 的看对应 `test/`。
 

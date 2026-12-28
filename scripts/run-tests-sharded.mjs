@@ -33,10 +33,29 @@
 // `--dry`：只跑到装箱阶段，打印每片预估耗时（含本片最重三个文件）+ 大件判据 + 覆盖数 + 失衡度，
 //   不跑任何测试。判据（#365）：各片预估耗时差 <15%，且最慢片 < 其它片之和；不满足时 exit 1。
 //
+// `--shard N/M`（N 从 1 开始，#373）：跨 runner 分片，CI 里每个 matrix job 跑一片。选择算法是
+//   **稳定哈希** `sha1(相对路径) 前 4 字节 % M === N-1` —— 跨 runner 只需要「每片文件数大致相等、每次跑结果
+//   一致」，不做耗时权重/LPT（那是单机内负载均衡，跨 runner 学不到别的 runner 的耗时）。本模式下
+//   进程内只跑一片（等价于 1 组），日志开头打本次选中的文件数与清单首尾，结尾打
+//   `Σ各片文件数 X / 全量 Y（各片 a/b/c）`（同一行，便于 grep 核对没漏片），不硬失败（只报警）。
+//   原「一个 job 内并发跑 N 片」的路径（CONCERTO_TEST_SHARDS）保留：部署期要能回退。
+//
 // 【止血，不是终局】CI 把每组超时抬到 25min（`CONCERTO_TEST_SHARD_TIMEOUT_MS`）、job
 // 超时抬到 45min，只是因为 GitHub runner 2 核、本仓并发退化系数 4.4–5.3×，600s 在这台机器上
 // 必然被踩。测试架构改造（拆 git 夹具、缩子进程数）落地后应当把这些上限调回去 —— 25min 的
 // 一片仍然是「最慢那片决定总墙钟」，只是不再被砍。
+//
+// 【#378 实测，2026-12-28，本地 8 核，`CONCERTO_TEST_SHARD_TIMEOUT_MS=2400000` 保不被砍】
+//   3 片：1327.9s / 631.1s / 667.6s → 最慢片 1327.9s（总墙钟 1327.9s）
+//   4 片：661.4s / 1166.8s / 445.2s / 388.7s → 最慢片 1166.8s（1166.8s）
+//   6 片：209.0s / 289.3s / 1092.7s / 391.4s / 529.0s / 229.5s → 最慢片 1092.7s（1092.8s）
+//   三次都是种子表冷启动（162 文件里只有 24 条实测），未记录的 138 个一律按中位数估，
+//   所以装箱比预热后更失衡 —— 这正是「新 clone 的第一跑」。作为对照，2026-12-27 同一台机器
+//   用预热过的耗时表跑 3 片是 986.8/1003.0/1006.1s（更均衡、更快）：
+//   同一份代码在不同负载下最慢片能差 32%，这也是默认值要留 1.5 倍的直接理由。
+//   结论：**片数保持 3**（4/6 片只把墙钟压 13%/18%，代价是并发进程翻倍、重货照样独占一片），
+//   **超时抬到 2000s**（1327.9 × 1.5 = 1991.9）。旧值 3 片 × 900s 是自相矛盾的配置：
+//   裸 `npm test` 每片都被砍。
 //
 // 设计约束（合并闸只认 `npm test` 的 exit code 与失败输出尾，`lib/concerto-gates-merge.js`）：
 //   - 任一组红/超时 → 该组 stdout/stderr 尾部原样打出来（每组最多 200 行，stdout 100 + stderr
@@ -50,8 +69,8 @@
 //     装箱看的是相对成本，别拿它当「这一片一定跑得完」的证明。
 //
 // 环境变量：
-//   CONCERTO_TEST_SHARDS=3                     分组数
-//   CONCERTO_TEST_SHARD_TIMEOUT_MS=900000      每组超时（CI 设 1500000 = 25min）
+//   CONCERTO_TEST_SHARDS=3                     分组数（默认见 DEFAULT_SHARDS，与超时是一对）
+//   CONCERTO_TEST_SHARD_TIMEOUT_MS=2000000     每组超时（默认见 DEFAULT_TIMEOUT_MS；CI 走 --shard 模式设 1500000 = 25min）
 //   CONCERTO_TEST_SHARD_CONCURRENCY=1          组内并发文件数。默认 1 = 同时跑 N 个文件。
 //      为什么不是 CPU 数：这台机器的单文件耗时几乎全在 spawn（每个 node/git 进程 200–300ms，
 //      Defender 还扫一遍），实测 10 个文件并发时 bind-existing 从 ~40s 变成 322s（约 8 倍），
@@ -59,7 +78,9 @@
 //   CONCERTO_SHARD_DURATIONS=off               关掉耗时表读/写（两边一起关）
 //   CONCERTO_TEST_FILES=a.test.mjs,b.test.mjs  只跑名字能匹配上的文件（逗号/空格分隔的子串）。
 //      给自己验脚本用（全量在这台机器上跑不完），日志里会明写「这是过滤跑，不是全量」。
+//   --shard N/M                             跨 runner 分片（见文件头；M 片里的第 N 片）
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
@@ -67,7 +88,10 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const PRELOAD = './test/helpers/coordinate-home.mjs';
-const DEFAULT_TIMEOUT_MS = 900_000;   // PR #49 实测：CI 上组 1 按时砍、另两组 494s/323s 才跑完 —— 种子在 CI 上系统性偏低，600s 先抬到 15min 止血
+// 【#378】默认片数与默认超时是**一对**：改一个就要看另一个（依据与实测见文件头）。旧组合
+// 3 片 × 900s 自相矛盾 —— 实测最慢片 1327.9s，每片都被砍，裸 `npm test` 必红。
+const DEFAULT_SHARDS = 3;
+const DEFAULT_TIMEOUT_MS = 2_000_000;   // 1327.9s（2026-12-28 实测最慢片）× 1.5 = 1991.9 → 2000s
 const TAIL_LINES = 100;   // stdout 与 stderr 各留这么多行，合计不超过每组 200 行
 const SEED_FILE = join(ROOT, 'test', 'shard-durations.json');                    // 随仓库走，只由人提交
 const CACHE_FILE = join(ROOT, '.Concerto', 'cache', 'shard-durations.json');     // 机器写，gitignore 掉
@@ -78,13 +102,83 @@ const WRITE_BACK_DEAD_BAND = 0.2;   // 实测与记录相差不到 20% 不写回
 const DRY = process.argv.includes('--dry');
 const durationsEnabled = process.env.CONCERTO_SHARD_DURATIONS !== 'off';
 
-const shardCount = Math.max(1, Number(process.env.CONCERTO_TEST_SHARDS) || 3);
+const shardSelect = parseShardArg(process.argv);
+// --shard 模式：本进程只跑被选中的那片（= 1 组），片数由 matrix 决定，不再读 CONCERTO_TEST_SHARDS。
+const shardCount = shardSelect ? 1 : Math.max(1, Number(process.env.CONCERTO_TEST_SHARDS) || DEFAULT_SHARDS);
 const timeoutMs = Number(process.env.CONCERTO_TEST_SHARD_TIMEOUT_MS) || DEFAULT_TIMEOUT_MS;
 
 // 组内并发默认 1：同时只跑 N 个文件（见文件头「为什么不是 CPU 数」）。
 const innerConcurrency = Math.max(1, Number(process.env.CONCERTO_TEST_SHARD_CONCURRENCY) || 1);
 
 const round1 = (n) => Math.round(n * 10) / 10;
+
+/*
+ * 余量判据（#378 任务书第 3 步）：耗时离上限不到 20% 就该响，而不是等人盯日志里的数字。
+ * 自证行给百分比，这里给告警 —— 缺了告警，「默认值贴近实测」这件事就只有撞上才被发现。
+ *
+ * 两条路分开，因为它们的证据强度不同（#378 二审判定 MEDIUM）：
+ *   · 跑完按**实测**判 —— 硬结论，本次真跑离上限多远就是多远，一律 warn；
+ *   · 开跑前按**预估**判 —— 只是「提前提示」，耗时表本身是猜的（种子过期、未记录按中位数摊），
+ *     所以只在估值可信时才 warn，否则降级成一行提示。反例：新 clone 第一次裸跑，24 条过期种子
+ *     估出最慢片 1850s → 7.5%，而同一场景实测 1327.9s → 33.6% —— 最需要它别吵的那一次恰好误报。
+ */
+const HEADROOM_WARN_PERCENT = 20;
+/** 余量占上限的百分比（按上限算，不按耗时算：被砍的位置就是上限）。被砍时是负数，照样告警。 */
+const headroomPercent = (usedMs) => ((timeoutMs - usedMs) / timeoutMs) * 100;
+
+/** 实测余量紧就报。`where` 说清是哪个片 / 哪个进程，`实测` 两个字把证据强度钉在文案里。 */
+function warnMeasuredHeadroom(usedMs, where) {
+  const percent = headroomPercent(usedMs);
+  if (percent >= HEADROOM_WARN_PERCENT) return;
+  console.warn(`[shard] 余量仅 ${percent.toFixed(1)}%（${where} / limit ${round1(timeoutMs / 1000)}s / 实测），`
+    + '默认上限贴近实测，考虑抬高 CONCERTO_TEST_SHARD_TIMEOUT_MS 或加片');
+}
+
+/**
+ * 开跑前的预估余量：估值可信才 warn，不可信只提示一行。
+ * 无耗时表时 `slowest` 是**文件数**（weight 恒为 1），拿它当秒级断言就是瞎判，直接不判。
+ * 降级文案按**证据**说真话（#385）：没有本地实测缓存才叫「首次运行」（估值只靠种子先验）；
+ * 有缓存但覆盖不足要说清覆盖了几条；`--shard` 模式另说 —— 那条判据在单片上不成立。
+ */
+function warnEstimatedHeadroom(estimateSeconds) {
+  if (!table) return;
+  const percent = headroomPercent(estimateSeconds * 1000);
+  if (!estimateTrusted) {
+    const why = shardSelect
+      ? '分片模式不判预估余量（覆盖率阈值按整仓定）'
+      : cacheTable ? `实测缓存只覆盖 ${cacheCovered}/${files.length} 个文件` : '首次运行';
+    console.log(`[shard] ${why}：按${cacheTable ? '耗时表' : '种子'}估值最慢片 ${round1(estimateSeconds)}s（${percent.toFixed(1)}%），`
+      + '跑完会用实测复核');
+    return;
+  }
+  if (percent >= HEADROOM_WARN_PERCENT) return;
+  console.warn(`[shard] 余量仅 ${percent.toFixed(1)}%（预估最慢片 ${round1(estimateSeconds)}s / limit ${round1(timeoutMs / 1000)}s / 估值），`
+    + '默认上限贴近预估，考虑抬高 CONCERTO_TEST_SHARD_TIMEOUT_MS 或加片');
+}
+
+/**
+ * 片号（1-based）：sha1(相对路径) 前 4 字节 mod M。
+ * 用 sha1 而不是手搓 FNV：FNV 在「只差几个字符」的路径集合上分布很差（`test/fNN.test.mjs` 这种
+ * 同构名字 12 个文件会分成 5/2/5），sha1 一行代码、同一份标准库、分布均匀。只要求「同一条路径
+ * 永远落同一片」，不需要抗碰撞。
+ */
+function shardIndexOf(file, total) {
+  return (createHash('sha1').update(file).digest().readUInt32BE(0) % total) + 1;
+}
+
+/** 解析 `--shard N/M`（N 1-based）。参数坏就当场失败：静默跑全量或跑空片都会把 CI 变成假绿。 */
+function parseShardArg(argv) {
+  const at = argv.indexOf('--shard');
+  if (at < 0) return null;
+  const match = /^(\d+)\/(\d+)$/.exec(argv[at + 1] ?? '');
+  const index = Number(match?.[1]);
+  const total = Number(match?.[2]);
+  if (!match || !Number.isInteger(total) || total < 1 || !Number.isInteger(index) || index < 1 || index > total) {
+    console.error(`--shard 需要形如 2/3 的参数（1 <= N <= M），收到：${argv[at + 1] ?? '<缺失>'}`);
+    process.exit(1);
+  }
+  return { index, total };
+}
 
 function median(values) {
   const sorted = [...values].sort((a, b) => a - b);
@@ -102,7 +196,7 @@ if (allFiles.length === 0) {
 }
 
 const fileFilter = (process.env.CONCERTO_TEST_FILES || '').split(/[,\s]+/).filter(Boolean);
-const files = fileFilter.length === 0
+let files = fileFilter.length === 0
   ? allFiles
   : allFiles.filter((file) => fileFilter.some((pattern) => file.includes(pattern)));
 if (files.length === 0) {
@@ -111,6 +205,38 @@ if (files.length === 0) {
 }
 if (files.length !== allFiles.length) {
   console.log(`[plan] CONCERTO_TEST_FILES 过滤：只跑 ${files.length}/${allFiles.length} 个文件 —— 这不是全量覆盖`);
+}
+
+// 分片选择：稳定哈希（见文件头）。`shardCounts` 由全量算一次，用来在每片日志里自证
+// 「各片加起来正好是全量」—— 漏掉一整片时没有这行根本看不出来。
+let shardCounts = null;
+let shardPool = 0;   // 参与分片的文件数（= 过滤后的全量；CONCERTO_TEST_FILES 时不是仓库全量）
+if (shardSelect) {
+  const { index, total } = shardSelect;
+  shardPool = files.length;
+  const shardOf = (file) => shardIndexOf(file, total);
+  shardCounts = Array.from({ length: total }, (_, offset) => files.filter((file) => shardOf(file) === offset + 1).length);
+  files = files.filter((file) => shardOf(file) === index);
+  const ends = files.length === 0 ? '<空>' : `首个 ${files[0]} / 末个 ${files[files.length - 1]}`;
+  console.log(`[shard ${index}/${total}] 选中 ${files.length} 个文件（${ends}）；各片 ${shardCounts.join('/')}`);
+  if (files.length === 0) {
+    // node --test 不带文件参数会去跑整个目录 —— 空片绝不能就这么掉下去，否则「一片 0 文件」变成「全量跑三遍」。
+    logShardTotals('本片为空，不跑测试');
+    process.exit(0);
+  }
+}
+
+/**
+ * 跨 runner 分片的覆盖自证：Σ各片文件数必须等于全量，否则「有一片没跑」在三个 job 各自的日志里看不出来。
+ * 同一行输出（便于日志里 grep 核对）。只报警不判红：部署期把 CI 弄红只会挡住回退，而真漏了文件时
+ * 别的片也不会替它红。
+ */
+function logShardTotals(extra = '') {
+  if (!shardCounts) return;
+  const sum = shardCounts.reduce((total, count) => total + count, 0);
+  console.log(`[shard] Σ各片文件数 ${sum} / 全量 ${shardPool}（各片 ${shardCounts.join('/')}）`
+    + (sum === shardPool ? '' : ' —— 不等于全量：有文件没被任何一片选中')
+    + (extra ? ` ${extra}` : ''));
 }
 
 /** 读一张表；文件不存在返回 null（无声），坏 JSON/坏行逐条跳过，整张表读不成也不抛。 */
@@ -148,10 +274,12 @@ function readTable(path, label) {
  * 先验全丢掉（PR #49 实测过）。两份都没有就返回 null（调用方退回按文件数均分，绝不因此不跑）。
  * 日志要把两层各自的条数打出来：CI 上「到底有没有拿到 cache」只能靠这行自证，合并后的总数看不出来。
  */
+let cacheTable = null;   // 本地实测缓存表（冷启动为 null）—— 可信度只数这一层，见 estimateTrusted
 function loadDurations() {
   if (!durationsEnabled) { console.log('[plan] CONCERTO_SHARD_DURATIONS=off：不读不写耗时表'); return null; }
   const seeded = readTable(SEED_FILE, 'test/shard-durations.json');
   const cached = readTable(CACHE_FILE, '.Concerto/cache/shard-durations.json');
+  cacheTable = cached;
   if (!seeded && !cached) {
     console.log('[plan] 没有可用耗时表（首次运行），先按文件数均分，跑完把实测耗时写回 .Concerto/cache');
     return null;
@@ -164,6 +292,28 @@ function loadDurations() {
 
 const table = loadDurations();
 const fallbackEstimate = table ? median([...table.values()]) : 0;
+/*
+ * 预估的可信度（#378 二审，口径 #384 三审收口）：只有**本地实测缓存**覆盖过半，估值才算「有依据」。
+ * 只满足一半就只有猜的成分 —— 24 条过期种子配 138 个中位数推定，估出来的数比实测高 40%，那条
+ * 「余量仅 7.5%」的误报恰在默认值最需要它别吵的那一次出现。
+ *
+ * 分子必须是 **cache 表里、且落在本仓现有文件上** 的条数（`cacheTable ∩ files`）。三层口径都试过：
+ *   · 用种子的 `seedCount`（#378 原式 `seedCount * 2 >= files.length`）是死分支 —— 种子表随仓库走，
+ *     本仓恒 24 条，48 < 162 永远不成立，就算 cache 把 162 个文件全量注满也照打「首次运行」；
+ *   · 用 `cacheCount + seedCount` 会重复计两层都有的文件（本仓 seed 与 cache 全重叠时虚高 15%）；
+ *   · 用合并表 `table`（cache 覆盖 seed 之后）看着像「去重后的覆盖」，但它的分子里**混着种子**：
+ *     种子一旦扩到过半，1 条 cache 就能把整份过期先验顶成「可信」，#378 要防的误报原样回来；而且
+ *     `table` 里还带 cache 里**已删除文件**的历史键，与分母 `files` 根本不是一个集合。
+ * 所以只数实测层，并向上取整：一半以上文件有真实耗时，中位数推定只剩少数派，最慢片估值才有参考价值。
+ *
+ * `--shard` 模式一律不可信（#385）：0.5 是按**整仓**定的阈值，而 `files` 在分片选择那一步已被过滤成
+ * 本片，覆盖率因此天然虚高（本地预热后本片往往全命中），同一棵树跑单片就比全量更早判可信，还会拿本片
+ * 估值去对整仓上限喊出负数余量。单片样本不足时再给一个比例，只是把没实测过的数换成新的错误自信 ——
+ * 所以分片模式只提示一行，结论交给跑完的实测。
+ */
+const CACHE_COVERAGE_TRUST_RATIO = 0.5;
+const cacheCovered = cacheTable ? files.filter((file) => cacheTable.has(file)).length : 0;   // 只数实测层，陈旧键与种子都不算
+const estimateTrusted = !shardSelect && cacheCovered >= Math.ceil(files.length * CACHE_COVERAGE_TRUST_RATIO);
 /** 有记录用记录，没有用「已记录文件的中位数」（见文件头）。 */
 const weightOf = (file) => (table ? (table.get(file) ?? fallbackEstimate) : 1);
 
@@ -266,11 +416,22 @@ if (DRY) {
       : '；无耗时表，按文件数均分（不做耗时判据）'));
   console.log(describeBigFiles());
   shards.forEach((shard, index) => console.log(describeShard(shard, index)));
+  // 预估余量在 --dry 与真跑下都调用；`--shard` 模式只在函数内部降级成一行提示（#385：可信度阈值
+  // 是按整仓定的，单片上不成立），跑完的实测判据不受影响。
+  warnEstimatedHeadroom(slowest);
   if (coverageProblems.length > 0) {
     for (const problem of coverageProblems) console.log(`[plan] 覆盖异常：${problem}`);
     process.exit(1);
   }
   console.log(`[plan] 覆盖 ${packed.length}/${files.length} 文件，无漏跑`);
+  if (shardSelect) {
+    // 跨 runner 分片没有「片间均衡」这件事可判：每片只有一片、权重表也不参与选择。
+    console.log(`[plan] --shard ${shardSelect.index}/${shardSelect.total}：单组，不做跨片耗时判据（选择依据是稳定哈希，不是耗时表）`);
+    // 只在 --dry 里打全清单：CI 真跑时每片 50 行文件列表只是噪音，但测试要能断言「三片恰好覆盖全量、不重叠」。
+    console.log(`[plan] 本片文件（${files.length}）：${files.join(',')}`);
+    logShardTotals();
+    process.exit(0);
+  }
   if (!table) process.exit(0);
   const withinSpread = spread < PLAN_SPREAD_LIMIT;
   const slowestBelowRest = slowest < others;
@@ -293,6 +454,7 @@ console.log(`[plan] ${files.length} 文件 / ${shards.length} 组`
   + `，预估 ${estimated.join('s / ')}s`);
 console.log(describeBigFiles());
 shards.forEach((shard, index) => console.log(describeShard(shard, index)));
+warnEstimatedHeadroom(slowest);
 
 const tail = (text, lines) => {
   const all = text.split(/\r?\n/);
@@ -407,18 +569,30 @@ const started = Date.now();
 const results = await Promise.all(shards.map(runShard));
 const totalMs = Date.now() - started;
 
+/*
+ * 每片一行自证：`shard N/M: 耗时s (limit 上限s, headroom 余量s)`。
+ * 下次谁怀疑「是不是被超时砍了」，日志自己说话 —— 不用再猜默认值和实测值谁对不上（#378）。
+ * --shard N/M 模式下 M 是 matrix 总片数（本进程只跑一片），否则 M 是本机并发组数。
+ */
+const shardLabel = (index) => (shardSelect ? `${shardSelect.index}/${shardSelect.total}` : `${index}/${results.length}`);
 results.forEach((r) => {
   const ok = r.code === 0 && !r.timedOut;
-  console.log(`[shard ${r.index}] ${ok ? 'PASS' : 'FAIL'} ${r.files.length} 文件 ${(r.ms / 1000).toFixed(1)}s`
-    + (r.timedOut ? ` (超时 > ${timeoutMs}ms)` : ` (exit ${r.code})`));
+  const usedSeconds = r.ms / 1000;
+  const limitSeconds = timeoutMs / 1000;
+  const percent = headroomPercent(r.ms);
+  console.log(`shard ${shardLabel(r.index)}: ${usedSeconds.toFixed(1)}s`
+    + ` (limit ${round1(limitSeconds)}s, headroom ${(limitSeconds - usedSeconds).toFixed(1)}s = ${percent.toFixed(1)}%)`
+    + ` — ${ok ? 'PASS' : 'FAIL'} ${r.files.length} 文件`
+    + (r.timedOut ? ' 超时' : ok ? '' : ` exit ${r.code}`));
+  warnMeasuredHeadroom(r.ms, `shard ${shardLabel(r.index)} 耗时 ${usedSeconds.toFixed(1)}s`);
 });
 
 const failed = results.filter((r) => r.code !== 0 || r.timedOut);
 if (failed.length > 0) {
   for (const r of failed) {
-    console.log(`\n===== shard ${r.index} 失败输出（stdout 尾部 ${TAIL_LINES} 行） =====`);
+    console.log(`\n===== shard ${shardLabel(r.index)} 失败输出（stdout 尾部 ${TAIL_LINES} 行） =====`);
     console.log(tail(r.stdout, TAIL_LINES));
-    console.log(`===== shard ${r.index} 失败输出（stderr 尾部 ${TAIL_LINES} 行） =====`);
+    console.log(`===== shard ${shardLabel(r.index)} 失败输出（stderr 尾部 ${TAIL_LINES} 行） =====`);
     console.log(tail(r.stderr, TAIL_LINES));
   }
 }
@@ -440,6 +614,7 @@ results.forEach((r) => {
     + `  ${(r.ms / 1000).toFixed(1).padStart(7)}  ${r.timedOut ? 'TIMEOUT' : r.code}`);
 });
 console.log(`总计 ${(totalMs / 1000).toFixed(1)}s（${results.length} 组并行，组内并发 ${innerConcurrency}）`);
+logShardTotals();
 if (failed.length > 0) {
   console.log(`失败组：${failed.map((r) => r.index).join(', ')}`);
   process.exit(1);

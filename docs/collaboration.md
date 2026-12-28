@@ -304,7 +304,73 @@
 PR 模式里首次 PASS 落账时 PR 尚未创建，建 PR 落账后会补触发一次回写。回写失败只在台账 `prReview` 和回执/进度里
 记一条 warning，本地 `review.verdict` 与合并闸流程不受影响；非 PR 单不产生任何 GitHub 调用。
 
-**分支保护**（建议协作项目开）：CI 必须绿 + ≥1 人 approve + 无冲突。
+**四道闸的 GitHub 化身：`gate/concerto` 状态检查（#375）**：本地闸只长在 `code_merge` 里，谁改用手工
+`gh pr create` 就能绕开（#373 的 PR #62 就是这样进的 `f051967`）。补法不是「要求 1 个 approve」——GitHub
+不允许批准自己开的 PR，本机只有单一身份（`gh auth status` 一个账号），`gh pr review <n> --approve`
+必然被拒，那样只会把**所有** PR 一起锁死。改成必需状态检查：
+
+- `submitPrForIssue`（`code_merge` 与审校 PASS 的自动合并共用这一个入口，只在这四道闸全过之后才被调）
+  给 PR 的**头提交**发一条 commit status：`gh api -X POST repos/<owner>/<repo>/statuses/<sha> -f state=success
+  -f context=gate/concerto -f description=review+audit+constraints passed`。台账/回执记 `prGate`。
+- 只发 success，**不发 failure**：必需检查缺席本身就是「没通过」（GitHub 显示 `Expected — Waiting for status
+  to be reported`），而 failure 会在修好、新提交已发 success 之后仍留在旧 sha 上误导人。
+- sha 取自 `gh pr view --json headRefOid`，**不取本地 HEAD**：rebase 后两者不同，拿本地 HEAD 盖章等于给别人的
+  提交背书。非 OPEN 的 PR 不发。
+- **head 一变就要补盖**（否则「可绕过」变成「卡死」）：`gh pr update-branch`、外部往 PR 追提交、rebase 都会换掉
+  `headRefOid`，而盖章只有建 PR 那一处。`restampIfHeadMoved` 读当前 head 与台账 `prGateSha` 比对：**相同就一次
+  gh 写都不发**（幂等，别把状态史刷成噪音）；不同则先绑**内容指纹** —— PR 现头就是 `review.headSha` 就直接盖，
+  否则用合并闸同一套 `patchIdOf`（`git patch-id --stable`）算 PR 现头的指纹，与审校当时记的 patch-id 比对：
+  相等（`update-branch` 的 rebase、amend 这类内容等价的换头）才重盖并写回 `prGateSha` + `prGatePatchId`；
+  **指纹基线只有一个来源**（#379）：统一的不是「解析函数」而是**基线名这一份事实** —— 审校结算时把这次算 patch-id 用的
+  ref 一起记进 `review.patchBase`（`reviewBaseRef` 的解析结果，如 `origin/main`），闸侧（`prHeadPatchId`、合并闸、
+  heartbeat 的漂移判断）只读这个字段决定拿哪个 ref 算，**不再自己看 PR 的 `baseRefName`**；账里没有该字段（老记录）才回落
+  `baseRefName`，并在回执 `baseNote` 里说明为什么回落。写侧永远不知道将来的 PR base，所以只能让闸跟随写侧 —— 反过来让写侧
+  猜 PR base 是不可能的，而两侧各挑一次就是「同一份内容两个指纹」。`reviewBaseRef`：origin 优先，读不到才回落本地同名分支
+  （回落带 `baseNote`）；没有远端记 `NO_ORIGIN`、origin 上没这条分支记 `BASE_NOT_FOUND`、副本目录不在记 `NO_WORKTREE`，
+  不许塌成一个码。账里的基线与 PR 的 base 不是同一条、且指纹也对不上时判 `BASE_MISMATCH`（原因里写明两条基线）——
+  要么把 PR base 改回去，要么按这个 base 重审一次，不许混进笼统的 `REVIEW_STALE` 让人猜。
+  **回落形态 `refs/heads/*` 不向 origin 抓取**（#382）：那个 ref 就是写侧算指纹时用的本地分支，origin 上有没有同名分支
+  与它无关；旧口径先 `git fetch origin refs/heads/<name>`，抓不到就 `BASE_FETCH_FAILED`，而「origin 没有同名分支」恰恰是
+  回落成 `refs/heads/*` 的原因 —— 于是这类台账一次都盖不了（`REVIEW_STALE` + `cause: BASE_FETCH_FAILED`，永挂）。
+  现在本地引用原地算，回执 `baseNote` 写明「本地基线」；真·远端引用（`origin/…`）抓不到仍判 `BASE_FETCH_FAILED`，
+  不许把「远端没这条分支」也放行。**缺省候选清单与解析同源**（#382：`defaultBaseNamesOf`，先认
+  `refs/remotes/origin/HEAD` 指的那条）：抓取清单若另抄一份 `['main','master']` 就是「改缺省只改一半」—— develop 系仓库
+  解析落到 `origin/develop`、抓取却只刷新 `origin/main`，闸侧拿一条没刷新的远端跟踪分支算指纹 → 误判 `REVIEW_STALE`。
+  别再两边各自挑 `main`/`master`：
+  prMode 下 main 只在 GitHub 侧前进，拿本地 `refs/heads/main` 当基线会把上游改动算进 PR —— 而闸自己要求「先 merge
+  `origin/main` 再落 REVIEW」，分支并过上游之后两侧指纹必然不等，`REVIEW_STALE` 卡死是必经路径，不是边界情况；
+  `review.patchId` 缺失就一律 `REVIEW_STALE`，**不回落本地副本的指纹**（与合并闸同口径）；
+  **不等就是 `REVIEW_STALE`，一个字的状态都不发** —— 否则「审校之后又往分支追提交」会被盖成绿的，而
+  `code_merge` 随后拒绝，人却能在网页上直接合，绕过依旧留着。同一道绑定长在 `postGateStatus` 里，所以
+  `submitPrForIssue` 那条入口也自动受约束，没有只信 `review.verdict` 的旁路。
+  两个调用点都在闸判定**之后**：`auto-merge.js` 在 `update-branch` 成功后立刻补，`code_merge` 要等
+  `mergeWorkspace` 返回 ok 且 prMode 才补（闸没过绝不对外背书）。
+- 另外两个建 PR 入口（`concerto pr`、`/concerto-watch pr`）**不走四道闸，所以不许盖章**；回执会明说「本 PR 不会有
+  `gate/concerto`，必需检查生效后将无法合并，要能合并请走 `code_merge`」。
+- 状态描述要说实话：没 skip 写 `review+audit+constraints passed`；这次 `code_merge` 用了 `skipReview` /
+  `skipAudit` / `skipTest` 就写 `passed with skips: skipReview, skipTest` —— GitHub 上那句话不能比实际更硬。
+- 发状态失败（`PR_READ_FAILED` / `STATUS_POST_FAILED`）自动重试一次，再失败才留 warning 与手工补发命令，不阻断开 PR。
+- 手工 `gh pr create` 的 PR 走不到这个入口 → 永远拿不到 `gate/concerto` → 分支保护直接挡住。
+- **机制天花板（说清楚，别当它更硬）**：这条状态由本机 `gh` 身份发出，所以**能 `gh pr create` 的同一个身份
+  也能 `gh api -X POST …/statuses/<sha>` 自己伪造**。它挡的是「忘了走 `code_merge`」（手工建 PR、脚本漏了闸），
+  挡不住蓄意伪造凭据的同一身份。要更强只有两条路：换成只有 CI 能写的 GitHub App / OIDC 签发身份，或把人工
+  身份与自动化身份拆开、只给后者 `statuses:write`。在那之前 `gate/concerto` 是**流程闸**，不是**信任锚**。
+
+**分支保护**（现状 vs 目标态，别把目标态写成现状）：
+
+- **现状**（写完这份文档、还没合 #375 时）：ruleset 的 `required_status_checks` 只有 `test`（`strict=true`，
+  分支必须最新），`required_approving_review_count=0`（不用人工批准的理由见上一段）。
+- **目标态**（#375 合进 main、插件能在 PR 上发状态之后）：`test` + `gate/concerto` 两条必需检查都必须绿、
+  分支必须最新（strict）、squash-only、linear history、无冲突。这条改动不在代码里 —— 合并后由人工对 ruleset
+  做一次整份 PUT（下一次接手的人先 `gh api …/rulesets/29699797` 确认当前值，别以为跑一遍插件就自动开好了）。
+
+本仓的规则挂在 **ruleset**（`main`，id `29699797`）而不是 legacy
+`branches/main/protection` 上：legacy 那个接口对 PATCH 直接 404（读得到、写不了），改规则要打 ruleset ——
+`gh api repos/<owner>/<repo>/rulesets/29699797` 取回全文，改 `required_status_checks`
+（`strict` + `required_status_checks[].context` 整个对象要带全，漏字段会被清空）后
+`gh api -X PUT …/rulesets/29699797 --input <file>` **整份回写**（整份替换，别只发改动的那一段，否则其余规则会被清掉）。
+ruleset 的 `bypass_actors` 为空、`current_user_can_bypass="never"`：谁都不能绕过，包括管理员 —— 所以这条必需检查
+必须由插件真的发出来，否则谁都合不进去。
 
 **本地 `code_merge` 的合并前置条件**（顺序即闸门顺序，任一不过不落地、改动留在副本）：
 
