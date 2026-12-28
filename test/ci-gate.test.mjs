@@ -183,12 +183,51 @@ test('#393 让位判据看目标分支的树：gate.yml 只在本分支时不许
       }
     };
 
-    assert.equal(await gateWorkflowOnRef({ run, ref: 'main' }), '', 'base 上还没有 workflow → 不让位（回退本地盖章）');
-    assert.equal(await gateWorkflowOnRef({ run, ref: 'feature' }), 'gate.yml');
+    assert.equal(await gateWorkflowOnRef({ dir: f.dir, run, ref: 'main' }), '', 'base 上还没有 workflow → 不让位（回退本地盖章）');
+    assert.equal(await gateWorkflowOnRef({ dir: f.dir, run, ref: 'feature' }), 'gate.yml');
     assert.equal(gateWorkflowOf(f.dir), 'gate.yml', '工作区扫描只用来解释为什么回退');
-    assert.equal(await gateWorkflowOnRef({ run, ref: 'no-such-ref' }), '', '判不出 = 没有，宁可多盖一条 status');
-    assert.equal(await gateWorkflowOnRef({ run: null, ref: 'main' }), '');
+    assert.equal(await gateWorkflowOnRef({ dir: f.dir, run, ref: 'no-such-ref' }), '', '判不出 = 没有，宁可多盖一条 status');
+    assert.equal(await gateWorkflowOnRef({ dir: f.dir, run: null, ref: 'main' }), '');
+    assert.equal(await gateWorkflowOnRef({ run, ref: 'feature' }), '', '没有 dir 就判不出，按「没有」处理（不继承通道 cwd）');
   } finally { rmSync(f.dir, { recursive: true, force: true }); }
+});
+
+// #396：判据必须钉在**这单的仓库**上。命令通道的 cwd 可能是另一个仓（进程在跑的地方，
+// 例如本仓检出目录 / pr-mode 夹具的 process.cwd()）—— 继承它就会把那个仓的 gate.yml 当成本单
+// 目标分支的 workflow，该补盖的 PR 于是全被静默「让位」。旧写法（argv 不带 `-C`）在 pr-mode 里
+// 红了五条「必须补盖」用例，这里用「两个仓、通道 cwd 指向另一个」把它钉住。
+test('#396 让位判据钉在 dir 上：通道 cwd 是另一个有 gate.yml 的仓也不许串味', async () => {
+  const target = fixture();       // 这单的仓库：feature 上没有 workflow
+  const other = fixture();        // 通道 cwd 指向的仓库：feature 上有 workflow
+  try {
+    mkdirSync(join(other.dir, '.github', 'workflows'), { recursive: true });
+    writeFileSync(join(other.dir, '.github', 'workflows', 'gate.yml'), 'jobs:\n  gate:\n    name: gate/concerto\n');
+    other.commit('add gate workflow');
+    const run = (cmd) => {
+      try {
+        return {
+          code: 0,
+          // cwd = 另一个仓：旧写法（不带 -C）会在这里读到 other 的 gate.yml
+          stdout: execFileSync(cmd[0], cmd.slice(1), {
+            cwd: other.dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
+          }),
+        };
+      } catch (error) {
+        return { code: error.status ?? 1, stdout: String(error.stdout ?? ''), stderr: String(error.stderr ?? '') };
+      }
+    };
+    assert.equal(
+      await gateWorkflowOnRef({ dir: target.dir, run, ref: 'feature' }), '',
+      '目标仓 feature 上没有 workflow：不许把通道 cwd 那个仓的 gate.yml 算进来（否则不补盖、PR 永久 Expected）',
+    );
+    assert.equal(
+      await gateWorkflowOnRef({ dir: other.dir, run, ref: 'feature' }), 'gate.yml',
+      '真正有 workflow 的那个仓照样认得出',
+    );
+  } finally {
+    rmSync(target.dir, { recursive: true, force: true });
+    rmSync(other.dir, { recursive: true, force: true });
+  }
 });
 
 // 审校②：回执按对象形状分支写 —— 让位时没有 sha，旧写法打印的是字面量 `undefined`。
