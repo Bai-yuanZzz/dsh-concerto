@@ -291,16 +291,24 @@ test('预估余量：估值可信时 < 20% 才 warn', () => {
 
 /*
  * 跑完按实测判的那条（#378 二审 LOW 1）：整段删掉它上面的用例全绿，说明这条告警此前无人守护。
- * 造法：小片里塞一个真睡 300ms 的测试文件，上限压到 500ms —— 实测必然 > 400ms（= 80% 上限），
+ * 造法：小片里塞一个真睡 7200ms 的测试文件，上限给 8000ms —— 实测吃掉 90% 上限，
  * 要么余量 <20% 报 warn，要么被砍（负余量照样报 warn），两条路径都命中，不依赖毫秒级稳定。
+ *
+ * 预算必须是上限的**比例**，不是贴着「node 启动 + 加载脚本」的绝对毫秒（#390）：旧写法塞 300ms 的
+ * 文件、上限压到 500ms，等于假设启动免费 —— 本机冷启动 150–250ms 就已经把余量吃到 -7.6%，2 核共享的
+ * CI runner 光启动就 >500ms，分片在跑第一个用例之前就被砍掉，实测耗时这条判据根本没机会产出，
+ * 于是这条用例在慢机器上恒假红，而它是必需检查 `test` 的一部分。7200/8000 留出 800ms 启动预算，
+ * 启动再慢也只是走「负余量」那条路，不会因为跑得太慢而红。
  */
 test('实测余量 < 20% 时 console.warn（真跑，按 r.ms 判）', () => {
   const dir = makeProject({ files: ['slow.test.mjs'] });
   try {
     writeFileSync(join(dir, 'test', 'slow.test.mjs'),
-      "import test from 'node:test';\ntest('slow', async () => { await new Promise((r) => setTimeout(r, 300)); });\n");
-    const { out } = runScript(dir, [], { CONCERTO_TEST_SHARDS: '1', CONCERTO_TEST_SHARD_TIMEOUT_MS: '500' });
-    assert.match(out, /\[shard\] 余量仅 -?[\d.]+%（shard 1\/1 耗时 [\d.]+s \/ limit 0\.5s \/ 实测）/, out);
+      "import test from 'node:test';\ntest('slow', async () => { await new Promise((r) => setTimeout(r, 7200)); });\n");
+    const { out } = runScript(dir, [], { CONCERTO_TEST_SHARDS: '1', CONCERTO_TEST_SHARD_TIMEOUT_MS: '8000' });
+    assert.match(out, /\[shard\] 余量仅 -?[\d.]+%（shard 1\/1 耗时 [\d.]+s \/ limit 8s \/ 实测）/,
+      '没看到实测余量告警：先查分片是不是在跑第一个用例之前就被上限砍了 —— 预算是上限的比例，'
+      + `别贴着 node 启动耗时给（旧写法 500ms 就这么假红过，见 #390）。实际输出：${out}`);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
