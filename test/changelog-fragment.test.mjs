@@ -319,3 +319,37 @@ test('⑭ 新增坏名碎片 → changelog-fragment-name WARN；README/隐藏文
   commit(dir, 'chore: 文档与草稿');
   assert.deepEqual(nameHits(check(dir)), []);
 });
+
+// #404：改了实现却不留碎片 —— 前面三条只管「写了碎片就得写对」，没有一条要求「改了实现就得写」。
+// #401 的现场：三个 lib 文件改动 + 一个新测试，没有 changelog.d/401.md，审校只能写 LOW、闸也不拦。
+const MISSING = 'changelog-fragment-missing';
+const missingHits = (result) => result.hits.filter((h) => h.id === MISSING);
+
+test('⑮ 只改 lib、没有碎片 → changelog-fragment-missing WARN（不 FAIL）', (t) => {
+  const dir = makeRepo(t);
+  put(dir, 'lib/demo.js', 'export const x = 1;\n');
+  commit(dir, 'fix: 改实现忘了留碎片');
+  const result = check(dir);
+  const hits = missingHits(result);
+  assert.equal(hits.length, 1, `应命中一条：${JSON.stringify(result.hits)}`);
+  assert.equal(hits[0].path, 'lib/demo.js');
+  assert.equal(hits[0].level, 'WARN');
+  assert.match(hits[0].evidence, /changelog\.d/);
+  assert.equal(result.verdict, 'WARN', 'WARN 不该把整轮判成 FAIL');
+});
+
+test('⑯ 改 lib 且新增 changelog.d/9.md → 本条不命中', (t) => {
+  const dir = makeRepo(t);
+  put(dir, 'lib/demo.js', 'export const x = 2;\n');
+  put(dir, 'changelog.d/9.md', '- #9：改了 demo 的默认值\n');
+  commit(dir, 'fix(#9): 实现 + 碎片');
+  assert.deepEqual(missingHits(check(dir)), [], `有碎片不该命中：${JSON.stringify(check(dir).hits)}`);
+});
+
+test('⑰ 只改 docs / test、没有碎片 → 本条不命中（纯文档单不逼着写碎片）', (t) => {
+  const dir = makeRepo(t);
+  put(dir, 'docs/note.md', '# 说明\n');
+  put(dir, 'test/demo.test.mjs', '// 用例\n');
+  commit(dir, 'docs: 只有文档与测试');
+  assert.deepEqual(missingHits(check(dir)), [], `无实现改动不该命中：${JSON.stringify(check(dir).hits)}`);
+});

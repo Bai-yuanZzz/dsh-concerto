@@ -1,5 +1,6 @@
 // #279：@gate: 落成机器判据（退出提示词注入）+ 按 issue/role 标签收窄注入。
 // 每条断言都选「改回旧写法就红」的量：旧实现没有 constraint 派生、也没有 tags 过滤。
+import './helpers/coordinate-home.mjs'; // #405：必须第一个 import，把用户级台账落点挪出生产目录
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -201,7 +202,7 @@ test('⑪ #284 folders 当 tag 归一：docs/ 与 lib/** 分别命中 [docs] / [
 test('⑫ #324 规则层不再派生 constraint：自定义 id 的 @gate 同样拒收，判据引擎不出现 rule 来源', async () => {
   const ws = tmpWs();
   try {
-    // 项目层判据：docs/constraints.md 表格里的自定义 id（不在 DEF_BY_ID 的 40 条内置里）。
+    // 项目层判据：docs/constraints.md 表格里的自定义 id（不在 DEF_BY_ID 的 41 条内置里）。
     mkdirSync(join(ws, 'docs'), { recursive: true });
     writeFileSync(join(ws, 'docs', 'constraints.md'), [
       '| id | level | when | check | action |',

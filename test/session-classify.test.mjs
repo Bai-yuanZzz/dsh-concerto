@@ -1,5 +1,6 @@
 // test/session-classify.test.mjs — #172 状态机 A 的运行时断言
 // （§14.1 三行顺序 + E4 污染 + 入口收敛 + §1 契约形状 + runtime 坏盘不抛 + 心跳根同源）
+import './helpers/coordinate-home.mjs'; // #405：必须第一个 import，把用户级台账落点挪出生产目录
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, writeFile } from 'node:fs/promises';
