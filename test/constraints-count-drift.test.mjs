@@ -81,18 +81,26 @@ test('#407 未知标记键立刻报错，不静默跳过（打错键名等于那
     () => applyCounts('<!-- constraints:count:totle -->40<!-- /constraints:count -->', COUNT_SOURCES),
     /totle/,
   );
+  // 未知键由 countProblems 带行号报成漂移 —— 同步脚本不再整个崩掉（崩了自检第 2 项
+  // 会把仓库侧的真漂移误诊成「条数同步脚本没跑通」）。
+  const [unknown] = countProblems('README.md', '<!-- constraints:count:totle -->40<!-- /constraints:count -->', COUNT_SOURCES);
+  assert.equal(unknown.kind, 'unknown-key');
+  assert.match(unknown.message, /totle/);
 });
 
 test('#407 手抄的条数落网：标记之外、历史快照例外', () => {
+  // 夹具路径用反引号写：它们不是仓库文件，只用来判「这条路径算不算历史快照」；
+  // #168 互锁会抽本文件里的引号字面量并要求真实存在（test/infer-folders.test.mjs:92），
+  // 真实被扫描的路径仍写在 read(...) 里按引号字面量，互锁照旧生效。
   const unmarked = (path, text) => findUnmarkedCounts(path, text).map((u) => u.text);
   assert.equal(unmarked('README.md', '本插件内置 13 条判据。').length, 1);
   // 加粗变体与「内置默认判据集（v1，N 条）」这种插话也要落网（附录 A 的标题就是这形状）。
   assert.equal(unmarked('README.md', '- 内置判据 **13 条**（…）').length, 1);
-  assert.equal(unmarked('docs/x.md', '**附录 A：内置默认判据集（v1，13 条）**').length, 1);
-  assert.equal(unmarked('docs/x.md', '三层判据（判据 13 条 + 项目层）').length, 1);
+  assert.equal(unmarked(`docs/x.md`, '**附录 A：内置默认判据集（v1，13 条）**').length, 1);
+  assert.equal(unmarked(`docs/x.md`, '三层判据（判据 13 条 + 项目层）').length, 1);
   // 锚点与数字之间还夹着别的字（`判据` + `共 **`）也要落网：窗口原来只有 10 个字符，
   // docs/rules-injection-design.md 第 10 行就是这么写的，整段漏在扫描之外（#407 审校）。
-  assert.equal(unmarked('docs/x.md', '`code_constraints action=list` 判据共 **13 条**（已含档②）').length, 1);
+  assert.equal(unmarked(`docs/x.md`, '`code_constraints action=list` 判据共 **13 条**（已含档②）').length, 1);
   // 标记区间里的数字不算手抄（整段抹掉后再扫）。
   assert.deepEqual(unmarked('README.md', '本插件内置 <!-- constraints:count -->13<!-- /constraints:count --> 条判据。'), []);
   // 历史快照：CHANGELOG.md 当年发布的就是 13 条，逼它改当前值等于伪造历史。
@@ -104,8 +112,8 @@ test('#407 手抄的条数落网：标记之外、历史快照例外', () => {
   // 现场记录按命名约定豁免（那是当时的数），但同一句话放进描述当前状态的文档照样落网。
   assert.deepEqual(unmarked('docs/issue-196-marks-ttl.md', '判据闸复算：审校报的 6 条'), []);
   assert.deepEqual(unmarked('docs/review-r1-r6.md', '判据本身可绕过（见第 2 条）'), []);
-  assert.equal(unmarked('docs/constraints.md', '判据闸复算：审校报的 6 条').length, 1);
-  assert.equal(unmarked('docs/issue-notes.md', '判据闸复算：审校报的 6 条').length, 1, '没有单号的 issue-*.md 不是现场记录');
+  assert.equal(unmarked(`docs/constraints.md`, '判据闸复算：审校报的 6 条').length, 1);
+  assert.equal(unmarked(`docs/issue-notes.md`, '判据闸复算：审校报的 6 条').length, 1, '没有单号的 issue-*.md 不是现场记录');
 });
 
 test('#98 口径表：历史快照就这三个，白名单不许无声膨胀', () => {
@@ -207,4 +215,22 @@ test('#407 附录 A：判据行集合 == BUILTIN，缺行由脚本补、已有�
   assert.deepEqual(patched.added, [victim]);
   assert.equal(patched.text.split('\n').length, lines.length);
   for (const l of dropped) assert.ok(patched.text.includes(l), `补行动了已有行：${l.slice(0, 40)}`);
+});
+
+test('#407 附录 A 补行：字段里的竖线要转义（否则一行被撑成 5/8 列，表结构静默损坏）', () => {
+  // secret-in-code 的 `(^|/)*dist/`、blame-code-mapped 的 `test|constraint|state`、
+  // main-merge-only 的 `^(Merge branch|Merge pull request)`：不转义时生成的行是 5/8/8 列，
+  // 而 id 仍能被 appendixIds 解析、漂移测试照旧绿 —— 静默损坏。
+  const withPipes = BUILTIN.filter((d) => /\|/.test(`${d.level}${d.when}${d.check}${d.action}`));
+  assert.ok(withPipes.length >= 3, `前提：BUILTIN 里得有带竖线的判据（got=${withPipes.length}）`);
+  const lines = read(APPENDIX_DOC).split('\n');
+  const dropped = lines.filter((l) => !withPipes.some((d) => l.startsWith(`| \`${d.id}\``)));
+  assert.equal(dropped.length, lines.length - withPipes.length, '夹具没删到那几行');
+  const patched = appendMissingRows(dropped.join('\n'), BUILTIN);
+  assert.deepEqual(patched.added, withPipes.map((d) => d.id));
+  for (const d of withPipes) {
+    const row = patched.text.split('\n').find((l) => l.startsWith(`| \`${d.id}\``));
+    const cells = row.replace(/\\\|/g, '').split('|').length - 2; // 去掉首尾两个空段
+    assert.equal(cells, 4, `${d.id} 补出来的行是 ${cells} 列：${row}`);
+  }
 });

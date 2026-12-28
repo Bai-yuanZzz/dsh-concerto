@@ -50,7 +50,16 @@ for (const path of files) {
     }
   }
 
-  const applied = applyCounts(text, COUNT_SOURCES);
+  let applied;
+  try {
+    applied = applyCounts(text, COUNT_SOURCES);
+  } catch {
+    // 未知标记键：本文件不重写，交给下面的 countProblems 按 unknown-key 带行号报出来。
+    // 让它当场崩掉的话，`--check` 只剩一个 stack、没有 `- ` 条目，自检第 2 项会把仓库侧
+    // 的真漂移误诊成「条数同步脚本没跑通」（#407 审校）。
+    problems.push(...countProblems(path, before, COUNT_SOURCES));
+    continue;
+  }
   for (const c of applied.changes) console.log(`  ${path}:${c.line} 条数 ${c.from} → ${c.to}（${c.key}）`);
   text = applied.text;
 
