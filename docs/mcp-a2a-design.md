@@ -37,7 +37,7 @@ DSH（阶段1：客户端） ──MCP──▶  concerto-hub（独立外部程�
 
 - 地址：`agent://<host>/<workspace>/<sid>`，host 本机为 localhost，跨机为域名/节点名（为 A2A 预留）。
 - 判活：adapter 自己给（进程表/句柄探测）；判不了的是 `unknown`，不唤醒只落信箱。**hub 不维护「永远在线」假象**。
-- 投递：先落信箱（幂等键去重），再唤醒；唤醒失败回执 `awakened:false` + 信箱位置。
+- 投递：先落信箱（幂等键去重），再按判活敲门铃（只发短口令，正文留在信箱）；回执把 `queued`（信已落盘）与 `awakened`（对方真被跑起来）分开报，唤醒失败给 `wakeError` + 信箱位置。
 
 ## 三、hub 的 MCP 工具（最小一组）
 
@@ -65,7 +65,7 @@ DSH（阶段1：客户端） ──MCP──▶  concerto-hub（独立外部程�
 | 2 | 重复唤醒/重复投递 | `idempotencyKey` 持久去重；adapter 侧 resume 用稳定会话 id | 同 key 发两次只 1 封信、1 次唤醒 |
 | 3 | 已死会话仍 send | 唤醒前 adapter 实判；unknown 不唤醒只落信箱 | dead/unknown → `awakened:false`，adapter.send 未被调 |
 | 4 | hub 越界起进程/写目录 | 工作区白名单（路径 resolve+normalize+分隔符比较）；adapter 命令固定白名单、argv 不拼 shell | 越界路径被拒且零副作用 |
-| 5 | 回执把落信箱报成已唤醒 | 回执分 queued/pushed/failed，`awakened` 取真实调用结果 | 没 adapter 时回执 `awakened:false` 且不含「已送达」 |
+| 5 | 回执把落信箱报成已唤醒（#389） | `queued` 与 `awakened` 分开报，`awakened` 只认适配器回的 `delivered:"started"`；只入队必带 `queuedOnly:true` + `wakeError.code` | codex 只入队时回执 `awakened:false`/`queuedOnly:true`/`NO_DRAINER`，且 `--message` 里没有正文 |
 | 6 | 独立程序与 Agent 会话句柄脱钩（重启后找不到） | 登记只做索引，真相在各家会话存储；adapter 重启后按 address 重新解析 | 重启 hub 后同一 address 仍能 send 到原会话 |
 | 7 | 多客户端/Gemini 桌面端并发写同一会话 | 每个 address 单写者租约 + epoch，旧连接写入被拒 | 旧 epoch 写入 `STALE_CONNECTION` |
 | 8 | 桌面端适配器脆弱（窗口/状态变化） | 适配器把「唤起失败」当正常结果返回，不重试到死；可观测状态 | 桌面端没开时 spawn/resume 返回明确失败码，不报成功 |
@@ -151,7 +151,13 @@ codex exec --approve-for-me "调 session_inbox 读出我的信，逐封摘要"
 ### 8.4 发信与预期输出
 
 从任意客户端（DSH 侧）先 `session_spawn` 一个 codex 会话（`kind:"codex"`, `workspace` 须在白名单内, `threadId` 必填），
-再 `session_send`。回执只有三种**真实可发生**的形状（`node lib/concerto-hub.js` 会把三条都打出来）：
+再 `session_send`。发信分两步，回执也分开报（#389）：**信先落对方信箱**，**门铃只发短口令**——
+`codex queue --message` 收到的是 `wakeTextFor(message)` 的固定短句（带 `messageId`、**不含正文**），
+正文留在信箱里等对方 `session_inbox` 读走；整段正文灌进对方输入口既可能落错线程，也让「有来信」比信还长。
+
+`queued`（信已落盘，恒真）与 `awakened`（对方**真被跑起来了**）是两件事：`awakened` 只在适配器明确回
+`delivered:"started"` 时为真，否则是 `awakened:false` + `queuedOnly:true`，原因在 `wakeError.code`。
+`node lib/concerto-hub.js` 会把下面几种形状都打出来：
 
 ① 正常唤醒 —— `awakened:true`，连 `wakeError` 键都不出现：
 
@@ -160,6 +166,7 @@ codex exec --approve-for-me "调 session_inbox 读出我的信，逐封摘要"
   "ok": true,
   "messageId": "m-...",
   "queued": true,
+  "queuedOnly": false,
   "duplicate": false,
   "awakened": true,
   "sessionStatus": "idle",
@@ -168,9 +175,21 @@ codex exec --approve-for-me "调 session_inbox 读出我的信，逐封摘要"
 ```
 
 **`mailbox.principal` 必须是 `codex`，不是登记方**（发给 owner=dsh 登记的 codex 会话却落进 dsh 自己的信箱是 #350 的 bug）。
-之后 Codex 侧 `session_inbox` 读到的就是这封；`awakened:true` 表示 `codex queue` 已把它投进 thread。
+之后 Codex 侧 `session_inbox` 读到的就是这封。
 
-② 适配器发送失败 —— 信已落信箱，唤醒失败，诊断收进**嵌套** `wakeError`（有诊断时再带 `hint`）；
+② 只入队（codex 最常见的形状，也是 #389 修掉的谎报）—— `codex queue` 只把口令放进 thread 队列，
+本机没有 drainer 去跑它，所以**信到了、人没醒**：`awakened:false` + `queuedOnly:true` + `NO_DRAINER`。
+
+```json
+{ "ok": true, "messageId": "m-...", "queued": true, "queuedOnly": true, "duplicate": false, "awakened": false, "wakeError": { "code": "NO_DRAINER", "reason": "codex queue 只入队，本机没有 drainer 去跑它" }, "sessionStatus": "idle", "mailbox": { "principal": "codex", "count": 1, "file": "<hub-dir>/mailboxes/codex.json" } }
+```
+
+③ 这封信已被读走 / 冷却未到 / 戳够次数 —— 重复投递不再敲对方的门，`wakeError.code` 分别是
+`ALREADY_ACKED` / `POKE_COOLDOWN` / `POKE_EXHAUSTED`。门铃账本随信箱落盘，按 `messageId` 记
+`pokedAt`/`pokeCount`/`ackedAt`/`exhausted`；冷却按已戳次数 1→5min、2→15min、3→60min，
+戳满 3 次（第 4 次之后）置 `exhausted` 停手；`session_inbox` **读即 ack**，已读的信不再响。
+
+④ 适配器发送失败 —— 信已落信箱，唤醒失败，诊断收进**嵌套** `wakeError`（有诊断时再带 `hint`）；
 顶层的 `code`/`reason`/`hint` 已经不存在（#353：这三个键是 `fail()` 失败形状的名字，同层同名会被误读成投递失败）：
 
 ```json
@@ -178,6 +197,7 @@ codex exec --approve-for-me "调 session_inbox 读出我的信，逐封摘要"
   "ok": true,
   "messageId": "m-...",
   "queued": true,
+  "queuedOnly": true,
   "duplicate": false,
   "awakened": false,
   "wakeError": { "code": "CODEX_CMD_NOT_EXECUTABLE", "reason": "codex.cmd 不是可执行文件（win32 脚本包装）", "hint": "改用 codex.exe 或 --codex-bin" },
@@ -186,11 +206,11 @@ codex exec --approve-for-me "调 session_inbox 读出我的信，逐封摘要"
 }
 ```
 
-③ 判不活（`dead`/`unknown`）—— 根本不调 `adapter.send`，所以没有唤醒失败可报：回执只有 `awakened:false`，
+⑤ 判不活（`dead`/`unknown`）—— 根本不调 `adapter.send`，所以没有唤醒失败可报：回执只有 `awakened:false`，
 原因去 `session_status` 的 `reason` 看。
 
 ```json
-{ "ok": true, "messageId": "m-...", "queued": true, "duplicate": false, "awakened": false, "sessionStatus": "unknown", "mailbox": { "principal": "codex", "count": 1, "file": "<hub-dir>/mailboxes/codex.json" } }
+{ "ok": true, "messageId": "m-...", "queued": true, "queuedOnly": true, "duplicate": false, "awakened": false, "sessionStatus": "unknown", "mailbox": { "principal": "codex", "count": 1, "file": "<hub-dir>/mailboxes/codex.json" } }
 ```
 
 **`ok:true` 只表示信已落信箱；`awakened:false` 不等于投递失败。** 判成败认 `ok`，判「对方收没收到」认 `session_inbox`；
@@ -202,3 +222,51 @@ codex exec --approve-for-me "调 session_inbox 读出我的信，逐封摘要"
   `unknown` 时 `session_status` 的回执带 `reason`（发信回执不带，见 8.4 形状③），别按「活着」处理 —— `dead`/`unknown` 都只落信箱、不调 `adapter.send`。
 - win32 上 `.cmd/.bat/.ps1` 不是可执行文件：`--codex-bin`/`CONCERTO_CODEX_BIN` 指到脚本会被明确拒绝（`CODEX_CMD_NOT_EXECUTABLE`），
   请指向 `codex.exe`。
+
+### 8.6 按工作区发现并登记（threadId 从落盘 rollout 来，#387）
+
+`session_spawn` 的 `kind:"codex"` 需要 `threadId`（`THREAD_ID_REQUIRED`），以前只能人工去 app-server 现开线程。
+其实每个 codex 会话都已落盘：
+
+```
+~/.codex/sessions/YYYY/MM/DD/rollout-<ISO>-<uuid>.jsonl
+```
+
+**首行**是 `session_meta`，其中 `payload.id` 就是 threadId、`payload.cwd` 是会话的工作区。于是「按工作区找会话再登记」不必猜：
+
+- `lib/codex-session-discovery.js`：`discoverCodexThreads({ root, workspace, limit })` 递归扫 `rollout-*.jsonl`，**只读首行**（按 64KB 块读到换行为止，最多 1MB —— 首行带 `base_instructions` 时会很长，别按 64KB 截断）；
+  坏行/非 `session_meta`/缺 `payload.id` 或 `payload.cwd` 的文件一律跳过；`cwd` 与目标工作区先 `resolve` 再比（win32 折大小写，尾斜杠等价），结果按文件 mtime 新→旧。
+  `pickCodexThread(...)` 取最新一条，没有则 `null`。`root` 缺省 `$CODEX_HOME/sessions`（无 `CODEX_HOME` 即 `~/.codex/sessions`）。
+- `scripts/concerto-hub-codex-register.mjs`：发现 + 登记一条命令，走 hub 的 MCP `initialize → session_spawn`。
+
+```bash
+# 只看会登记谁：不发任何网络请求
+node scripts/concerto-hub-codex-register.mjs --workspace <工作区> --dry
+
+# 真登记（token 只从环境变量读，不写文件、不进日志）
+CONCERTO_HUB_TOKEN=<token> node scripts/concerto-hub-codex-register.mjs \
+  --workspace <工作区> --hub-url http://127.0.0.1:<port>
+```
+
+`--dry` 的输出形状（本机 2026-12-28 实测，`<工作区>` 为仓库根）：
+
+```
+将登记 threadId=01a2bb29-7d26-77e3-aa16-75160acc0bd1
+  workspace=D:\DSH\dsh-agent-team-autonomy
+  rollout=C:\Users\White\.codex\sessions\2026\12\28\rollout-2026-12-28T13-39-48-01a2bb29-...-bd1.jsonl
+  同工作区命中 6 条，取 mtime 最新一条；--dry 不发请求
+```
+
+真登记的输出（同机 hub + 该脚本，全程本机 HTTP）：
+
+```
+已登记 threadId=01a2bb29-7d26-77e3-aa16-75160acc0bd1
+  address=agent://localhost/dsh-agent-team-autonomy/57183755-77c0-4d2a-be6f-81fcecabeb1a
+  kind=codex mode=persistent agent=codex
+  workspace=D:\DSH\dsh-agent-team-autonomy
+```
+
+- `address` 的第三段是 hub 生成的会话 id（每次登记都不同），**不是** threadId：向它 `session_send` 才是投信，
+  `agent` 是 hub 侧 `--codex-agent` 决定的收件方（缺省 `codex`，信落 `mailboxes/codex.json`）。
+- 显式给 `--thread <id>` 可跳过发现（该 thread 没有落盘文件、或在别的工作区用过时）；`--root` 可换 sessions 根（夹具/多 profile）。
+- 只做登记，不做会话复活、不解析 rollout 后续行；同工作区命中多条的取舍口径就是 mtime 最新 —— 要别的口径请显式 `--thread`。
