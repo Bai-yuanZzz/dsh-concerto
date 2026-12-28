@@ -46,6 +46,9 @@ async function prepare(dir, id) {
   assert.equal(prepared.ok, true, JSON.stringify(prepared));
   mkdirSync(join(prepared.worktree, 'src'), { recursive: true });
   writeFileSync(join(prepared.worktree, 'src', 'a.txt'), `WORK-${id}\n`);
+  // #399：派审校前要能证明有过实现者（childId 或 progress 轮次），否则拒派 REVIEW_NO_IMPLEMENTER。
+  // 夹具不起实现者会话，就显式记一轮 —— 这条断言要的就是「不证明就别审」。
+  await upsertIssue(dir, { id, progress: [{ at: new Date().toISOString(), text: '实现：写了 src/a.txt' }] });
   return prepared;
 }
 
