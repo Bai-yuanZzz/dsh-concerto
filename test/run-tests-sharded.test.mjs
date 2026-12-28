@@ -303,3 +303,105 @@ test('实测余量 < 20% 时 console.warn（真跑，按 r.ms 判）', () => {
     assert.match(out, /\[shard\] 余量仅 -?[\d.]+%（shard 1\/1 耗时 [\d.]+s \/ limit 0\.5s \/ 实测）/, out);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+/*
+ * 可信度的分子（#384）：判的是**本地实测缓存**覆盖多少文件，不是种子表也不是合并表的大小。
+ * 旧式 `seedCount * 2 >= files.length` 把分子钉死在种子表规模上 —— 种子随仓库走、本仓恒 24 条，
+ * 48 < 162 永远不成立，于是 162 个文件全量注满 cache 也照打「首次运行」，那条预估告警是死分支。
+ * 这里造出「种子只有 1 条、cache 覆盖全部 6 个文件」的形状：旧式判不可信（2 < 6），新式判可信（6 >= 3）。
+ */
+test('预估可信度按实测缓存覆盖判：cache 注满就算种子很少也可信', () => {
+  const names = Array.from({ length: 6 }, (_, index) => `t${index}.test.mjs`);
+  const seed = JSON.stringify({ 'test/t0.test.mjs': 92 });
+  // cache 覆盖全部 6 个文件 = 本地实测把表补满，种子那 1 条被覆盖，合并表 6 条。
+  const cache = JSON.stringify(Object.fromEntries(names.map((name) => [`test/${name}`, 92])));
+  const full = makeProject({ files: names, seed, cache });
+  const cold = makeProject({ files: names, seed });          // 同一形状的冷启动（无 cache），仍降级
+  try {
+    // 6 x 92s 装 3 片 → 最慢片 184s；上限压到 200s → 余量 8.0%，必须 warn。
+    const env = { CONCERTO_TEST_SHARDS: '3', CONCERTO_TEST_SHARD_TIMEOUT_MS: '200000' };
+    const trusted = runScript(full, ['--dry'], env);
+    assert.doesNotMatch(trusted.out, /首次运行/, `cache 已注满还按不可信降级（分子用了种子规模）：${trusted.out}`);
+    assert.match(trusted.out, /\[shard\] 余量仅 8\.0%（预估最慢片 184s \/ limit 200s \/ 估值）/, trusted.out);
+
+    // 冷启动降级语义保留：cache 为 0 时估值仍只提示一行，绝不 warn。
+    const draft = runScript(cold, ['--dry'], env);
+    assert.doesNotMatch(draft.out, /余量仅/, `冷启动不该 warn：${draft.out}`);
+    assert.match(draft.out, /\[shard\] 首次运行：按种子估值最慢片 184s（8\.0%），跑完会用实测复核/, draft.out);
+  } finally {
+    rmSync(full, { recursive: true, force: true });
+    rmSync(cold, { recursive: true, force: true });
+  }
+});
+
+/*
+ * 分子只数**实测层**的另一半（#384 三审）：种子一旦扩到过半，只要 1 条 cache 就能把整份过期先验
+ * 顶成「可信」—— 合并表当分子时 6 >= 3 成立，于是 #378 要防的那条「过期种子喊 7.5%」原样回来。
+ * 形状：6 个文件种子全覆盖（合并表 6 条），cache 只有 1 条（实测覆盖 1/6）→ 必须仍走「首次运行」。
+ */
+test('可信度只数实测缓存：种子覆盖 100% + cache 只有 1 条仍须降级', () => {
+  const names = Array.from({ length: 6 }, (_, index) => `s${index}.test.mjs`);
+  const seed = JSON.stringify(Object.fromEntries(names.map((name) => [`test/${name}`, 92])));
+  const cache = JSON.stringify({ 'test/s0.test.mjs': 92 });
+  const dir = makeProject({ files: names, seed, cache });
+  try {
+    // 6 x 92s 装 3 片 → 最慢片 184s；上限压到 200s → 若被判可信就会喊 8.0%。
+    const { out } = runScript(dir, ['--dry'], { CONCERTO_TEST_SHARDS: '3', CONCERTO_TEST_SHARD_TIMEOUT_MS: '200000' });
+    assert.match(out, /耗时来源：seed 6 条 \/ cache 1 条（cache 优先逐文件合并）→ 合并 6 条/, out);
+    assert.doesNotMatch(out, /余量仅/, `种子过半 + 1 条 cache 被当成可信（过期先验顶替实测）：${out}`);
+    assert.match(out, /\[shard\] 首次运行：/, out);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+/*
+ * 默认值的回归守护（#384）：`DEFAULT_TIMEOUT_MS` 是「片数 x 每片上限」那一对里的另一半，
+ * 改回 900_000（原 bug 的取值）会让裸 `npm test` 每片被砍。此前没有任何用例看它 —— #378 三审把
+ * 默认改回 900_000，13/13 照样全绿。
+ *
+ * 基准取**整仓实测最慢片**，不是种子合成小项目：`test/shard-durations.json` 只有 24 条重货，
+ * 拿它们当 test 目录跑出来的是「重货下界」700s，×1.4 = 980s —— 那个下限会让 1_000_000 也过关，
+ * 而整仓 162 个文件的第一跑实测最慢片是 1327.9s（1327.9 × 1.4 = 1859s）。所以基准写成**实测常量**，
+ * 出处 `changelog.d/378.md`：3 片 `1327.9 / 631.1 / 667.6s`、6 片最慢 1092.7s（2026-12-28 同一台机器）。
+ * 换机器 / 测试集明显变重后要重测并更新这张表，否则这条守的是一个过期的事实。
+ * 已知上限：它只保证「第一跑」够用，不证明预热后（实测 892s）也够 —— 那一档由跑完的自证行守。
+ */
+test('默认超时守护：DEFAULT_TIMEOUT_MS >= 整仓实测最慢片 x 1.4（改回 900_000 或 1_000_000 必红）', () => {
+  // 实测最慢片（秒），按脚本默认片数取。改 DEFAULT_SHARDS 会移动基准 —— 新片数没实测值就红，
+  // 逼你补一行实测（不然这条会拿 3 片的 1327.9 去衡量 6 片的运行，守错对象）。
+  const MEASURED_SLOWEST_SHARD_S = { 3: 1327.9, 6: 1092.7 };
+  const src = readFileSync(SCRIPT, 'utf8');
+  const shardsDecl = /const DEFAULT_SHARDS = (\d+)/.exec(src);
+  assert.ok(shardsDecl, '脚本里找不到 DEFAULT_SHARDS 的字面声明');
+  const shards = Number(shardsDecl[1]);
+  const slowest = MEASURED_SLOWEST_SHARD_S[shards];
+  assert.ok(slowest, `DEFAULT_SHARDS=${shards} 没有实测最慢片基准：先跑一遍整仓 3/6 片把实测填进 MEASURED_SLOWEST_SHARD_S`);
+  const declared = /const DEFAULT_TIMEOUT_MS = ([\d_]+)/.exec(src);
+  assert.ok(declared, '脚本里找不到 DEFAULT_TIMEOUT_MS 的字面声明');
+  const defaultMs = Number(declared[1].replace(/_/g, ''));
+  assert.ok(defaultMs >= slowest * 1000 * 1.4,
+    `默认上限 ${defaultMs}ms 撑不住整仓实测最慢片 ${slowest}s x 1.4（= ${(slowest * 1400).toFixed(0)}ms）：`
+    + '改小默认值前先看 scripts/run-tests-sharded.mjs 文件头那对「片数 x 超时」的取舍依据');
+});
+
+/*
+ * 分子与分母必须是**同一个集合**（#384 审校 LOW 1）：`table` 是「cache 覆盖 seed」的合并表，
+ * 它含 cache 里**已删除文件**的历史键（脚本不清理，文件删了键还在），拿 `table.size` 当分子就等于
+ * 用「库里攒过的所有键」去比「本仓现在的文件数」—— 陈旧键能把覆盖数抬到可信，把 #384 刚修掉的
+ * 误报重新引回来。审校实测的形状：6 个真实文件、cache 6 条全指向 GONE*.test.mjs、seed 只有 1 条
+ * 真文件 → 合并 7 条 ≥ 3 判可信（错），真实覆盖只有 1/6。
+ */
+test('可信度分子与分母同集合：cache 里的已删除键不得抬高覆盖（陈旧键）', () => {
+  const names = Array.from({ length: 6 }, (_, index) => `g${index}.test.mjs`);
+  const seed = JSON.stringify({ 'test/g0.test.mjs': 92 });
+  const cache = JSON.stringify(Object.fromEntries(
+    Array.from({ length: 6 }, (_, index) => [`test/GONE${index}.test.mjs`, 92]),
+  ));
+  const dir = makeProject({ files: names, seed, cache });
+  try {
+    const { out } = runScript(dir, ['--dry'], { CONCERTO_TEST_SHARDS: '3', CONCERTO_TEST_SHARD_TIMEOUT_MS: '200000' });
+    // 合并表里确实有 7 条（1 条真文件 + 6 条陈旧键）—— 分母仍是 6 个文件，覆盖率只能算 1/6。
+    assert.match(out, /耗时来源：seed 1 条 \/ cache 6 条（cache 优先逐文件合并）→ 合并 7 条/, out);
+    assert.doesNotMatch(out, /余量仅/, `陈旧键把覆盖抬成可信（分子含已删除文件）：${out}`);
+    assert.match(out, /\[shard\] 首次运行：/, out);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

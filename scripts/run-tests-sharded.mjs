@@ -269,14 +269,12 @@ function readTable(path, label) {
  * 先验全丢掉（PR #49 实测过）。两份都没有就返回 null（调用方退回按文件数均分，绝不因此不跑）。
  * 日志要把两层各自的条数打出来：CI 上「到底有没有拿到 cache」只能靠这行自证，合并后的总数看不出来。
  */
-let seedCount = 0;    // 种子表条目数（仓库里那份先验）
-let cacheCount = 0;   // 本地实测缓存条目数（冷启动为 0）
+let cacheTable = null;   // 本地实测缓存表（冷启动为 null）—— 可信度只数这一层，见 estimateTrusted
 function loadDurations() {
   if (!durationsEnabled) { console.log('[plan] CONCERTO_SHARD_DURATIONS=off：不读不写耗时表'); return null; }
   const seeded = readTable(SEED_FILE, 'test/shard-durations.json');
   const cached = readTable(CACHE_FILE, '.Concerto/cache/shard-durations.json');
-  seedCount = seeded?.size ?? 0;
-  cacheCount = cached?.size ?? 0;
+  cacheTable = cached;
   if (!seeded && !cached) {
     console.log('[plan] 没有可用耗时表（首次运行），先按文件数均分，跑完把实测耗时写回 .Concerto/cache');
     return null;
@@ -290,10 +288,22 @@ function loadDurations() {
 const table = loadDurations();
 const fallbackEstimate = table ? median([...table.values()]) : 0;
 /*
- * 预估的可信度（#378 二审）：种子表覆盖过半 **且** 有本地实测缓存，估值才算「有依据」。
- * 只满足一半就只有猜的成分 —— 24 条过期种子配 138 个中位数推定，估出来的数比实测高 40%。
+ * 预估的可信度（#378 二审，口径 #384 三审收口）：只有**本地实测缓存**覆盖过半，估值才算「有依据」。
+ * 只满足一半就只有猜的成分 —— 24 条过期种子配 138 个中位数推定，估出来的数比实测高 40%，那条
+ * 「余量仅 7.5%」的误报恰在默认值最需要它别吵的那一次出现。
+ *
+ * 分子必须是 **cache 表里、且落在本仓现有文件上** 的条数（`cacheTable ∩ files`）。三层口径都试过：
+ *   · 用种子的 `seedCount`（#378 原式 `seedCount * 2 >= files.length`）是死分支 —— 种子表随仓库走，
+ *     本仓恒 24 条，48 < 162 永远不成立，就算 cache 把 162 个文件全量注满也照打「首次运行」；
+ *   · 用 `cacheCount + seedCount` 会重复计两层都有的文件（本仓 seed 与 cache 全重叠时虚高 15%）；
+ *   · 用合并表 `table`（cache 覆盖 seed 之后）看着像「去重后的覆盖」，但它的分子里**混着种子**：
+ *     种子一旦扩到过半，1 条 cache 就能把整份过期先验顶成「可信」，#378 要防的误报原样回来；而且
+ *     `table` 里还带 cache 里**已删除文件**的历史键，与分母 `files` 根本不是一个集合。
+ * 所以只数实测层，并向上取整：一半以上文件有真实耗时，中位数推定只剩少数派，最慢片估值才有参考价值。
  */
-const estimateTrusted = cacheCount > 0 && seedCount * 2 >= files.length;
+const CACHE_COVERAGE_TRUST_RATIO = 0.5;
+const cacheCovered = cacheTable ? files.filter((file) => cacheTable.has(file)).length : 0;   // 只数实测层，陈旧键与种子都不算
+const estimateTrusted = cacheCovered >= Math.ceil(files.length * CACHE_COVERAGE_TRUST_RATIO);
 /** 有记录用记录，没有用「已记录文件的中位数」（见文件头）。 */
 const weightOf = (file) => (table ? (table.get(file) ?? fallbackEstimate) : 1);
 
