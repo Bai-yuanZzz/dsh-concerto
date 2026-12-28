@@ -17,7 +17,11 @@ const PR = {
   statusCheckRollup: [{ conclusion: 'SUCCESS' }], autoMergeRequest: null,
 };
 // rereadDelayMs: 0 —— 真实默认 1000ms（等 GitHub 换 head），测试里不能每例等 3 秒。
-const OPTIONS = { enabled: true, repo: 'acme/app', rereadDelayMs: 0 };
+// restampGate: null 替身 —— #375 换 head 后补盖 gate/concerto 是另一件事（#393 起它要先跑 `git ls-tree
+// origin/<base>` 探目标分支上有没有同名 workflow job，见 lib/concerto-pr-create.js#gateWorkflowOnRef）。
+// 这里验的是 update/merge 的命令序列，所以把补盖摘掉：否则那条探测会被算进 calls，还会因替身只认 merge
+// 命令而抛错被吞成 prGateWarning —— 断言看起来是「多跑了一次 merge」，其实是被测对象之外的东西在跑。
+const OPTIONS = { enabled: true, repo: 'acme/app', rereadDelayMs: 0, restampGate: async () => ({ ok: true, covered: 'workflow' }) };
 const VIEW_CMD = 'gh pr view 7 --repo acme/app --json headRefOid,mergeStateStatus,mergeable';
 
 /** 台账写入侧：把 patch 记下来，返回落盘后的 issue（模拟 upsertIssue 的读回语义）。 */
