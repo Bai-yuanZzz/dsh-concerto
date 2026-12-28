@@ -2406,7 +2406,7 @@ test('defBlocksOf：仓内全部判据定义块（含 constraint-defs-rules 的 
   for (const name of readdirSync(dir).filter((f) => /^constraint-defs.*\.js$/.test(f)).sort()) {
     for (const id of defBlocksOf(readFileSync(join(dir, name), 'utf8')).keys()) all.add(id);
   }
-  assert.equal(BUILTIN.length, 40);
+  assert.equal(BUILTIN.length, 41);
   assert.deepEqual([...all].sort(), BUILTIN.map((d) => d.id).sort(), '解析出的 id 必须与 loadConstraints 的 41 条一致');
 });
 

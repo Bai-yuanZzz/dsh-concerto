@@ -113,7 +113,10 @@ test('#67 真实写法：const from = normalizeIssueId(args.from) 后插值 → 
     '}',
   ]);
   assert.equal(res.mine.length, 0, JSON.stringify(res.mine));
-  assert.equal(res.verdict, 'PASS', JSON.stringify(res.hits));
+  // #404 起「只改 lib、没留 changelog.d 碎片」本身就是一条 WARN，整轮 verdict 不再可能是 PASS
+  // （夹具就是一个 lib-only diff）。这条用例要钉的是「不误杀」——所以钉「没有 FAIL」，
+  // 而不是钉一个与本判据无关的全局 PASS。
+  assert.notEqual(res.verdict, 'FAIL', JSON.stringify(res.hits));
 });
 
 test('边界：字符串拼接不在范围（宁可漏报）', () => {
