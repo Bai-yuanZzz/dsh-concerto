@@ -256,6 +256,10 @@ onEnd(handler)                                        → unsubscribe   // 可�
 - 工具名就是 op 名（26 个，`tools/list` 由 `OPS` 自动生成，说明与参数来自 `ops.js`）：`dispatch`、`merge`、`watch`、`pr`、`issues` 等。缺参数由 `opSchema` 报错；宿主相关 op 在无宿主时返回 `ok:false`（`isError: true`），不崩 stdio。
 - 资源：`concerto://skill`（`skills/agent-team-autonomy/SKILL.md`）与 `concerto://role/<role>`（`ROLE_CARDS` 角色卡全文）。
 
+Codex 侧一条命令写配置（幂等，同值零写入；`--dry` 先看差异，`--force` 才覆盖不同值）：
+`node scripts/concerto-codex-config.mjs --url http://127.0.0.1:18777/mcp --token-env CONCERTO_HUB_TOKEN`
+——token 只落环境变量名（Codex 原生 `bearer_token_env_var`），脱敏与免审批口径见 `docs/mcp-a2a-design.md` §8.2。
+
 Claude Desktop 等客户端配置示例：
 
 ```json

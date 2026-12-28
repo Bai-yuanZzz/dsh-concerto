@@ -122,17 +122,37 @@ node scripts/concerto-hub.mjs \
 
 ### 8.2 让 Codex 连上（`~/.codex/config.toml`）
 
+一条命令写（幂等：同值打印 `already configured` 且一个字节都不写；值不同只打印差异，`--force` 才覆盖）：
+
+```bash
+node scripts/concerto-codex-config.mjs --url http://127.0.0.1:18777/mcp --token-env CONCERTO_HUB_TOKEN
+```
+
+它写出来的就是下面这张表（`--dry` 先看差异；`--file` 换配置文件，缺省 `$CODEX_HOME/config.toml`）：
+
 ```toml
 [mcp_servers.concerto]
 url = "http://127.0.0.1:18777/mcp"
 startup_timeout_sec = 30
-
-[mcp_servers.concerto.http_headers]
-Authorization = "Bearer <CONCERTO_HUB_TOKEN>"
+default_tools_approval_mode = "auto"
+bearer_token_env_var = "CONCERTO_HUB_TOKEN"
 ```
 
-- 走 **streamable HTTP**（`url` + `http_headers`），不是 stdio：hub 是独立常驻进程，Codex 只当客户端连。
-- `<CONCERTO_HUB_TOKEN>` 必须与启动 hub 时 `--client` 的 token 一致；不一致会被 401 拒（token 不回显）。
+- 走 **streamable HTTP**（`url`），不是 stdio：hub 是独立常驻进程，Codex 只当客户端连。
+- **token 走 `bearer_token_env_var`**（Codex 原生字段）：配置里只留环境变量名，token 值不落盘。
+  本机实测 `codex mcp get concerto` 能读回它（`bearer_token_env_var: CONCERTO_HUB_TOKEN`）；
+  旧手配写法 `[mcp_servers.concerto.http_headers] Authorization = "Bearer <TOKEN>"` 仍可用（`--token <值>` 就写这条），
+  但那是明文落盘。两条口径别并存：换用环境变量后请把旧的字面 `Authorization` 行删掉（脚本不会替你删）。
+- `<CONCERTO_HUB_TOKEN>`（即该环境变量的值）必须与启动 hub 时 `--client` 的 token 一致；不一致会被 401 拒（token 不回显）。
+- `default_tools_approval_mode` **单独不够**。本机实测：只在 server 级写 `auto` 时，Codex 侧调 `session_send` 仍被拦
+  （`MCP tool call requires approval`，即便 `~/.codex/config.toml` 里 `approval_policy = "never"`）。
+  真正打通的是运行时三件套 —— 日志出现 `mcp: concerto/session_send started`，hub 侧收到调用：
+
+  ```bash
+  codex -c 'approval_policy="on-request"' --approvals-reviewer auto-review -s workspace-write
+  ```
+
+  脚本只写 server 级这个键并打印上面这行建议，**不动用户的全局 `approval_policy`**（那是用户级策略）。
 - 写完重启 Codex 会话，`codex mcp list` 能看到 `concerto`。
 
 ### 8.3 非交互跑一轮（`codex exec`）
@@ -152,6 +172,9 @@ codex exec --approve-for-me "调 session_inbox 读出我的信，逐封摘要"
 
 从任意客户端（DSH 侧）先 `session_spawn` 一个 codex 会话（`kind:"codex"`, `workspace` 须在白名单内, `threadId` 必填），
 再 `session_send`。回执只有三种**真实可发生**的形状（`node lib/concerto-hub.js` 会把三条都打出来）：
+
+- `session_send` 的参数名是 `address` / `text`：传 `session_id` 不会被认，会走成空地址（本机实测）。
+- `session_spawn kind=codex mode=persistent` 缺 `threadId` 直接回 `THREAD_ID_REQUIRED`，不是起个空会话。
 
 ① 正常唤醒 —— `awakened:true`，连 `wakeError` 键都不出现：
 
