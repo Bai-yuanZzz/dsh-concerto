@@ -6,10 +6,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parse as parseYaml } from 'yaml';
 
 import { runGate, declaredDeletesFromPrBody } from '../scripts/ci-gate.mjs';
 import {
@@ -223,4 +224,74 @@ test('#393 声明删除写进 PR 正文，ci-gate 读得回来', () => {
   assert.match(body, /<!-- concerto-declared-deletes: lib\/gone\.js -->/);
   assert.deepEqual(declaredDeletesFromPrBody(body), ['lib/gone.js']);
   assert.deepEqual(declaredDeletesFromPrBody('no marker'), []);
+});
+
+// 审校④（中）：判据表、判据引擎、**判定入口**三者都必须来自目标分支。原来入口写的是
+// `node scripts/ci-gate.mjs`（PR 头那份），于是任何一个 PR 把入口改成 `process.exit(0)`
+// 就能让自己的 gate/concerto 永远绿 —— 必需检查被 PR 自己控制，等于闸不存在。
+//
+// 这条用例钉两件事，缺一个洞就回来：
+//   1. yaml 接线：base 检出里有 `scripts`（否则 `-f .gate-base/scripts/ci-gate.mjs` 恒假），
+//      且 then 分支（先判的）跑的是 `.gate-base` 那份，PR 头那份只在引导期（base 无此文件）退回；
+//   2. 真跑一遍等价流程：`.gate-base` 里是真脚本 + 真引擎，PR 头里是 `process.exit(0)` 的桩，
+//      同一个越界 diff 必须仍然被判红 —— 而单跑头那份桩是 0（这就是被修掉的那个洞）。
+test('#393 反证：PR 把判定入口换成 process.exit(0) 也变不绿（判定跑目标分支那份脚本）', () => {
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const workflow = parseYaml(readFileSync(join(repoRoot, '.github', 'workflows', 'gate.yml'), 'utf8'));
+  const steps = workflow.jobs.gate.steps;
+  const baseCheckout = steps.find((s) => s?.with?.path === '.gate-base');
+  assert.ok(baseCheckout, 'workflow 必须有一份 path: .gate-base 的目标分支检出');
+  const sparse = String(baseCheckout.with['sparse-checkout'] ?? '').split('\n').map((s) => s.trim());
+  assert.ok(sparse.includes('scripts'), `base 检出必须含 scripts（否则入口永远退回 PR 头）：${sparse.join(',')}`);
+
+  const run = String(steps.find((s) => s.name === 'Run constraint gate')?.run ?? '');
+  const baseAt = run.indexOf('node .gate-base/scripts/ci-gate.mjs');
+  const headAt = run.indexOf('node scripts/ci-gate.mjs');
+  assert.ok(baseAt >= 0, `gate 步骤必须跑目标分支那份入口：${run}`);
+  assert.ok(headAt > baseAt, `PR 头那份只能出现在引导期回退分支里（base 入口在前）：${run}`);
+  assert.match(run, /-f \.gate-base\/scripts\/ci-gate\.mjs/, '回退必须以「base 树里有没有这份脚本」为条件，不能无条件退回');
+
+  // 真跑：夹具仓的 HEAD = PR 头（桩 + 越界改动），`.gate-base` = 目标分支检出。
+  const f = fixture();
+  try {
+    mkdirSync(join(f.dir, 'docs'), { recursive: true });
+    writeFileSync(join(f.dir, 'scripts', 'ci-gate.mjs'), 'process.exit(0);\n');
+    writeFileSync(join(f.dir, 'docs', 'sneaky.md'), 'out of scope\n');
+    f.commit('PR 把入口换成 exit(0) + 一处写域外改动');
+
+    const baseTree = join(f.dir, '.gate-base');
+    mkdirSync(join(baseTree, 'scripts'), { recursive: true });
+    cpSync(join(repoRoot, 'lib'), join(baseTree, 'lib'), { recursive: true });
+    cpSync(join(repoRoot, 'scripts', 'ci-gate.mjs'), join(baseTree, 'scripts', 'ci-gate.mjs'));
+
+    const body = prBodyForIssue({ id: '393', title: 't', report: 'r', write_scope: ['lib/**'] });
+    const runIt = (script) => {
+      const env = {
+        ...process.env,
+        GATE_BASE: f.base,
+        GATE_RULES_ROOT: '.gate-base',
+        CONCERTO_PR_BODY: body,
+        GITHUB_STEP_SUMMARY: '', // 别写进真 CI 的 step summary
+      };
+      try {
+        return {
+          code: 0,
+          out: execFileSync(process.execPath, [script], {
+            cwd: f.dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env,
+          }),
+        };
+      } catch (error) {
+        return { code: error.status ?? 1, out: `${error.stdout ?? ''}${error.stderr ?? ''}` };
+      }
+    };
+
+    const wired = runIt('.gate-base/scripts/ci-gate.mjs');
+    assert.equal(wired.code, 1, `按目标分支那份脚本必须红：\n${wired.out}`);
+    assert.match(wired.out, /outside-write-scope/);
+    assert.match(wired.out, /docs\/sneaky\.md/);
+
+    // 反证：同样的树、只把入口换成 PR 头那份桩 —— 旧接线就是这个形状，恒绿。
+    const selfServed = runIt('scripts/ci-gate.mjs');
+    assert.equal(selfServed.code, 0, '桩自己当然绿；这条断言存在的意义是证明洞的形状（入口在 PR 手里 = 0）');
+  } finally { rmSync(f.dir, { recursive: true, force: true }); }
 });
