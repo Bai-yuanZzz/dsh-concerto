@@ -67,4 +67,6 @@
 **只回那一行也生效** / **无通道时照常入账** / 正常路径零变化）。
 （别写成裸 `node --test test/…`：那会抹掉生产 marks，判据引擎按 `npm-test-no-prod-marks` 报 WARN。）
 用例按生产形状跑：`CONCERTO_CHILDREN` 恒空、登记只在派单时写一次 —— 把实现换回改动前，其中 5 条立即变红
-（只有「正常路径零变化」那条照旧绿）。
+（「无通道」与「正常路径」要的正是改动前的行为，照旧绿）；本轮新增的「只回那一行」单点验证过：把
+`lib/index-child-end.js` 里救回第二轮的那句改回 `resolveReviewerOutcome({ report: pendingBounce.report })` 即变红
+（6 pass / 1 fail）。
