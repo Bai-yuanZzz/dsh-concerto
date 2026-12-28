@@ -464,7 +464,11 @@ function main() {
 
   console.log('\n== 2. 条数标记（唯一来源 COUNT_SOURCES；标记之外的条数文本也算漂移）==');
   const sync = scanCountSync();
-  if (sync.output.trim()) console.log(sync.output.trim());
+  // 子进程的结论行（`PASS：…` / `FAIL：…`）不转发：本脚本的行首 PASS 才是「这次自检判了什么」，
+  // 转发来的 PASS 会让「自检自身出错时输出不得出现行首 PASS」这条断言误红（#407 二审·高）。
+  // 明细（`- ` 条目、扫描计数）照旧打出来，driftItems 也靠它们分流。
+  const forwarded = sync.output.split('\n').filter((line) => !/^\s*(?:PASS|FAIL)[:：]/.test(line)).join('\n').trim();
+  if (forwarded) console.log(forwarded);
   // `--check` 在漂移时也 exit 1，`execFileSync` 必抛 —— 只看 error 会把主失败路径报成
   // 「条数同步脚本没跑通」（环境问题）。分流靠 stdout 的 `- ` 条目：有条目 = 判到了漂移，
   // 没有条目（spawn 失败 / 脚本自己崩）才是真的「判不了」。

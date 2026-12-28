@@ -5,8 +5,8 @@
  * 条数是派生值，只该有一处算出来（`lib/constraint-defs.js` 的 `COUNT_SOURCES` = BUILTIN 与各模块的
  * length）。人只写标记：
  *     <!-- constraints:count -->41<!-- /constraints:count -->
- * 数字由本脚本重写；附录 A 缺的判据行也由本脚本按 defs 补（已有行一个字符都不动 —— 那些行带手写的
- * 已知上限）。
+ * 数字由本脚本重写；附录 A 的判据行也按 defs 对齐（缺的补在表尾、已不在 defs 里的删掉；保留的行
+ * 一个字符都不动 —— 那些行带手写的已知上限）。
  *
  *   node scripts/sync-constraint-count.mjs          # 改盘（幂等：值对了一个字节都不写）
  *   node scripts/sync-constraint-count.mjs --check  # 只报不改，有问题 exit 1
@@ -38,15 +38,24 @@ for (const path of files) {
   if (path === APPENDIX_DOC) {
     const rows = appendMissingRows(text, BUILTIN);
     text = rows.text;
-    if (rows.added.length && CHECK) {
-      // --check 不写盘，但缺行必须算问题：否则 self-check 第 2 项会在附录缺行时照样 PASS。
-      problems.push({
-        path,
-        line: appendixAnchorLine(before), // 指标题行，不指正文里那句「本文件附录 A」
-        message: `附录 A 缺 ${rows.added.length} 行（${rows.added.join('、')}）—— 运行 \`${SYNC_COMMAND}\``,
-      });
-    } else if (rows.added.length) {
-      console.log(`  ${path}：附录 A 补 ${rows.added.length} 行（${rows.added.join('、')}）`);
+    if (CHECK) {
+      // --check 不写盘，但缺行/多行都必须算问题：否则 self-check 第 2 项会在附录漂移时照样 PASS。
+      // 多行（删掉一条判据后残留的表格行）以前无人清：--check 报 0 问题，而
+      // constraints-count-drift 的行集合断言照样红，失败信息还指向一个修不好它的命令。
+      const drift = [
+        rows.added.length ? `缺 ${rows.added.length} 行（${rows.added.join('、')}）` : '',
+        rows.removed.length ? `多 ${rows.removed.length} 行（${rows.removed.join('、')}）` : '',
+      ].filter(Boolean).join('，');
+      if (drift) {
+        problems.push({
+          path,
+          line: appendixAnchorLine(before), // 指标题行，不指正文里那句「本文件附录 A」
+          message: `附录 A 与 BUILTIN 不一致：${drift} —— 运行 \`${SYNC_COMMAND}\``,
+        });
+      }
+    } else {
+      if (rows.added.length) console.log(`  ${path}：附录 A 补 ${rows.added.length} 行（${rows.added.join('、')}）`);
+      if (rows.removed.length) console.log(`  ${path}：附录 A 删 ${rows.removed.length} 行（${rows.removed.join('、')}）`);
     }
   }
 

@@ -74,6 +74,14 @@ test('#407 幂等：值对了就不动一个字节，值错了只改标记里的
   const twice = applyCounts(once.text, { total: 40, core: 12 });
   assert.equal(twice.text, once.text);
   assert.deepEqual(twice.changes, []);
+  // 数字与标记之间带空格也认（#407 二审·低①）：手写时常在 `-->` 后留空格，紧贴判法会静默放过它。
+  // 改写只换数字，空格原样留着。
+  const spaced = '内置 <!-- constraints:count --> 13 <!-- /constraints:count --> 条判据。';
+  assert.deepEqual(markersIn(spaced).map((m) => m.value), [13]);
+  assert.equal(
+    applyCounts(spaced, { total: 40 }).text,
+    '内置 <!-- constraints:count --> 40 <!-- /constraints:count --> 条判据。',
+  );
 });
 
 test('#407 未知标记键立刻报错，不静默跳过（打错键名等于那个数字永远没人写）', () => {
@@ -103,6 +111,8 @@ test('#407 手抄的条数落网：标记之外、历史快照例外', () => {
   assert.equal(unmarked(`docs/x.md`, '`code_constraints action=list` 判据共 **13 条**（已含档②）').length, 1);
   // 标记区间里的数字不算手抄（整段抹掉后再扫）。
   assert.deepEqual(unmarked('README.md', '本插件内置 <!-- constraints:count -->13<!-- /constraints:count --> 条判据。'), []);
+  // 带空格的标记写法同样是标记，不能被当成手抄的 13 条（#407 二审·低①）。
+  assert.deepEqual(unmarked('README.md', '本插件内置 <!-- constraints:count --> 13 <!-- /constraints:count --> 条判据。'), []);
   // 历史快照：CHANGELOG.md 当年发布的就是 13 条，逼它改当前值等于伪造历史。
   assert.deepEqual(unmarked('CHANGELOG.md', '三层判据（内置 13 条 BUILTIN + …）'), []);
   // 与判据无关的条数不许误伤（README 的容量说明、台账条数这类）。
@@ -199,10 +209,13 @@ test('#407 附录 A：判据行集合 == BUILTIN，缺行由脚本补、已有�
   const ids = appendixIds(text);
   const defIds = BUILTIN.map((d) => d.id);
   assert.equal(new Set(ids).size, ids.length, '附录 A 有重复的判据行');
+  // 失败信息要说清是「缺」还是「多」：删掉一条判据后残留的行，sync 命令修不好它（#407 二审·中）。
+  const absent = defIds.filter((id) => !ids.includes(id));
+  const extra = ids.filter((id) => !defIds.includes(id));
   assert.deepEqual(
     [...ids].sort(),
     [...defIds].sort(),
-    `附录 A 与 BUILTIN 的行集合不一致。${HINT}`,
+    `附录 A 与 BUILTIN 的行集合不一致：缺 ${absent.join('、') || '无'}；多 ${extra.join('、') || '无'}。${HINT}`,
   );
   // 已同步的树：补行是空操作（幂等）。
   assert.deepEqual(appendMissingRows(text, BUILTIN).added, []);
@@ -215,6 +228,25 @@ test('#407 附录 A：判据行集合 == BUILTIN，缺行由脚本补、已有�
   assert.deepEqual(patched.added, [victim]);
   assert.equal(patched.text.split('\n').length, lines.length);
   for (const l of dropped) assert.ok(patched.text.includes(l), `补行动了已有行：${l.slice(0, 40)}`);
+});
+
+test('#407 附录 A：已不在 BUILTIN 的行由脚本删掉（只补不删时删条判据没人清）', () => {
+  const text = read(APPENDIX_DOC);
+  const lines = text.split('\n');
+  const firstRow = lines.findIndex((l, i) => i > appendixAnchorLine(text) && l.startsWith('| `'));
+  const ghost = '| `ghost-rule` | FAIL | 夹具：已删掉的判据 | 打回 |';
+  const withGhost = [...lines.slice(0, firstRow + 2), ghost, ...lines.slice(firstRow + 2)].join('\n');
+  assert.ok(appendixIds(withGhost).includes('ghost-rule'), '夹具没把多余行插进表里');
+  const patched = appendMissingRows(withGhost, BUILTIN);
+  assert.deepEqual(patched.removed, ['ghost-rule']);
+  assert.deepEqual(patched.added, []);
+  assert.equal(patched.text, text, '删掉多余行后应与原文档逐字相同');
+  // 一行都不剩的表也得能重建：插入点不能靠「剩下的最后一行」存在。
+  const onlyGhost = [...lines.slice(0, firstRow), ghost, ...lines.slice(firstRow + BUILTIN.length)].join('\n');
+  const rebuilt = appendMissingRows(onlyGhost, BUILTIN);
+  assert.deepEqual(rebuilt.removed, ['ghost-rule']);
+  assert.deepEqual(rebuilt.added, BUILTIN.map((d) => d.id));
+  assert.deepEqual(appendixIds(rebuilt.text), BUILTIN.map((d) => d.id));
 });
 
 test('#407 附录 A 补行：字段里的竖线要转义（否则一行被撑成 5/8 列，表结构静默损坏）', () => {
