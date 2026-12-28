@@ -8,6 +8,10 @@
  * 审校点过的高危项在这里钉死（用例 ④）：写回落点是 `.Concerto/cache/shard-durations.json`，
  * 仓库里被跟踪的种子 `test/shard-durations.json` 一个字节都不许动 —— 测试闸就在开发者主工作树上
  * 跑 `npm test`，写脏主树会被下次 `code_merge` 判成 USER_DRIFT。
+ *
+ * 预算类用例按上限 90% 给负载（#392）：耗能不许写死毫秒数，一律由**本机实测启动地板**推出睡眠与上限 ——
+ * 写死就把红绿钉在机器速度上了（#390 的坑）。自证行是给人看的（`toFixed(1)`），回读它做算术要显式定下限。
+ * @nongate:夹具是否按上限比例给负载属用例设计语义，判据引擎不解析测试夹具的预算算术
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -307,13 +311,16 @@ test('预估余量：估值可信时 < 20% 才 warn', () => {
  *   上限  = LIMIT_SAFETY × (base + 睡眠)，1.1 是「别被超时砍掉」的保险 —— used ≈ 0.91 × limit ≈ 9% 余量。
  * 8 倍是容差解出来的不是手感：判据要报得成立需 used > 0.8 × limit，即 0.12 × 睡眠 + base' > 0.88 × base，
  * 取 base' 最坏 = base/3（冷启动地板比热跑贵 3 倍）解得 睡眠 > 4.6 × base；8 × 留一倍余量，最坏 15.9% 仍在线内。
- * 机器快 10 倍（base 0.3→0.03s）：睡眠 0.24s、上限 0.33s，used≈0.3s → 9% 照样报，墙钟 0.3s；
+ * 机器快 10 倍（base 0.3→0.03s）：自证行只印到 0.1s，0.03s 读成 `0.0s`，靠 PARSE_FLOOR_MS 落回 50ms
+ *   尺度 —— 睡眠 0.4s、上限 0.5s，used≈0.43s（0.03 真值）→ 13.3% 照样报，墙钟 0.5s；floor 生效时
+ *   base→0 也顶到 19.4%，仍在线内。解析层不许留「机器越快越红」的口子（#392 审校中①）。
  * 机器慢 10 倍（base→3s）：睡眠 24s、上限 30s，used≈27s → 9% 照样报，代价是这条检查慢到 30s。
  * 判据与机器速度无关，代价可预测。
  */
 const SLEEP_MULTIPLE = 8;      // 睡眠 / 启动地板：下限由「base' 最坏 = base/3 时仍须 > 0.8 × limit」解出（4.6）
 const LIMIT_SAFETY = 1.1;      // 上限 / (地板 + 睡眠)：只保证不被超时砍掉，不参与判据
 const ROOMY_MULTIPLE = 4;      // 宽上限 = ROOMY_MULTIPLE × (地板 + 睡眠) → 余量 75%，用来钉「充足时不误报」
+const PARSE_FLOOR_MS = 50;     // 自证行只印到 0.1s，回读不到地板时按 50ms 兜底（见用例内推导）
 
 test('实测余量：充足时不误报、不足时必报，且判据不吃本机启动速度', () => {
   const floor = makeProject({ files: ['base.test.mjs'] });   // 只有启动地板，余量 ~99%
@@ -322,8 +329,13 @@ test('实测余量：充足时不误报、不足时必报，且判据不吃本�
     const roomy = runScript(floor, [], { CONCERTO_TEST_SHARDS: '1', CONCERTO_TEST_SHARD_TIMEOUT_MS: '30000' });
     assert.equal(roomy.code, 0, roomy.out);
     assert.doesNotMatch(roomy.out, /余量仅/, `余量 99% 还报：${roomy.out}`);
-    const baseMs = Math.round(Number(/shard 1\/1: ([\d.]+)s/.exec(roomy.out)?.[1]) * 1000);
-    assert.ok(baseMs > 0, `自证行读不到本机启动地板（格式变了？）：${roomy.out}`);
+    // 自证行是给人看的，按 `toFixed(1)` 量化：地板 < 50ms 时读成 `0.0s`（ubuntu runner 的
+    // node --test 冷启正好在 40–60ms 这条线上），不兜就整条用例在快机器上变假红（#392 审校中①）。
+    // 读不到地板就退到 PARSE_FLOOR_MS：可退是因为它只决定睡眠/上限的**尺度**，判据看的是比例 ——
+    // 地板取 50ms 时任何 base ≤ 50ms 的真机都落同一档（base=50 → 余量 9.1%，base→0 → 19.2%，都 < 20%）。
+    const line = /^shard 1\/1: ([\d.]+)s \(limit/m.exec(roomy.out);
+    assert.ok(line, `自证行读不到（格式变了？）：${roomy.out}`);
+    const baseMs = Math.max(Math.round(Number(line[1]) * 1000), PARSE_FLOOR_MS);
 
     const sleepMs = baseMs * SLEEP_MULTIPLE;
     const tightLimitMs = Math.ceil((baseMs + sleepMs) * LIMIT_SAFETY);
