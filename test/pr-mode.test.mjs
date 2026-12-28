@@ -1,5 +1,6 @@
 // #296 PR 模式：仓库级 prMode 开关、code_merge 过闸后 push + 建 PR（不本地合 main）、
 // 失败留 REVIEW、重复 open PR 幂等复用、PR 合并后转 DONE + 拆副本。
+import './helpers/coordinate-home.mjs'; // #405：必须第一个 import，把用户级台账落点挪出生产目录
 import test from 'node:test';
 import { overrideGithubFetch } from '../lib/concerto-gh-http.js';
 import assert from 'node:assert/strict';

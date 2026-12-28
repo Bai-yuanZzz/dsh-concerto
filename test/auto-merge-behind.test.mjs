@@ -2,6 +2,7 @@
 // `gh pr merge --auto` 设上了也永远排不上队。requestAutoMerge 必须先 update-branch 一次、
 // 重读新 head、再用新 sha 重排；身份只认「审校绑定的 headSha」或「上一轮我们排过的 autoMergeHeadSha」，
 // 否则新提交没审过就自动合并。updateBranch / runCommand 注入替身，全程不碰 GitHub。
+import './helpers/coordinate-home.mjs'; // #405：必须第一个 import，把用户级台账落点挪出生产目录
 import test from 'node:test';
 import assert from 'node:assert/strict';
 

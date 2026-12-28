@@ -1,4 +1,5 @@
 // #323 升格地基：来源键复发计数、负例重放弱闸、正向白名单候选、验证时间过期、promote 幂等与写域定位。
+import './helpers/coordinate-home.mjs'; // #405：必须第一个 import，把用户级台账落点挪出生产目录
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { cpSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';

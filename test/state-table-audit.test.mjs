@@ -13,6 +13,7 @@
 // 注入 = 在**临时目录**里改一份副本（#326 起 concerto-state.js import 了 review-identity，
 // 副本里的相对 import 改写成绝对 URL，真文件一个字节都没动）。
 
+import './helpers/coordinate-home.mjs'; // #405：必须第一个 import，把用户级台账落点挪出生产目录
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';

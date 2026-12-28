@@ -1,5 +1,6 @@
 // #161 闸失败证据落账：TEST_FAILED / TEST_UNVERIFIED 必须把 exitCode + 输出尾部写进台账；
 // 自动合并失败时 reviewNote 必须保留整段 reason（不许 split('\n')[0] 把证据截掉）。
+import './helpers/coordinate-home.mjs'; // #405：必须第一个 import，把用户级台账落点挪出生产目录
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
