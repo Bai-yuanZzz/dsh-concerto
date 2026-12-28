@@ -1,5 +1,6 @@
 // #279：@gate: 落成机器判据（退出提示词注入）+ 按 issue/role 标签收窄注入。
 // 每条断言都选「改回旧写法就红」的量：旧实现没有 constraint 派生、也没有 tags 过滤。
+import './helpers/coordinate-home.mjs'; // #405：必须第一个 import，把用户级台账落点挪出生产目录
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';

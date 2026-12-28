@@ -3,6 +3,7 @@
 //   1. CI 侧判定与 `code_constraints check` 是同一个函数 —— 越界 diff 必须红（真 git 仓，不是假数据）；
 //   2. workflow 用的那条入口（env + PR 正文里的写域标记）能把 scope 真的送到判据里；
 //   3. 仓库里已有同名 job 时，本地不再 POST status / 不再报「已补盖」。
+import './helpers/coordinate-home.mjs'; // #405：必须第一个 import，把用户级台账落点挪出生产目录
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -44,16 +45,22 @@ function fixture() {
 test('#393 写域内的改动 → PASS；越界的改动 → FAIL（与 code_constraints check 同一个 checkDiff）', async () => {
   const f = fixture();
   try {
+    // 写域带 `changelog.d/**`：真实单就是这个形状（#404 的 write_scope 即 `lib/**,test/**,docs/**,changelog.d/**`）。
+    // 改了 lib 就得同时留碎片 —— 否则 `changelog-fragment-missing` 会多给一条 WARN，这里断言的 PASS 就不再成立，
+    // 而那条 WARN 正是本夹具应该表现的「真实 PR」，不是该被忽略的噪声。
+    const scope = ['lib/**', 'changelog.d/**'];
+    mkdirSync(join(f.dir, 'changelog.d'), { recursive: true });
+    writeFileSync(join(f.dir, 'changelog.d', '393.md'), '- #393：夹具碎片（无用户可见变化）\n');
     writeFileSync(join(f.dir, 'lib', 'a.js'), 'export const a = 2;\n');
     f.commit('in scope');
-    const ok = await runGate({ dir: f.dir, base: f.base, scope: ['lib/**'], write: false });
+    const ok = await runGate({ dir: f.dir, base: f.base, scope, write: false });
     assert.equal(ok.verdict, 'PASS', ok.report);
     assert.equal(ok.ok, true);
 
     // 同一个仓、同一份判据，只多碰一个写域外的文件 —— 必须红。
     writeFileSync(join(f.dir, 'scripts', 'old.sh'), 'echo hijacked\n');
     f.commit('out of scope');
-    const bad = await runGate({ dir: f.dir, base: f.base, scope: ['lib/**'], write: false });
+    const bad = await runGate({ dir: f.dir, base: f.base, scope, write: false });
     assert.equal(bad.verdict, 'FAIL', bad.report);
     assert.equal(bad.ok, false);
     assert.match(bad.report, /outside-write-scope/);
@@ -122,10 +129,13 @@ test('#393 分支落后于 main 时，main 自己的改动不算本 PR 的越界
     git(f.dir, 'add', '-A');
     git(f.dir, 'commit', '-q', '-m', 'main moves on');
     git(f.dir, 'checkout', '-q', 'feature');
+    // 同上：改了 lib 就留碎片，也把碎片放进写域（否则 outside-write-scope 会把碎片本身判成本 PR 越界）。
+    mkdirSync(join(f.dir, 'changelog.d'), { recursive: true });
+    writeFileSync(join(f.dir, 'changelog.d', '393.md'), '- #393：夹具碎片（无用户可见变化）\n');
     writeFileSync(join(f.dir, 'lib', 'a.js'), 'export const a = 3;\n');
     f.commit('in scope only');
 
-    const res = await runGate({ dir: f.dir, base: 'main', scope: ['lib/**'], write: false });
+    const res = await runGate({ dir: f.dir, base: 'main', scope: ['lib/**', 'changelog.d/**'], write: false });
     assert.equal(res.verdict, 'PASS', res.report);
     assert.doesNotMatch(res.report, /scripts\/main-only\.sh/, 'main 的改动不能算到本分支头上');
     assert.notEqual(res.base, 'main', 'base 必须换成 merge-base 的 sha');

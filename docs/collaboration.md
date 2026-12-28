@@ -35,6 +35,13 @@
   每次都往 `runtime/marks-sweep-<executor>.jsonl` 留一条 `{at, basis, removed, kept}`。
   `MARK_TTL_MS` 的数值只是**清理宽限期**，不是有效期。守这条形状的是判据 `marks-ttl-in-write-path`（FAIL）；
   它只认 `updateMarksFile` 函数体内新增的时间判定（不追被调函数），所以别以为「包一层 helper」就绕得过审校。
+- **审校/审计结算不删登记，改写 `settledAt`（#402）**：审校会话（reviewer/auditor）结算时**不再**把登记抹掉，
+  而是把 `settledAt` 写进那条登记（`markChild(childId, {…, settledAt})`，`lib/index-child-end.js` 的 `unmarkSettled`）。
+  原代码用 `unmarkChild` 删键，结果是审校结过一次账后再结算（主管回头补 `TEST-COVERAGE`）就判不出归属，
+  报告被整轮丢弃（只进对话）。留着 `settledAt` 让「这轮结算属于谁」一直可判；清理照旧只认「过期 且 有判死证据」，
+  判死证据因此有两条：结算墓碑，或登记自己的 `settledAt`（`lib/session-roles.js` 的 `sweepSettledMarks`），
+  `basis` 记的是这一轮的判据原文 `expired>24h && (settledAt || settled-tombstone)`（`MARK_TTL_MS` 变则跟着变）。**`settledAt` 只管清理，不管写闸**：工具闸仍只认墓碑 `MARK_SETTLED`，
+  审校会话能再结算正是靠这一点。`index.js` 的审计在飞判定、`index-compaction.js` 的会话诊断都跳过带 `settledAt` 的登记。
 - **判不出归属的登记用 `adopt=true` 接管（#218）**：`code_op {op:"unmark", id:N, sessionId:"<键>", adopt:true}`
   只放行「登记自身判不出 `(repo, issue)`」的键（没有 `issue` 字段、没有 `issue:<N>` label、也没有 `issue-<N>`
   副本路径）—— 正是过去三个入口一起抛 `MARK_OWNERSHIP_UNKNOWN` 的那批。有归属的键照旧逐条比对，所以 `adopt`
@@ -440,6 +447,23 @@ ruleset 的 `bypass_actors` 为空、`current_user_can_bypass="never"`：谁都�
 
 `skipReview` / `skipAudit` / `skipTest` 只认主 Agent（根会话）；实现者/子会话传入会被拒 `SKIP_APPROVAL_REQUIRED` 且不写台账。
 
+**审校可以再结算一次（#402）**：审校会话结过一次账后再结算（典型是主管回头补报告末尾的
+`TEST-COVERAGE: executed=<n>/<m>`，把 `REVIEW_NO_COVERAGE` 那条闸补上），现在会**覆盖**台账里那一份结论而不是被丢掉：
+`recordReview` 把旧结论压进 `review.history`（只留最近 `MAX_REVIEW_HISTORY = 5` 条）、`review.settles` 累加
+（结算次数；台账里的 `issue.reviewRounds` 是另一回事 —— 那是返工轮次），
+`verdict`/`report`/`sha`/`by` 取最新一版。两条护栏防「拿别人的结论顶账」：上一份结论出自**已结算会话**（登记带
+`settledAt`）而上报的 `by` 是别的会话 → `REVIEW_OWNED_BY_OTHER`（例外：会话就是台账 `reviewerChildId` 登记的那个 ——
+dispatch 每轮审校都新建会话，所以「FAIL → 返工 → 重派审校」的第二轮必须认它）；同一会话在**换了一批提交之后**再盖结论 →
+`REVIEW_STALE`（因为没派新一轮，不像 `REVIEW_STALE_SHA` 有 `review.startedAtSha` 作起点）。人工替审（写结论的会话
+查不到登记）与老台账（`by` 不是会话 id）都不受这两条约束 —— 它们本来就没有「哪一轮」可言。
+
+**重派审校会清掉本轮 verdict，但上一轮结论进 `review.history`（#412）**：派审校时的写入是
+「新派一轮 = 新对象」，`review.verdict` 因此消失（合并闸随即按 `REVIEW_REQUIRED` 拒，这是要的语义），
+但那一笔会先把上一轮的 `{verdict, by, at, sha, report}` 并进 `review.history` 再写新起点 ——
+所以「FAIL → 返工 → 重派 → PASS」的返工轮次在台账里查得到，上限与 `recordReview` 共用同一个
+`MAX_REVIEW_HISTORY = 5`。少了这一步，#402 的累加只在「同一会话二次结算」时生效，
+生产序列上（每轮都是新会话）`history` 恒为空。
+
 | 闸 | 拒绝码 | 怎么过 |
 |---|---|---|
 | 审校结论 PASS | `REVIEW_REQUIRED` | `code_op dispatch id=N role=reviewer`（或 `skipReview=true` 留痕）。结论只能由审校会话在副本上写出：没有起点（没派过审校 / 老账手写）→ `REVIEW_UNBOUND`；副本读不出 HEAD → `REVIEW_UNVERIFIED`；副本有未提交改动 → `REVIEW_DIRTY_COPY`，回执点名待提交文件 |
@@ -450,7 +474,7 @@ ruleset 的 `bypass_actors` 为空、`current_user_can_bypass="never"`：谁都�
 | 判据引擎判得动 | `CONSTRAINT_UNVERIFIED` | 副本里 `git diff` 跑不动、或基分支（main/master）解析不出（判不了≠通过）：人工确认后 `skipAudit=true` 留痕 |
 | 人工级高危 / 敏感 WARN 已由人确认 | `APPROVAL_REQUIRED` | 审校/审计报告（台账 `review.report` / `audit.report`）表格里有 `高`/`严重`/`high` 行，或判据 `WARN` 命中 `data-migration`/`secret-in-code`/`auth-weakened`：issue 转 `APPROVING`，看过风险表后由**主 Agent** 调 `code_merge id=N approve=true` 重试（放行身份由插件判，实现者/子会话调用被拒 `APPROVAL_IDENTITY_UNKNOWN`）；一旦停在 `APPROVING`，没有 `approve=true` 就不会自动放行 |
 | 审校 PASS 的验证覆盖率够 | `REVIEW_PARTIAL` | 审校报告要有 `TEST-COVERAGE: executed=<n>/<m>`：`m=0` 或 `n=0`（一条验证都没跑成）一律拒，与沙箱无关。`n<m` 只有在**插件证明**了审校沙箱跑不动子进程时才不拒 —— 派单时插件把钉住的档位落进台账 `issue.reviewSandbox`（事实带本轮 `sessionId`，结算时按它精确绑本轮，不再按时间戳挑「最近一条」：钉不住的那一轮写 `null`，落账失败的那一轮写 `NO_LEDGER:<会话id>` 占位 → 结算判「本轮事实不可判」，不继承上一轮；结算后是 `review.sandbox.spawnBlocked=true`），此时剩余覆盖交给测试闸：测试闸在**合并树**上跑绿才合并，并记台账 `reviewPartial{executed,total,satisfiedBy:'merge-tree-test-gate',tests}`（#189 前是副本上的 `'test-gate'`）；测试闸没跑（`skipTest` / 副本无 test 脚本）仍拒。报告里自称「我也 spawn EPERM 了」不算证明。`spawnBlocked` 是**查档位表**得出的结论（`sandboxBlocksSpawn`：两档受限沙箱都拦 named pipes，Node `child_process` 默认 `stdio:'pipe'` 故必然 EPERM），**不是**「这一轮运行时观测到了一次 EPERM」—— 台账里 `reviewSkip.sandboxFact.source='tier-lookup'` 就是这个意思；缺事实时 `review.sandbox` 不会消失，而是 `{mode, spawnBlocked:null, source:'unknown', why}`（#187）。没有 `TEST-COVERAGE` 行只在「写报告时还没有这条要求」的旧台账上算 legacy（`review.at` 早于 `TEST_COVERAGE_SINCE = 2026-12-09T04:28:00Z` —— 取的是**最早一次真被这道闸拦下**的现场记录：`code_merge id=178` 于 2026-12-09 12:28 +0800 被 `REVIEW_PARTIAL` 拒，见 `docs/plugin-reload-2026-12-09.md:13`；不是宿主重启时刻，重启只是让新代码进内存）；之后再交没有这行、但有正文的 PASS 判 `REVIEW_NO_COVERAGE` 拒。想直接接受部分覆盖：`skipReview=true` 留痕（`reviewSkip.reason=partial-coverage`，并记 `cov` 与 `sandboxFact`）。**两条 `reviewSkip` 留痕（审校 FAIL/缺席、PASS 被跳过）同形状**：都由 `reviewSkipTrace` 产出 `{at, cov, sandboxFact}`（#225；此前 FAIL/缺席那条跑在覆盖率解析之前，只写 `at/reason/overrode`，读台账的人无从判断「这条 skip 有没有记沙箱结论」），回执也会说清这次跳过记了什么 |
-| 审校报告带覆盖率声明 | `REVIEW_NO_COVERAGE` | 结论盖于 `TEST_COVERAGE_SINCE` 之后、报告**有正文**却没有 `TEST-COVERAGE` 行：判不出「全跑过」还是「只跑了几条」，按漏写拒（#187）。没有正文的结论（只盖了 `verdict`）不在此列：它不是报告，没有声明可漏，按 legacy 放行并在 note 里提示。重新审并在报告末尾补这行，或 `skipReview=true` 留痕 |
+| 审校报告带覆盖率声明 | `REVIEW_NO_COVERAGE` | 结论盖于 `TEST_COVERAGE_SINCE` 之后、报告**有正文**却没有 `TEST-COVERAGE` 声明：判不出「全跑过」还是「只跑了几条」，按漏写拒（#187）。这里查的是「报告里有没有这串」，不查它是否独占一行 —— 接在正文后面（`…副本干净。TEST-COVERAGE: executed=16/18`）或写全角冒号都算，取全篇**最后一次**出现（#409；此前行首锚定把合规 PASS 判成漏写，唯一的机器出口只剩 `skipReview=true`）。`VERDICT:` 则仍然要求行首，那条挡的是「正文里引用旧结论」。没有正文的结论（只盖了 `verdict`）不在此列：它不是报告，没有声明可漏，按 legacy 放行并在 note 里提示。重新审并在报告末尾补这行，或 `skipReview=true` 留痕 |
 | 合并树上受影响测试绿 | `TEST_FAILED` | 合并闸把测试跑在**合并树**上（`merge --no-commit` 之后、`commit` 之前，即主工作树；#189 前是副本里跑）：非 0 退出拒合并，闸码 + `exitCode` + 失败的用例名 + 输出尾部（截 1500 字符）落台账 `issue.gate`。**#361 起按 diff 影响面选测**：仓库里有 `test/*.test.mjs` 时，闸取本单 diff（`git diff --name-only --no-renames HEAD`，此刻工作区就是合并结果），映射出受影响测试文件，只跑 `node [--import ./test/helpers/coordinate-home.mjs] --test <files…>`（不走 `npm test`，不再套分片），**全量交 CI**；这是**有意**降级 —— 本地只证明「被本单碰到的测试」，不证明全量。回执与 `issue.gate.test` 写 `{mode:'impact', reason, changed, files, unmatched}` 并明写「本地受影响测试 N 文件 / 全量未跑，交 CI」。只改文档 → `TEST_SKIPPED_DOCS_ONLY`（不跑也不假装跑过）；碰到根级配置 / `lib/concerto-gates-merge.js` / `lib/concerto-worktree.js` / `test/helpers/**`（全局面）、一个测试都没映射上（`no-match`）、选出来超过 30%（且至少 9 个）测试文件（`too-broad`，改核心模块会顺着正文引用带出大半个套件，选测没意义）、或 diff 取不到 → `TEST_UNVERIFIED` 拒（判不了≠通过，别指望它给绿）。没有 `test/*.test.mjs` 的仓库退回原口径：副本改写 `scripts.test` 时由闸接管（目标三段原文 + npm 系拒），超时默认 15 分钟（`CONCERTO_MERGE_TEST_TIMEOUT_MS`）；选测路径超时默认 5 分钟（`CONCERTO_GATE_TEST_TIMEOUT_MS`），超时同样 `TEST_UNVERIFIED` 并写明已跑文件数；测试子进程注入临时 `HOME`/`USERPROFILE`（它跑在开发者的真实树上，#208）。拒后回滚现场：只有 tracked 脏文件**全属本次合并**才 `reset --hard`，否则保留手改并在回执写明「未硬回退」+ 人工处置命令。没有 `test` 脚本 → 跳过不拒（`TEST_SKIPPED`）；超时取值须为正的有限整数毫秒且 ≤ 2147483647。真要跳过：`code_merge id=N skipTest=true` 留痕（账本记 `testSkip`） |
 | 主工作树干净 | `USER_DRIFT` | 先提交或确认主目录改动 |
 | 无冲突 | `MERGE_CONFLICT` | 去副本解冲突，`rebased=true` 重试 |

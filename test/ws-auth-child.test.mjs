@@ -1,5 +1,6 @@
 // #140 机制①：code_constraints / code_memory 允许读授权根的子目录（副本 worktree）。
 // 核心边界：必须带分隔符比较 —— `C:\repo-evil` 不能被 `C:\repo` 命中；相对路径不放行。
+import './helpers/coordinate-home.mjs'; // #405：必须第一个 import，把用户级台账落点挪出生产目录
 import assert from 'node:assert/strict';
 import { basename, join, sep } from 'node:path';
 import { mkdtemp, rm } from 'node:fs/promises';

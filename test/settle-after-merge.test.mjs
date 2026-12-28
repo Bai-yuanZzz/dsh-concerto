@@ -1,6 +1,7 @@
 // #94：自动合并后子会话的收尾写入把 status 打回 REVIEW。
 // 钉住：真 git 时序（建仓→副本提交→审校 PASS→合并→合并之后再写）里，
 // 终态单的 status 不会被迟到写入打回非终态，而报告正文等字段照常落盘。
+import './helpers/coordinate-home.mjs'; // #405：必须第一个 import，把用户级台账落点挪出生产目录
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';

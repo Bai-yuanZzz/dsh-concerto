@@ -5,6 +5,7 @@
 //   ② 合并闸真的走子进程，协议带 dir/rulesRoot/scope（rulesRoot = 合并目标，不从副本读规则）；
 //   ③ 子进程跑不动 / 输出不是 JSON / 超时 → CONSTRAINT_UNVERIFIED（判不了 ≠ 通过）；
 //   ④ CLI 契约：坏 stdin → 非 0 退出 + stderr。
+import './helpers/coordinate-home.mjs'; // #405：必须第一个 import，把用户级台账落点挪出生产目录
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';

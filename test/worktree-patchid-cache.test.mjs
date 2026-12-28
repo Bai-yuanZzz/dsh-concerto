@@ -11,6 +11,7 @@
  * 参考实现就是 #366 之前的原样（probe → merge-base → diff → patch-id），照抄在这里当对照组：
  * 不 import 被测模块，免得「两边一起改」把对照变成自证。
  */
+import './helpers/coordinate-home.mjs'; // #405：必须第一个 import，把用户级台账落点挪出生产目录
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, appendFileSync, mkdirSync, rmSync, statSync } from 'node:fs';
