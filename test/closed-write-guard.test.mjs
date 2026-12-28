@@ -193,8 +193,10 @@ async function withRepo(fn) {
 
 test('备单把 FAILED 单放回 READY 且 worktree/write_scope/caps 真落盘；DONE 照旧拒并如实回报', async () => {
   await withRepo(async (dir) => {
+    // #396：写域只能由主 Agent（根会话）改 —— 备单会写 write_scope，所以这里以根会话身份备单。
+    const root = { id: 'root-cwg', session: { header: { id: 'root-cwg', parentSession: null, origin: 'user' } } };
     await upsertIssue(dir, { id: '8', status: 'FAILED', closedReason: 'failed', error: '测试没跑过', title: '跑挂后重备' });
-    const prepared = await prepareIssue({ dir, issue: { id: '8', title: '跑挂后重备', folders: ['src'], caps: ['tools'] }, runCommand });
+    const prepared = await prepareIssue({ dir, issue: { id: '8', title: '跑挂后重备', folders: ['src'], caps: ['tools'] }, runCommand, agent: root });
     assert.equal(prepared.ok, true, JSON.stringify(prepared));
     const row = await getIssue(dir, '8');
     assert.equal(row.status, 'READY', 'FAILED 是重做，备单要把它放回 READY');
@@ -205,7 +207,7 @@ test('备单把 FAILED 单放回 READY 且 worktree/write_scope/caps 真落盘�
 
     // 新行导入不过行级守卫（§0 合法法外路径），用它造一条已合单。
     await upsertIssue(dir, { id: '9', status: 'DONE', closedReason: 'merged', mergeCommit: SHA, title: '已合' });
-    const refused = await prepareIssue({ dir, issue: { id: '9', title: '已合', folders: ['src'] }, runCommand });
+    const refused = await prepareIssue({ dir, issue: { id: '9', title: '已合', folders: ['src'] }, runCommand, agent: root });
     assert.equal(refused.ok, false, `DONE 不许被备单静默接受：${JSON.stringify(refused)}`);
     assert.equal(refused.code, 'ISSUE_ALREADY_CLOSED');
     const kept = await getIssue(dir, '9');

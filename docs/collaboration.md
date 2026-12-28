@@ -238,6 +238,25 @@
 - 判据看不见「同一文件不同 hunk」这类措辞级撞车，也看不见路径是在代码里怎么拼出来的（`join(...)`、变量、模板串）—— 它只认
   patch 里的文件名，所以「写域不重叠 ⇒ 不会冲突」这句话不成立。
 
+**写域只能由主管改，且每次改动留痕**（#396）：`write_scope` / `folders` 是越界判据的**判据范围** —— 改它等于改「什么算越权」。
+闸不在某一个 op 上 —— 写域有四个写入口（`set`、`submit` 的备单落账、`dispatch` 的落账、远端重放），
+闸加在其中任何一扇门上都留下「换一条路径再来一次」的口子（实测：只堵 `set` 时，子会话改用 `submit` 备单照样能扩域）。
+所以闸在**台账的唯一落盘入口**（`lib/concerto-store.js` 的 `applyIssuePatch` → `writeScopeGate`），四条路径都从这儿过，
+将来再加写入路径也自动过闸。改这两项只认主 Agent（根会话），身份从会话标记 + 宿主会话头判（与 approve / skip* 同一套，不看调用方参数），
+实现者/子会话一律拒 `WRITE_SCOPE_IDENTITY_UNKNOWN` 且**整笔不落盘**（同批其它字段也不写）。每次改动追加一条
+`issue.writeScopeAudit: {by, role, at, from, to, reason?}`（`from`/`to` 是**合并闸判越界读的那份 `write_scope`**，不是派生值；`reason` 来自 `writeScopeReason=`），
+历史只追加、不覆盖，最多留最近 20 条；同值改写不记（`set` 常态整批重传字段，那是纯噪声），
+存量单要补记「谁什么时候改过」＝不改值、只给 `writeScopeReason=` 追加一条（补记也是主 Agent 才能写：留痕同样是判据输入）。
+显式 `write_scope: []` 就是**空写域**（不回落 `folders` 派生）—— 工具闸与合并闸看到的是同一个值，
+主管可以清空，但清空也留痕（三审实测：`set write_scope=[]` 曾因派生值相等被判「没改」，一次调用就能关掉整条判据）。
+`code_op issues` 每行带「写域改过几次、最近一次谁从哪儿到哪儿」；`code_merge` 成功回执同样一并打出来 ——
+这次合并的越界判据是按**改后**那份写域判的，事后看 diff 的人必须知道这件事存在。
+
+- 实现者要扩域（判据因 write scope 挡了合并）→ 在报告里写明理由并**停等主管**，不许自己 `set write_scope`；
+  事故现场（#393）：被 `outside-write-scope` 拦住后把那个文件写进写域再合，台账里连一行写入方痕迹都没有。
+- 回执诚实性：set 写完逐字段核对**盘上那行**，写域没落盘就回 `WRITE_SCOPE_NOT_LANDED` 而不是「已更新」——
+  空写域会让 `outside-write-scope` 整条跳过，闸形同不存在，回执说已更新等于让调用方以为扩域成功。
+
 **认知纠正**：PR 管的是「别踩别人」，不是「你没有权限」。
 - 判据 = 权限 + 历史关系：fast-forward 且有权限才能直推；分叉时强推 = 抹掉别人提交（事故）。
 - 「都是主干就能覆盖」不成立：只有单人唯一写作点时直推才永远安全。
@@ -378,8 +397,10 @@ PR 模式里首次 PASS 落账时 PR 尚未创建，建 PR 落账后会补触发
 - 写域怎么到 CI：台账不进版本库，所以 `prBodyForIssue` 把 `issue.write_scope` 写进 PR 正文的机器可读标记
   `<!-- concerto-write-scope: lib/**, docs/** -->`，CI 从 `github.event.pull_request.body` 取（`GATE_SCOPE` 可覆盖）。
   没有标记就跳过 `outside-write-scope` 并在 stderr 说明「跳过，不是通过」。
-- 反过来：**让位判据看的是目标分支那一版 workflow** —— `gateWorkflowOnRef(origin/<base>)` 去读 base 上的
-  `.github/workflows/*.ya?ml`（`on: pull_request` 生效的是 base 那一版），有同名 `name: gate/concerto` 才让位。
+- 反过来：**让位判据看的是目标分支那一版 workflow** —— `gateWorkflowOnRef({ dir, ref: 'origin/<base>' })`
+  去读 base 上的 `.github/workflows/*.ya?ml`（`on: pull_request` 生效的是 base 那一版），有同名 `name: gate/concerto` 才让位。
+  `dir` 必填、git 命令一律 `-C <dir>`：判据必须钉在**这单的仓库**上。继承命令通道 cwd 会把「进程在哪儿跑」的
+  `gate.yml` 当成本单目标分支的，于是该补盖的 PR 被静默让位（#85 之后 pr-mode 五条 restamp 用例就是这么红的）。
   `gateWorkflowOf(<本地目录>)` 只扫工作区、**只用来解释为什么回退**（典型：workflow 还只在本分支、base 上还没有
   → 本地照旧盖章），不参与「让不让位」的判定。两个来源盖同一个 context 只会互相覆盖 —— 这正是「已补盖」
   与 `PUSH_FAILED` 同框的来源。`restampIfHeadMoved` 直接返回 `{covered:'workflow'}`，回执不再出现「已补盖」。
