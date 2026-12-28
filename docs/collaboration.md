@@ -385,7 +385,9 @@ PR 模式里首次 PASS 落账时 PR 尚未创建，建 PR 落账后会补触发
   与 `PUSH_FAILED` 同框的来源。`restampIfHeadMoved` 直接返回 `{covered:'workflow'}`，回执不再出现「已补盖」。
 - push 前先本地并一次远端：`syncBranchForPr` 分别 `fetch` `origin/<branch>` 与 `origin/<base>`，落后就
   `git merge`（已经是祖先就跳过，最常见的路径零成本）。non-fast-forward 这一类于是不再出现；真冲突老实报
-  `MERGE_CONFLICT`（副本留作现场，解完 `code_merge rebased=true`）。
+  `MERGE_CONFLICT` 并回滚这次合并（副本保持干净、不留冲突标记，人工在副本里重解后再跑）。
+  抓取失败分两态：远端**没有**这条引用记 `absent`（首次 push 的正常形态，静默跳过），网络/权限/refspec
+  拼错一律 `FETCH_FAILED` 冒出来 —— 把两者混成「抓不到就算了」会让追远端头的机制静默失效（四审高危）。
 - **偏离声明（有意，不是漏改）**：`code_merge` 的 `BEHIND` 走上面那条本地合并，但 `lib/auto-merge.js` 里
   `requestAutoMerge` 处理 `BEHIND` 仍是 `gh pr update-branch`。原因是那条路径**纯远端**：它只碰 GitHub 上的 PR
   （`mergeStateStatus` / `--match-head-commit` / auto-merge 队列），没有「本地副本」这个对象可以合并进 ——

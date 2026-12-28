@@ -848,14 +848,17 @@ async function makeDivergedFixture(root) {
 }
 
 /** 一份可记命令的 run：gh 走假数据，git 真跑（fetch 抓 refs/pull 会失败，抓 refs/heads/main 会成功）。 */
+// 替身必须把 cwd 透给真 runner：忽略 cwd 时 git 会落在**测试进程自己的仓库**里，目标分支上有没有
+// gate.yml、origin 指向谁，全由外面的 checkout 决定 —— #393 合进 main（那时 main 带上 gate/concerto
+// workflow）之后这一片就整排变红，而代码其实没动过。夹具的 git 只许看夹具。
 function makeDivergedRun({ commands, rebased }) {
-  return async (command) => {
+  return async (command, opts) => {
     commands.push(command);
     if (command[0] === 'gh' && command[1] === 'pr' && command[2] === 'view') {
       return { code: 0, stderr: '', stdout: JSON.stringify({ state: 'OPEN', headRefOid: rebased, url: 'https://github.com/acme/app/pull/11' }) };
     }
     if (command[0] === 'gh') return { code: 0, stdout: '{"state":"success"}', stderr: '' };
-    return rc(command, { timeoutMs: 60000 });
+    return rc(command, { timeoutMs: 60000, ...(opts ?? {}) });
   };
 }
 
@@ -873,9 +876,9 @@ test('#375 prHeadPatchId 基线用 origin/<base>：本地 main 落后/追平两�
       const stored = [];
       const store = async (dir, patch) => { stored.push(patch); return { ok: true }; };
       const commands = [];
-      const run = makeDivergedRun({ commands, rebased });
+      const runCommand = makeDivergedRun({ commands, rebased });
       const gated = { id: '296', prNumber: '11', prGateSha: 'oldsha0000000000', review: { verdict: 'PASS', headSha: reviewedSha, patchId: reviewedPatch } };
-      const res = await restampIfHeadMoved({ dir: wt, issue: gated, run, store });
+      const res = await restampIfHeadMoved({ dir: wt, issue: gated, runCommand, store });
       assert.equal(res.ok, true, `${label}: ${JSON.stringify(res)}`);
       assert.equal(res.restamped, true, `${label}: rebase 到新基线属于「内容没变」，必须照盖（否则武装后 PR 永远 Expected）`);
       const posts = commands.filter((c) => Array.isArray(c) && c[0] === 'gh' && c.includes('POST'));
@@ -940,7 +943,7 @@ async function makeMergedFixture(root) {
 
 /** 假 gh 的 PR 视图**带上 baseRefName** —— 闸侧基线由 PR 指定，#379 起不再自己猜 main/master。 */
 function makeMergedRun({ commands, head, base = 'main' }) {
-  return async (command) => {
+  return async (command, opts) => {
     commands.push(command);
     if (command[0] === 'gh' && command[1] === 'pr' && command[2] === 'view') {
       return {
@@ -949,7 +952,7 @@ function makeMergedRun({ commands, head, base = 'main' }) {
       };
     }
     if (command[0] === 'gh') return { code: 0, stdout: '{"state":"success"}', stderr: '' };
-    return rc(command, { timeoutMs: 60000 });
+    return rc(command, { timeoutMs: 60000, ...(opts ?? {}) });
   };
 }
 
@@ -975,7 +978,7 @@ test('#379 (a) 分支并过 origin/main 后换头：两侧算同一份指纹，�
       review: { verdict: 'PASS', headSha: reviewedSha, patchId: reviewedPatch },
     };
     const res = await restampIfHeadMoved({
-      dir: wt, issue: gated, run: makeMergedRun({ commands, head: merged }),
+      dir: wt, issue: gated, runCommand: makeMergedRun({ commands, head: merged }),
       store: async (_dir, patch) => { stored.push(patch); return { ok: true }; },
     });
     assert.equal(res.ok, true, JSON.stringify(res));
@@ -1009,7 +1012,7 @@ test('#379 (b) 反证：写侧基线改回本地 refs/heads/main → 同一夹�
       review: { verdict: 'PASS', headSha: reviewedSha, patchId: staleExpected },
     };
     const res = await restampIfHeadMoved({
-      dir: wt, issue: gated, run: makeMergedRun({ commands, head: merged }),
+      dir: wt, issue: gated, runCommand: makeMergedRun({ commands, head: merged }),
       store: async (_dir, patch) => { stored.push(patch); return { ok: true }; },
     });
     assert.equal(res.ok, false, JSON.stringify(res));
@@ -1090,7 +1093,7 @@ test('#382 缺省基线由 origin/HEAD 决定（develop）：抓取清单与解�
       review: { verdict: 'PASS', headSha: fx.reviewedSha, patchId: fx.reviewedPatch },
     };
     const res = await restampIfHeadMoved({
-      dir: fx.wt, issue: gated, run: makeMergedRun({ commands, head: fx.merged, base: '' }),
+      dir: fx.wt, issue: gated, runCommand: makeMergedRun({ commands, head: fx.merged, base: '' }),
       store: async (_dir, patch) => { stored.push(patch); return { ok: true }; },
     });
     // 抓取清单写死 ['main','master'] 时只刷新 origin/main，origin/develop 仍是旧提交 →
@@ -1207,7 +1210,7 @@ test('#379 (c) PR base=develop：闸侧读账里的 patchBase=origin/develop，�
       review: { verdict: 'PASS', headSha: reviewedSha, patchId: onDevelop, patchBase: 'origin/develop' },
     };
     const res = await restampIfHeadMoved({
-      dir: wt, issue: gated, run: makeMergedRun({ commands, head: merged, base: 'develop' }),
+      dir: wt, issue: gated, runCommand: makeMergedRun({ commands, head: merged, base: 'develop' }),
       store: async (_dir, patch) => { stored.push(patch); return { ok: true }; },
     });
     assert.equal(res.ok, true, JSON.stringify(res));
@@ -1243,7 +1246,7 @@ test('#383 PR 闸信账不信 PR base：账里 origin/develop 而 PR base=main�
       review: { verdict: 'PASS', headSha: reviewedSha, patchId: onDevelop, patchBase: 'origin/develop' },
     };
     const res = await restampIfHeadMoved({
-      dir: wt, issue: gated, run: makeMergedRun({ commands, head: merged, base: 'main' }),
+      dir: wt, issue: gated, runCommand: makeMergedRun({ commands, head: merged, base: 'main' }),
       store: async (_dir, patch) => { stored.push(patch); return { ok: true }; },
     });
     assert.equal(res.ok, true, JSON.stringify(res));
@@ -1271,7 +1274,7 @@ test('#379 (d) 账里 patchBase 与 PR base 不一致 → BASE_MISMATCH（写明
       review: { verdict: 'PASS', headSha: reviewedSha, patchId: onMain, patchBase: 'origin/main' },
     };
     const res = await restampIfHeadMoved({
-      dir: wt, issue: gated, run: makeMergedRun({ commands, head: merged, base: 'develop' }),
+      dir: wt, issue: gated, runCommand: makeMergedRun({ commands, head: merged, base: 'develop' }),
       store: async (_dir, patch) => { stored.push(patch); return { ok: true }; },
     });
     assert.equal(res.ok, false, JSON.stringify(res));
@@ -1301,7 +1304,7 @@ test('#379 (e) 老台账没有 patchBase：回落 PR 的 baseRefName，并在回
       review: { verdict: 'PASS', headSha: reviewedSha, patchId: onDevelop },
     };
     const res = await restampIfHeadMoved({
-      dir: wt, issue: gated, run: makeMergedRun({ commands, head: merged, base: 'develop' }),
+      dir: wt, issue: gated, runCommand: makeMergedRun({ commands, head: merged, base: 'develop' }),
       store: async (_dir, patch) => { stored.push(patch); return { ok: true }; },
     });
     assert.equal(res.ok, true, JSON.stringify(res));
@@ -1379,7 +1382,7 @@ test('#382 账里基线是回落形态 refs/heads/trunk（origin 无同名分支
       review: { verdict: 'PASS', headSha: reviewedSha, patchId: reviewedPatch, patchBase: 'refs/heads/trunk' },
     };
     const res = await restampIfHeadMoved({
-      dir: wt, issue: gated, run: makeMergedRun({ commands, head: rebased, base: 'trunk' }),
+      dir: wt, issue: gated, runCommand: makeMergedRun({ commands, head: rebased, base: 'trunk' }),
       store: async (_dir, patch) => { stored.push(patch); return { ok: true }; },
     });
     // 旧口径在这里返回 { ok:false, code:'REVIEW_STALE', cause:'BASE_FETCH_FAILED' }：它拿 refs/heads/trunk
@@ -1407,7 +1410,7 @@ test('#382 反证：账里基线是 origin/<origin 上没有的分支> 仍 BASE_
       review: { verdict: 'PASS', headSha: reviewedSha, patchId: reviewedPatch, patchBase: 'origin/ghost' },
     };
     const res = await restampIfHeadMoved({
-      dir: wt, issue: gated, run: makeMergedRun({ commands, head: rebased, base: 'trunk' }),
+      dir: wt, issue: gated, runCommand: makeMergedRun({ commands, head: rebased, base: 'trunk' }),
       store: async (_dir, patch) => { stored.push(patch); return { ok: true }; },
     });
     assert.equal(res.ok, false, JSON.stringify(res));
