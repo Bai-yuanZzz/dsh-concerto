@@ -1,4 +1,5 @@
 // #342 知识层多模式检索：lexical 兼容零 embedding、semantic/hybrid 召回与降级、向量 sidecar 缓存自愈。
+import './helpers/coordinate-home.mjs'; // #405：必须第一个 import，把用户级台账落点挪出生产目录
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import {

@@ -1,5 +1,6 @@
 // #337：S3 公开层接线验收用例（设计稿 §7 H3/H5/H7 + §4.3 hash 版本分派 + §8 S3 出口）。
 // 真 git 仓 + 真 worktree：canonical 读合并提交快照，主工作树脏改不污染。
+import './helpers/coordinate-home.mjs'; // #405：必须第一个 import，把用户级台账落点挪出生产目录
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';

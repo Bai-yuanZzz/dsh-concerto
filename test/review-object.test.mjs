@@ -2,6 +2,7 @@
 // 钉住：派审校/审计前副本未提交改动先落成 commitWorktreePending 的 commit（工作区收干净）；
 // 审校草稿（clone 出来的）能看到这些改动；review.sha 绑到该 commit；合并不再产生第二个
 // "issue-N work" 提交（合并前副本已是干净的）。反向证明见「①b 反证」。
+import './helpers/coordinate-home.mjs'; // #405：必须第一个 import，把用户级台账落点挪出生产目录
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';

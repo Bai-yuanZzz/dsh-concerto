@@ -1,5 +1,6 @@
 // #78 谁有资格改谁的 scope：自动采集（@nongate）不得改人工规则的 scope/tags。
 // 判据在 addRule 内部一处，调用点（concerto-experience / tools.js）不各写 if。
+import './helpers/coordinate-home.mjs'; // #405：必须第一个 import，把用户级台账落点挪出生产目录
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, rmSync, readFileSync } from 'node:fs';

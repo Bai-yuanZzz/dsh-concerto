@@ -3,6 +3,7 @@
  * 分支被删后 `ensureWorktree` 又从当前 HEAD 静默开一份空副本 —— 审校就审到空 diff。
  * #238：反过来也不行 —— 台账里「登记过」不是「分支存在过」的证据，只认 reflog 文件与副本目录残留。
  */
+import './helpers/coordinate-home.mjs'; // #405：必须第一个 import，把用户级台账落点挪出生产目录
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync } from 'node:fs';

@@ -1,5 +1,6 @@
 // #336：S2 私有层接入（MdStorePort + ExternalEditIngress）验收用例。
 // 覆盖设计稿 §7 的 H1/H2/H4/H6/H8/H9/H11/H12，以及 S1 低危收口。
+import './helpers/coordinate-home.mjs'; // #405：必须第一个 import，把用户级台账落点挪出生产目录
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';

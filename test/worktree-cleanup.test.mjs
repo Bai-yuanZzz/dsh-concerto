@@ -7,6 +7,7 @@
  *
  * 走真实 git + 真实子进程占用（lib/runner.js 的 runCommand），不做同进程 stub。
  */
+import './helpers/coordinate-home.mjs'; // #405：必须第一个 import，把用户级台账落点挪出生产目录
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, readdirSync } from 'node:fs';

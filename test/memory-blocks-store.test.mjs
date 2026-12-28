@@ -3,6 +3,7 @@
  * 幂等写、I1 无正文、I2 索引/terms 可重建、I6 同根与 logPath 绝对化、bytes/sha256 同源、CLI 入口。
  * 只跑：node --test test/memory-blocks-store.test.mjs
  */
+import './helpers/coordinate-home.mjs'; // #405：必须第一个 import，把用户级台账落点挪出生产目录
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';

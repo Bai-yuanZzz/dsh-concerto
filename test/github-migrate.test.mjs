@@ -1,5 +1,6 @@
 // #300：把未完成本地单迁移为 GitHub Issues —— 筛选、映射、dry-run、apply 回写、幂等、部分失败。
 // 全部用注入的 API 替身（fakeGitHub），不访问真实 GitHub。
+import './helpers/coordinate-home.mjs'; // #405：必须第一个 import，把用户级台账落点挪出生产目录
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';

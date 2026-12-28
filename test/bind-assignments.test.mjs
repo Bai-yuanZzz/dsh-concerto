@@ -1,6 +1,7 @@
 // #64：bindAssignments 消费者 + 标题前缀约定。
 // 钉住：无 botharness → UNAVAILABLE（不伪造成功）、五种标题前缀都识别、
 // 正文提到 #N 不算、dryRun 不绑、绑定时把 repoDir/sessionId 如实转给 scheduler.bind。
+import './helpers/coordinate-home.mjs'; // #405：必须第一个 import，把用户级台账落点挪出生产目录
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createTools } from '../lib/tools.js';

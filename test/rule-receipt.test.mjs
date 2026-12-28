@@ -2,6 +2,7 @@
  * #181 规则层回执必须能核对落点：root / file / total / 注入字符，role 过滤要说清「看到 N / 文件 M」。
  * 视图跟人走（root = 调用方会话工作区），回执不报落点，两个工作区就会对「规则层现状」各说各话。
  */
+import './helpers/coordinate-home.mjs'; // #405：必须第一个 import，把用户级台账落点挪出生产目录
 import assert from 'node:assert/strict';
 import {
   cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync,

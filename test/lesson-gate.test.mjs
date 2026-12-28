@@ -1,4 +1,5 @@
 // #72 教训必须声明归宿：@gate 指向真实判据、@nongate 自动落规则（带额度）、无归宿只计数。
+import './helpers/coordinate-home.mjs'; // #405：必须第一个 import，把用户级台账落点挪出生产目录
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, rmSync, readFileSync, writeFileSync, existsSync } from 'node:fs';

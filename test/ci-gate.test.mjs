@@ -3,6 +3,7 @@
 //   1. CI 侧判定与 `code_constraints check` 是同一个函数 —— 越界 diff 必须红（真 git 仓，不是假数据）；
 //   2. workflow 用的那条入口（env + PR 正文里的写域标记）能把 scope 真的送到判据里；
 //   3. 仓库里已有同名 job 时，本地不再 POST status / 不再报「已补盖」。
+import './helpers/coordinate-home.mjs'; // #405：必须第一个 import，把用户级台账落点挪出生产目录
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';

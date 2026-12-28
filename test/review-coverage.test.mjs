@@ -1,6 +1,7 @@
 // #173 审校覆盖率闸：PASS 建立在「验证命令没真跑成」之上不算 PASS。
 // 审校报告必须含 `TEST-COVERAGE: executed=<n>/<m>`；合并闸解析到 n<m 时
 // verdict 视为 PASS-PARTIAL，不得当 PASS 放行（REVIEW_PARTIAL）。
+import './helpers/coordinate-home.mjs'; // #405：必须第一个 import，把用户级台账落点挪出生产目录
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
