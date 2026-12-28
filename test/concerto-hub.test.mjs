@@ -5,7 +5,7 @@ import { EventEmitter } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, posix, win32 } from 'node:path';
-import { createHub, codexAdapter, resolveCodexCommand } from '../lib/concerto-hub.js';
+import { createHub, codexAdapter, resolveCodexCommand, wakeTextFor } from '../lib/concerto-hub.js';
 import { createHubHttp } from '../lib/concerto-hub-http.js';
 
 function makeTmp(t) {
@@ -22,13 +22,46 @@ function makeAdapter(overrides = {}) {
       calls.probe.push(session.threadId);
       return 'idle';
     },
-    async send({ session, text }) {
-      calls.send.push({ threadId: session.threadId, text });
-      return { ok: true, queuedId: 'q1' };
+    // delivered:'started' 是 #389 之后「真唤醒」的唯一凭据：假适配器要明说自己真把对方跑起来了。
+    async send({ session, wakeText }) {
+      calls.send.push({ threadId: session.threadId, wakeText });
+      return { ok: true, delivered: 'started', queuedId: 'q1' };
     },
     ...overrides,
   };
   return adapter;
+}
+
+// 可控时钟（poke 冷却/上限要按假时间走，不能真的等 60min）
+function makeClock(startISO = '2026-12-28T00:00:00.000Z') {
+  let ms = Date.parse(startISO);
+  return {
+    now: () => new Date(ms).toISOString(),
+    advance: (deltaMs) => { ms += deltaMs; },
+  };
+}
+
+// #389 的 codex 门铃台架：可控时钟 + 只回「入队成功」的 codex adapter（run 不真 spawn）
+function wakeRig(t) {
+  const dir = makeTmp(t);
+  const ws = join(dir, 'workspace');
+  const clock = makeClock();
+  const calls = [];
+  const adapter = codexAdapter({
+    command: 'codex-bin',
+    principal: 'codex',
+    // 判活要让 probe 真的回 idle（不然 sessionStatus=unknown 根本不敲门铃）
+    spawnFn: fakeCodexSpawn([
+      JSON.stringify({ jsonrpc: '2.0', id: 1, result: {} }),
+      JSON.stringify({ jsonrpc: '2.0', id: 2, result: { thread: { turns: [] } } }),
+    ]),
+    run: async (argv) => {
+      calls.push(argv);
+      return { code: 0, stdout: 'Queued message q-1 for thread th-1\n', stderr: '' };
+    },
+  });
+  const hub = createHub({ dir: join(dir, 'hub'), workspaces: [ws], adapters: { codex: adapter }, now: clock.now });
+  return { dir, ws, clock, calls, hub, mailboxFile: join(dir, 'hub', 'mailboxes', 'codex.json') };
 }
 
 async function spawnOne(hub, { workspace, kind = 'fake', mode = 'persistent', threadId = 't-1' } = {}) {
@@ -456,7 +489,7 @@ test('HTTP: auth, initialize -> tools/list -> tools/call, token never echoed', a
   let toolCalls = 0;
   const adapter = makeAdapter({
     async probe() { toolCalls += 1; return 'idle'; },
-    async send() { return { ok: true }; },
+    async send() { return { ok: true, delivered: 'started' }; },
   });
   const hub = createHub({ dir: store, workspaces: [ws], adapters: { fake: adapter } });
   const http = createHubHttp({ hub, clients: { [token]: 'alice' }, host: '127.0.0.1', port: 0 });
@@ -670,12 +703,14 @@ test('codexAdapter: probe maps readThread outcomes; send uses enqueueMessage arg
       return { code: 0, stdout: 'Queued message q-42 for thread th-1\n' };
     },
   });
-  const sent = await adapter.send({ session, text: 'hello there' });
+  const sent = await adapter.send({ session, wakeText: 'wake: 有新信' });
   assert.equal(sent.ok, true);
   assert.equal(sent.queuedId, 'q-42');
-  assert.deepEqual(seen[0], ['codex-bin', 'queue', '--thread', 'th-1', '--message', 'hello there']);
+  // 只入队（#389）：本机没有 drainer，别把「进了队列」报成「已唤醒」
+  assert.equal(sent.delivered, 'queued');
+  assert.deepEqual(seen[0], ['codex-bin', 'queue', '--thread', 'th-1', '--message', 'wake: 有新信']);
 
-  const missing = await adapter.send({ session: { threadId: null }, text: 'x' });
+  const missing = await adapter.send({ session: { threadId: null }, wakeText: 'x' });
   assert.equal(missing.ok, false);
   assert.equal(missing.code, 'THREAD_ID_REQUIRED');
 });
@@ -766,7 +801,7 @@ test('codexAdapter: 用解析出的命令且 ENOENT 文案带查过路径与 CON
       return { code: null, stdout: '', stderr: `spawn ${argv[0]} ENOENT`, spawnError: { code: 'ENOENT', message: `spawn ${argv[0]} ENOENT` } };
     },
   });
-  const res = await adapter.send({ session: { threadId: 'th-1' }, text: 'hi' });
+  const res = await adapter.send({ session: { threadId: 'th-1' }, wakeText: 'wake: 有新信' });
   assert.equal(seen[0][0], resolvedBin);
   assert.equal(res.ok, false);
   // reason 保留原始报错；诊断（查过哪些路径、怎么显式指定）只作为 hint 附加
@@ -791,7 +826,7 @@ test('#351 spawn 诊断按事件源判：stderr 里出现 ENOENT 字样但无 sp
     platform: 'win32',
     run: async () => ({ code: 1, stdout: '', stderr: 'thread abc not found: ENOENT (rollout missing)' }),
   });
-  const res = await adapter.send({ session: { threadId: 'th-1' }, text: 'hi' });
+  const res = await adapter.send({ session: { threadId: 'th-1' }, wakeText: 'wake: 有新信' });
   assert.equal(res.ok, false);
   // codex 自己的报错原样留下，不被当成 spawn 失败去拼「查过哪些路径」
   assert.match(res.reason, /rollout missing/);
@@ -952,7 +987,7 @@ test('#351 win32 .cmd/.ps1 边界：明确拒绝并给 reason，不假装可执�
     spawnFn: () => { spawned += 1; throw new Error('不该走到 spawn'); },
     run: async () => { spawned += 1; return { code: 0, stdout: '', stderr: '' }; },
   });
-  const sent = await adapter.send({ session: { threadId: 'th-1' }, text: 'hi' });
+  const sent = await adapter.send({ session: { threadId: 'th-1' }, wakeText: 'wake: 有新信' });
   assert.equal(sent.ok, false);
   assert.equal(sent.code, 'CODEX_CMD_NOT_EXECUTABLE');
   assert.match(sent.reason, /codex\.cmd/);
@@ -968,7 +1003,101 @@ test('#351 win32 .cmd/.ps1 边界：明确拒绝并给 reason，不假装可执�
     platform: 'linux',
     run: async () => ({ code: 0, stdout: 'Queued message q-9 for thread th-1\n', stderr: '' }),
   });
-  assert.equal((await posixAdapter.send({ session: { threadId: 'th-1' }, text: 'x' })).ok, true);
+  assert.equal((await posixAdapter.send({ session: { threadId: 'th-1' }, wakeText: 'x' })).ok, true);
+});
+
+test('#389 ① 门铃只发短口令：--message 含 msgId、不含正文、<200 字', async (t) => {
+  const { ws, hub, calls } = wakeRig(t);
+  const { address } = await spawnOne(hub, { workspace: ws, kind: 'codex', threadId: 'th-1' });
+  const body = `正文不该进队列：${'很长的正文。'.repeat(40)}结尾标记`;
+  const res = await hub.tools.session_send({ address, text: body }, 'alice');
+  assert.equal(calls.length, 1, '应真调一次 adapter.send');
+  const argv = calls[0];
+  const wake = argv[argv.indexOf('--message') + 1];
+  assert.equal(argv[0], 'codex-bin');
+  assert.ok(wake.includes(res.messageId), `口令必须带 msgId：${wake}`);
+  assert.equal(wake.includes('结尾标记'), false, `口令不该搬运正文：${wake}`);
+  assert.ok(wake.length < 200, `口令要短，实得 ${wake.length} 字`);
+  // 纯函数口径：msgId 进、正文不进
+  const direct = wakeTextFor({ id: 'm-77', text: body });
+  assert.ok(direct.includes('m-77') && !direct.includes('结尾标记'), direct);
+});
+
+test('#389 ② 只入队不谎报唤醒：awakened:false + queuedOnly:true + wakeError.code=NO_DRAINER', async (t) => {
+  const { ws, hub } = wakeRig(t);
+  const { address } = await spawnOne(hub, { workspace: ws, kind: 'codex', threadId: 'th-1' });
+  const res = await hub.tools.session_send({ address, text: '正文留在信箱里' }, 'alice');
+  assert.equal(res.ok, true);
+  assert.equal(res.queued, true, '信已落信箱');
+  assert.equal(res.queuedOnly, true);
+  assert.equal(res.awakened, false, '入队成功不等于已唤醒');
+  assert.equal(res.wakeError.code, 'NO_DRAINER');
+  assert.equal(res.sessionStatus, 'idle');
+  // 正文没进队列，但确实还在信箱里（口令短 ≠ 信丢了）
+  const inbox = await hub.tools.session_inbox({}, 'codex');
+  assert.equal(inbox.messages[0].text, '正文留在信箱里');
+});
+
+test('#389 ③ 冷却期内重复投递不再敲 adapter，冷却期满才放行', async (t) => {
+  const { ws, hub, calls, clock } = wakeRig(t);
+  const { address } = await spawnOne(hub, { workspace: ws, kind: 'codex', threadId: 'th-1' });
+  const first = await hub.tools.session_send({ address, text: 'hi', idempotencyKey: 'k' }, 'alice');
+  assert.equal(calls.length, 1);
+
+  clock.advance(60_000); // 1min < 第 1 次之后的 5min 冷却
+  const second = await hub.tools.session_send({ address, text: 'hi', idempotencyKey: 'k' }, 'alice');
+  assert.equal(second.duplicate, true);
+  assert.equal(second.messageId, first.messageId);
+  assert.equal(calls.length, 1, '冷却期内第二次不调 adapter');
+  assert.equal(second.awakened, false);
+  assert.equal(second.queuedOnly, true);
+  assert.equal(second.wakeError.code, 'POKE_COOLDOWN');
+
+  clock.advance(4 * 60_000 + 1); // 累计 5min01s，过了第 1 次之后的冷却
+  const third = await hub.tools.session_send({ address, text: 'hi', idempotencyKey: 'k' }, 'alice');
+  assert.equal(calls.length, 2, '冷却期满后允许再戳一次');
+  assert.equal(third.duplicate, true);
+});
+
+test('#389 ④ 戳满 4 次后账本 exhausted，之后不再调 adapter', async (t) => {
+  const { ws, hub, calls, clock, mailboxFile } = wakeRig(t);
+  const { address } = await spawnOne(hub, { workspace: ws, kind: 'codex', threadId: 'th-1' });
+  const first = await hub.tools.session_send({ address, text: 'hi', idempotencyKey: 'k' }, 'alice');
+  assert.equal(calls.length, 1);
+  // 冷却 1→5min、2→15min、3→60min：每次等满再投，恰好放行第 2/3/4 次
+  for (const waitMs of [5 * 60_000, 15 * 60_000, 60 * 60_000]) {
+    clock.advance(waitMs);
+    const again = await hub.tools.session_send({ address, text: 'hi', idempotencyKey: 'k' }, 'alice');
+    assert.equal(again.messageId, first.messageId);
+  }
+  assert.equal(calls.length, 4, '第 1–4 次每次都真戳');
+  const entry = JSON.parse(readFileSync(mailboxFile, 'utf8')).pokes[first.messageId];
+  assert.equal(entry.pokeCount, 4);
+  assert.equal(entry.exhausted, true, '第 4 次之后账本要标 exhausted');
+
+  clock.advance(61 * 60_000); // 就算冷却早已过，也不该再戳
+  const stopped = await hub.tools.session_send({ address, text: 'hi', idempotencyKey: 'k' }, 'alice');
+  assert.equal(calls.length, 4, 'exhausted 之后不该再调 adapter');
+  assert.equal(stopped.awakened, false);
+  assert.equal(stopped.wakeError.code, 'POKE_EXHAUSTED');
+});
+
+test('#389 ⑤ session_inbox 读即 ack：账本落 ackedAt，已读的信不再戳', async (t) => {
+  const { ws, hub, calls, clock, mailboxFile } = wakeRig(t);
+  const { address } = await spawnOne(hub, { workspace: ws, kind: 'codex', threadId: 'th-1' });
+  const first = await hub.tools.session_send({ address, text: 'hi', idempotencyKey: 'k' }, 'alice');
+  assert.equal(JSON.parse(readFileSync(mailboxFile, 'utf8')).pokes[first.messageId].ackedAt, undefined);
+
+  const inbox = await hub.tools.session_inbox({}, 'codex');
+  assert.equal(inbox.messages.length, 1);
+  const entry = JSON.parse(readFileSync(mailboxFile, 'utf8')).pokes[first.messageId];
+  assert.ok(entry.ackedAt, '读后账本必须记 ackedAt');
+  assert.equal(entry.pokeCount, 1, 'ack 不该抹掉戳过的次数');
+
+  clock.advance(200 * 60_000);
+  const again = await hub.tools.session_send({ address, text: 'hi', idempotencyKey: 'k' }, 'alice');
+  assert.equal(calls.length, 1, '已读的信不再戳');
+  assert.equal(again.wakeError.code, 'ALREADY_ACKED');
 });
 
 test('#351/#353 docs: Codex 接入一节含 config.toml、--approve-for-me、--codex-agent、CONCERTO_CODEX_BIN、三种回执形状', () => {
