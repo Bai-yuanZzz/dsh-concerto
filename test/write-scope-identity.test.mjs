@@ -7,7 +7,7 @@
 // 所以闸在台账的唯一落盘入口（`applyIssuePatch` 的 `writeScopeGate`），本文件的 ① ② 两条
 // 就是「换一扇门再来」的反证。
 // 反证映射：删掉 store 的 `writeScopeGate` 身份判断 ⇒ 第 1、2、①、② 条红；
-// 删掉 `body.writeScopeAudit = …` 那一行 ⇒ 第 3、④ 条红；去掉 `MAX_WRITE_SCOPE_AUDIT` 的 slice ⇒ ④ 红。
+// 删掉 `body.writeScopeAudit = …` 那一行 ⇒ 第 3、②、⑤ 条红；去掉 `MAX_WRITE_SCOPE_AUDIT` 的 slice ⇒ 条数上限那条红。
 import './helpers/coordinate-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -283,7 +283,7 @@ test('同值改写不留痕（消噪声）；显式理由允许不改值只补�
 // `JUDGE_INPUT_FIELDS`，第一条就红。反证映射：
 //   从 JUDGE_INPUT_FIELDS 删掉 declaredDeletes ⇒ 第 1、2、①、② 条红；
 //   把 writeScopeGate 的 changed 改回只看 write_scope/folders ⇒ ① 条红；
-//   把 `if (!prev) return null` 加回去 ⇒ ③ 条红。
+//   把 `if (!prev) return null` 挪到身份判断**之前** ⇒ ③ 条红；删掉那行 ⇒ ④ 条红（干净新单带 trail）。
 // =====================================================================================
 test('判据输入清单与引擎入参对账：引擎多读一个 opts 键，这张表不跟上就红（#398）', async () => {
   // 从引擎源码把「它从 opts 里读什么」抄回来 —— 反查锚点是构造处，不是注释、不是记忆。
@@ -376,6 +376,59 @@ test('③ 子会话 submit 新单自带 write_scope:["**"] ⇒ 拒（新行也�
     });
     assert.notEqual(good?.ok, false, JSON.stringify(good));
     assert.deepEqual((await getIssue(dir, '3963')).write_scope, ['lib/**']);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+// #398 审校 MEDIUM：首次声明不是「改动」。留痕同时是合并闸的篡改信号（`lib/tools-merge.js` 见
+// `writeScopeAudit` 就喊「判据输入在合并前被改过 N 次」），每张干净新单都带一条 trail 等于每单都喊。
+test('④ 首次声明不留痕：主管备干净新单 ⇒ writeScopeAudit 为空（#398 审校）', async () => {
+  const dir = await makeRepo();
+  try {
+    const before = await getIssue(dir, '3961');
+    assert.equal(before.writeScopeAudit, undefined, `干净新单本来就没有 trail，实际 ${JSON.stringify(before.writeScopeAudit)}`);
+    const out = await prepareIssue({
+      dir, runCommand, agent: ROOT.agent,
+      issue: { id: '3964', title: '干净新单', body: '', write_scope: ['lib/**'] },
+    });
+    assert.notEqual(out?.ok, false, JSON.stringify(out));
+    const row = await getIssue(dir, '3964');
+    assert.deepEqual(row.write_scope, ['lib/**'], '判据输入照常落盘');
+    assert.equal(row.writeScopeAudit, undefined,
+      `首次声明不许留痕（合并闸会把它读成「判据输入被改过」）：${JSON.stringify(row.writeScopeAudit)}`);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('⑤ 已有行改判据输入照样逐笔 +1（首次不留痕没把留痕整条关掉）', async () => {
+  const dir = await makeRepo();
+  try {
+    assert.equal((await getIssue(dir, '3961')).writeScopeAudit, undefined, '前提：干净新单没有 trail');
+    await setAction({ deps, dir, exec: ROOT, args: { id: '3961', write_scope: ['lib/**', 'docs/**'] } });
+    assert.equal((await getIssue(dir, '3961')).writeScopeAudit.length, 1, '第一笔真改动要留痕');
+    await setAction({ deps, dir, exec: ROOT, args: { id: '3961', declaredDeletes: ['docs/gone.md'] } });
+    const row = await getIssue(dir, '3961');
+    assert.equal(row.writeScopeAudit.length, 2, `第二笔也要留痕，实际 ${JSON.stringify(row.writeScopeAudit)}`);
+    assert.deepEqual(row.writeScopeAudit.at(-1).fields, ['declaredDeletes']);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('⑥ declaredDeletes 归一后为空 ⇒ 拒写（不许静默写成 [] 还说已更新）', async () => {
+  const dir = await makeRepo();
+  try {
+    const before = await getIssue(dir, '3961');
+    const out = await setAction({ deps, dir, exec: ROOT, args: { id: '3961', declaredDeletes: '.' } });
+    assert.equal(out.ok, false, JSON.stringify(out));
+    assert.equal(out.code, 'DECLARED_DELETES_EMPTY');
+    assert.match(out.report ?? '', /declaredDeletes/, '回执要点名被清空的字段');
+    assert.doesNotMatch(out.report ?? '', /已更新/, '被拒就不许说已更新');
+    assert.deepEqual(await getIssue(dir, '3961'), before, '被拒的那笔不落盘');
+    // 显式清空仍允许（那是用户的意思，不是归一化丢的）
+    await setAction({ deps, dir, exec: ROOT, args: { id: '3961', declaredDeletes: [] } });
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
