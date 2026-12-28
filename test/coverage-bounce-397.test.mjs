@@ -16,16 +16,21 @@ import './helpers/coordinate-home.mjs';
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runCommand } from '../lib/runner.js';
-import { prepareIssue } from '../lib/concerto-dispatch.js';
+import { mergeWorkspace as rawMergeWorkspace, prepareIssue } from '../lib/concerto-dispatch.js';
 import { getIssue, upsertIssue } from '../lib/concerto-store.js';
 import { clearMarks, markChild } from '../lib/session-roles.js';
 import { authorizeWorkspace, unauthorizeWorkspace } from '../lib/concerto-workspaces.js';
 import { createChildEnd } from '../lib/index-child-end.js';
 import { parseTestCoverage } from '../lib/concerto-review-parse.js';
+import { ROOT_AGENT } from './helpers/root-agent.mjs';
+import { gitDouble } from './git-double.mjs';
+
+// #326：skip* 身份闸只认根会话；本文件测的是缺行语义，统一以主 Agent 身份调。
+const mergeWorkspace = (opts) => rawMergeWorkspace({ agent: ROOT_AGENT, ...opts });
 
 const REPORT_NO_COVERAGE = '问题：无\n做法：看过 diff\nVERDICT: PASS';
 const REPORT_WITH_COVERAGE = '问题：无\n做法：看过 diff\nTEST-COVERAGE: executed=2/2\nVERDICT: PASS';
@@ -191,8 +196,20 @@ test('#397 第二次仍缺行：按现行为落 verdict 并记 unresolved，回�
     assert.equal(sent.length, 1, `不许反复回冲：${JSON.stringify(sent)}`);
 
     // 合并闸的拒绝文案要承认「已经试过一次」——否则人以为没人管过。
-    const src = readFileSync(new URL('../lib/concerto-gates-merge.js', import.meta.url), 'utf8');
-    assert.match(src, /已尝试回冲一次/, 'REVIEW_NO_COVERAGE 文案缺回冲说明');
+    // 这里**真跑那道闸**，回冲痕迹用的就是上面这次结算真写进台账的那份：以前只
+    // `readFileSync` 断源码里有没有那句话，源码有字就绿 —— 于是「闸读的是归一化 review 的
+    // bounce（normalizeReview 是白名单，没有这个字段，条件恒 false）」这条死代码照样拿绿卡。
+    const merged = await mergeWorkspace({
+      issue: {
+        id: issueId, worktree, write_scope: ['**'], status: 'REVIEW',
+        review: { verdict: 'PASS', by: 'r1', at: new Date().toISOString(), report: REPORT_NO_COVERAGE, bounce: row.review.bounce },
+      },
+      dir,
+      runCommand: gitDouble({ issueId, dir }),
+      skipAudit: true,
+    });
+    assert.equal(merged.code, 'REVIEW_NO_COVERAGE', `缺行仍要按 REVIEW_NO_COVERAGE 拒：${JSON.stringify(merged)}`);
+    assert.match(String(merged.reason), /已尝试回冲一次/, `回执要点出已经试过一次：${merged.reason}`);
   } finally {
     await cleanup(dir);
   }
