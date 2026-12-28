@@ -266,6 +266,8 @@ Claude Desktop 等客户端配置示例：
 }
 ```
 
+本机 hub（MCP over HTTP，codex 会话登记）：`CONCERTO_HUB_TOKEN=<token> node scripts/concerto-hub-codex-register.mjs --workspace <工作区> --hub-url http://127.0.0.1:<port>` —— 从 `~/.codex/sessions/**/rollout-*.jsonl` 的首行 `session_meta` 按 `cwd` 发现 threadId 并 `session_spawn`（加 `--dry` 只打印将登记谁、不发请求；见 `docs/mcp-a2a-design.md` 8.6）。
+
 ## 复用与边界
 
 - 派单 / 台账 / 记忆 / 规则 / PR / 面板都在 `lib/` 内（`concerto-*` 模块）；宿主接缝集中在 `lib/index.js` 的装配、`lib/adapters/*`（执行器）与 `lib/client.js`（前端槽位注入）。
