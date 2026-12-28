@@ -11,14 +11,15 @@
 import './helpers/coordinate-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setAction, writeScopeNotLanded } from '../lib/tools-concerto-set.js';
 import { prepareIssue } from '../lib/concerto-dispatch.js';
 import { recordLedger } from '../lib/concerto-dispatch-send.js';
-import { consumedWriteScope, deriveWriteScope, getIssue } from '../lib/concerto-store.js';
+import { JUDGE_INPUT_FIELDS, consumedWriteScope, deriveWriteScope, getIssue, judgeInputsOf } from '../lib/concerto-store.js';
+import { checkDiff } from '../lib/constraint-engine.js';
 import { scopesOfIssue } from '../lib/concerto-tool-gate.js';
 import { markChild, unmarkChild } from '../lib/session-roles.js';
 import { runCommand } from '../lib/runner.js';
@@ -271,6 +272,110 @@ test('同值改写不留痕（消噪声）；显式理由允许不改值只补�
     const capped = await getIssue(dir, '3961');
     assert.equal(capped.writeScopeAudit.length, 20, `trail 要有上限，实际 ${capped.writeScopeAudit.length}`);
     assert.deepEqual(capped.writeScopeAudit.at(-1).to, ['lib20/**'], '丢的是最旧的，留的是最近一次');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+// =====================================================================================
+// #398：`declaredDeletes` 也是判据输入。白名单漂移过两次（`bounce`、`declaredDeletes`），
+// 所以这里不只测行为，还从**判据引擎的入参构造处**反查清单：引擎新读一个键、谁忘了并进
+// `JUDGE_INPUT_FIELDS`，第一条就红。反证映射：
+//   从 JUDGE_INPUT_FIELDS 删掉 declaredDeletes ⇒ 第 1、2、①、② 条红；
+//   把 writeScopeGate 的 changed 改回只看 write_scope/folders ⇒ ① 条红；
+//   把 `if (!prev) return null` 加回去 ⇒ ③ 条红。
+// =====================================================================================
+test('判据输入清单与引擎入参对账：引擎多读一个 opts 键，这张表不跟上就红（#398）', async () => {
+  // 从引擎源码把「它从 opts 里读什么」抄回来 —— 反查锚点是构造处，不是注释、不是记忆。
+  const src = await readFile(new URL('../lib/constraint-engine.js', import.meta.url), 'utf8');
+  const engineKeys = [...new Set([...src.matchAll(/opts\??\.([A-Za-z_$][\w$]*)/g)].map((m) => m[1]))]
+    // 这三个不是台账字段：规则集 / 基线 / 对比目标由调用方给，写域闸与留痕不管它们。
+    .filter((k) => !['constraints', 'base', 'head'].includes(k));
+  const tableKeys = Object.keys(judgeInputsOf({}));
+  assert.deepEqual(engineKeys.sort(), tableKeys.sort(),
+    `判据引擎读了 ${engineKeys.join(',')}，JUDGE_INPUT_FIELDS 派生出的是 ${tableKeys.join(',')}`);
+  // 双向：表里每个判据键都得真被 judgeInputsOf 派生（少一个字段 = 少一道闸）。
+  assert.deepEqual([...JUDGE_INPUT_FIELDS].sort(), ['declaredDeletes', 'folders', 'write_scope'],
+    '清单少一个字段 = 少一道闸');
+});
+
+test('declaredDeletes 经 judgeInputsOf 真进判据：不声明 ⇒ 告警，声明了 ⇒ 放行（#398）', async () => {
+  const dir = await makeRepo();
+  try {
+    await mkdir(join(dir, 'docs'), { recursive: true });
+    await writeFile(join(dir, 'docs', 'gone.md'), 'x\n');
+    execFileSync('git', ['-C', dir, 'add', '-A'], { encoding: 'utf8' });
+    execFileSync('git', ['-C', dir, 'commit', '-qm', 'add docs'], { encoding: 'utf8' });
+    await rm(join(dir, 'docs', 'gone.md'));
+    // 写域盖住这份文件，判据里只剩「删了没声明」这一条在说话。
+    const row = { write_scope: ['docs/**'] };
+    const miss = await checkDiff(dir, judgeInputsOf(row));
+    assert.equal(miss.verdict, 'WARN', `没声明的删除必须被点出来：${JSON.stringify(miss)}`);
+    assert.ok(miss.hits.some((h) => h.id === 'delete-not-declared' && h.path === 'docs/gone.md'), JSON.stringify(miss.hits));
+    // 声明了（且写法不规范：`./docs/./gone.md`）⇒ 同一条路径必须认出来，两条腿同一份归一。
+    const declared = await checkDiff(dir, judgeInputsOf({ ...row, declaredDeletes: ['./docs/./gone.md'] }));
+    assert.equal(declared.verdict, 'PASS', `声明过的删除不该被点：${JSON.stringify(declared)}`);
+    // 声明只豁免「删了没声明」这一条，越界那条照旧 FAIL（两份判据各管各的）。
+    const outside = await checkDiff(dir, judgeInputsOf({ write_scope: ['lib/**'], declaredDeletes: ['./docs/gone.md'] }));
+    assert.equal(outside.verdict, 'FAIL', JSON.stringify(outside));
+    assert.ok(!outside.hits.some((h) => h.id === 'delete-not-declared'), JSON.stringify(outside.hits));
+    assert.ok(outside.hits.some((h) => h.id === 'outside-write-scope'), JSON.stringify(outside.hits));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('① 子会话给 declaredDeletes 加一条 ⇒ 拒，台账与留痕都不动（#398）', async () => {
+  const dir = await makeRepo();
+  try {
+    const before = await getIssue(dir, '3961');
+    const out = await setAction({ deps, dir, exec: CHILD, args: { id: '3961', declaredDeletes: ['docs/gone.md'] } });
+    assert.equal(out.ok, false, JSON.stringify(out));
+    assert.equal(out.code, 'WRITE_SCOPE_IDENTITY_UNKNOWN');
+    assert.match(out.report ?? '', /declaredDeletes/, '回执要点名被拒的字段');
+    assert.doesNotMatch(out.report ?? '', /已更新/, '被拒就不许说已更新');
+    assert.deepEqual(await getIssue(dir, '3961'), before, '整笔没落盘（declaredDeletes 与留痕都不许动）');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('② 主管加 declaredDeletes ⇒ 放行，留痕 fields 点名它并记 from/to（#398）', async () => {
+  const dir = await makeRepo();
+  try {
+    const out = await setAction({
+      deps, dir, exec: ROOT,
+      args: { id: '3961', declaredDeletes: ['./docs/gone.md', 'lib\\old.js'] },
+    });
+    assert.match(out.report ?? '', /已更新 issue #3961/, JSON.stringify(out));
+    const row = await getIssue(dir, '3961');
+    assert.deepEqual(row.declaredDeletes, ['docs/gone.md', 'lib/old.js'], '路径归一只有一份（与写域同源）');
+    const last = row.writeScopeAudit.at(-1);
+    assert.deepEqual(last.fields, ['declaredDeletes'], '留痕要说清这一笔记的是哪个判据输入');
+    assert.deepEqual(last.declaredDeletes, { from: [], to: ['docs/gone.md', 'lib/old.js'] });
+    assert.equal(last.by, 'root-396');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('③ 子会话 submit 新单自带 write_scope:["**"] ⇒ 拒（新行也过闸，#398）', async () => {
+  const dir = await makeRepo();
+  try {
+    const bad = await prepareIssue({
+      dir, runCommand, agent: CHILD.agent,
+      issue: { id: '3962', title: '自带全放行写域', body: '', write_scope: ['**'] },
+    });
+    assert.equal(bad?.ok, false, `新行首次声明也要主 Agent 身份：${JSON.stringify(bad)}`);
+    assert.equal(bad.code, 'WRITE_SCOPE_IDENTITY_UNKNOWN');
+    assert.ok(!(await getIssue(dir, '3962')), '台账里不许留下这单');
+    // 反证：主管同样备单照常放行（别把这道闸做成谁都备不了单）。
+    const good = await prepareIssue({
+      dir, runCommand, agent: ROOT.agent,
+      issue: { id: '3963', title: '主管备单', body: '', write_scope: ['lib/**'] },
+    });
+    assert.notEqual(good?.ok, false, JSON.stringify(good));
+    assert.deepEqual((await getIssue(dir, '3963')).write_scope, ['lib/**']);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
