@@ -1,97 +1,160 @@
-// #98：条数漂移扫描的历史快照口径 —— CHANGELOG / implementation-plan 记录「当时」的事实，
-// 不随引擎条数漂移；README 等描述当前状态的文档仍要扫。钉的是扫描器自己，不是文档。
+// #407：内置判据的条数是派生值，只在一处算出来（`lib/constraint-defs.js` 的 COUNT_SOURCES =
+// BUILTIN 与各 defs 模块的 length）。文档里写的是标记区间
+//   <!-- constraints:count -->N<!-- /constraints:count -->
+// 由 `npm run sync:constraints` 重写。原先「40 条」被手抄在 10 个文件里：#403 与 #404 并行各加一条
+// 判据、各自把 40 改成 41，两单都合进来真实条数是 42 —— 谁后合谁被测试闸拒。本文件钉三件事：
+//   1. 全仓每个标记区间的值 == 真实条数（不一致就直接告诉你跑哪条命令）；
+//   2. 标记之外不许再有手抄的「内置/判据 …… N 条」（下一个人抄数字的入口就是漂移入口）；
+//   3. 附录 A 的判据行集合 == BUILTIN（加判据忘补行由脚本补、由这里对账）。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { HISTORICAL_COUNT_DOCS, SKIP_DIRS, countDriftIn } from '../scripts/self-check-constraints.mjs';
-import { BUILTIN } from '../lib/constraint-defs.js';
-import { DEFS_CORE } from '../lib/constraint-defs-core.js';
-import { INJECTION_DEFS } from '../lib/constraint-defs-injection.js';
-import { CHANGELOG_DEFS } from '../lib/constraint-defs-changelog.js';
-import { BLAME_DEFS } from '../lib/constraint-defs-blame.js';
-import { RULES_DEFS } from '../lib/constraint-defs-rules.js';
-import { DOCS_DEFS } from '../lib/constraint-defs-docs.js';
+import { BUILTIN, COUNT_SOURCES } from '../lib/constraint-defs.js';
+import {
+  APPENDIX_DOC, COUNT_KEYS, HISTORICAL_COUNT_DOCS, SKIP_DIRS, SYNC_COMMAND,
+  appendMissingRows, appendixIds, applyCounts, countProblems, findUnmarkedCounts, markersIn, scanCounts,
+} from '../lib/constraint-count-sync.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '..');
+const read = (path) => readFileSync(join(ROOT, ...path.split('/')), 'utf8');
+const HINT = `修法：运行 \`${SYNC_COMMAND}\``;
 
-test('#287 扫描排除项：历史/现行状态目录都要跳过扫描', () => {
-  assert.ok(SKIP_DIRS.has('.coordinate') && SKIP_DIRS.has('.Concerto'), '历史/现行状态目录都要跳过扫描');
-});
-
-test('#98 历史快照：真实 CHANGELOG 里的「内置 13 条」不算漂移', () => {
-  const text = readFileSync(join(ROOT, 'CHANGELOG.md'), 'utf8');
-  assert.ok(/内置\s*13\s*条/.test(text), '前提：CHANGELOG 里确实还留着 13 条的历史记录（若被改写，先修这个前提再谈豁免）');
-  assert.equal(countDriftIn('CHANGELOG.md', text, 14).length, 0);
-});
-
-test('#98 历史快照：docs/implementation-plan.md 同样豁免', () => {
-  const text = readFileSync(join(ROOT, 'docs', 'implementation-plan.md'), 'utf8');
-  assert.ok(/内置\s*13\s*条/.test(text), '前提：implementation-plan 里仍是立项时的 13 条');
-  assert.equal(countDriftIn('docs/implementation-plan.md', text, 14).length, 0);
-});
-
-test('#98 当前状态文档：README 里写错条数 → 仍算漂移', () => {
-  const problems = countDriftIn('README.md', '本插件内置 13 条判据。', 14);
-  assert.equal(problems.length, 1);
-  assert.equal(problems[0].got, 13);
-  assert.equal(problems[0].want, 14);
-});
-
-test('#98 当前状态文档：README 条数正确 → 不报', () => {
-  assert.equal(countDriftIn('README.md', '本插件内置 14 条判据。', 14).length, 0);
-});
-
-test('#98 真仓现状：README / 附录 A / lib 源码注释与 BUILTIN.length 一致，零漂移', () => {
-  // #142：期望值取 BUILTIN.length，不再写死条数 —— 加一条判据不该让这条用例跟着改。
-  // #165：lib/*.js 必须一起扫 —— 文件清单漏了源码，`内置 16 条` 才能在条数改成 17 后继续活在 lib 里。
-  const n = BUILTIN.length;
-  const lib = readdirSync(join(ROOT, 'lib'))
-    .filter((name) => name.endsWith('.js'))
-    .map((name) => `lib/${name}`);
-  for (const path of ['README.md', 'docs/constraints.template.md', 'docs/scheduling-architecture.md', 'ARCHITECTURE.md', ...lib]) {
-    const text = readFileSync(join(ROOT, ...path.split('/')), 'utf8');
-    assert.deepEqual(countDriftIn(path, text, n), [], `${path} 应与 BUILTIN.length=${n} 一致`);
+test('#407 标记键表与 COUNT_SOURCES 同源（键漂了就等于有条数没人写）', () => {
+  assert.deepEqual([...COUNT_KEYS].sort(), Object.keys(COUNT_SOURCES).sort());
+  assert.equal(COUNT_SOURCES.total, BUILTIN.length);
+  for (const [key, n] of Object.entries(COUNT_SOURCES)) {
+    assert.ok(Number.isInteger(n) && n > 0, `COUNT_SOURCES.${key} 不是正整数：${n}`);
   }
 });
 
-test('#165 分类条数注释：模块头部与 lib/constraint-defs.js 汇总层都写对「本模块 N 条」', () => {
-  // countDriftIn 只认「内置 N 条」，扫不到「载体类 2 条 / 汇总层分五份」这类分类口径；
-  // 这里按各模块自己的实际条数钉住，加一条判据却没改头部/汇总注释就会红。
-  // 写成仓内相对路径（`lib/…`）而不是裸文件名：test/infer-folders.test.mjs 会把这些引号里的
-  // 路径当成「条数闸扫描清单」逐个查真实存在性，裸名在根目录查不到会被判清单漂了。
+test('#407 全仓：标记区间 == 真实条数，且没有标记之外的条数文本', () => {
+  const { files, problems } = scanCounts(ROOT, COUNT_SOURCES);
+  // 前提：真的扫到了文件。walk 静默返回空数组时「零问题」是假绿，这里先钉住。
+  assert.ok(files.length >= 100, `条数扫描只扫到 ${files.length} 个文件，扫描树塌了`);
+  assert.deepEqual(
+    problems.map((p) => `${p.path}:${p.line} ${p.message}`),
+    [],
+    `条数漂移 ${problems.length} 处。${HINT}`,
+  );
+});
+
+test('#407 失败信息必须指路：漂移报告里带出要跑的命令', () => {
+  // 只报「两个数字不等」等于让下一个人去翻 10 个文件；报告里必须有那条命令。
+  const stale = '本插件内置 <!-- constraints:count -->13<!-- /constraints:count --> 条判据。';
+  const [problem] = countProblems('README.md', stale, { total: 14 });
+  assert.equal(problem.kind, 'stale');
+  assert.match(problem.message, /13/);
+  assert.match(problem.message, /14/);
+  assert.ok(problem.message.includes(SYNC_COMMAND), `漂移报告里没有「${SYNC_COMMAND}」：${problem.message}`);
+  const [unmarked] = countProblems('README.md', '本插件内置 13 条判据。', { total: 14 });
+  assert.equal(unmarked.kind, 'unmarked');
+  assert.ok(unmarked.message.includes(SYNC_COMMAND), `手抄条数的报告里没有「${SYNC_COMMAND}」：${unmarked.message}`);
+});
+
+test('#407 幂等：值对了就不动一个字节，值错了只改标记里的数字', () => {
+  // 已同步的真实文档：跑一遍必须原文返回（否则连跑两次第二次会有 diff）。
+  for (const path of ['README.md', 'docs/scheduling-architecture.md', 'lib/concerto-constraints.js']) {
+    const text = read(path);
+    const once = applyCounts(text, COUNT_SOURCES);
+    assert.deepEqual(once.changes, [], `${path} 的标记值与 COUNT_SOURCES 不一致，先跑 ${SYNC_COMMAND}`);
+    assert.equal(once.text, text);
+  }
+  // 造一份错的：只有标记区间里的数字变，标记本身与上下文一个字不动。
+  const before = '内置 <!-- constraints:count -->13<!-- /constraints:count --> 条；模块 <!-- constraints:count:core -->2<!-- /constraints:count --> 条。';
+  const after = '内置 <!-- constraints:count -->40<!-- /constraints:count --> 条；模块 <!-- constraints:count:core -->12<!-- /constraints:count --> 条。';
+  const once = applyCounts(before, { total: 40, core: 12 });
+  assert.equal(once.text, after);
+  assert.equal(once.changes.length, 2);
+  // 再来一次：零改动、零 changes（幂等的定义）。
+  const twice = applyCounts(once.text, { total: 40, core: 12 });
+  assert.equal(twice.text, once.text);
+  assert.deepEqual(twice.changes, []);
+});
+
+test('#407 未知标记键立刻报错，不静默跳过（打错键名等于那个数字永远没人写）', () => {
+  assert.throws(
+    () => applyCounts('<!-- constraints:count:totle -->40<!-- /constraints:count -->', COUNT_SOURCES),
+    /totle/,
+  );
+});
+
+test('#407 手抄的条数落网：标记之外、历史快照例外', () => {
+  const unmarked = (path, text) => findUnmarkedCounts(path, text).map((u) => u.text);
+  assert.equal(unmarked('README.md', '本插件内置 13 条判据。').length, 1);
+  // 加粗变体与「内置默认判据集（v1，N 条）」这种插话也要落网（附录 A 的标题就是这形状）。
+  assert.equal(unmarked('README.md', '- 内置判据 **13 条**（…）').length, 1);
+  assert.equal(unmarked('docs/x.md', '**附录 A：内置默认判据集（v1，13 条）**').length, 1);
+  assert.equal(unmarked('docs/x.md', '三层判据（判据 13 条 + 项目层）').length, 1);
+  // 标记区间里的数字不算手抄（整段抹掉后再扫）。
+  assert.deepEqual(unmarked('README.md', '本插件内置 <!-- constraints:count -->13<!-- /constraints:count --> 条判据。'), []);
+  // 历史快照：CHANGELOG.md 当年发布的就是 13 条，逼它改当前值等于伪造历史。
+  assert.deepEqual(unmarked('CHANGELOG.md', '三层判据（内置 13 条 BUILTIN + …）'), []);
+  // 与判据无关的条数不许误伤（README 的容量说明、台账条数这类）。
+  assert.deepEqual(unmarked('README.md', '单个代码库上限 500 条；台账保留最近 20 条'), []);
+});
+
+test('#98 口径表：历史快照就这三个，白名单不许无声膨胀', () => {
+  // 新增一条的理由必须写成「记的是当时的事实」，而不是「改起来麻烦」。
+  // docs/rules-injection-classify.md 是 #280 的台账现场（44/28/16/40 那串数就是当场的数）。
+  assert.deepEqual([...HISTORICAL_COUNT_DOCS].sort(), [
+    'CHANGELOG.md',
+    'docs/implementation-plan.md',
+    'docs/rules-injection-classify.md',
+  ]);
+});
+
+test('#287 扫描排除项：工作区状态目录不参与条数扫描', () => {
+  for (const d of ['.coordinate', '.Concerto', 'node_modules']) {
+    assert.ok(SKIP_DIRS.has(d), `SKIP_DIRS 缺 ${d}`);
+  }
+});
+
+test('#165 分类条数：模块头部与汇总层的标记值 == 该模块真实条数', () => {
+  // 这些行以前写裸数字，加一条判据就得逐个手改（且与并行单撞车）；现在写标记，值由脚本写。
   const modules = [
-    ['lib/constraint-defs-core.js', DEFS_CORE],
-    ['lib/constraint-defs-injection.js', INJECTION_DEFS],
-    ['lib/constraint-defs-changelog.js', CHANGELOG_DEFS],
-    ['lib/constraint-defs-blame.js', BLAME_DEFS],
-    ['lib/constraint-defs-rules.js', RULES_DEFS],
-    ['lib/constraint-defs-docs.js', DOCS_DEFS],
+    ['lib/constraint-defs-core.js', 'core'],
+    ['lib/constraint-defs-injection.js', 'injection'],
+    ['lib/constraint-defs-changelog.js', 'changelog'],
+    ['lib/constraint-defs-blame.js', 'blame'],
+    ['lib/constraint-defs-rules.js', 'rules'],
   ];
-  // 头部自带条数的模块（docs 模块头只写来历，不写条数，只查汇总层）。
-  for (const [file, defs] of modules.slice(0, 5)) {
-    const text = readFileSync(join(ROOT, ...file.split('/')), 'utf8');
-    assert.ok(
-      text.includes(`${defs.length} 条`),
-      `${file} 头部应写「${defs.length} 条」（本模块实际 ${defs.length} 条判据）`,
-    );
+  for (const [path, key] of modules) {
+    const marks = markersIn(read(path)).filter((m) => m.key === key);
+    assert.ok(marks.length >= 1, `${path} 头部没有 ${key} 条数标记（应写 <!-- constraints:count:${key} -->N<!-- /constraints:count -->）`);
+    for (const m of marks) assert.equal(m.value, COUNT_SOURCES[key], `${path}:${m.line} 的 ${key} 条数标记`);
   }
-  // 汇总层：每个模块一行「<文件>（… N 条…）」，数与模块实际条数同源（汇总层写裸文件名）。
-  const summary = readFileSync(join(ROOT, 'lib/constraint-defs.js'), 'utf8');
-  for (const [file, defs] of modules) {
-    const base = file.split('/').pop();
-    const line = summary.split('\n').find((l) => l.includes(`${base}（`));
-    assert.ok(line, `lib/constraint-defs.js 汇总层缺「${base}（…）」这一行`);
-    assert.ok(
-      line.includes(`${defs.length} 条`),
-      `lib/constraint-defs.js 汇总层应写「${base} … ${defs.length} 条」，实际：${line.trim()}`,
-    );
+  // 汇总层：六个模块的键都要在这张表里出现（漏一个就是有一份条数没人维护）。
+  const summary = markersIn(read('lib/constraint-defs.js'));
+  for (const key of Object.keys(COUNT_SOURCES)) {
+    const marks = summary.filter((m) => m.key === key);
+    assert.ok(marks.length >= 1, `lib/constraint-defs.js 汇总层缺 ${key} 标记`);
+    for (const m of marks) assert.equal(m.value, COUNT_SOURCES[key], `lib/constraint-defs.js:${m.line} 的 ${key} 条数标记`);
   }
 });
 
-test('#98 口径表：HISTORICAL_COUNT_DOCS 就这两个，白名单不许无声膨胀', () => {
-  assert.deepEqual([...HISTORICAL_COUNT_DOCS].sort(), ['CHANGELOG.md', 'docs/implementation-plan.md']);
+test('#407 附录 A：判据行集合 == BUILTIN，缺行由脚本补、已有行不动', () => {
+  const text = read(APPENDIX_DOC);
+  const ids = appendixIds(text);
+  const defIds = BUILTIN.map((d) => d.id);
+  assert.equal(new Set(ids).size, ids.length, '附录 A 有重复的判据行');
+  assert.deepEqual(
+    [...ids].sort(),
+    [...defIds].sort(),
+    `附录 A 与 BUILTIN 的行集合不一致。${HINT}`,
+  );
+  // 已同步的树：补行是空操作（幂等）。
+  assert.deepEqual(appendMissingRows(text, BUILTIN).added, []);
+  // 少一行的树：只补缺的那一行，且原有行逐字不动（它们带手写的已知上限）。
+  const victim = BUILTIN[BUILTIN.length - 1].id;
+  const lines = text.split('\n');
+  const dropped = lines.filter((l) => !l.startsWith(`| \`${victim}\``));
+  assert.equal(dropped.length, lines.length - 1, `夹具没删到 ${victim} 那一行`);
+  const patched = appendMissingRows(dropped.join('\n'), BUILTIN);
+  assert.deepEqual(patched.added, [victim]);
+  assert.equal(patched.text.split('\n').length, lines.length);
+  for (const l of dropped) assert.ok(patched.text.includes(l), `补行动了已有行：${l.slice(0, 40)}`);
 });
