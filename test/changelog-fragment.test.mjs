@@ -353,3 +353,26 @@ test('⑰ 只改 docs / test、没有碎片 → 本条不命中（纯文档单�
   commit(dir, 'docs: 只有文档与测试');
   assert.deepEqual(missingHits(check(dir)), [], `无实现改动不该命中：${JSON.stringify(check(dir).hits)}`);
 });
+
+// #410：碎片口径要跟发版脚本一致（只收 `^\d+\.md$`）。以前判据用 `.+.md`，`changelog.d/README.md`
+// 也算「写了碎片」——改一次 README 就能把这条 WARN 静音，而 CHANGELOG 不会因此出现条目。
+test('⑱ 只改 changelog.d/README.md 不算写了碎片 → WARN', (t) => {
+  const dir = makeRepo(t);
+  put(dir, 'lib/a.js', 'export const a = 1;\n');
+  put(dir, 'changelog.d/README.md', '# 约定\n\n碎片文件名只用单号数字。\n');
+  commit(dir, 'fix: 改了实现只动 README');
+  const result = check(dir);
+  const hits = missingHits(result);
+  assert.equal(hits.length, 1, `README 不该充当碎片：${JSON.stringify(result.hits)}`);
+  assert.equal(hits[0].path, 'lib/a.js');
+  assert.equal(hits[0].level, 'WARN');
+  assert.equal(result.verdict, 'WARN');
+});
+
+test('⑲ 改 lib/a.js 且新增 changelog.d/410.md → 本条不命中', (t) => {
+  const dir = makeRepo(t);
+  put(dir, 'lib/a.js', 'export const a = 2;\n');
+  put(dir, 'changelog.d/410.md', '- #410：碎片口径收窄\n');
+  commit(dir, 'fix(#410): 实现 + 碎片');
+  assert.deepEqual(missingHits(check(dir)), [], `有碎片不该命中：${JSON.stringify(check(dir).hits)}`);
+});
