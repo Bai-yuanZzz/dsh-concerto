@@ -11,14 +11,54 @@
 //
 // 加新预判时：先在这里补一条答案，替身就会如实回答；漏补则用例变红并指出是哪条命令，
 // 不会再出现「实现多一条命令、夹具继续全绿」。
+//
+// #397：`must` 里的目录按**物理路径**比，不按字面。同一个目录有好几种写法 —— 8.3 短名
+// （CI 上 `tmpdir()` 给的 `C:\Users\RUNNER~1\...`）与长名（`ledgerWorktreePath` 用
+// `realpathSync.native` 存进台账的那份）、junction 与真身、`a/../b`；命令串里那份和夹具
+// 手里那份常常不是同一种，字面 `includes` 会把「指的就是这个仓库」判成「指了别处」。
 import assert from 'node:assert/strict';
 import { existsSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { isAbsolute, resolve, sep } from 'node:path';
 
 import { assertPathAgnostic } from './fixtures/path-forms.mjs';
 
 const done = (stdout = '') => ({ code: 0, stdout, stderr: '' });
 const failed = (code = 1, stderr = '') => ({ code, stdout: '', stderr: '' });
+
+const isPathLike = (s) => isAbsolute(s) || s.includes('/') || s.includes(sep);
+
+/** 归一成物理路径；目录不存在（夹具里的假路径）退回 `resolve` 的归一结果。 */
+function canonicalPath(p) {
+  const abs = resolve(p);
+  try { return realpathSync.native(abs); } catch { /* 解不出真身就换下一个口径 */ }
+  try { return realpathSync(abs); } catch { return abs; }
+}
+
+// Windows 文件系统不区分大小写，大小写不同的两种写法是同一个目录。
+const fold = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
+
+/** child 就是 parent 或落在它下面（前缀补齐分隔符，别让 `a/bc` 冒充 `a/b` 的子路径）。 */
+function under(child, parent) {
+  const c = fold(child);
+  const p = fold(parent);
+  return c === p || c.startsWith(p.endsWith(sep) ? p : p + sep);
+}
+
+/**
+ * 命令串点名了某个目录吗 —— 含它下面的子路径：命令常指向 `dir/.Concerto/worktrees/issue-x`，
+ * 只要那份拼法归一后落在 `dir` 里就算点了名。
+ */
+function mentions(line, needle) {
+  if (line.includes(needle)) return true;
+  // 分支名、命令片段这类非路径只认字面：拿 resolve 去比，`issue-397` 会跟任何相对 token 假匹配。
+  if (!isPathLike(needle)) return false;
+  const want = canonicalPath(needle);
+  return (line.match(/"[^"]*"|\S+/g) ?? []).some((token) => {
+    const raw = token.replace(/^"+|"+$/g, '');
+    return isPathLike(raw) && under(canonicalPath(raw), want);
+  });
+}
 
 /**
  * @param {object} opts
@@ -74,15 +114,18 @@ export function gitDouble({
     // 默认分支抛错 —— 「一律成功」正是这批假绿的来源，不许在这里兜底成 exit 0。
     if (!hit) assert.fail(`替身没准备这条命令 ${line}`);
     for (const needle of hit.must) {
-      assert.ok(line.includes(needle), `替身收到的命令没点名 ${needle}：${line}`);
+      assert.ok(mentions(line, needle), `替身收到的命令没点名 ${needle}：${line}`);
     }
     return hit.answer(line);
   };
 }
 
-// #403 示范：本文件的 `must` 用 `line.includes(dir)` 判命令串点名了哪个仓库 —— 这正是 #397
-// 在 CI 上红掉的那类未归一比较（8.3 短名 vs 长名）。替身逻辑不动，这里用 P2 夹具钉住它的
-// 「无视写法」性质：同一目录换几种写法喂进去，替身的 must 断言都必须通过，答案必须完全一致。
+// #403 示范：本文件的 `must` 断言就是 #397 在 CI 上红掉的那处路径比较（8.3 短名 vs 长名）。
+// 替身逻辑不动，这里用 P2 夹具钉住它的「无视写法」性质 —— 但**两侧取值必须真的不同**：
+// 夹具手里的目录与命令串里那份目录是同一个目录的两种写法（`..` 绕一圈 / 正斜杠 / 8.3 短名），
+// 两个方向各喂一遍。两侧同值的话（`git -C ${dir} ...` + `dir`）`includes` 恒真，那段示范
+// 对任何写法都会绿、永远不会红 —— 比没有更坏。下面用 `literalOnly` 把这件事反过来钉死：
+// 至少有一处是字面 `includes` 会判「没点名」的，说明这段示范真的能抓到未归一实现。
 //   node test/git-double.mjs
 //
 // 写法说明：runCommand 替身是 async，而 assertPathAgnostic 按同步函数比较返回值，所以 fn 返回
@@ -96,14 +139,22 @@ const directlyRun = process.argv[1]
   && !process.env.NODE_TEST_CONTEXT;
 if (directlyRun) {
   const failures = [];
+  let literalOnly = 0; // 字面 includes 会判「没点名」的处数 —— 它是这段示范的阴性对照
   const SAME = Object.freeze({ ok: true });
-  const { forms } = assertPathAgnostic((dir) => {
-    gitDouble({ issueId: '403', dir })(`git -C ${dir} merge-base --is-ancestor issue-403 main`)
-      .catch((err) => failures.push(`${dir}: ${err.message}`));
+  const { forms } = assertPathAgnostic((variant, primary) => {
+    // 两个方向都过：夹具拿真实路径/命令串拿异体写法，以及反过来。
+    for (const [dir, cmd] of [
+      [primary, `git -C ${variant} merge-base --is-ancestor issue-403 main`],
+      [variant, `git -C ${primary} merge-base --is-ancestor issue-403 main`],
+    ]) {
+      if (!cmd.includes(dir)) literalOnly += 1;
+      gitDouble({ issueId: '403', dir })(cmd).catch((err) => failures.push(err.message));
+    }
     return SAME; // 写法不同但「替身接受了这条命令」这件事必须相同
   }, 'gitDouble 的点名断言');
   // 替身没有真 I/O，rejection 在微任务里就落了；等一个宏任务再收。
   await new Promise((r) => setImmediate(r));
   assert.deepEqual(failures, [], `替身的 must 断言在部分路径写法上失败：\n${failures.join('\n')}`);
-  console.log(`git-double: ${forms.join(' / ')} 结论一致 ✔`);
+  assert.ok(literalOnly > 0, '所有写法都字面相等：这段示范恒真，证明不了归一');
+  console.log(`git-double: ${forms.join(' / ')} 两个方向结论一致 ✔（其中 ${literalOnly} 处字面 includes 会误判）`);
 }

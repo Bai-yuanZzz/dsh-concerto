@@ -2400,14 +2400,15 @@ test('defBlocksOf：仓内全部判据定义块（含 constraint-defs-rules 的 
   const { RULES_DEFS } = await import('../lib/constraint-defs-rules.js');
   assert.equal(parsed.size, RULES_DEFS.length, `rules def() 块应解析出 ${RULES_DEFS.length} 条，实为 ${parsed.size}`);
   for (const d of RULES_DEFS) assert.ok(parsed.has(d.id), `缺 ${d.id}`);
-  // 与加载的 40 条对账：任何内置判据的 id 都必须能从 lib/constraint-defs*.js 的文本解析出来。
+  // 与加载的内置判据对账：任何内置判据的 id 都必须能从 lib/constraint-defs*.js 的文本解析出来。
+  // 条数不比字面量（#142 口径）：下面的 id 集等式已经蕴含条数相等，写死一个数字只会让
+  // 「加一条判据」在两处同时改 —— 抄漏一处就是自检绿、npm test 红（#403 三审就栽在这里）。
   const dir = fileURLToPath(new URL('../lib/', import.meta.url));
   const all = new Set();
   for (const name of readdirSync(dir).filter((f) => /^constraint-defs.*\.js$/.test(f)).sort()) {
     for (const id of defBlocksOf(readFileSync(join(dir, name), 'utf8')).keys()) all.add(id);
   }
-  assert.equal(BUILTIN.length, 40);
-  assert.deepEqual([...all].sort(), BUILTIN.map((d) => d.id).sort(), '解析出的 id 必须与 loadConstraints 的 40 条一致');
+  assert.deepEqual([...all].sort(), BUILTIN.map((d) => d.id).sort(), `解析出的 id 必须与 loadConstraints 的 ${BUILTIN.length} 条一致`);
 });
 
 test('auditKnowledge / code_memory：降级写盘失败（锁被占）不抛错、不改持久状态，报告照出', async () => {

@@ -5,13 +5,15 @@
 // CI 恒红、本地全绿。#397 就是这么红掉的。
 //
 // ①x.includes(os.tmpdir()) 命中 ②归一后放行 ③字面量放行 ④行级豁免放行 ⑤path.relative 放行
-// ⑥一侧路径前缀 + 另一侧整串命令：仍命中（这是事故形态本身）
+// ⑥形参名直接是路径（`dir`）：一侧路径前缀 + 另一侧整串命令 → 命中（#397 那类比较的**形状**）
 // ⑦dir === process.cwd() 命中；两个同源路径变量比较不命中（收窄的误报面）
 // ⑧P2：assertPathAgnostic 必须能在未归一的比较上红、在归一的比较上绿
 // ⑨名字只有「词」才算路径：redirects / dirty 不误伤（#403 审校实测的误报）
 // ⑩真阳性仍在（6 条）
 // ⑪模板插值里是数据不是代码：`${fn('line.includes(dir);')}` 不命中、`${`b${line.includes(dir)}`}` 命中
 // ⑫codeOnly 行注释按行复位（多行文本不再整段抹空）
+// ⑬已知上限：事故**原文**（路径藏在 `rules.find(...).must` 这类数组字段里、经 for…of 绑给一个
+//    名字看不出是路径的变量）不命中 —— 上限声明，不是漏报待补
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -102,7 +104,7 @@ test('⑤ path.relative(a, b) === "" 放行（这正是不写 path.resolve 的�
   assert.deepEqual(cmpHits(dir), []);
 });
 
-test('⑥ #397 事故形态：一侧是路径前缀、另一侧整串命令 → 仍命中', (t) => {
+test('⑥ 形参名直接是路径（dir）：一侧路径前缀、另一侧整串命令 → 命中', (t) => {
   const dir = makeRepo(t);
   put(dir, 'test/git-double.mjs', [
     'export const double = async (cmd, dir, branch) => {',
@@ -242,4 +244,24 @@ test('⑫ codeOnly 只吃本行的行注释，换行后复位', () => {
   const [commented, live] = codeOnly('// a.includes(b)\nline.includes(dir)').split('\n');
   assert.equal(commented.includes('.includes('), false, '行注释里的比较应被剥掉');
   assert.ok(live.includes('.includes(dir)'), '换行后的真比较被抹掉了：行注释标志没有复位');
+});
+
+// ⑬ 上限声明：#397 事故行本身（`test/git-double.mjs` 里 `for (const needle of hit.must)` 之后
+// `assert.ok(line.includes(needle))`）两侧都看不出是路径 —— 路径信息在数组字段里，形状闸没有
+// 数据流可追，实测不命中。这条用例把上限钉死：谁能把它改成命中，就得交代怎么不误伤
+// `for (const x of arr)` 这一大票同名写法（扩口径的误报面）。
+test('⑬ 已知上限：路径藏在数组字段里经 for…of 绑定再比较 → 不命中', (t) => {
+  const dir = makeRepo(t);
+  put(dir, 'test/double.mjs', [
+    'export const double = async (cmd, rules) => {',
+    '  const line = String(cmd);',
+    '  const hit = rules.find((rule) => rule.when(line));',
+    '  for (const needle of hit.must) {',
+    '    assert.ok(line.includes(needle), "替身收到的命令没点名");',
+    '  }',
+    '  return hit;',
+    '};',
+    '',
+  ].join('\n'));
+  assert.deepEqual(cmpHits(dir), []);
 });
