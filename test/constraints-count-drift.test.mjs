@@ -16,7 +16,7 @@ import { BUILTIN, COUNT_SOURCES } from '../lib/constraint-defs.js';
 import {
   APPENDIX_DOC, COUNT_KEYS, HISTORICAL_COUNT_DOCS, SKIP_DIRS, SYNC_COMMAND,
   appendMissingRows, appendixAnchorLine, appendixIds, applyCounts, countProblems, driftItems,
-  findUnmarkedCounts, markersIn, scanCounts,
+  findUnmarkedCounts, isHistorical, markersIn, scanCounts,
 } from '../lib/constraint-count-sync.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -90,12 +90,22 @@ test('#407 手抄的条数落网：标记之外、历史快照例外', () => {
   assert.equal(unmarked('README.md', '- 内置判据 **13 条**（…）').length, 1);
   assert.equal(unmarked('docs/x.md', '**附录 A：内置默认判据集（v1，13 条）**').length, 1);
   assert.equal(unmarked('docs/x.md', '三层判据（判据 13 条 + 项目层）').length, 1);
+  // 锚点与数字之间还夹着别的字（`判据` + `共 **`）也要落网：窗口原来只有 10 个字符，
+  // docs/rules-injection-design.md 第 10 行就是这么写的，整段漏在扫描之外（#407 审校）。
+  assert.equal(unmarked('docs/x.md', '`code_constraints action=list` 判据共 **13 条**（已含档②）').length, 1);
   // 标记区间里的数字不算手抄（整段抹掉后再扫）。
   assert.deepEqual(unmarked('README.md', '本插件内置 <!-- constraints:count -->13<!-- /constraints:count --> 条判据。'), []);
   // 历史快照：CHANGELOG.md 当年发布的就是 13 条，逼它改当前值等于伪造历史。
   assert.deepEqual(unmarked('CHANGELOG.md', '三层判据（内置 13 条 BUILTIN + …）'), []);
   // 与判据无关的条数不许误伤（README 的容量说明、台账条数这类）。
   assert.deepEqual(unmarked('README.md', '单个代码库上限 500 条；台账保留最近 20 条'), []);
+  // 放宽窗口后也不许退化成裸 `\d+ 条`：锚点与数字隔了一句就不算同一条数声明。
+  assert.deepEqual(unmarked('README.md', '判据条数别手抄；单个代码库上限 500 条'), []);
+  // 现场记录按命名约定豁免（那是当时的数），但同一句话放进描述当前状态的文档照样落网。
+  assert.deepEqual(unmarked('docs/issue-196-marks-ttl.md', '判据闸复算：审校报的 6 条'), []);
+  assert.deepEqual(unmarked('docs/review-r1-r6.md', '判据本身可绕过（见第 2 条）'), []);
+  assert.equal(unmarked('docs/constraints.md', '判据闸复算：审校报的 6 条').length, 1);
+  assert.equal(unmarked('docs/issue-notes.md', '判据闸复算：审校报的 6 条').length, 1, '没有单号的 issue-*.md 不是现场记录');
 });
 
 test('#98 口径表：历史快照就这三个，白名单不许无声膨胀', () => {
@@ -106,6 +116,10 @@ test('#98 口径表：历史快照就这三个，白名单不许无声膨胀', (
     'docs/implementation-plan.md',
     'docs/rules-injection-classify.md',
   ]);
+  // 现场记录类豁免按命名约定走（不往这张表里逐份塞单号），描述当前状态的文档不得豁免。
+  assert.equal(isHistorical('docs/issue-196-marks-ttl.md'), true);
+  assert.equal(isHistorical('docs/review-r1-r6.md'), true);
+  assert.equal(isHistorical('docs/rules-injection-design.md'), false);
 });
 
 test('#287 扫描排除项：工作区状态目录不参与条数扫描', () => {

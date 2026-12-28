@@ -3,11 +3,11 @@
 ## 现场与口径
 
 - 主仓 `.Concerto/memory/rules.json`（运行时台账）现场 **44 条**：43 条 `scope.kind='all'`、1 条 `roles`、**0 条 `constraint`**；`code_op rule list` 注入 **5372/2000 字**，角色过滤形同虚设。
-- 内置判据 **<!-- constraints:count -->40<!-- /constraints:count --> 条**（`code_constraints action=list` / `lib/constraint-defs.js`）：`outside-write-scope`、`delete-not-declared`、`dependency-added`、`data-migration`、`secret-in-code`、`auth-weakened`、`outbound-network`、`ci-or-hook-changed`、`irreversible`、`test-removed-idle`、`contract-key-added`、`marks-ttl-in-write-path`、`constraint-rules-modified`、`shell-template-injection`、`state-probe-failopen`、`gate-engine-no-static-import`、`test-double-always-success`、`changelog-fragment-only`、`changelog-fragment-bullet`、`changelog-fragment-name`、`blame-code-mapped`、`doc-line-ref-basis`、`doc-line-ref-targets`，加档② 落地 17 条 `report-on-disk`、`lesson-declare-home`、`fix-root-mechanism`、`flatten-evidence-args`、`diff-shared-fields`、`sweep-dead-selfrefs`、`state-root-parity`、`lesson-gate-exists`、`plugin-name-threeway`、`plan-deviation-declared`、`report-line-ref-live`、`stamp-receiver-side`、`docs-exit-run-verified`、`review-coverage-denominator`、`test-process-dual-signal`、`npm-test-no-prod-marks`、`main-merge-only`（#280，`lib/constraint-defs-rules.js`，全部 WARN）。
+- 内置判据 **<!-- constraints:count -->40<!-- /constraints:count --> 条**（`code_constraints action=list` / `lib/constraint-defs.js`），逐条 id 清单见 `docs/scheduling-architecture.md` 的附录 A（由 `npm run sync:constraints` 维护并对账）；其中档② <!-- constraints:count:rules -->17<!-- /constraints:count --> 条（#280，`lib/constraint-defs-rules.js`，全部 WARN），分类见下节。
 - 本单只落**代码层四处小改 + 这份清单 + 测试 + 碎片**；分类数据属运行时状态，由主管在合并后用 `code_op rule add/remove` 执行，本单不碰 `.Concerto/memory/rules.json`（施工单显式列为不在写域）。
-- 三档口径：**①** 已有 builtin 判据能兜住 → 标 `@gate:<id>`，`addRuleCore` 派生 `constraint={id,level:'WARN'}` 且 `scope.kind='gate'`，退出提示词注入，判据走 `def.run`；**②** 可新写机器判据 → #280 已落 `lib/constraint-defs-rules.js` 17 条（全部 WARN），规则台账退出注入待主管合并后按 `@gate:<id>` 收口，收口前暂留注入块但按 phase tag 收窄；**③** 判不了（流程/身份/归因/环境经验）→ 给 phase tag 与 `scope.roles`，仍靠提示词但按 issue/role 收窄。
+- 三档口径：**①** 已有 builtin 判据能兜住 → 标 `@gate:<id>`，`addRuleCore` 派生 `constraint={id,level:'WARN'}` 且 `scope.kind='gate'`，退出提示词注入，判据走 `def.run`；**②** 可新写机器判据 → #280 已落 `lib/constraint-defs-rules.js` <!-- constraints:count:rules -->17<!-- /constraints:count --> 条（全部 WARN），规则台账退出注入待主管合并后按 `@gate:<id>` 收口，收口前暂留注入块但按 phase tag 收窄；**③** 判不了（流程/身份/归因/环境经验）→ 给 phase tag 与 `scope.roles`，仍靠提示词但按 issue/role 收窄。
 - 本文**不写 `path:line` 引用**，一律按函数/模块名指认：文档成批坐标引用的 banner 与取值同源纪律见 `lib/constraint-doc-line-ref.js`，避免本文自己成为需要按某棵树重取行号的对象。
-- #284 收口后的现场（本节第 1 行是 #279 分档**之前**的旧值，保留作基线）：同一份 `rules.json` 为 **44 条 / `scope.kind='gate'` 28 条 / `constraint` 28 条 / 可注入 16 条**；`code_op rule list` 的 `injectedChars` 为 2589/2000 字（不给 tags 的向后兼容口径）。`code_constraints action=list` 判据共 **40 条**（已含 #280 的 17 条，不是 40+17）；写入期校验另取 `loadConstraints` 三层合并后的 id 集合，项目层 `docs/constraints.md` 与 `rules.json` 规则层派生的自定义 id 同样算真判据。
+- #284 收口后的现场（本节第 1 行是 #279 分档**之前**的旧值，保留作基线）：同一份 `rules.json` 为 **44 条 / `scope.kind='gate'` 28 条 / `constraint` 28 条 / 可注入 16 条**；`code_op rule list` 的 `injectedChars` 为 2589/2000 字（不给 tags 的向后兼容口径）。`code_constraints action=list` 判据共 **<!-- constraints:count -->40<!-- /constraints:count --> 条**（已含 #280 的档② <!-- constraints:count:rules -->17<!-- /constraints:count --> 条，不是两者相加）；写入期校验另取 `loadConstraints` 三层合并后的 id 集合，项目层 `docs/constraints.md` 与 `rules.json` 规则层派生的自定义 id 同样算真判据。
 
 ## 逐条分类（44 条，按台账顺序）
 
@@ -58,7 +58,7 @@
 | 43 | r-mxjjvp0z-6xy | 写「零写点」必须逐值贴现场输出 | ③ | @nongate:归因证据判读，判不了 | evidence,review | reviewer,auditor |
 | 44 | r-mxk29rmm-9l | 主干只接合并闸产生的 merge commit | ② | main-merge-only | merge,dispatch | all |
 
-**每档条数：① 11 条 / ② 17 条 / ③ 16 条 = 44 条。**
+**每档条数：① 11 条 / ③ 16 条（按上表逐行数出）；档② 的条数由 `lib/constraint-defs-rules.js` 的 `RULES_DEFS` 定，见下节标题的标记 —— 三档合计等于台账规则总数 44 条。**
 
 ## 档①（11 条）：标 `@gate:<id>` 退出提示词注入
 
@@ -77,10 +77,10 @@
 - 同一个判据 id 允许多条规则命中（`loadConstraints` 用 Map 按 id 合并），不新增判据 id，不动 `lib/constraint-defs.js` 清单。
 - `changelog-fragment-only` / `changelog-fragment-bullet` / `changelog-fragment-name` 三条内置判据已经覆盖碎片纪律，台账里没有对应规则文本，无需派生；`constraint-rules-modified` 同理是规则台账自身的变更提醒。
 
-## 档②（17 条）：判据 id + 触发条件 + 反向用例设计
+## 档②（<!-- constraints:count:rules -->17<!-- /constraints:count --> 条）：判据 id + 触发条件 + 反向用例设计
 
-- **17 条实际来源（#280 已落地）**：本表 17 行对应台账规则序号 1、4、5、7、8、10、12、13、14、19、21、23、25、31、38、39、44；判据代码落在 `lib/constraint-defs-rules.js` 的 `RULES_DEFS`，经 `lib/constraint-defs.js` 的 `DEFS` 数组 + `DEF_BY_ID` + `BUILTIN` 接线；第 4 列每条反向用例在 `test/constraint-defs-rules.test.mjs` 各有一个对应用例（21 用例全绿：17 条反向用例 + 清单/出口/作用域/空 diff 四条断言，反向用例含「摘掉该 def 必红」）。
-- #280 已把这 17 条落进 `lib/constraint-defs-rules.js`，全部 WARN、不设 `unknown`。每条第 4 列的「反向用例」即改回现状就红的证明，与 `test/constraint-rule-derived.test.mjs` 同一夹具形状（临时 git 仓 + 未跟踪文件算全新增行 + `checkDiff`），已在 `test/constraint-defs-rules.test.mjs` 逐条实现。
+- **<!-- constraints:count:rules -->17<!-- /constraints:count --> 条实际来源（#280 已落地）**：本表 <!-- constraints:count:rules -->17<!-- /constraints:count --> 行对应台账规则序号 1、4、5、7、8、10、12、13、14、19、21、23、25、31、38、39、44；判据代码落在 `lib/constraint-defs-rules.js` 的 `RULES_DEFS`，经 `lib/constraint-defs.js` 的 `DEFS` 数组 + `DEF_BY_ID` + `BUILTIN` 接线；第 4 列每条反向用例在 `test/constraint-defs-rules.test.mjs` 各有一个对应用例（用例全绿：每条 def 一条反向用例，外加清单/出口/作用域/空 diff 四条断言，反向用例含「摘掉该 def 必红」）。
+- #280 已把这些档② 判据落进 `lib/constraint-defs-rules.js`，全部 WARN、不设 `unknown`。每条第 4 列的「反向用例」即改回现状就红的证明，与 `test/constraint-rule-derived.test.mjs` 同一夹具形状（临时 git 仓 + 未跟踪文件算全新增行 + `checkDiff`），已在 `test/constraint-defs-rules.test.mjs` 逐条实现。
 
 | 判据 id | 规则 | 触发条件 | 反向用例设计 |
 |---|---|---|---|
