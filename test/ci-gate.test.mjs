@@ -112,3 +112,22 @@ test('#393 仓库里已有同名 workflow job 时，本地不再往 PR 头 POST 
     assert.equal(gateWorkflowOf(''), '');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('#393 分支落后于 main 时，main 自己的改动不算本 PR 的越界（base 走 merge-base）', () => {
+  const f = fixture();
+  try {
+    // 主干在自己头上加一个写域外的文件：分支落后时它会被 `git diff main HEAD` 显示成「本 PR 删了它」。
+    git(f.dir, 'checkout', '-q', 'main');
+    writeFileSync(join(f.dir, 'scripts', 'main-only.sh'), 'echo main\n');
+    git(f.dir, 'add', '-A');
+    git(f.dir, 'commit', '-q', '-m', 'main moves on');
+    git(f.dir, 'checkout', '-q', 'feature');
+    writeFileSync(join(f.dir, 'lib', 'a.js'), 'export const a = 3;\n');
+    f.commit('in scope only');
+
+    const res = runGate({ dir: f.dir, base: 'main', scope: ['lib/**'], write: false });
+    assert.equal(res.verdict, 'PASS', res.report);
+    assert.doesNotMatch(res.report, /scripts\/main-only\.sh/, 'main 的改动不能算到本分支头上');
+    assert.notEqual(res.base, 'main', 'base 必须换成 merge-base 的 sha');
+  } finally { rmSync(f.dir, { recursive: true, force: true }); }
+});

@@ -366,7 +366,8 @@ PR 模式里首次 PASS 落账时 PR 尚未创建，建 PR 落账后会补触发
   `fetch-depth: 0`，`concurrency` 按 PR 号 cancel-in-progress（新头取消旧判定）。不跑 `npm ci`：闸只读 git。
 - `scripts/ci-gate.mjs`：**判据表只有一份** —— 直接 import `lib/concerto-constraints.js` 的
   `checkDiff` / `formatReport`，与 `code_constraints check` 跑的是同一个函数、同一份 `lib/constraint-defs*.js`。
-  base=`origin/<github.base_ref>`、head=HEAD；`PASS|WARN`→退出码 0，`FAIL|UNKNOWN`→1（UNKNOWN 是「判不了」，
+  base=`origin/<github.base_ref>`（闸内换成 `git merge-base` —— `git diff A B` 是两棵树的差，直接拿 `origin/main` 当 base 会把
+  main 自己的新提交算成本 PR 反向改了什么，落后于 main 的分支于是必红）、head=HEAD；`PASS|WARN`→退出码 0，`FAIL|UNKNOWN`→1（UNKNOWN 是「判不了」，
   与合并闸 `CONSTRAINT_UNVERIFIED` 同口径，必须红）。
 - 写域怎么到 CI：台账不进版本库，所以 `prBodyForIssue` 把 `issue.write_scope` 写进 PR 正文的机器可读标记
   `<!-- concerto-write-scope: lib/**, docs/** -->`，CI 从 `github.event.pull_request.body` 取（`GATE_SCOPE` 可覆盖）。

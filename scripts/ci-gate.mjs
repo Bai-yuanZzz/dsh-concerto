@@ -23,6 +23,7 @@
  * 环境变量（workflow 用 env 传，避免把用户可控文本拼进 shell）：
  *   GATE_BASE / GATE_SCOPE / CONCERTO_PR_BODY / GITHUB_STEP_SUMMARY
  */
+import { execFileSync } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -60,16 +61,33 @@ function emit(report, env = process.env) {
 }
 
 /**
+ * 基线的三方点。`git diff A B` 是**两棵树**之间的差，不是 merge-base 差 —— 直接拿 `origin/main` 当 base，
+ * 「main 上别人新加的提交」会被算成本 PR 反向改了什么（真跑就看见一堆 outside-write-scope：main 的新文件
+ * 显示成被删、main 的新代码显示成被改回去），于是每个落后于 main 的分支都红。CI 的检出天然落后，所以这
+ * 一步必须做，失败才退回原 base（由 checkDiff 自己判 UNKNOWN）。
+ */
+function mergeBaseOf(dir, base, head) {
+  const named = String(base ?? '').trim();
+  if (!named || /^[0-9a-f]{7,40}$/i.test(named)) return '';
+  try {
+    return execFileSync('git', ['--no-optional-locks', '-C', dir, 'merge-base', named, String(head ?? 'HEAD')], {
+      encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
+    }).trim();
+  } catch { return ''; }
+}
+
+/**
  * 跑一次判定并给出退出码。导出给测试直接驱动（测试用真 git 仓，不起子进程也能验越界会红；
  * 但 test/ci-gate.test.mjs 仍以**新进程**跑本文件，验证的正是 CI 里那条边界）。
  */
 export function runGate({ dir, base, head = 'HEAD', scope = [], declaredDeletes = [], env = process.env, write = true } = {}) {
   const loaded = loadConstraints(dir);
-  const result = checkDiff(dir, { base, head, scope, declaredDeletes, constraints: loaded.items });
+  const effectiveBase = mergeBaseOf(dir, base, head) || base;
+  const result = checkDiff(dir, { base: effectiveBase, head, scope, declaredDeletes, constraints: loaded.items });
   const report = formatReport(result);
   if (write) emit(report, env);
   const verdict = String(result?.verdict ?? 'UNKNOWN').toUpperCase();
-  return { ok: verdict === 'PASS' || verdict === 'WARN', verdict, report, result };
+  return { ok: verdict === 'PASS' || verdict === 'WARN', verdict, report, result, base: effectiveBase };
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))) {
