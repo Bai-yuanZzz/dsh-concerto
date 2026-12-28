@@ -16,6 +16,7 @@
 import { mkdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { writeFileAtomic } from '../lib/fs-lock.js';
 import { applyEntries, tablePathOf } from '../lib/codex-config-toml.js';
 
@@ -98,6 +99,20 @@ function printPlan(plan) {
   for (const item of plan.conflicts) console.log(`! [${item.table}] ${item.key}: 现有 ${mask(item.from)} ≠ 期望 ${mask(item.to)}`);
 }
 
+/**
+ * 这一行是否定义了 `key`（键可带一对引号、`=` 前可有空格）。
+ * 字面比较而非 `new RegExp(…${key}…)`：键名里的 `.` `*` `(` 会被当元字符（`a.b*c` 当通配匹到
+ * `axbc = 1`，`(` 直接抛 SyntaxError）；键名将来还会加，白名单会腐烂，所以不写白名单。
+ */
+export function definesKey(line, key) {
+  let text = String(line).trim();
+  if (text[0] === '"' || text[0] === "'") text = text.slice(1);
+  if (!text.startsWith(key)) return false;
+  text = text.slice(key.length);
+  if (text[0] === '"' || text[0] === "'") text = text.slice(1);
+  return text.trimStart().startsWith('=');
+}
+
 /** 换 token 口径时，旧口径那个键本模块删不掉（模块没有删键能力）—— 提示由人来删，别让两处并存。 */
 function staleTokenKey(before, opts) {
   const [table, key] = opts.token !== null ? [SERVER, 'bearer_token_env_var'] : [HEADERS, 'Authorization'];
@@ -108,7 +123,7 @@ function staleTokenKey(before, opts) {
       inTable = path === table;
       continue;
     }
-    if (inTable && new RegExp(`^\\s*"?'?${key}"?'?\\s*=`).test(line)) return { table, key };
+    if (inTable && definesKey(line, key)) return { table, key };
   }
   return null;
 }
@@ -164,7 +179,10 @@ async function main() {
   printNextSteps(opts);
 }
 
-main().catch((error) => {
-  console.error(`concerto-codex-config failed: ${error?.message ?? error}`);
-  process.exit(1);
-});
+// 直接跑才写盘；被 import（测试取 definesKey）时不执行 main。
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch((error) => {
+    console.error(`concerto-codex-config failed: ${error?.message ?? error}`);
+    process.exit(1);
+  });
+}

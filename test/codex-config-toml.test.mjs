@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { applyEntries } from '../lib/codex-config-toml.js';
+import { definesKey } from '../scripts/concerto-codex-config.mjs';
 
 const SCRIPT = fileURLToPath(new URL('../scripts/concerto-codex-config.mjs', import.meta.url));
 
@@ -132,6 +133,24 @@ test('CLI（真实进程）：旗标缺值当场非零退出，既不写盘也�
   assert.equal(noFile.status, 1, `--file 缺值应当非零退出，实际 ${noFile.status}`);
   assert.match(noFile.stderr, /--file 缺少取值/);
   assert.equal(existsSync(join(dir, 'config.toml')), false, '--file 缺值回落到了默认路径');
+});
+
+test('旧键探测：键名里的正则元字符不当通配、也不抛异常（a.b*c / a(b）', () => {
+  // 曾经把 key 插进 `new RegExp(\`^\\s*"?'?${key}…\`)`：`.` `*` 成了元字符，`(` 直接抛 SyntaxError。
+  assert.equal(definesKey('a.b*c = 1', 'a.b*c'), true);
+  assert.equal(definesKey('"a.b*c" = 1', 'a.b*c'), true);
+  assert.equal(definesKey('axbc = 1', 'a.b*c'), false, '`.` 被当成通配');
+  assert.equal(definesKey('a.b = 1', 'a.b*c'), false, '`*` 被当成「零个或多个」');
+  assert.equal(definesKey("'a.b*c'=1", 'a.b*c'), true);
+
+  assert.equal(definesKey('a(b = 1', 'a(b'), true);
+  assert.doesNotThrow(() => definesKey('whatever = 1', 'a(b'));
+
+  // 真实两个键名的形态不变
+  assert.equal(definesKey('Authorization = "Bearer x"', 'Authorization'), true);
+  assert.equal(definesKey('AuthorizationExtra = 1', 'Authorization'), false);
+  assert.equal(definesKey('bearer_token_env_var = "CONCERTO_HUB_TOKEN"', 'bearer_token_env_var'), true);
+  assert.equal(definesKey("'bearer_token_env_var' = 'X'", 'bearer_token_env_var'), true);
 });
 
 test('CLI（真实进程）：换 token 口径时提示旧键仍在（不静默留下两处并存）', () => {
