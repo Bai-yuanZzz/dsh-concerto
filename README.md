@@ -57,6 +57,8 @@
 - **敏感/高危放行**：`lib/concerto-gate-policy.js` 的纯函数 `decideRelease` 只喂一份报告：`issue.review.report` 优先，没有审校报告才退回 `issue.audit.report`，两者都没有才用实现者 `issue.report`（两份都有时审计报告文本不参与高危抽取）；报告里有人工级（高/严重/high）表格行，或判据 WARN 命中 `data-migration` / `secret-in-code` / `auth-weakened` 敏感类别 → issue 转 `APPROVING`，拒合并 `APPROVAL_REQUIRED`，主 Agent 确认后 `approve=true` 重试（实现者/子会话调用被拒 `APPROVAL_IDENTITY_UNKNOWN`）。
 - 合并成功才转 `DONE` 并自动清理副本；失败时副本留作现场。
 
+测试闸这条路径的超时与 `npm test` 分片脚本的「每片上限」是**两个独立的数**，别互相推断：合并闸超时是 `lib/concerto-gates-merge.js` 的 `MERGE_TEST_TIMEOUT_DEFAULT_MS = 900000`（15 分钟，`CONCERTO_MERGE_TEST_TIMEOUT_MS` 可调；#361 起闸按 diff 影响面选测而不走分片，选测路径超时默认 5 分钟、`CONCERTO_GATE_TEST_TIMEOUT_MS`），分片脚本的每片上限是 `scripts/run-tests-sharded.mjs` 的 `DEFAULT_TIMEOUT_MS`（见下节「测试」）。所以分片自证行里的余量（`余量仅 N%`）只对**分片脚本**成立，不能拿来推断合并闸那条路径够不够用。
+
 ## 监听 → 派单 → 报告
 
 - **配置**：`<repo>/.Concerto/watch.json`（`enabled`、`repo`（可选，仓库内的子目录）、`inbox` 默认 `.Concerto/inbox`（叠在 `repo` 之上）、`intervalMs` 默认 60000、最小 10000）。

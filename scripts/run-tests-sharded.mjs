@@ -292,15 +292,20 @@ const fallbackEstimate = table ? median([...table.values()]) : 0;
  * 估值才算「有依据」。只满足一半就只有猜的成分 —— 24 条过期种子配 138 个中位数推定，估出来的
  * 数比实测高 40%。
  *
- * 分子必须是 `table.size`（已验证的合并结果），不能是任何一层的规模：
+ * 分子必须是「合并表里**落在本仓现有文件上**」的覆盖数（`table ∩ files`），不能是任何一层的规模：
  *   · 用种子的 `seedCount`（#378 原式 `seedCount * 2 >= files.length`）是死分支 —— 种子表随仓库走，
  *     本仓恒 24 条，48 < 162 永远不成立，就算 cache 把 162 个文件全量注满也照打「首次运行」；
  *   · 用 `cacheCount + seedCount` 会重复计两层都有的文件（本仓 seed 与 cache 全重叠时虚高 15%），
  *     判「记忆够不够」要的是去重后的覆盖数，`table` 就是 cache 覆盖 seed 之后的合并表。
+ *   · 但 `table.size` 本身也不能直接当分子（#384 审校 LOW 1）：表里含 cache 里**已删除文件**的
+ *     历史键（文件删了键不会被清理），那是「本仓从来没用过」的记录；而且分母 `files` 是本仓现在的
+ *     文件，两者是不同集合。分子必须与 `files` 求交，否则 6 个真实文件 + 6 条指向 GONE*.test.mjs
+ *     的陈旧键就能凑出「合并 7 条 ≥ 3」判可信 —— 实测覆盖只有 1/6，误报原样回来。
  * 阈值 0.5：一半以上是实测/先验的真值，中位数推定只剩少数派，估出来的最慢片才有参考价值。
  */
 const MERGED_COVERAGE_TRUST_RATIO = 0.5;
-const estimateTrusted = cacheCount > 0 && (table?.size ?? 0) >= files.length * MERGED_COVERAGE_TRUST_RATIO;
+const coveredFiles = table ? files.filter((file) => table.has(file)).length : 0;   // 与 files 求交，陈旧键不计
+const estimateTrusted = cacheCount > 0 && coveredFiles >= files.length * MERGED_COVERAGE_TRUST_RATIO;
 /** 有记录用记录，没有用「已记录文件的中位数」（见文件头）。 */
 const weightOf = (file) => (table ? (table.get(file) ?? fallbackEstimate) : 1);
 

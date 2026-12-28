@@ -360,3 +360,26 @@ test('默认超时守护：DEFAULT_TIMEOUT_MS >= 种子最慢片估值 x 1.4（�
       + '改小默认值前先看 scripts/run-tests-sharded.mjs 文件头那对「片数 x 超时」的取舍依据');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+/*
+ * 分子与分母必须是**同一个集合**（#384 审校 LOW 1）：`table` 是「cache 覆盖 seed」的合并表，
+ * 它含 cache 里**已删除文件**的历史键（脚本不清理，文件删了键还在），拿 `table.size` 当分子就等于
+ * 用「库里攒过的所有键」去比「本仓现在的文件数」—— 陈旧键能把覆盖数抬到可信，把 #384 刚修掉的
+ * 误报重新引回来。审校实测的形状：6 个真实文件、cache 6 条全指向 GONE*.test.mjs、seed 只有 1 条
+ * 真文件 → 合并 7 条 ≥ 3 判可信（错），真实覆盖只有 1/6。
+ */
+test('可信度分子与分母同集合：cache 里的已删除键不得抬高覆盖（陈旧键）', () => {
+  const names = Array.from({ length: 6 }, (_, index) => `g${index}.test.mjs`);
+  const seed = JSON.stringify({ 'test/g0.test.mjs': 92 });
+  const cache = JSON.stringify(Object.fromEntries(
+    Array.from({ length: 6 }, (_, index) => [`test/GONE${index}.test.mjs`, 92]),
+  ));
+  const dir = makeProject({ files: names, seed, cache });
+  try {
+    const { out } = runScript(dir, ['--dry'], { CONCERTO_TEST_SHARDS: '3', CONCERTO_TEST_SHARD_TIMEOUT_MS: '200000' });
+    // 合并表里确实有 7 条（1 条真文件 + 6 条陈旧键）—— 分母仍是 6 个文件，覆盖率只能算 1/6。
+    assert.match(out, /耗时来源：seed 1 条 \/ cache 6 条（cache 优先逐文件合并）→ 合并 7 条/, out);
+    assert.doesNotMatch(out, /余量仅/, `陈旧键把覆盖抬成可信（分子含已删除文件）：${out}`);
+    assert.match(out, /\[shard\] 首次运行：/, out);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
