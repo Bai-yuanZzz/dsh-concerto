@@ -91,7 +91,8 @@ function buildEntries(opts) {
   return entries;
 }
 
-const mask = (value) => String(value).replace(/Bearer [^"]+/, 'Bearer ****');
+/** 脱敏：`Bearer` 之后整段都吃掉。`[^"]+` 只到下一个双引号，token 里带 `"` 时尾段明文进日志。 */
+const mask = (value) => String(value).replace(/(Bearer )[\s\S]*/, '$1****');
 
 function printPlan(plan) {
   for (const item of plan.added) console.log(`+ [${item.table}] ${item.key} = ${mask(item.value)}`);

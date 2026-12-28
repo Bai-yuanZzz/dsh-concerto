@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -100,6 +101,12 @@ test('CLI（真实进程）：写盘 → already configured → 冲突拒写 →
   assert.equal(dry.status, 0);
   assert.ok(!dry.stdout.includes('sk-secret-value'), `token 明文进了日志：${dry.stdout}`);
   assert.match(dry.stdout, /Bearer \*\*\*\*/);
+
+  // token 里带 `"`：脱敏只吃到下一个双引号时，尾段会明文进日志。
+  const quoteToken = run('--url', 'http://127.0.0.1:19999/mcp', '--token', 'a"b c', '--dry');
+  assert.equal(quoteToken.status, 0, quoteToken.stderr);
+  assert.ok(!quoteToken.stdout.includes('b c'), `token 尾段明文进日志：${quoteToken.stdout}`);
+  assert.match(quoteToken.stdout, /Bearer \*\*\*\*/);
   assert.ok(!readFileSync(file, 'utf8').includes('Authorization'), '--dry 写了盘');
 
   const badMode = run('--approval-mode', 'never');
@@ -151,6 +158,75 @@ test('旧键探测：键名里的正则元字符不当通配、也不抛异常�
   assert.equal(definesKey('AuthorizationExtra = 1', 'Authorization'), false);
   assert.equal(definesKey('bearer_token_env_var = "CONCERTO_HUB_TOKEN"', 'bearer_token_env_var'), true);
   assert.equal(definesKey("'bearer_token_env_var' = 'X'", 'bearer_token_env_var'), true);
+});
+
+test('单引号键（合法 TOML）算已有键：不追加同义键，--force 原地改写且保留引号风格', () => {
+  const source = '[mcp_servers.concerto]\n' + "'url' = \"http://127.0.0.1:18777/mcp\"\n";
+  const plan = applyEntries(source, ENTRIES);
+  assert.deepEqual(plan.createdTables, []);
+  assert.equal((plan.text.match(/^\s*'?url'?\s*=/gm) || []).length, 1, `url 定义了两次（非法 TOML）：\n${plan.text}`);
+  assert.ok(plan.text.includes('startup_timeout_sec = 30'));
+
+  const forced = applyEntries(source, [{ table: 'mcp_servers.concerto', key: 'url', value: '"http://127.0.0.1:19999/mcp"' }], { force: true });
+  assert.equal((forced.text.match(/^\s*'?url'?\s*=/gm) || []).length, 1, `--force 覆盖又加了一条：\n${forced.text}`);
+  assert.match(forced.text, /^'url' = "http:\/\/127\.0\.0\.1:19999\/mcp"$/m);
+});
+
+test('紧贴在子表头上的注释跟着子表走：新父表插在注释之前，注释不过继给它', () => {
+  const source = '# 旧的手配写法，准备弃用\n[mcp_servers.concerto.http_headers]\nAuthorization = "Bearer old"\n';
+  const plan = applyEntries(source, ENTRIES);
+  assert.ok(plan.text.startsWith('[mcp_servers.concerto]\n'), `注释被过继给新父表：\n${plan.text}`);
+  assert.ok(
+    plan.text.includes('\n# 旧的手配写法，准备弃用\n[mcp_servers.concerto.http_headers]\n'),
+    `注释不再紧贴原子表：\n${plan.text}`,
+  );
+});
+
+test('认不出但合法的写法一律拒写：点号键 / 内联表 / 把表写成标量（否则会追加重复定义）', () => {
+  const dot = 'mcp_servers.concerto.url = "http://127.0.0.1:18777/mcp"\n';
+  assert.throws(() => applyEntries(dot, ENTRIES), /检测到点号键/);
+
+  const inline = '[mcp_servers]\nconcerto = { url = "http://127.0.0.1:18777/mcp" }\n';
+  assert.throws(() => applyEntries(inline, ENTRIES), /检测到内联表/);
+
+  const scalar = '[mcp_servers]\nconcerto = 1\n';
+  assert.throws(() => applyEntries(scalar, ENTRIES), /把表定义成标量/);
+
+  // 注释里出现点号路径不能触发误拒（注释行常带 = 号）。
+  const commented = '[mcp_servers.concerto]\n# mcp_servers.concerto.url = "旧地址"\nurl = "http://127.0.0.1:18777/mcp"\n';
+  assert.doesNotThrow(() => applyEntries(commented, ENTRIES));
+
+  // 边界不能过宽：与本次要写的表无关的同类写法照旧放行。
+  const unrelated = '[mcp_servers.fastsh]\ncommand = \'x\'\nenv = { A = "1" }\n';
+  assert.equal(applyEntries(unrelated, ENTRIES).createdTables.length, 1, '无关的内联表被误拒');
+});
+
+test('CLI（真实进程）：单引号键文件写得进且只留一份；点号键 / 内联表拒写且文件字节不变', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'codex-config-'));
+  const sha = (path) => createHash('sha256').update(readFileSync(path)).digest('hex');
+
+  const quoted = join(dir, 'quoted.toml');
+  writeFileSync(quoted, '[mcp_servers.concerto]\n' + "'url' = \"http://127.0.0.1:18777/mcp\"\n");
+  const ok = spawnSync(process.execPath, [SCRIPT, '--file', quoted], { encoding: 'utf8' });
+  assert.equal(ok.status, 0, ok.stderr);
+  const written = readFileSync(quoted, 'utf8');
+  assert.equal((written.match(/^\s*'?url'?\s*=/gm) || []).length, 1, `url 写了两次：\n${written}`);
+  assert.match(written, /^'url' = "http:\/\/127\.0\.0\.1:18777\/mcp"$/m, '改了引号风格');
+  assert.match(written, /startup_timeout_sec = 30/);
+
+  for (const [name, seed, form] of [
+    ['dot', 'mcp_servers.concerto.url = "http://127.0.0.1:18777/mcp"\n', /检测到点号键/],
+    ['inline', '[mcp_servers]\nconcerto = { url = "http://127.0.0.1:18777/mcp" }\n', /检测到内联表/],
+  ]) {
+    const file = join(dir, `${name}.toml`);
+    writeFileSync(file, seed);
+    const before = sha(file);
+    const refused = spawnSync(process.execPath, [SCRIPT, '--file', file], { encoding: 'utf8' });
+    assert.notEqual(refused.status, 0, `${name} 形态应当拒写：${refused.stdout}`);
+    assert.match(refused.stderr, form, refused.stderr);
+    assert.match(refused.stderr, /本工具只支持 \[table\] \+ k = v/, refused.stderr);
+    assert.equal(sha(file), before, `${name} 形态被改写了`);
+  }
 });
 
 test('CLI（真实进程）：换 token 口径时提示旧键仍在（不静默留下两处并存）', () => {
