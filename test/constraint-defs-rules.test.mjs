@@ -1,4 +1,4 @@
-// #280：档② 17 条判据，每条一个反向用例（docs/rules-injection-design.md:86-102 第 4 列）。
+// #280：档② 17 条判据，每条一个反向用例（docs/rules-injection-design.md:87-103 第 4 列）。
 // 夹具形状与 test/constraint-rule-derived.test.mjs 相同：临时 git 仓 + 未跟踪文件算全新增行 + checkDiff。
 // 摘掉该 def 后同一夹具必须不再出现该 id —— 证明命中来自 def.run，不是别的判据蹭上的。
 import test from 'node:test';
@@ -52,7 +52,7 @@ async function fixture({ files = [], baseline = [], deletePaths = [], commitSubj
   }
 }
 
-/** 触发条件与反向用例逐条对应 docs/rules-injection-design.md:86-102 第 3/4 列。 */
+/** 触发条件与反向用例逐条对应 docs/rules-injection-design.md:87-103 第 3/4 列。 */
 const CASES = [
   { id: 'report-on-disk', files: [{ path: 'notes.md', lines: ['验证：跑过 npm test'] }] },
   { id: 'lesson-declare-home', files: [{ path: 'docs/lesson.md', lines: ['- [经验] 测试要跑两遍'] }] },
