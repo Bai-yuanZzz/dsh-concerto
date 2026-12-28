@@ -18,7 +18,7 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { writeFileAtomic } from '../lib/fs-lock.js';
-import { applyEntries, tablePathOf } from '../lib/codex-config-toml.js';
+import { applyEntries, keysUnder } from '../lib/codex-config-toml.js';
 
 const SERVER = 'mcp_servers.concerto';
 const HEADERS = `${SERVER}.http_headers`;
@@ -92,45 +92,56 @@ function buildEntries(opts) {
 }
 
 /**
- * 脱敏：只抹 token 本体，值两端的引号与行内结构原样保留 —— 一起吃掉收尾引号时，
- * 冲突行会打成 `现有 "Bearer **** ≠ 期望 "Bearer ****`，引号不配对、看不出哪边是日志。
- * `[\s\S]*?`（而非 `[^"]+`）：token 里带 `"` 时尾段也不会明文进日志。
+ * 「这个键的值像凭据」：键名像凭据（`Authorization` / `api_key` / `secret`），或者值本身带 `Bearer `。
+ * 不按「无空格且 ≥8 字符」一刀切 —— 那样 `url` 也会被抹成 `****`，用户就没法判断要不要 `--force`。
+ * `bearer_token_env_var` 存的是环境变量名、不是凭据，不抹（抹了就看不出配置的是哪个变量）。
  */
-const mask = (value) => String(value).replace(/(Bearer\s+)[\s\S]*?(["']?)$/, '$1****$2');
+const SECRET_KEY = /authorization|api[-_]?key|secret|password/i;
+const isSecret = (key) => SECRET_KEY.test(key) || (/token/i.test(key) && !/env/i.test(key));
+
+/**
+ * 脱敏：只抹 token 本体，值两端的引号与 `Bearer ` 前缀原样保留 —— 一起吃掉收尾引号时，
+ * 冲突行会打成 `现有 "Bearer **** ≠ 期望 "Bearer ****`，引号不配对、看不出哪边是日志。
+ * 认的是「像凭据」而不是「带 Bearer 前缀」：`Authorization = "sk-raw"` 这种无前缀写法同样不能明文进日志。
+ */
+function mask(key, value) {
+  const text = String(value);
+  if (!isSecret(key) && !/Bearer\s/i.test(text)) return text;
+  const quote = text.length >= 2 && (text[0] === '"' || text[0] === "'") && text.endsWith(text[0]) ? text[0] : '';
+  const body = quote ? text.slice(1, -1) : text;
+  const masked = /^Bearer\s/i.test(body) ? 'Bearer ****' : '****';
+  return quote ? `${quote}${masked}${quote}` : masked;
+}
 
 function printPlan(plan) {
-  for (const item of plan.added) console.log(`+ [${item.table}] ${item.key} = ${mask(item.value)}`);
-  for (const item of plan.updated) console.log(`~ [${item.table}] ${item.key}: ${mask(item.from)} -> ${mask(item.to)}`);
-  for (const item of plan.conflicts) console.log(`! [${item.table}] ${item.key}: 现有 ${mask(item.from)} ≠ 期望 ${mask(item.to)}`);
+  for (const item of plan.added) console.log(`+ [${item.table}] ${item.key} = ${mask(item.key, item.value)}`);
+  for (const item of plan.updated) {
+    console.log(`~ [${item.table}] ${item.key}: ${mask(item.key, item.from)} -> ${mask(item.key, item.to)}`);
+  }
+  for (const item of plan.conflicts) {
+    console.log(`! [${item.table}] ${item.key}: 现有 ${mask(item.key, item.from)} ≠ 期望 ${mask(item.key, item.to)}`);
+  }
 }
 
 /**
- * 这一行是否定义了 `key`（键可带一对引号、`=` 前可有空格）。
- * 字面比较而非 `new RegExp(…${key}…)`：键名里的 `.` `*` `(` 会被当元字符（`a.b*c` 当通配匹到
- * `axbc = 1`，`(` 直接抛 SyntaxError）；键名将来还会加，白名单会腐烂，所以不写白名单。
+ * 换 token 口径时，旧口径那个键本模块删不掉（模块没有删键能力）—— 提示由人来删，别让两处并存。
+ * 认的是「该表**或其内联子树**里有这个键」，不是只认 `[mcp_servers.concerto.http_headers]` 表形态：
+ * 父表里内联写 `http_headers = { Authorization = "Bearer …" }` 同样是那条旧口径。
  */
-export function definesKey(line, key) {
-  let text = String(line).trim();
-  if (text[0] === '"' || text[0] === "'") text = text.slice(1);
-  if (!text.startsWith(key)) return false;
-  text = text.slice(key.length);
-  if (text[0] === '"' || text[0] === "'") text = text.slice(1);
-  return text.trimStart().startsWith('=');
+function staleTokenKey(before, opts) {
+  const key = opts.token !== null ? 'bearer_token_env_var' : 'Authorization';
+  const hit = keysUnder(before, [SERVER]).find((entry) => entry.key === key);
+  return hit ? { table: hit.table || SERVER, key } : null;
 }
 
-/** 换 token 口径时，旧口径那个键本模块删不掉（模块没有删键能力）—— 提示由人来删，别让两处并存。 */
-function staleTokenKey(before, opts) {
-  const [table, key] = opts.token !== null ? [SERVER, 'bearer_token_env_var'] : [HEADERS, 'Authorization'];
-  let inTable = false;
-  for (const line of before.split(/\r?\n/)) {
-    const path = tablePathOf(line);
-    if (path !== null) {
-      inTable = path === table;
-      continue;
-    }
-    if (inTable && definesKey(line, key)) return { table, key };
-  }
-  return null;
+/**
+ * 明文 token 落在本模块改不了的形态里：父表内联 `http_headers = { Authorization = "Bearer …" }`。
+ * env 口径本身不会写坏文件（改的是父表别的键），但会把一条明文凭据静默留在盘上、第二遍就只剩
+ * `already configured` 再也不提醒；`--token` 口径要写那张表、更是直接重复定义。两种口径都拒写，
+ * 由人把那行删掉（或改成 `[mcp_servers.concerto.http_headers]` 表）再重跑。
+ */
+function inlineTokenLiteral(before) {
+  return keysUnder(before, [SERVER]).find((entry) => entry.inline && entry.key === 'Authorization') ?? null;
 }
 
 function printNextSteps(opts) {
@@ -155,6 +166,15 @@ async function main() {
     before = readFileSync(file, 'utf8');
   } catch (error) {
     if (error?.code !== 'ENOENT') throw error;
+  }
+
+  const literal = inlineTokenLiteral(before);
+  if (literal) {
+    throw new Error(
+      `[${literal.table}] 里的 Authorization 是内联表写法（第 ${literal.line} 行），`
+      + '本工具只支持 [table] + k = v，改不了它；请先手工删掉那行'
+      + '（或改成 [mcp_servers.concerto.http_headers] 表）再重跑',
+    );
   }
 
   const plan = applyEntries(before, buildEntries(opts), { force: opts.force });
@@ -184,7 +204,7 @@ async function main() {
   printNextSteps(opts);
 }
 
-// 直接跑才写盘；被 import（测试取 definesKey）时不执行 main。
+// 直接跑才写盘；被 import 时不执行 main。
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().catch((error) => {
     console.error(`concerto-codex-config failed: ${error?.message ?? error}`);

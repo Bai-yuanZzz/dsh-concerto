@@ -143,6 +143,11 @@ bearer_token_env_var = "CONCERTO_HUB_TOKEN"
   本机实测 `codex mcp get concerto` 能读回它（`bearer_token_env_var: CONCERTO_HUB_TOKEN`）；
   旧手配写法 `[mcp_servers.concerto.http_headers] Authorization = "Bearer <TOKEN>"` 仍可用（`--token <值>` 就写这条），
   但那是明文落盘。两条口径别并存：换用环境变量后请把旧的字面 `Authorization` 行删掉（脚本不会替你删）。
+- **拒写边界**：本工具只认 `[table] + k = v`。要写的表（及其祖先链）若被别的写法占住 —— 点号键、内联表、
+  标量、`[[数组表]]`、字符串里的表头样式 —— 脚本一律 exit 1 且一个字节都不改，不会补一份同名表头把整份
+  `config.toml` 写成重复定义。父表内联的 `http_headers = { Authorization = "Bearer …" }` 同样拒写：
+  先手工删掉那行（或改成 `[mcp_servers.concerto.http_headers]` 表）再重跑 —— 工具不替你改内联表，
+  也就不会把一条明文凭据静默留在盘上。
 - `<CONCERTO_HUB_TOKEN>`（即该环境变量的值）必须与启动 hub 时 `--client` 的 token 一致；不一致会被 401 拒（token 不回显）。
 - `default_tools_approval_mode` **单独不够**。本机实测：只在 server 级写 `auto` 时，Codex 侧调 `session_send` 仍被拦
   （`MCP tool call requires approval`，即便 `~/.codex/config.toml` 里 `approval_policy = "never"`）。

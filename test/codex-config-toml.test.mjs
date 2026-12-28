@@ -6,8 +6,7 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { applyEntries } from '../lib/codex-config-toml.js';
-import { definesKey } from '../scripts/concerto-codex-config.mjs';
+import { applyEntries, keysUnder } from '../lib/codex-config-toml.js';
 
 const SCRIPT = fileURLToPath(new URL('../scripts/concerto-codex-config.mjs', import.meta.url));
 
@@ -142,22 +141,31 @@ test('CLI（真实进程）：旗标缺值当场非零退出，既不写盘也�
   assert.equal(existsSync(join(dir, 'config.toml')), false, '--file 缺值回落到了默认路径');
 });
 
-test('旧键探测：键名里的正则元字符不当通配、也不抛异常（a.b*c / a(b）', () => {
+test('旧键探测：键名里的正则元字符不当通配、也不抛异常（a.b*c / a(b），内联子树里的键也算', () => {
   // 曾经把 key 插进 `new RegExp(\`^\\s*"?'?${key}…\`)`：`.` `*` 成了元字符，`(` 直接抛 SyntaxError。
-  assert.equal(definesKey('a.b*c = 1', 'a.b*c'), true);
-  assert.equal(definesKey('"a.b*c" = 1', 'a.b*c'), true);
-  assert.equal(definesKey('axbc = 1', 'a.b*c'), false, '`.` 被当成通配');
-  assert.equal(definesKey('a.b = 1', 'a.b*c'), false, '`*` 被当成「零个或多个」');
-  assert.equal(definesKey("'a.b*c'=1", 'a.b*c'), true);
-
-  assert.equal(definesKey('a(b = 1', 'a(b'), true);
-  assert.doesNotThrow(() => definesKey('whatever = 1', 'a(b'));
+  const keysOf = (text) => keysUnder(text, ['t']).map((entry) => entry.key);
+  assert.deepEqual(keysOf('[t]\na.b*c = 1\n'), ['a.b*c']);
+  assert.deepEqual(keysOf('[t]\n"a.b*c" = 1\n'), ['a.b*c']);
+  assert.deepEqual(keysOf('[t]\naxbc = 1\n'), ['axbc'], '`.` 被当成通配');
+  assert.deepEqual(keysOf('[t]\na.b = 1\n'), ['a.b'], '`*` 被当成「零个或多个」');
+  assert.deepEqual(keysOf("[t]\n'a.b*c'=1\n"), ['a.b*c']);
+  assert.deepEqual(keysOf('[t]\na(b = 1\n'), ['a(b']);
+  assert.doesNotThrow(() => keysOf('[t]\nwhatever = 1\n'));
 
   // 真实两个键名的形态不变
-  assert.equal(definesKey('Authorization = "Bearer x"', 'Authorization'), true);
-  assert.equal(definesKey('AuthorizationExtra = 1', 'Authorization'), false);
-  assert.equal(definesKey('bearer_token_env_var = "CONCERTO_HUB_TOKEN"', 'bearer_token_env_var'), true);
-  assert.equal(definesKey("'bearer_token_env_var' = 'X'", 'bearer_token_env_var'), true);
+  assert.deepEqual(keysOf('[t]\nAuthorization = "Bearer x"\n'), ['Authorization']);
+  assert.deepEqual(keysOf('[t]\nAuthorizationExtra = 1\n'), ['AuthorizationExtra']);
+  assert.deepEqual(keysOf("[t]\n'bearer_token_env_var' = 'X'\n"), ['bearer_token_env_var']);
+
+  // 父表内联写 http_headers：键在「内联子树」里，路径要对上那张子表（换口径提示靠这个）。
+  const inline = keysUnder('[mcp_servers.concerto]\nhttp_headers = { Authorization = "Bearer x" }\n', ['mcp_servers.concerto']);
+  assert.deepEqual(inline.map((entry) => [entry.path, entry.inline]), [
+    ['mcp_servers.concerto.http_headers', false],
+    ['mcp_servers.concerto.http_headers.Authorization', true],
+  ]);
+
+  // 范围之外的表不返回（`[t2]` 不是 `[t]` 的子树）。
+  assert.deepEqual(keysUnder('[t2]\nAuthorization = "x"\n', ['t']), []);
 });
 
 test('单引号键（合法 TOML）算已有键：不追加同义键，--force 原地改写且保留引号风格', () => {
@@ -306,4 +314,65 @@ test('CLI（真实进程）：脱敏只抹 token 本体，冲突行里引号成�
   assert.equal(clash.status, 1);
   assert.match(clash.stdout, /现有 "Bearer \*{4}" ≠ 期望 "Bearer \*{4}"/, clash.stdout);
   assert.ok(!clash.stdout.includes('sk-old') && !clash.stdout.includes('sk-new'), `token 明文进日志：${clash.stdout}`);
+});
+
+test('CLI（真实进程）：[[数组表]] 占住目标路径 —— 拒写、字节不变（不再补一份同名表头）', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'codex-config-'));
+  const sha = (path) => createHash('sha256').update(readFileSync(path)).digest('hex');
+
+  for (const [name, seed] of [
+    ['array-exact', '[[mcp_servers.concerto]]\nurl = "http://127.0.0.1:18777/mcp"\n'],
+    ['array-ancestor', '[[mcp_servers]]\nconcerto = { url = "x" }\n'],
+  ]) {
+    const file = join(dir, `${name}.toml`);
+    writeFileSync(file, seed);
+    const before = sha(file);
+    // 曾经把 `[[…]]` 当「表结束符」跳过、也不认成占位写法：于是再补一份 `[mcp_servers.concerto]`，
+    // 整份 config.toml 变重复定义（Codex 连别的 server 一起读不出），脚本还照样打印「已写入」。
+    const refused = spawnSync(process.execPath, [SCRIPT, '--file', file], { encoding: 'utf8' });
+    assert.notEqual(refused.status, 0, `${name} 形态应当拒写：${refused.stdout}`);
+    assert.match(refused.stderr, /数组表/, refused.stderr);
+    assert.equal(sha(file), before, `${name} 形态被改写了（写出重复定义）`);
+
+    const again = spawnSync(process.execPath, [SCRIPT, '--file', file], { encoding: 'utf8' });
+    assert.notEqual(again.status, 0, `${name} 第二遍静默通过`);
+  }
+});
+
+test('CLI（真实进程）：父表内联 http_headers 的明文 Authorization —— 拒写、字节不变（不静默 exit 0）', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'codex-config-'));
+  const file = join(dir, 'inline-token.toml');
+  const sha = (path) => createHash('sha256').update(readFileSync(path)).digest('hex');
+  writeFileSync(file, '[mcp_servers.concerto]\n'
+    + 'url = "http://127.0.0.1:18777/mcp"\n'
+    + 'http_headers = { Authorization = "Bearer sk-inline-literal" }\n');
+  const before = sha(file);
+
+  // env 口径（默认）：本工具改不了内联表。放行的话明文凭据静默留盘，第二遍只剩 `already configured`
+  // 再也不提醒 —— 所以拒写，让人手工删掉那行。
+  const env = spawnSync(process.execPath, [SCRIPT, '--file', file], { encoding: 'utf8' });
+  assert.notEqual(env.status, 0, `内联明文 token 被静默放行：${env.stdout}`);
+  assert.match(env.stderr, /内联表写法/, env.stderr);
+  assert.match(env.stderr, /mcp_servers\.concerto\.http_headers/, env.stderr);
+  assert.equal(sha(file), before, '内联明文 token 的文件被改写');
+
+  // --token 口径要写那张表：写下去就是「内联表 + 同名表头」重复定义，同样拒写。
+  const literal = spawnSync(process.execPath, [SCRIPT, '--file', file, '--token', 'sk-new'], { encoding: 'utf8' });
+  assert.notEqual(literal.status, 0, `--token 口径把内联表覆盖成重复定义：${literal.stdout}`);
+  assert.equal(sha(file), before, '--token 口径改写了内联表的文件');
+});
+
+test('CLI（真实进程）：无 Bearer 前缀的凭据也不明文进日志（Authorization = "sk-raw"）', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'codex-config-'));
+  const file = join(dir, 'raw-token.toml');
+  const sha = (path) => createHash('sha256').update(readFileSync(path)).digest('hex');
+  writeFileSync(file, '[mcp_servers.concerto.http_headers]\nAuthorization = "sk-raw-no-bearer"\n');
+  const before = sha(file);
+
+  const clash = spawnSync(process.execPath, [SCRIPT, '--file', file, '--token', 'sk-new-bearer'], { encoding: 'utf8' });
+  assert.equal(clash.status, 1, clash.stdout);
+  assert.match(clash.stdout, /现有 "\*{4}" ≠ 期望 "Bearer \*{4}"/, clash.stdout);
+  assert.ok(!clash.stdout.includes('sk-raw-no-bearer'), `旧凭据明文进日志：${clash.stdout}`);
+  assert.ok(!clash.stdout.includes('sk-new-bearer'), `新凭据明文进日志：${clash.stdout}`);
+  assert.equal(sha(file), before, '冲突时仍写了盘');
 });
