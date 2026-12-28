@@ -16,7 +16,7 @@ import './helpers/coordinate-home.mjs';
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runCommand } from '../lib/runner.js';
@@ -297,5 +297,29 @@ test('#397 正常路径（报告有这行）：零变化，不产生 review.boun
     assert.equal(sent.length, 0, '不打无谓的补行请求');
   } finally {
     await cleanup(dir);
+  }
+});
+
+/**
+ * 替身认目录时踩到的那颗雷（CI 上 shard 2 红的那条）：同一个目录有两种写法，命令串里是
+ * `realpathSync.native` 的长名（`ledgerWorktreePath` 存进台账的就是它），夹具手里是
+ * `tmpdir()` 给的 8.3 短名（`C:\Users\RUNNER~1\...`）。字面 `includes` 在这两者之间恒假。
+ * 本机 8.3 关掉了，造不出 `~1` 短名，改用 junction —— 同一形状：两个字符串、一个物理目录。
+ */
+test('#397 gitDouble 按物理路径认目录：别名/真身两种写法都算点名，指了别处照旧被拒', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cs-git-double-alias-'));
+  const alias = `${dir}-alias`;
+  symlinkSync(dir, alias, 'junction');
+  const other = mkdtempSync(join(tmpdir(), 'cs-git-double-other-'));
+  // 命令指向仓库里的副本（生产形状）：`-C "<dir>/.Concerto/worktrees/issue-397z"`。
+  mkdirSync(join(dir, '.Concerto', 'worktrees', 'issue-397z'), { recursive: true });
+  const cmd = (base) => `git -C "${join(base, '.Concerto', 'worktrees', 'issue-397z')}" status --porcelain -uall`;
+  try {
+    await gitDouble({ issueId: '397z', dir: alias })(cmd(dir));
+    await gitDouble({ issueId: '397z', dir })(cmd(alias));
+    // 否则「一律通过」也能绿：锚点还在，指了别的仓库必须被拒。
+    await assert.rejects(() => gitDouble({ issueId: '397z', dir: alias })(cmd(other)), /没点名/);
+  } finally {
+    for (const p of [alias, other, dir]) rmSync(p, { recursive: true, force: true });
   }
 });
