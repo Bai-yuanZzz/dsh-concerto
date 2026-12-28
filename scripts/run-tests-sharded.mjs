@@ -137,12 +137,17 @@ function warnMeasuredHeadroom(usedMs, where) {
 /**
  * 开跑前的预估余量：估值可信才 warn，不可信只提示一行。
  * 无耗时表时 `slowest` 是**文件数**（weight 恒为 1），拿它当秒级断言就是瞎判，直接不判。
+ * 降级文案按**证据**说真话（#385）：没有本地实测缓存才叫「首次运行」（估值只靠种子先验）；
+ * 有缓存但覆盖不足要说清覆盖了几条；`--shard` 模式另说 —— 那条判据在单片上不成立。
  */
 function warnEstimatedHeadroom(estimateSeconds) {
   if (!table) return;
   const percent = headroomPercent(estimateSeconds * 1000);
   if (!estimateTrusted) {
-    console.log(`[shard] 首次运行：按种子估值最慢片 ${round1(estimateSeconds)}s（${percent.toFixed(1)}%），`
+    const why = shardSelect
+      ? '分片模式不判预估余量（覆盖率阈值按整仓定）'
+      : cacheTable ? `实测缓存只覆盖 ${cacheCovered}/${files.length} 个文件` : '首次运行';
+    console.log(`[shard] ${why}：按${cacheTable ? '耗时表' : '种子'}估值最慢片 ${round1(estimateSeconds)}s（${percent.toFixed(1)}%），`
       + '跑完会用实测复核');
     return;
   }
@@ -300,10 +305,15 @@ const fallbackEstimate = table ? median([...table.values()]) : 0;
  *     种子一旦扩到过半，1 条 cache 就能把整份过期先验顶成「可信」，#378 要防的误报原样回来；而且
  *     `table` 里还带 cache 里**已删除文件**的历史键，与分母 `files` 根本不是一个集合。
  * 所以只数实测层，并向上取整：一半以上文件有真实耗时，中位数推定只剩少数派，最慢片估值才有参考价值。
+ *
+ * `--shard` 模式一律不可信（#385）：0.5 是按**整仓**定的阈值，而 `files` 在分片选择那一步已被过滤成
+ * 本片，覆盖率因此天然虚高（本地预热后本片往往全命中），同一棵树跑单片就比全量更早判可信，还会拿本片
+ * 估值去对整仓上限喊出负数余量。单片样本不足时再给一个比例，只是把没实测过的数换成新的错误自信 ——
+ * 所以分片模式只提示一行，结论交给跑完的实测。
  */
 const CACHE_COVERAGE_TRUST_RATIO = 0.5;
 const cacheCovered = cacheTable ? files.filter((file) => cacheTable.has(file)).length : 0;   // 只数实测层，陈旧键与种子都不算
-const estimateTrusted = cacheCovered >= Math.ceil(files.length * CACHE_COVERAGE_TRUST_RATIO);
+const estimateTrusted = !shardSelect && cacheCovered >= Math.ceil(files.length * CACHE_COVERAGE_TRUST_RATIO);
 /** 有记录用记录，没有用「已记录文件的中位数」（见文件头）。 */
 const weightOf = (file) => (table ? (table.get(file) ?? fallbackEstimate) : 1);
 
@@ -406,8 +416,8 @@ if (DRY) {
       : '；无耗时表，按文件数均分（不做耗时判据）'));
   console.log(describeBigFiles());
   shards.forEach((shard, index) => console.log(describeShard(shard, index)));
-  // 预估余量在 --dry 与真跑、普通与 --shard 四种组合下都判：limit 是**每个进程**的上限，
-  // --shard 模式的 slowest 算的正是本片这一组（files 已按稳定哈希筛过），两者可比。
+  // 预估余量在 --dry 与真跑下都调用；`--shard` 模式只在函数内部降级成一行提示（#385：可信度阈值
+  // 是按整仓定的，单片上不成立），跑完的实测判据不受影响。
   warnEstimatedHeadroom(slowest);
   if (coverageProblems.length > 0) {
     for (const problem of coverageProblems) console.log(`[plan] 覆盖异常：${problem}`);

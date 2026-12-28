@@ -349,7 +349,7 @@ test('可信度只数实测缓存：种子覆盖 100% + cache 只有 1 条仍须
     const { out } = runScript(dir, ['--dry'], { CONCERTO_TEST_SHARDS: '3', CONCERTO_TEST_SHARD_TIMEOUT_MS: '200000' });
     assert.match(out, /耗时来源：seed 6 条 \/ cache 1 条（cache 优先逐文件合并）→ 合并 6 条/, out);
     assert.doesNotMatch(out, /余量仅/, `种子过半 + 1 条 cache 被当成可信（过期先验顶替实测）：${out}`);
-    assert.match(out, /\[shard\] 首次运行：/, out);
+    assert.match(out, /\[shard\] 实测缓存只覆盖 1\/6 个文件：/, out);   // 文案要说清是缓存不足，不是「首次运行」
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -402,6 +402,40 @@ test('可信度分子与分母同集合：cache 里的已删除键不得抬高�
     // 合并表里确实有 7 条（1 条真文件 + 6 条陈旧键）—— 分母仍是 6 个文件，覆盖率只能算 1/6。
     assert.match(out, /耗时来源：seed 1 条 \/ cache 6 条（cache 优先逐文件合并）→ 合并 7 条/, out);
     assert.doesNotMatch(out, /余量仅/, `陈旧键把覆盖抬成可信（分子含已删除文件）：${out}`);
-    assert.match(out, /\[shard\] 首次运行：/, out);
+    assert.match(out, /\[shard\] 实测缓存只覆盖 0\/6 个文件：/, out);   // 陈旧键不算覆盖，但 cache 表在 → 不是「首次运行」
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+/*
+ * 分片模式的可信度（#385）：`CACHE_COVERAGE_TRUST_RATIO = 0.5` 是按**整仓**定的，而 `--shard N/M`
+ * 在分片选择那一步就把 `files` 过滤成了本片 —— 本地预热后本片常常全命中，同一棵树跑单片反而比全量更早
+ * 判「可信」，再拿本片估值去对整仓上限喊出负数余量（线上形状：cache 覆盖 30/162，`--shard 1/6` 打
+ * 「余量仅 -38.0%（预估最慢片 2760s / limit 2000s / 估值）」）。单片样本不足，任何比例都不可靠，
+ * 所以分片模式一律降级，结论只由跑完的实测给。
+ * 造法：6 个文件 cache 全命中。全量：6 × 46s = 276s 对 50s 上限 → 判可信必 warn；
+ * 单片：1–3 个文件 = 46–138s，余量同样 < 20% —— 若还按 0.5 判就会 warn，新口径只提示。
+ * 变异实验：把 `estimateTrusted` 里的 `!shardSelect` 去掉（分片也按 0.5 判）→ 该用例红。
+ */
+test('--shard 模式一律降级：本片缓存全命中也不按整仓 0.5 判可信', () => {
+  const names = Array.from({ length: 6 }, (_, index) => `q${index}.test.mjs`);
+  const cache = JSON.stringify(Object.fromEntries(names.map((name) => [`test/${name}`, 46])));
+  const dir = makeProject({ files: names, cache });
+  const env = { CONCERTO_TEST_SHARD_TIMEOUT_MS: '50000' };
+  try {
+    // 同一棵树、同一个上限：全量判可信（276s vs 50s 上限）必须 warn —— 这证明降级是分片模式带来的。
+    const full = runScript(dir, ['--dry'], { ...env, CONCERTO_TEST_SHARDS: '1' });
+    assert.match(full.out, /\[shard\] 余量仅 -452\.0%（预估最慢片 276s \/ limit 50s \/ 估值）/, full.out);
+
+    let picked = null;
+    for (const shard of [1, 2, 3]) {
+      const { out } = runScript(dir, ['--shard', `${shard}/3`, '--dry'], env);
+      if (shardFiles(out).length > 0) { picked = { shard, out }; break; }
+    }
+    assert.ok(picked, '三片都空？稳定哈希不可能把 6 个文件全丢掉');
+    assert.doesNotMatch(picked.out, /余量仅/, `分片模式还按整仓 0.5 判可信：${picked.out}`);
+    const line = /\[shard\] 分片模式不判预估余量（覆盖率阈值按整仓定）：按耗时表估值最慢片 ([\d.]+)s（(-?[\d.]+)%），跑完会用实测复核/.exec(picked.out);
+    assert.ok(line, `分片模式没打降级提示：${picked.out}`);
+    // 自证这条用例真能咬人：本片估值若被当成可信就会 warn（余量 < 20%），不是「反正也不紧」。
+    assert.ok(Number(line[2]) < 20, `本片估值余量 ${line[2]}% 不紧，这条用例失去判别力：${picked.out}`);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
