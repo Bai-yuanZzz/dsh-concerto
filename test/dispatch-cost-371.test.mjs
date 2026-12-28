@@ -2,7 +2,7 @@
 // 1. 任务书注入三条纪律（脚本化批量改动 / 先 commit / 连续两次失败停手）—— 文字纪律是这里唯一来源；
 // 2. 副本 worker 的裸全量测试被工具闸 deny；主 Agent 与 reviewer 同一命令放行，带用例筛选的也放行；
 // 3. 结算把**机器记的**会话度量写进报告尾部：steps/durationMs 有真值，tokens 取不到写「未知」而不是 0。
-// 第 2 条的判据按命令分段逐段 argv 判 —— `echo "npm test"` 与 `npm test -- --test-name-pattern=x` 不许误伤。
+// 第 2 条的判据按命令分段逐段 argv 判 —— `echo "npm test"` 不许误伤，`npm test -- --test-name-pattern=x` 也不许放行（那个参数传不到分片脚本）。
 import './helpers/coordinate-home.mjs'; // 必须首 import：把 marks 落点挪出生产目录
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -65,14 +65,20 @@ test('副本 worker 的裸全量测试 → deny，回执给 node --test / selfch
   } finally { repo.cleanup(); }
 });
 
-test('主 Agent / reviewer / 带用例筛选的同一命令 → 放行', async () => {
+test('主 Agent / reviewer / 只有 node 自己吃筛选参数 → 放行；npm 转发不豁免', async () => {
   const worker = makeRepo();
   try {
-    // 只跑一部分（`--test-name-pattern`）是合法用法，不许一起拦死。
-    assert.notEqual((await worker.run({ command: 'npm test -- --test-name-pattern=结算' })).kind, 'deny');
+    // `npm test -- --test-name-pattern=x` 不是「只跑一部分」：本仓 npm test = run-tests-sharded.mjs，
+    // 那个脚本只认 `--dry`，筛选参数传不下去，副本里照样跑满全量（~1000s）。闸不许给它开绿灯。
+    const npmPattern = await worker.run({ command: 'npm test -- --test-name-pattern=结算' });
+    assert.equal(npmPattern.kind, 'deny', 'npm 转发的筛选参数传不下去，必须仍拦');
+    assert.equal(npmPattern.info?.code, 'FULL_TEST_IN_COPY');
+    // node 自己认 `--test-name-pattern`：同一个开关钉对了执行者，就真·只跑一部分。
+    const nodePattern = await worker.run({ command: 'node --test test/a.test.mjs --test-name-pattern=结算' });
+    assert.notEqual(nodePattern.kind, 'deny');
     // 引号里的 `npm test` 是字符串，不是命令。
     assert.notEqual((await worker.run({ command: 'echo "npm test"' })).kind, 'deny');
-    // 主 Agent（没有副本登记）与 reviewer（副本里只读审校）都不拦。
+    // 主 Agent（没有副本登记）不拦。
     const main = await worker.run({ command: 'npm test' }, {});
     assert.notEqual(main.kind, 'deny');
   } finally { worker.cleanup(); }
@@ -83,9 +89,10 @@ test('主 Agent / reviewer / 带用例筛选的同一命令 → 放行', async (
   } finally { reviewer.cleanup(); }
 });
 
-test('fullTestSegment 分段判 argv：不误伤引号与筛选参数', () => {
+test('fullTestSegment 分段判 argv：不误伤引号，筛选参数只认 node 那一层', () => {
   assert.equal(fullTestSegment('cd lib && npm test'), 'npm test');
-  assert.equal(fullTestSegment('npm test -- --test-name-pattern=abc'), '');
+  // npm 转发不下去（run-tests-sharded.mjs 只认 --dry）→ 带筛选参数也算命中。
+  assert.equal(fullTestSegment('npm test -- --test-name-pattern=abc'), 'npm test -- --test-name-pattern=abc');
   assert.equal(fullTestSegment('echo "npm test"'), '');
   assert.equal(fullTestSegment('npm run selfcheck'), '');
   assert.equal(fullTestSegment('node --test test/a.test.mjs'), '');
@@ -97,6 +104,10 @@ test('fullTestSegment 分段判 argv：不误伤引号与筛选参数', () => {
   assert.equal(fullTestSegment('node --test test/'), 'node --test test/');
   assert.equal(fullTestSegment('node --test test/a.test.mjs test/b.test.mjs'), '');
   assert.equal(fullTestSegment('node --test --test-name-pattern=x test/*.test.mjs'), '');
+  // 豁免钉在执行者而不是开关：同一个参数换个位置也还豁免，前提是 node 自己在跑 --test。
+  assert.equal(fullTestSegment('node --test test/a.test.mjs --test-name-pattern=y'), '');
+  assert.equal(fullTestSegment('node scripts/run-tests-sharded.mjs --test-name-pattern=y'),
+    'node scripts/run-tests-sharded.mjs --test-name-pattern=y');
 });
 
 /** 写一份会话日志夹具（明文 jsonl 与宿主同目录同格式）。 */
