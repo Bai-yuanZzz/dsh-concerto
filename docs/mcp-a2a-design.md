@@ -184,10 +184,40 @@ codex exec --approve-for-me "调 session_inbox 读出我的信，逐封摘要"
 { "ok": true, "messageId": "m-...", "queued": true, "queuedOnly": true, "duplicate": false, "awakened": false, "wakeError": { "code": "NO_DRAINER", "reason": "codex queue 只入队，本机没有 drainer 去跑它" }, "sessionStatus": "idle", "mailbox": { "principal": "codex", "count": 1, "file": "<hub-dir>/mailboxes/codex.json" } }
 ```
 
-③ 这封信已被读走 / 冷却未到 / 戳够次数 —— 重复投递不再敲对方的门，`wakeError.code` 分别是
-`ALREADY_ACKED` / `POKE_COOLDOWN` / `POKE_EXHAUSTED`。门铃账本随信箱落盘，按 `messageId` 记
-`pokedAt`/`pokeCount`/`ackedAt`/`exhausted`；冷却按已戳次数 1→5min、2→15min、3→60min，
-戳满 3 次（第 4 次之后）置 `exhausted` 停手；`session_inbox` **读即 ack**，已读的信不再响。
+③ 该不该再敲由账本定 —— 门铃账本随信箱落盘，按 `messageId` 记一行；重复投递先过 `planPoke` 的五道门
+（先命中先返回），命中的码就是回执里的 `wakeError.code`：
+
+| 码 | 什么时候出 | 调用方该做什么 |
+| --- | --- | --- |
+| `ALREADY_ACKED` | 这封信已被 `session_inbox` 读走（账本有 `ackedAt`） | 别重投；要内容直接读信箱 |
+| `POKE_FAILED_OUT` | 门铃**连续**敲不开 5 次（`failCount` 满 5，账本置 `failedOut`） | 修适配器；修好后重投也不会敲，得清掉该 `messageId` 的账本项或换 `idempotencyKey` |
+| `POKE_EXHAUSTED` | 已**真敲开** 4 次仍没人读（`pokeCount` 到 4，账本置 `exhausted`） | 人一直没来，再加码也没用；要重开预算只能换 `idempotencyKey`（等于当新信重投） |
+| `POKE_IN_FLIGHT` | 上一次敲门还在路上（认领了 `poking`，未超 90s TTL） | 等它回，不要并发重投同一封 |
+| `POKE_COOLDOWN` | 距上次敲门未到档位冷却；成功与失败共用同一张表 | 等；`reason` 写明「距上次敲门 Nms，未到第 k 次之后的冷却 Mms」 |
+
+**两条预算是分开的，按一条算就会算错**：`pokeCount`（真敲开，上限 3 次）管「人一直不来」，
+`failCount`（连续敲不开，上限 5 次）管「门铃一直坏」。敲不开**不**消耗 `pokeCount` —— 适配器坏着时
+投 10 次也只烧 `failCount`，修好之后这封信照样还能被敲开；反过来读到 `POKE_EXHAUSTED` 说明信一直没到人手上，
+不是适配器的问题。`failCount` 数的是**连续**失败：成功一次即清零（`lastFailAt` 只留作病史，不参与判定）。
+
+账本字段（写者只有 hub 自己；接入方读它是为了自查，不要手写）：
+
+| 字段 | 谁在什么时候写 | 说明 |
+| --- | --- | --- |
+| `pokedAt` | 真敲开（适配器回 `delivered:"started"`）时 | 冷却起点之一 |
+| `pokeCount` | 同上，每次 +1；失败**不动**它 | 数「敲开了几次」，不是「试了几次」 |
+| `ackedAt` | `session_inbox` 读走时（读即 ack） | 有它就不再响 |
+| `exhausted` | `pokeCount` 到 4 时 | 报「戳够了」，别误读成适配器坏了 |
+| `failCount` | 每次敲不开 +1；成功一次清零 | 数的是连续失败 |
+| `lastFailAt` | 每次敲不开时 | 失败冷却的起点（与 `pokedAt` 取较晚者） |
+| `lastError.code` | 敲不开时记当次码（`NO_DRAINER` / `AWAKEN_FAILED` / `CODEX_CMD_NOT_EXECUTABLE` …） | 回执发出去后只剩账本能回答「为什么敲不开」 |
+| `failedOut` | `failCount` 到 5 时 | 报「门铃坏透」，别修错方向 |
+| `poking` / `pokingAt` | 认领时写、结算时抹掉；超 90s 当作过期 | 防同一封信并发重敲 |
+
+冷却档位按 `max(pokeCount,1)` 取：一次都没敲开过按第 1 档，之后 1→5min、2→15min、3→60min；
+起点取 `pokedAt` 与 `lastFailAt` 的**较晚者**，所以失败之后同样要等冷却，不许对着坏门铃连敲。
+这些数字都写死在 `lib/concerto-hub.js`（`MAX_POKES=3`、`MAX_POKE_FAILS=5`、`POKE_COOLDOWNS_MS`、
+`POKE_INFLIGHT_TTL_MS=90s`），改代码时记得回来同步这一节。
 
 ④ 适配器发送失败 —— 信已落信箱，唤醒失败，诊断收进**嵌套** `wakeError`（有诊断时再带 `hint`）；
 顶层的 `code`/`reason`/`hint` 已经不存在（#353：这三个键是 `fail()` 失败形状的名字，同层同名会被误读成投递失败）：

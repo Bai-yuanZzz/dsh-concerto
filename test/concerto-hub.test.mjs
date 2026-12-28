@@ -65,11 +65,11 @@ function wakeRig(t) {
 }
 
 // #391 的门铃台架：可控时钟 + 真回 delivered:'started' 的适配器 —— 冷却/预算按「真敲开」走
-function sendRig(t, overrides = {}) {
+function sendRig(t) {
   const dir = makeTmp(t);
   const ws = join(dir, 'workspace');
   const clock = makeClock();
-  const adapter = makeAdapter(overrides);
+  const adapter = makeAdapter();
   const hub = createHub({ dir: join(dir, 'hub'), workspaces: [ws], adapters: { fake: adapter }, now: clock.now });
   return { dir, ws, clock, adapter, hub, mailboxFile: join(dir, 'hub', 'mailboxes', 'alice.json') };
 }
@@ -1229,13 +1229,26 @@ test('#391 ⑧ 慢 send 期间 session_inbox 不被堵：锁只包信箱快照�
   const gate = new Promise((r) => { release = r; });
   let entered;
   const enteredP = new Promise((r) => { entered = r; });
-  // send 桩挂 3s：旧实现里这 3s 全都握着 withMailboxLock，session_inbox 只能排队等
+  // send 桩挂到 release() 为止（本身不设上限）：旧实现里这段时间全握着 withMailboxLock，session_inbox 只能排队等
   adapter.send = async () => { entered(); await gate; return { ok: true, delivered: 'started' }; };
 
   const pending = hub.tools.session_send({ address, text: 'slow send' }, 'alice');
   await enteredP;
   const startedAt = performance.now();
-  const inbox = await hub.tools.session_inbox({}, 'alice');
+  // 有界等待（#394）：这条用例钉的是「锁不许包住 adapter.send」。锁一旦被扩回去，inbox 就永不返回，
+  // 失败形态会变成整片 shard 挂到外部超时被杀（同片其它文件的结果一起丢，报错也只说超时、不指向这条用例）。
+  // 所以这里给它 2s 上限：回归时是一条 2s 内可命名的红。
+  let inboxTimer;
+  const inbox = await Promise.race([
+    hub.tools.session_inbox({}, 'alice'),
+    new Promise((_, reject) => {
+      inboxTimer = setTimeout(
+        () => reject(new Error(`慢 send 期间 session_inbox 2000ms 内没返回：send 还在飞（桩未 release），信箱锁又被 adapter.send 包住了（锁只许包信箱快照），实测 ${(performance.now() - startedAt).toFixed(0)}ms`)),
+        2000,
+      );
+      inboxTimer.unref?.();
+    }),
+  ]).finally(() => clearTimeout(inboxTimer));
   const elapsedMs = performance.now() - startedAt;
   assert.equal(inbox.messages.length, 1, '信在锁外就已落信箱');
   assert.ok(elapsedMs < 200, `慢 send 期间 session_inbox 必须 <200ms 返回，实测 ${elapsedMs.toFixed(1)}ms`);
