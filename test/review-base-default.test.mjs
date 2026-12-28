@@ -20,6 +20,8 @@ import { ROOT_AGENT } from './helpers/root-agent.mjs';
 import { recordReview, stampReviewStart } from '../lib/concerto-review-record.js';
 import { patchIdOf, reviewBaseRef, dropGitCache } from '../lib/concerto-worktree.js';
 import { getIssue } from '../lib/concerto-store.js';
+import { resolveBase } from '../lib/constraint-diff.js';
+import { checkDiff } from '../lib/constraint-engine.js';
 
 const ID = '3830';
 
@@ -178,5 +180,29 @@ test('#383 缺省基线：没有 origin/HEAD 才回落 main，回落要说清为
     assert.match(String(resolved.baseNote ?? ''), /没有 origin/, '回落必须留 baseNote');
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('#383 (b) 判定引擎基线：origin/HEAD→develop 时给 develop 的 merge-base，不再报「找不到基线分支」', async () => {
+  const fx = await makeDevelopRepo('engine-base', { onlyDevelop: true });
+  try {
+    // 有真 diff 才谈得上判定：空 diff 会被 checkDiff 标成「不具判定力」（warnings，不影响 verdict）
+    writeFileSync(join(fx.repo, 'note.txt'), 'CHANGED\n');
+    await fx.g('add -A', fx.repo);
+    await fx.g('-c user.name=t -c user.email=t@t commit -q -m change', fx.repo);
+
+    // 旧行为（写死 main/master/origin/main/origin/master）在这条仓上一个都探不到 → null
+    assert.equal((await fx.g('branch --list main', fx.repo)).trim(), '', '夹具前提：这条仓没有 main');
+    const base = resolveBase(fx.repo);
+    assert.ok(base, 'resolveBase 必须解析出基线，不能是 null（null 就是闸侧的 UNKNOWN）');
+    const onDevelop = (await fx.g('merge-base origin/develop HEAD', fx.repo)).trim();
+    assert.equal(base, onDevelop, '缺省基线要落在远端默认分支 develop 的 merge-base 上');
+
+    // 判据引擎是这条洞真正的受害者：解析不出基线时它整块塌成 UNKNOWN /「找不到基线分支」
+    const report = checkDiff(fx.repo);
+    assert.notEqual(report.verdict, 'UNKNOWN', `判定引擎不该判不了：${report.reason ?? ''}`);
+    assert.doesNotMatch(String(report.reason ?? ''), /找不到基线分支/);
+  } finally {
+    rmSync(fx.root, { recursive: true, force: true });
   }
 });
