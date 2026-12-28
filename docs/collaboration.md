@@ -397,8 +397,10 @@ PR 模式里首次 PASS 落账时 PR 尚未创建，建 PR 落账后会补触发
 - 写域怎么到 CI：台账不进版本库，所以 `prBodyForIssue` 把 `issue.write_scope` 写进 PR 正文的机器可读标记
   `<!-- concerto-write-scope: lib/**, docs/** -->`，CI 从 `github.event.pull_request.body` 取（`GATE_SCOPE` 可覆盖）。
   没有标记就跳过 `outside-write-scope` 并在 stderr 说明「跳过，不是通过」。
-- 反过来：**让位判据看的是目标分支那一版 workflow** —— `gateWorkflowOnRef(origin/<base>)` 去读 base 上的
-  `.github/workflows/*.ya?ml`（`on: pull_request` 生效的是 base 那一版），有同名 `name: gate/concerto` 才让位。
+- 反过来：**让位判据看的是目标分支那一版 workflow** —— `gateWorkflowOnRef({ dir, ref: 'origin/<base>' })`
+  去读 base 上的 `.github/workflows/*.ya?ml`（`on: pull_request` 生效的是 base 那一版），有同名 `name: gate/concerto` 才让位。
+  `dir` 必填、git 命令一律 `-C <dir>`：判据必须钉在**这单的仓库**上。继承命令通道 cwd 会把「进程在哪儿跑」的
+  `gate.yml` 当成本单目标分支的，于是该补盖的 PR 被静默让位（#85 之后 pr-mode 五条 restamp 用例就是这么红的）。
   `gateWorkflowOf(<本地目录>)` 只扫工作区、**只用来解释为什么回退**（典型：workflow 还只在本分支、base 上还没有
   → 本地照旧盖章），不参与「让不让位」的判定。两个来源盖同一个 context 只会互相覆盖 —— 这正是「已补盖」
   与 `PUSH_FAILED` 同框的来源。`restampIfHeadMoved` 直接返回 `{covered:'workflow'}`，回执不再出现「已补盖」。
