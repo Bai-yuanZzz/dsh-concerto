@@ -147,3 +147,64 @@ test('⑧ P2 夹具：未归一的比较必须在异体写法上红，归一后�
   const got = assertPathAgnostic((dir, primary) => command(canon(primary)).includes(canon(dir)), '#397 形态');
   assert.equal(got.value, true);
 });
+
+test('⑩ 收窄：非路径语义四处历史误伤 → 0，路径路口与模板串仍命中', (t) => {
+  // 前半段是 #403 收窄时本仓实扫出来的四处误伤，原文照抄（只把探测函数换成形参，避免引入 import）。
+  // 后半段是反证：真路口不能被一起收窄掉，否则这条判据就成了摆设。
+  const src = [
+    // ① lib/toolkit.js:20 —— 常量集合成员判定 + 本地剥前缀得到的串
+    'const MANAGED_DIRS = [".Concerto/", ".agents/"];',
+    'export const managed = (line) => {',
+    '  const path = line.replace(/^..\\s*/, "");',
+    '  for (const d of MANAGED_DIRS) {',
+    '    if (path === d || path.startsWith(d)) return true;',
+    '  }',
+    '  return false;',
+    '};',
+    // ② lib/codex-config-toml.js:221 —— TOML 表路径，前缀由模板拼出来
+    'export const occupiedTable = (headerPathOf, table) => {',
+    '  const path = headerPathOf(table);',
+    '  const prefix = `${table}.`;',
+    '  return path.startsWith(prefix);',
+    '};',
+    // ③ web/src/App.jsx:712 —— 两个键都过同一个归一函数
+    'export const sameRepo = (workspacePathKey, dir, root) => {',
+    '  const dirKey = workspacePathKey(dir);',
+    '  const rootKey = workspacePathKey(root);',
+    '  return dirKey === rootKey || dirKey.startsWith(rootKey);',
+    '};',
+    // ④ lib/session-roles.js:729 —— 通配前缀（两侧都来自 relativeTo，前缀是 slice 出来的）
+    'export const inScope = (relativeTo, target, writeScope, cwd) => {',
+    '  const path = relativeTo(target, cwd);',
+    '  for (const raw of writeScope) {',
+    '    const scope = relativeTo(raw, cwd);',
+    '    if (scope === null) continue;',
+    '    const prefix = scope.slice(0, -1);',
+    '    if (path === scope || path.startsWith(prefix)) return true;',
+    '  }',
+    '  return false;',
+    '};',
+    // ⑤ 真路口：形参叫 dir 的路径前缀
+    'export const wantsDir = (line, dir) => line.includes(dir);',
+    // ⑥ 模板串里插的是路径
+    'export const wantsTemplate = (line, dir) => line.includes(`${dir}`);',
+    // ⑦ 归一写在上一行（#397 事故里的正解写法）
+    'export const sameRel = (ws, ws2, key) => {',
+    '  const s2Rel = path.relative(ws, ws2).split(path.sep).join("/") + "/";',
+    '  return s2Rel === key;',
+    '};',
+    // ⑧ 路径取用在上一行赋给变量、下一行拿去 includes（数据流要追得到）
+    'export const mentionsTmp = (line) => {',
+    '  const base = mkdtempSync(join(tmpdir(), "cs-x-"));',
+    '  return line.includes(base);',
+    '};',
+  ];
+  const at = (needle) => src.findIndex((l) => l.includes(needle)) + 1;
+  const repo = makeRepo(t);
+  put(repo, 'lib/narrow.js', `${src.join('\n')}\n`);
+  assert.deepEqual(cmpHits(repo), [
+    `lib/narrow.js:${at('line.includes(dir);')}`,
+    `lib/narrow.js:${at('line.includes(`${dir}`);')}`,
+    `lib/narrow.js:${at('line.includes(base);')}`,
+  ]);
+});
