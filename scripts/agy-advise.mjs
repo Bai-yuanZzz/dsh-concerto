@@ -41,6 +41,9 @@ const SCENARIO_HINT = {
   review: '本轮做「架构评审」：审下面这份方案文本，指错漏、未覆盖的边界、扩展性漏洞与过度设计，不改任何文件。',
 };
 
+/** agy help 里的 --effort 取值；非法值直接判用法错误，不静默透传。 */
+export const EFFORTS = Object.freeze(['none', 'low', 'medium', 'high', 'xhigh', 'max']);
+
 export const USAGE = `agy-advise —— 只读方案顾问（agy / Antigravity CLI）
 
 用法：
@@ -77,7 +80,7 @@ export const USAGE = `agy-advise —— 只读方案顾问（agy / Antigravity C
 只读兜底：调前调后各跑一次 git -C <repo> status --porcelain -uall，两次不一致就丢弃输出、退出 3，
 并打印差异。换 transport（含将来的桌面端 MCP）也照样保留。
 
-环境变量：AGY_BIN 指定 agy 可执行文件，默认 "agy"（在 PATH 里时）。
+环境变量：AGY_BIN 指定 agy 可执行文件，默认 "agy"（在 PATH 里时）；指到 .mjs/.cjs/.js 时用当前 node 跑它（测试用假 agy）。
 `;
 
 /** 禁传旗标断言：对最终 argv 逐项检查（`--flag=value` 也拆出来认）。 */
@@ -145,7 +148,10 @@ export function buildPrompt({ scenario = 'new', issue, tags, body } = {}) {
  * @returns {{stdout: string, stderr: string, code: number, error?: Error}}
  */
 export function runAgyCli(argv, cwd, timeoutMs, bin = process.env.AGY_BIN || 'agy') {
-  const result = spawnSync(bin, argv, {
+  // AGY_BIN 指到脚本时用当前 node 执行：Windows 上 .cmd 垫片无法直接 spawn（EINVAL），
+  // 假 agy 只能这么起；正常路径仍是一支真可执行文件。
+  const asScript = /\.(mjs|cjs|js)$/i.test(bin);
+  const result = spawnSync(asScript ? process.execPath : bin, asScript ? [bin, ...argv] : argv, {
     cwd,
     encoding: 'utf8',
     timeout: timeoutMs,
@@ -198,7 +204,7 @@ function describeEmptyShell(shell) {
 
 /**
  * 按 schema 现读的 required/enum/minItems 校验，外加两条顾问语义：
- * 非 APPROVE 必须给 premise_issues；evidence 的 path 必须真实存在。
+ * 非 APPROVE 必须给 premise_issues；evidence 的 path 不存在只警告（见下）。
  * 不引第三方 schema 库 —— 这里只需要十行。
  */
 export function validateAdvice(advice, { repo, schema } = {}) {
@@ -240,8 +246,10 @@ export function validateAdvice(advice, { repo, schema } = {}) {
       problems.push('evidence[].path 为空');
       continue;
     }
+    // 「某文件/接口根本不存在」正是 REVISE_PREMISE 最该引用的证据，所以这里只记一行、不阻断；
+    // 阻断等于把最正确的答案判成无效，用户只能把话塞进 summary 绕开。
     if (repo && !existsSync(isAbsolute(path) ? path : resolve(repo, path))) {
-      problems.push(`evidence 指向不存在的路径：${path}`);
+      console.error(`evidence 路径不存在，仅记录不阻断：${path}`);
     }
   }
   return problems;
@@ -303,6 +311,14 @@ export function main(argv) {
   if (args.help) {
     console.log(USAGE);
     return 0;
+  }
+  if (!Object.hasOwn(SCENARIO_HINT, args.scenario)) {
+    console.error(`--scenario 只接受 ${Object.keys(SCENARIO_HINT).join('|')}，收到：${args.scenario}`);
+    return 2;
+  }
+  if (args.effort && !EFFORTS.includes(args.effort)) {
+    console.error(`--effort 只接受 ${EFFORTS.join('|')}，收到：${args.effort}`);
+    return 2;
   }
   if (args.transport !== 'cli') {
     console.error(`transport "${args.transport}" 未实现（当前只支持 cli）`);

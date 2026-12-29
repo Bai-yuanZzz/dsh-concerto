@@ -37,8 +37,19 @@ node scripts/agy-advise.mjs ... > advice.json
 | `--sandbox` | 否 | 透传 agy 的 `--sandbox` |
 | `--help` | 否 | 打印用法，退出 0 |
 
-`agy` 可执行文件默认取 `agy`，用环境变量 `AGY_BIN` 覆盖（Windows 上是
-`%LOCALAPPDATA%\agy\bin\agy.exe`）。
+### agy 可执行文件：`AGY_BIN`
+
+默认取 `agy`（走 `PATH`）。**审校/CI 环境里 `where agy` 常常没有结果**——agy 是装在用户目录下的，
+不在系统 `PATH` 里，所以要给它绝对路径：
+
+```bash
+# Windows（本机实测路径，示例，不要硬编进脚本）
+AGY_BIN='C:\Users\White\AppData\Local\agy\bin\agy.exe' node scripts/agy-advise.mjs --repo . --prompt "…"
+# 没设 AGY_BIN 时回落 "agy"，起不来就退出 1 并在 stderr 提示用 AGY_BIN
+```
+
+`AGY_BIN` 指到 `.mjs`/`.cjs`/`.js` 时脚本用当前 node 执行它——这是给测试的假 agy 留的路
+（Windows 上 `.cmd` 垫片无法直接 spawn，`EINVAL`），正常用法仍是一支真可执行文件。
 
 ## 2. 固定参数与禁传清单（都是踩过的坑）
 
@@ -64,9 +75,19 @@ node scripts/agy-advise.mjs ... > advice.json
 
 1. **提示词**：只读是第 1 条规则，取证只许用文件读取工具。
 2. **外部校验（真正的兜底）**：调前调后各跑一次 `git -C <repo> status --porcelain -uall`，两次快照不一致就**丢弃整份输出**并非零退出（3）。桌面端环境默认带写权限，外部校验比模型自律稳。
-3. **输出校验**：按 schema 现读的 `required`/`enum`/`minItems` 逐条校验，另加两条语义：`verdict` 非 `APPROVE` 必须有 `premise_issues`；`evidence[].path` 必须真实存在（凭印象写的证据会被打回）。
+3. **输出校验**：按 schema 现读的 `required`/`enum`/`minItems` 逐条校验，另加一条语义：`verdict` 非 `APPROVE` 必须有 `premise_issues`。
+   `evidence[].path` 不存在**只警告、不阻断**（stderr 一行 `evidence 路径不存在，仅记录不阻断：<path>`）：
+   「某文件/接口根本不存在」正是 `REVISE_PREMISE` 最该引用的证据，判无效等于把最正确的答案打回，用户只能把话塞进 `summary` 绕开。
 
 **不管 transport 选哪个，git status 前后兜底都不能省。**将来换成桌面端 MCP 调用，环境一样默认带写权限，这一层仍是唯一的硬证据。
+
+**但这层的视野有边界**：它比的是 `git status --porcelain -uall` 的前后两份**被 Git 跟踪范围的快照**，所以
+
+- 看不到被 `.gitignore` 忽略的写入：`.Concerto/`、`*.log`、`node_modules/`、构建产物 —— 顾问往这些地方写，兜底照样全绿；
+- 看不到**仓库外**的写入（`~/.gemini/`、`%TEMP%`、别的项目目录）；
+- 只比工作树快照，不比历史：`git commit`/`git checkout`/`stash` 之后快照可能重新对齐。
+
+所以「兜底绿 + 退出 0」只证明**仓库跟踪范围内的文件没被改**，不等于「它什么都没写」。真要收紧就得换更硬的环境（容器/只读挂载/`--sandbox`），文档不假装 git 兜底能包住这些。
 
 ## 4. 无头模式的权限事实（真跑撞出来的）
 
@@ -112,7 +133,7 @@ headless 下弹不出权限确认，顾问想调命令行（`Bash` 工具）会�
 | --- | --- | --- |
 | 0 | 成功，stdout 是校验过的 JSON | 粘进 issue |
 | 1 | agy 自身失败（退出码非 0 / 起不来） | 看 stderr 尾部 |
-| 2 | 用法错误（缺参数、未知参数、transport 未实现、repo 不存在、`--timeout` 非正数） | 改参数 |
+| 2 | 用法错误（缺参数、未知参数、`--scenario`/`--effort` 取值非法、transport 未实现、repo 不存在、`--timeout` 非正数） | 改参数；stderr 会列出允许值 |
 | 3 | **只读兜底破防**（前后 `git status` 不一致） | 输出已丢弃，先 `git status` 看被动了什么 |
 | 4 | 输出不是可用 JSON，或未通过 schema/语义校验 | 看 stderr：空 `response` 通常是被拒了命令权限（第 4 节） |
 | 5 | 超时 | 加大 `--timeout`，或把 prompt 收窄 |
@@ -137,3 +158,21 @@ headless 下弹不出权限确认，顾问想调命令行（`Bash` 工具）会�
 - 用一句**故意写错**的前提（「`lib/packet.js` 的 `buildPacket` 已经支持 `write_paths`」）做锚定测试：顾问判
   `REVISE_PREMISE`，逐条指出这个前提不成立并给出真实代码实证 —— 说明防锚定模板有效，不会顺着提问者说话。
 - 同一轮调用的前后 `git status` 完全一致，工作树没被动过。
+
+## 9. 施工单草稿被改掉的四处（照实测改，不是照草稿写）
+
+| # | 草稿怎么说 | 实测后改成什么 | 记在哪 |
+| --- | --- | --- | --- |
+| 1 | 全局规则落 `~/.gemini/GEMINI.md` | **不是 agy 的全局规则路径**（见下） | 本节 |
+| 2 | `--mode plan` 保证只读 | 与 `--disable-slash-commands` 同给时它会被静默忽略（实测 warning），只读不押在它身上 | 第 2 节 |
+| 3 | 只读靠 `.agents/rules/advisor.md` 拦 | `-p` 打印模式**不加载规则文件**，拦不住，规则必须写进提示词 | 第 4 节 |
+| 4 | 传输层留 interface 方便将来接 MCP | 一个实现不配抽象：只留一个 `runAgyCli()` 函数，接 MCP 时再加一个函数与一个 `if` | 第 5 节 |
+
+### 第 1 处：agy 到底从哪儿读规则
+
+`~/.gemini/GEMINI.md` 是 Gemini CLI 的全局记忆文件，**agy 不认这个路径**。agy 的规则发现口径是：
+
+- **项目级**：从 `cwd` 逐级向上走到仓库根的 `GEMINI.md` / `AGENTS.md`，以及 `.agents/rules/*.md`；
+- **全局级**：`~/.gemini/config/` 下的配置（不是 `~/.gemini/GEMINI.md` 这个文件）；
+- **`-p` 打印模式不加载规则文件**（本机实测）——所以反迎合、只读取证那几条**必须写进提示词本身**
+  （`buildPrompt` 里就是干的这件事），`.agents/rules/advisor.md` 只对交互式会话有用，不能当兜底。

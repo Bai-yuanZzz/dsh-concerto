@@ -6,9 +6,10 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import {
   assertSafeArgv, buildArgv, buildPrompt, parseOutput, validateAdvice,
@@ -34,6 +35,21 @@ const SAMPLE = {
   evidence: [{ path: 'package.json', quote: '"type": "module"' }],
   open_questions: [],
 };
+
+/** 进程内取 console.error 的落点；真进程那条（git 兜底 + 假 agy）见文件末尾的端到端用例。 */
+function captureStderr(fn) {
+  const chunks = [];
+  const original = process.stderr.write;
+  process.stderr.write = (chunk) => {
+    chunks.push(String(chunk));
+    return true;
+  };
+  try {
+    return { value: fn(), stderr: chunks.join('') };
+  } finally {
+    process.stderr.write = original;
+  }
+}
 
 test('--help 走真进程：退出码 0，列出六个固定参数与禁传清单', () => {
   // execFileSync 在非零退出时直接抛，所以这一行同时断言了退出码 0。
@@ -122,7 +138,7 @@ test('schema 是 JSON 且 required 十四项含关键字段', () => {
   assert.equal(schema.properties.evidence.items.type, 'object');
 });
 
-test('validateAdvice：合法输出零问题，缺字段/越枚举/空前提/假证据各报一条', () => {
+test('validateAdvice：合法输出零问题，缺字段/越枚举/空前提各报一条，假证据只警告', () => {
   const schema = JSON.parse(readFileSync(SCHEMA, 'utf8'));
   assert.deepEqual(validateAdvice(SAMPLE, { schema }), []);
 
@@ -135,9 +151,42 @@ test('validateAdvice：合法输出零问题，缺字段/越枚举/空前提/假
   assert.match(validateAdvice({ ...SAMPLE, premise_issues: [] }, { schema }).join(), /REJECT 却没给 premise_issues/);
   assert.match(validateAdvice({ ...SAMPLE, extra: 1 }, { schema }).join(), /多余字段：extra/);
 
-  // evidence 的 path 必须真实存在：用本文件所在的仓库根作 repo。
+  // evidence 的 path 不存在**不再阻断**：「某文件/接口根本不存在」正是 REVISE_PREMISE 最该引用的证据，
+  // 判成无效等于逼用户把话塞进 summary。只往 stderr 记一行（repo = 本测试所在的仓库根）。
   const bad = { ...SAMPLE, evidence: [{ path: 'lib/definitely-not-here.js', quote: 'x' }] };
-  assert.match(validateAdvice(bad, { schema, repo: ROOT }).join(), /不存在的路径/);
+  const warned = captureStderr(() => validateAdvice(bad, { schema, repo: ROOT }));
+  assert.deepEqual(warned.value, [], '路径不存在不得变成校验失败');
+  assert.match(warned.stderr, /evidence 路径不存在，仅记录不阻断：lib\/definitely-not-here\.js/);
+
   const good = { ...SAMPLE, evidence: [{ path: 'package.json', quote: 'x' }] };
-  assert.deepEqual(validateAdvice(good, { schema, repo: ROOT }), []);
+  const quiet = captureStderr(() => validateAdvice(good, { schema, repo: ROOT }));
+  assert.deepEqual(quiet.value, []);
+  assert.equal(quiet.stderr, '', '存在的路径不该报警');
+});
+
+test('--scenario / --effort 非法值：退出 2 并列出允许值（真进程）', () => {
+  const scope = spawnSync(process.execPath, [SCRIPT, '--repo', ROOT, '--prompt', 'x', '--scenario', 'bogus'], { encoding: 'utf8' });
+  assert.equal(scope.status, 2);
+  assert.match(scope.stderr, /--scenario 只接受 new\|review，收到：bogus/);
+
+  const effort = spawnSync(process.execPath, [SCRIPT, '--repo', ROOT, '--prompt', 'x', '--effort', 'ultra'], { encoding: 'utf8' });
+  assert.equal(effort.status, 2);
+  assert.match(effort.stderr, /--effort 只接受 none\|low\|medium\|high\|xhigh\|max，收到：ultra/);
+});
+
+test('evidence 路径不存在：整条链路仍退出 0，stderr 留一行警告（真进程 + 真 git 兜底）', () => {
+  // 假 agy：忽略 argv，只把一份「证据指向不存在路径」的顾问输出吐到 stdout。
+  const advice = { ...SAMPLE, evidence: [{ path: 'lib/definitely-not-here.js', quote: 'x' }] };
+  const dir = mkdtempSync(join(tmpdir(), 'agy-fake-'));
+  const fake = join(dir, 'fake-agy.mjs');
+  writeFileSync(fake, `process.stdout.write(${JSON.stringify(JSON.stringify(advice))});\n`);
+  const run = spawnSync(process.execPath, [SCRIPT, '--repo', ROOT, '--prompt', 'x'], {
+    encoding: 'utf8',
+    env: { ...process.env, AGY_BIN: fake },
+  });
+  rmSync(dir, { recursive: true, force: true });
+
+  assert.equal(run.status, 0, `应放行，实际退出 ${run.status}：${run.stderr}`);
+  assert.match(run.stderr, /evidence 路径不存在，仅记录不阻断：lib\/definitely-not-here\.js/);
+  assert.equal(JSON.parse(run.stdout).verdict, 'REJECT');
 });
