@@ -16,17 +16,17 @@
 
 **放行什么。**
 
-- `git merge origin/main`（第二父就是主干 tip 本身，天然通过）；
+- `git merge origin/main` / `git merge main`（第二父就是主干 tip 本身，天然通过；同一分支有两个 ref 时取较新的那个）；
 - 返工单 `git merge --ff-only origin/main`（没有 merge commit，不触发）；
 - 一个 merge 里有多个非第一父（octopus）时，**每个**都要在主干上 —— 第一父是主干不能洗白其它父；
 - 只是 rebase / cherry-pick 过（历史上没有 merge commit）不触发本判据。
 
-**CI 上判哪段历史。** GitHub 的 PR 检出点不是副本分支头，而是在分支**外面**又套了一层合成 merge
-（第一父 = 主干 tip、第二父 = 分支头），分支头按定义永远不是主干祖先 —— 判 `HEAD` 自己等于每次 PR CI
-都自己判红。所以判据先定「要判哪段历史」：`HEAD` 是 merge、且有第二父、第一父在主干上（是主干 tip 的祖先，
-PR 开出后主干再前进也是同一形状）时判 `base..HEAD^2`，其余判 `base..HEAD`。放宽的只有这一层外壳：
-副本里自己的 `git merge origin/main` 与 `git merge issue-<兄弟单号>` 第一父都是自己的提交（不在主干上），
-照旧判整段历史 —— 合成外壳里面混了兄弟 merge 一样 FAIL。
+**判哪段历史、跟谁比。** 判的就是 `HEAD` 自己（`base..HEAD`）：CI 的检出点是 PR 的**分支头**
+（`.github/workflows/gate.yml` 里钉着 `head.sha`），合并闸也是在副本里直接跑，两处拿到的都是分支头 ——
+没有「GitHub 套在分支外面的合成 merge」这种东西，所以判据不猜 HEAD 是谁（#427 删掉了 `branchHeadOf` 那层猜测：
+它把「副本零自有提交、HEAD 本身就是那笔兄弟 merge」整条漏判了）。比较的另一侧「主干 tip」：同一分支的
+`origin/<名>` 与 `<名>` 都在时取**较新**的那个（用 `is-ancestor` 判谁旧），两边已分叉判不出就整轮 UNKNOWN ——
+本地合并模式下 `main` 领先 `origin/main` 是常态，拿旧的那份判会把「副本追本地主干」误报成并兄弟单。证据里点名比对的是哪个 ref 与它的 sha。
 
 **判 FAIL 怎么解。** 缺前置就**等它先合主干**，别把兄弟单分支并进副本：要它的代码就等它进 `origin/main`
 之后 `git merge origin/main`，或者在本单里自己把那部分重写一遍。已经并进去了：
@@ -46,3 +46,13 @@ PR 开出后主干再前进也是同一形状）时判 `base..HEAD^2`，其余�
 **为什么不会误伤正常副本。** 它只拦「非主干 tip 祖先的 merge 父」。正常副本里 merge 的第二父只有两类：
 主干 tip 本身（`git merge origin/main`）与主干上已有的提交，两类都是祖先；追主干的 `--ff-only`、rebase、
 cherry-pick 根本不产生 merge commit。
+
+**已知上限（写清，免得下一个人对着一片红猜）。**
+
+- 分支里合并过一笔**已过时**的主干快照（远端被重写、那笔快照被 squash 掉）时，那笔 merge 的第二父不在当前主干的
+  祖先里，照样判 FAIL。这不是误报而是真上限：先 `git log --graph --merges` 看形状，能 rebase 掉那笔 merge 就
+  rebase 再追主干；历史确实不能动（已推远端且后续提交要保住）就人工确认后 `code_merge skipAudit=true`（账本留痕）。
+  上面那句「别 `skipAudit`」针对的是「抄了兄弟单、形状还能改」，这里的前提是形状已经改不动 —— 两回事。
+- 只判「第二父在不在主干」，不判内容是否重复：squash 之后再用 cherry-pick / rebase 把兄弟单抄进来的形态看不出
+  （那是另一类事故，靠 patch-id 与审校发现）。
+- 不判上游 fork 分支：第二父在任意一支主干上即通过。

@@ -107,45 +107,59 @@ test('#422 ④ 并过 origin/main 之后又并兄弟单 → 仍 FAIL（追主干
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-// ⑬⑭：CI 上的 HEAD 不是副本分支头，是 GitHub 套在分支外面造的 PR 合成 merge
-// （parent1 = 主干 tip、parent2 = 分支头）。判据必须判分支自己的历史，不能把外层那层 merge 当历史。
-test('#422 ⑬ PR 合成 merge 套在分支外（parent1 = 主干 tip）→ PASS（CI 形状不许误判）', () => {
+// #427 ⑤：副本零自有提交、上来就 `git merge --no-ff issue-<兄弟单>`。旧实现见「HEAD 是 merge 且第一父在主干上」
+// 就当它是 CI 套在分支外面的合成 merge，改判 HEAD^2 —— 这一形状正好被跳过（#427 漏判的真形状）。
+test('#427 ⑤ 副本零自有提交、直接并兄弟单 → FAIL（旧实现漏判的形状）', () => {
   const dir = newRepo();
   try {
-    git(dir, 'checkout', '-q', '-b', 'issue-b');
-    commit(dir, 'f1', 'f1.txt');
+    git(dir, 'checkout', '-q', '-b', 'issue-a');
+    commit(dir, 'a', 'a.txt');
     git(dir, 'checkout', '-q', 'main');
-    commit(dir, 'b2', 'b2.txt');
-    // 主干停在 b2 不动，检出 b2 造合成 merge：分支头永远不是主干祖先（正是每次 PR CI 的形状）
-    git(dir, 'checkout', '-q', '--detach', 'main');
-    git(dir, 'merge', '--no-ff', '-q', '-m', 'Merge pull request #113 from o/issue-b', 'issue-b');
-
-    const res = run(dir);
-    assert.equal(res.verdict, 'PASS', JSON.stringify(res));
-    assert.equal(res.hits.filter((h) => h.id === ID).length, 0, JSON.stringify(res.hits));
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-});
-
-test('#422 ⑭ 合成 merge 套着的分支历史里混了兄弟 merge → 仍 FAIL，且只指兄弟那条', () => {
-  const dir = newRepo();
-  try {
-    git(dir, 'checkout', '-q', '-b', 'issue-x');
-    commit(dir, 'x', 'x.txt');
-    git(dir, 'checkout', '-q', '-b', 'issue-b', 'main');
-    commit(dir, 'f1', 'f1.txt');
-    git(dir, 'merge', '--no-ff', '-q', '-m', 'merge issue-x', 'issue-x');
-    const sibling = git(dir, 'rev-parse', 'HEAD');
-    git(dir, 'checkout', '-q', 'main');
-    commit(dir, 'b2', 'b2.txt');
-    git(dir, 'checkout', '-q', '--detach', 'main');
-    git(dir, 'merge', '--no-ff', '-q', '-m', 'Merge pull request #113 from o/issue-b', 'issue-b');
-    const wrapper = git(dir, 'rev-parse', 'HEAD');
+    git(dir, 'checkout', '-q', '-b', 'issue-b'); // 分支头就是主干 tip，自己一笔提交都没有
+    git(dir, 'merge', '--no-ff', '-q', '-m', 'merge issue-a', 'issue-a');
 
     const res = run(dir);
     assert.equal(res.verdict, 'FAIL', JSON.stringify(res));
     const hits = res.hits.filter((h) => h.id === ID);
-    assert.equal(hits.length, 1, `只报兄弟那一处，合成 merge 那次不算：${JSON.stringify(res.hits)}`);
-    assert.ok(hits[0].evidence.includes(sibling.slice(0, 12)), hits[0].evidence);
-    assert.ok(!hits[0].evidence.includes(wrapper.slice(0, 12)), `证据不许指合成 merge：${hits[0].evidence}`);
+    assert.equal(hits.length, 1, JSON.stringify(res.hits));
+    assert.match(hits[0].evidence, /比对的是主干 main/, '证据要点名比对的是哪个主干 ref');
+    assert.match(hits[0].evidence, /「a」/, '证据要点名被并进来的那笔提交');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// #427 ⑥：本地合并模式下 `main` 领先 `origin/main` 是常态（squash 只在远端发生）。
+// 旧实现远程优先，拿旧的那份 origin/main 当主干 tip，会把「副本追本地主干」误报成并兄弟单。
+test('#427 ⑥ 本地 main 领先 origin/main、副本 merge 本地 main → PASS', () => {
+  const dir = newRepo();
+  try {
+    git(dir, 'update-ref', 'refs/remotes/origin/main', 'HEAD'); // origin/main 停在 init
+    git(dir, 'checkout', '-q', '-b', 'issue-b');
+    commit(dir, 'b', 'b.txt');
+    git(dir, 'checkout', '-q', 'main');
+    commit(dir, 'c', 'c.txt'); // 只在本地主干上
+    git(dir, 'checkout', '-q', 'issue-b');
+    git(dir, 'merge', '--no-ff', '-q', '-m', 'merge main', 'main');
+
+    const res = run(dir);
+    assert.equal(res.verdict, 'PASS', JSON.stringify(res));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// #427 ⑦：同一分支的两个 ref 各有独占提交（远端被重写 / 本地 rebase 过）时判不出主干 tip ——
+// 宁可整轮 UNKNOWN（合并闸按 CONSTRAINT_UNVERIFIED 拒），也不随手挑一个继续判。
+test('#427 ⑦ origin/main 与 main 已分叉 → UNKNOWN（判不了 ≠ 通过）', () => {
+  const dir = newRepo();
+  try {
+    git(dir, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+    git(dir, 'checkout', '-q', '-b', 'remote-side');
+    commit(dir, 'r', 'r.txt');
+    git(dir, 'update-ref', 'refs/remotes/origin/main', 'HEAD'); // 远端侧前进了
+    git(dir, 'checkout', '-q', 'main');
+    commit(dir, 'c', 'c.txt'); // 本地侧也前进了：两边分叉
+    git(dir, 'checkout', '-q', '-b', 'issue-b');
+
+    const res = run(dir);
+    assert.equal(res.verdict, 'UNKNOWN', JSON.stringify(res));
+    assert.match(String(res.reason ?? ''), /已分叉/, JSON.stringify(res));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
