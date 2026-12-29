@@ -12,7 +12,7 @@ import { execFileSync } from 'node:child_process';
 
 import { settleIssue } from '../lib/concerto-dispatch-land.js';
 import { getIssue, upsertIssue } from '../lib/concerto-store.js';
-import { unresolvedReportShas, reportShas, exemptedReportShas } from '../lib/report-sha-check.js';
+import { unresolvedReportShas, reportShas, exemptedReportShas, PLACEHOLDER_HINTS } from '../lib/report-sha-check.js';
 
 const FAKE = 'abcdef0'; // 7 位，仓库里不存在
 // gate: safe 数组参数直传 git，不经过 shell 拼接，无注入面
@@ -178,4 +178,58 @@ test('⑨ 日期/单号/计数这类纯十进制不当提交号', async () => {
     const res = await settleIssue(repo, '227l', { ok: true, report: text });
     assert.equal(res.ok, true, `日期/单号不许被当成幽灵 sha：${JSON.stringify(res)}`);
   } finally { cleanup(repo); }
+});
+
+// #426：写者按施工单在 `.Concerto\tmp` 造复现仓，引它造的 merge sha 是诚实行为，
+// 却因为「token 形态像 sha」被整份退回。豁免按**句子**判，不按整篇。
+test('⑩ 句子自报「临时仓」的真不存在 sha ⇒ 不拿去本仓校验，进 exempted', async () => {
+  const repo = makeRepo('tmp-repro');
+  try {
+    const { wt } = addCopy(repo, '426a');
+    await upsertIssue(repo, { id: '426a', status: 'RUNNING', worktree: wt, title: 't' });
+    const text = '在临时仓复现冲突，造的 merge 提交 a1b2c3d 已丢弃。';
+    assert.deepEqual(reportShas(text), [], '临时仓里的 sha 不是本仓提交号');
+    assert.deepEqual(exemptedReportShas(text), ['a1b2c3d'], '必须回显豁免清单，不能悄悄走私');
+    const res = await settleIssue(repo, '426a', { ok: true, report: text });
+    assert.equal(res.ok, true, `临时仓 sha 不许整份退回：${JSON.stringify(res)}`);
+    assert.deepEqual(res.exempted, ['a1b2c3d'], '回执要回显豁免了哪几个 token');
+  } finally { cleanup(repo); }
+});
+
+test('⑪ 按句生效：同一份报告里临时的豁免、裸写的仍要拒', async () => {
+  const repo = makeRepo('mixed-hint');
+  try {
+    const { wt } = addCopy(repo, '426b');
+    await upsertIssue(repo, { id: '426b', status: 'RUNNING', worktree: wt, title: 't' });
+    const text = '临时仓 a1b2c3d 造的复现提交已丢弃。交付 commit deadbeef1。';
+    assert.deepEqual(reportShas(text), ['deadbeef1'], '只许豁免带标记词的那一句，没整篇放水');
+    const res = await settleIssue(repo, '426b', { ok: true, report: text });
+    assert.equal(res.code, 'REPORT_SHA_UNVERIFIED');
+    assert.deepEqual(res.unresolved, ['deadbeef1'], '编造的那个仍然挡住');
+    assert.deepEqual(res.exempted, ['a1b2c3d']);
+  } finally { cleanup(repo); }
+});
+
+test('⑫ 回归：repo@sha 外部豁免与句子豁免并存，两者都进 exempted', async () => {
+  const repo = makeRepo('both-exempt');
+  try {
+    const { wt } = addCopy(repo, '426c');
+    await upsertIssue(repo, { id: '426c', status: 'RUNNING', worktree: wt, title: 't' });
+    const text = '外部 owner/repo@8a6c4f0 已合；示例 sha 0badc0de 是编的。';
+    assert.deepEqual(reportShas(text), [], '两种豁免都要生效');
+    assert.deepEqual(exemptedReportShas(text).sort(), ['0badc0de', '8a6c4f0'].sort());
+    const res = await settleIssue(repo, '426c', { ok: true, report: text });
+    assert.equal(res.ok, true, `两种豁免并存时不许误拒：${JSON.stringify(res)}`);
+  } finally { cleanup(repo); }
+});
+
+// 反证：清空标记词表后 ⑩ 必须变红 —— 证明通过的是这条豁免，不是它本来就不验。
+test('⑬ 反证：清空 PLACEHOLDER_HINTS 后 ⑩ 的文本变红', async () => {
+  const text = '在临时仓复现冲突，造的 merge 提交 a1b2c3d 已丢弃。';
+  const saved = PLACEHOLDER_HINTS.splice(0, PLACEHOLDER_HINTS.length);
+  try {
+    assert.deepEqual(reportShas(text), ['a1b2c3d'], '没有标记词表时它必须被拿去本仓校验（=会红）');
+    assert.deepEqual(exemptedReportShas(text), []);
+  } finally { PLACEHOLDER_HINTS.push(...saved); }
+  assert.deepEqual(reportShas(text), [], '恢复词表后重新豁免');
 });
