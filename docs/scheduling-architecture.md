@@ -404,7 +404,7 @@ export function resume?(childId)       // 可选：dsh 有（常驻会话按 id 
 
 **人怎么参与**：不懂技术的用户只维护 `constraints.md` 里的话术条目，甚至不写也行（内置集先兜底）；想加约束就说一句话，主管把它转成条目。审计者不判断「这个功能是否合理」——那是主管的活，审计只判「是否踩了已知红线」。
 
-**附录 A：内置默认判据集（v1，<!-- constraints:count -->42<!-- /constraints:count --> 条）**
+**附录 A：内置默认判据集（v1，<!-- constraints:count -->43<!-- /constraints:count --> 条）**
 
 | id | 层级 | 判据 | 动作 |
 |---|---|---|---|
@@ -450,6 +450,7 @@ export function resume?(childId)       // 可选：dsh 有（常驻会话按 id 
 | `test-process-dual-signal` | WARN | 判测试进程只读 argv 或只看 `NODE_TEST_CONTEXT`（档②规则 38，#280） | 记录并同看 execArgv |
 | `npm-test-no-prod-marks` | WARN | 裸跑测试文件且未设 isolate 环境变量（档②规则 39，#280） | 记录并走 `npm test` |
 | `main-merge-only` | WARN | 正在审主干（HEAD 属 main/master）时，主干新增 commit 的 subject 不是合并闸产生的 merge commit；副本分支不判（档②规则 44，#280） | 记录并走副本 + 合并闸 |
+| `copy-merged-nonbase-branch` | FAIL | 副本历史（`base..HEAD`）里的 merge commit 把**不在主干上**的分支并了进来 —— 第二父不是主干 tip 的祖先（典型：#421 副本里 `git merge issue-420`）：一次 `git rev-list --merges --parents <base>..HEAD` 取该区间全部 merge 及其父，对每个 merge 的**每个**非第一父跑 `git merge-base --is-ancestor <第二父> <主干 tip>`：退出 0 通过，退出 1（不在主干上）与 128（sha 不在本仓）判命中，没有退出码（git spawn 失败）整轮 UNKNOWN。主干 tip 按「调用方显式 base（是 ref 名时，先 `origin/<名>` 再 `<名>`）→ `origin/main` → `origin/master` → `main` → `master` → 远端默认分支」取第一个能解析的 ref，**不拿 `ctx.base` 的 merge-base 当比较对象** —— 分叉点上合法并 `origin/main` 的第二父必然不是它的祖先，那样会把每次正常追主干都判红。一个主干 ref 都取不到、或 rev-list 跑不动时整轮判 UNKNOWN（判不了 ≠ 通过）。放行：`git merge origin/main`（第二父就是主干 tip 本身）；返工单 ff 到更新后的 `origin/main`（没有 merge commit，不触发）；octopus 里混进兄弟分支 —— 每个非第一父都判，不因为第一父是主干就放过。**老副本不回溯**：这条判据只看它启用之后跑的合并，历史副本里已经存在的 merge 不会被清算（除非那之后又并了一次）；判据启用前就混进兄弟分支、已经解过冲突的单，靠合并闸的冲突/审校闸正常走，不在这里补判。已知上限：只判「第二父在不在主干」，不判内容是否重复 —— squash 过后再用 cherry-pick / rebase 把兄弟单抄进来的形态看不出（那是另一类事故，靠 patch-id 与审校发现）；不判上游 fork 分支（第二父在任意一支主干上即通过） | 打回：**缺前置就等它先合主干，别把兄弟单分支并进副本** —— 要它的代码就等它合进 `origin/main` 后`git merge origin/main`，或者在本单里自己重写那部分；已经并进去了：副本还没并过主干时`git reset --hard <自己那条分支的提交>` 再从 `origin/main` 重来，历史上已落地且要保住后续提交时 `git revert -m 1 <merge sha>` 后按 normal 路径走，别用 `git merge -s ours` 骗过判据 |
 
 
 **四条防自证规则**（判据是合并闸的执法依据，不能由被审对象自己改写，也不能让闸跑旧代码）：
@@ -566,7 +567,7 @@ export function resume?(childId)       // 可选：dsh 有（常驻会话按 id 
 
 **仍待定**
 - **实施阶段计划**：本节偏设计稿，落地需要一份可执行的阶段计划（依赖排序、每阶段的验收物、可回滚点）。待设计稿定稿后单独出 `docs/implementation-plan.md`。
-- ~~安全审计判据从哪来~~ → **已定**：三层判据（内置 <!-- constraints:count -->42<!-- /constraints:count --> 条 + `docs/constraints.md` + `rules.json` 派生），格式与判定顺序见 §6.7，用户不需要懂技术，内置集先兜底。
+- ~~安全审计判据从哪来~~ → **已定**：三层判据（内置 <!-- constraints:count -->43<!-- /constraints:count --> 条 + `docs/constraints.md` + `rules.json` 派生），格式与判定顺序见 §6.7，用户不需要懂技术，内置集先兜底。
 - ~~信使角色卡是否单独成节~~ → **已定**：§6.8 独立成卡，含禁则与最小工具集。
 
 ## 11. 约束反推
