@@ -1,6 +1,6 @@
 # #414 已推送的单被清掉分支后再派单：现场、机制与判据
 
-> 行号按本单提交 `c18f9d3` 取（本单最后一次改动 `lib/concerto-worktree.js` 的提交）。main 上这些行号对不上 —— 本单改过被引用的文件。
+> 行号按本单提交 `3b28717` 取。main 上这些行号对不上 —— 本单改过被引用的文件。
 
 ## 现场（#403，真实仓库）
 
@@ -45,7 +45,7 @@ reflog 文件还在吗                 = false
 原来的实现 commit 还可以 rev-parse 吗 = yes      ← 提交没丢，只是没有任何 ref 指着它
 ```
 
-分支重建的三个证据（`lib/concerto-worktree.js` 的 `branchTraceOf`：reflog 文件、副本目录残留）
+分支重建的三个证据（`lib/concerto-worktree.js:439` 的 `branchTraceOf`：reflog 文件、副本目录残留）
 被清理一次性抹干净，于是 `ensureWorktree` 走 `branchNew` 分支，从当前 HEAD 开空分支。
 成果此后只活在「远端同名分支」与台账 `headSha` 两个地方 —— 远端一 `--prune`，就只剩 merge commit 能追。
 
@@ -53,10 +53,11 @@ reflog 文件还在吗                 = false
 
 1. **重建分支**（数据面）：`lib/watcher-sync.js:55 cleanupMergedPrCopies` 对
    `status===DONE && remoteMerged===true` 的单调 `cleanupWorkspace({deleteBranch:true, allowUnmerged:true})`，
-   既删副本目录也执行 `git branch -D`（`lib/concerto-worktree.js:1063`）。之后重派单无迹可循 → 空分支。
+   既删副本目录也执行 `git branch -D`（`lib/concerto-worktree.js:1066`）。之后重派单无迹可循 → 空分支。
    已核对：`lib/watcher-sync.js:61` 是那条 `DONE && remoteMerged !== true` 的 `continue`，两个开关在
-   `lib/watcher-sync.js:66-67`；`lib/concerto-worktree.js:1063` 是 `runCommand(\`git branch -D "${branch}"\`)`。
-   本条已修：见下。
+   `lib/watcher-sync.js:66-67`；`lib/concerto-worktree.js:1066` 是 `runCommand(\`git branch -D "${branch}"\`)`。
+   **这条清理链只在 DONE 上跑**，所以判据必须覆盖 DONE —— 见下（二审前这里对 DONE 早退，判据在最该生效的
+   状态上被整段关掉）。
 2. **空副本闸**（判据面）：#399 的 `assertReviewable` **确实接在** `dispatch role=reviewer` 的派单链上
    （`lib/concerto-dispatch-send.js:185`，在起会话、建草稿之前）；在空副本上实测会拒：
 
@@ -69,20 +70,35 @@ reflog 文件还在吗                 = false
    #399（`7930ef0`）12-28 23:14 +0800 进主干；本机 node 进程启动时间 12-28 12:33 / 14:52 / 14:52，
    到 12-29 08:04 仍是这三个（没有更晚启动的进程）—— 插件在本进程内 `import` 的旧模块里没有这条判据。
    这是「升级未重启」的已知形态，机器层无法自证，只能靠重启宿主。
+   二审的反证里 ③ 注掉判据后回的正是这条 `REVIEW_EMPTY_DIFF` —— 它挡的是「再审一次空树」，挡不住
+   **空分支被建出来**（① 注掉后 `ok:true`、分支已建），两者是两道不同的闸。
 
-## 修法（一条判据）
+## 修法（两道判据，各自都能拒、互不指望）
 
-`lib/concerto-worktree.js`：新建分支前（`branchNew && 无 trace 证据`）多一问 ——
-台账是否说这份成果**已经出过本机**（`headSha` / `mergeCommit` / `prNumber` / `remoteMerged`）。
-是则拒建，回 `BRANCH_PUSHED_ALREADY`，回执点名成果在哪个 sha / 哪个 PR，并给两条出口：
+关单态（`status===DONE`）以前被当成「交给既有守卫就行」：`upsertIssue` 的写守卫确实回
+`ISSUE_ALREADY_CLOSED`，但那是**写台账**入口；`dispatch` 派单入口没有这道闸，等它开口时
+`ensureWorktree` 已经把空分支建出来了。现在两处各判一次：
+
+### 1. 副本层：`lib/concerto-worktree.js:489 publishedTraceOf`
+
+新建分支前（`branchNew && 无 trace 证据`）多一问 —— 台账是否说这份成果**已经出过本机**
+（`headSha` / `mergeCommit` / `prNumber` / `remoteMerged`）。是则拒建，回 `BRANCH_PUSHED_ALREADY`
+（`lib/concerto-worktree.js:502`），回执点名成果在哪个 sha / 哪个 PR，并给两条出口：
 
 - `git branch "issue-N" <headSha>` —— 接着这批成果做（分支一存在，派单就复用，不再重建）；
 - `git branch "issue-N" HEAD` —— 确认要从当前 HEAD 另起。
 
-关单态（`status===DONE`）不进这条判据：「这单已经结束」由既有守卫回 `ISSUE_ALREADY_CLOSED`，
-同一个现场两个码时先答更根本的那个（#258 的对外契约）。
+**DONE 不再豁免**（二审整改）：`status` 不参与这条判据的放行，只认那四个机器字段。关单态正是清理链
+删过分支的状态，豁免它等于把判据从最需要的现场上摘掉。
 
-## 偏离 `怎么做`
+### 2. 入口层：`lib/tools-concerto-dispatch.js:52-66`
+
+备单/派单入口在 `normalizeIssue`、`gitGate`、`ensureWorktree` **之前**读台账行，`status===DONE`
+直接回 `ISSUE_ALREADY_CLOSED`，并按中止单 / 已合并单给不同出口（中止单：`code_op set id=N status=READY`
+重开；已合并单：另开单，回归用 `code_op regress from=N`）。看**台账行**而不看本次 args：重开必须先走
+`set status=READY`，派单本身不是重开通道。这条也顺带管住 `submit`（同一个入口，同样不该给终态单建副本）。
+
+### 偏离 `怎么做`
 
 施工单第 2 步要求：新建分支前「先断言该单在远端没有同名分支（`git ls-remote --heads origin issue-<id>`）、
 台账里也没有已推送记录」。前半句没有做进代码，只做后半句 —— 判据读台账的机器字段
@@ -94,10 +110,23 @@ reflog 文件还在吗                 = false
 - 代价（已知缺口）：远端有同名分支、台账却没记过的单看不见 —— 本判据放行，`git worktree add -b` 照旧从当前 HEAD
   建分支。这个方向只会多出一条与远端分叉的本地分支，不丢提交；要收这个口子得单独一次出网探测，属另一档取舍。
 
-## 反证（选项：`node --import ./test/helpers/coordinate-home.mjs --test --test-isolation=none test/worktree-published-rebuild.test.mjs`）
+## 反证（`node --import ./test/helpers/coordinate-home.mjs --test --test-isolation=none test/worktree-published-rebuild.test.mjs`）
 
-- ① 已推送单（`headSha`/`prNumber` 在册）+ 分支与副本都没了 → `BRANCH_PUSHED_ALREADY`，一条分支都不建、不起会话；
-- ② 分支上还有未合并提交、只拆了副本目录 → 重派复用分支，`main..issue-N` 计数不减；
-- ③ 同一现场派审校 → 派单前就拒，不产生 reviewer 会话、不落 `review` / `reviewerChildId`。
+现场一律取清理链真正会跑的状态（`status=DONE` + `remoteMerged=true` + `headSha`/`prNumber` 在册，
+分支与副本都被扫掉）—— 一审用的 `status:'REVIEW'` 与真实清理现场不一致，所以照不到 DONE 那条缺口。
 
-把 `ensureWorktree` 里那两行判据注掉 → ①③ 红、② 仍绿（② 走的是「分支还在」那条复用路径，判据不碰它）。
+- ① 副本层：DONE 已推送单 + 分支与副本都没了 → `BRANCH_PUSHED_ALREADY`，一条分支都不建、不起会话；
+- ② 反证 ①：分支上还有未合并提交、只拆了副本目录 → 重派复用分支，`main..issue-N` 计数不减；
+- ③ 反证 ①：同一现场派审校 → 派单前就拒，不产生 reviewer 会话、不落 `review` / `reviewerChildId`；
+- ④ 入口层：DONE 单走 `dispatchSubmitAction` → `ISSUE_ALREADY_CLOSED`，台账不动、一条分支都不建；
+  中止单（`closedReason=abandoned`，无 `headSha`/`prNumber`）同样被拦，回执给的是 `set status=READY` 重开出口。
+
+注掉判据的对照（两条判据一起注掉 = 二审复现的原现场）：
+
+| 注掉的判据 | ① 副本层 | ② 复用 | ③ 审校 | ④ 入口层 |
+| --- | --- | --- | --- | --- |
+| 两条都不注（本单交付） | 绿 | 绿 | 绿 | 绿 |
+| 副本层注掉（恢复 `if (DONE) return null`）+ 入口层注掉 | **红**（`ok:true`、空分支已建出来） | 绿 | **红**（`actual REVIEW_EMPTY_DIFF`） | **红**（`actual BODY_NO_PLAN`：一路走到施工单校验都没人拦） |
+
+只注掉入口层时 ④ 会退到副本层的 `BRANCH_PUSHED_ALREADY`（仍拒，但拿不到 `ISSUE_ALREADY_CLOSED` 那条更根本的答案），
+只注掉副本层时 ①③ 红、④ 绿 —— 两道各有一条用例指着，删任何一条都不会静默放过。
