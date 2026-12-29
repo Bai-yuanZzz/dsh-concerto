@@ -2,7 +2,7 @@
 
 > 本文是开发规则：多人协作、GitHub 同步、PR 合并、CI 红处理、预防措施的定稿。
 > GitHub 侧状态标签、`/claim` 机器人、分支与 PR 约定见 [github-workflow.md](github-workflow.md)（#297；状态标签与认领规则以该文为准，§4 已按 #298 改写）。
-> 2026-11-27 与用户讨论定稿。SKILL.md 的开工五阶段是「怎么开发」，本文是「怎么合流」。行号按本单提交 `aa1718dac5c9e4dbbd6681944b394199713d0532` 取（#416 重核过 `lib/concerto-tool-gate.js` 那份；#419 只追加了 lib/test 与审校段一句，没动本文引用的任何文件行号；跨 commit 会漂，引用前先重 grep）。
+> 2026-11-27 与用户讨论定稿。SKILL.md 的开工五阶段是「怎么开发」，本文是「怎么合流」。行号按合并后的 main 树 `4344a4521baf9543dc3aaaa270d8ca3c80b2cc76` 取（banner 只锚主干提交：本仓 main 走 squash 合并，锚在本条分支提交上的 sha 一合并就成悬空提交，`doc-line-ref-basis` 之后会持续 FAIL、这文件谁都改不动 —— #416 的 `ab18f4a…` 就是这么死的。跨 commit 会漂，引用前先重 grep）。
 
 ## 0. 总原则
 
