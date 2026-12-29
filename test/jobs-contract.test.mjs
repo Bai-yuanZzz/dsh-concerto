@@ -97,3 +97,20 @@ test('⑤ listJobs({issueId}) 只回该单，按 startedAt 倒序；空结果给
   assert.equal((await listJobs({ issueId: '907' })).length, 0);
   assert.equal(jobLine(mine[0]).split(' ').length, 8, '一行八个字段');
 });
+
+test('⑥ op 表接线：`code_op op=jobs` 走的就是这个实现（注册表里有它，空库返回「无」）', async () => {
+  const { buildOpRegistry } = await import('../lib/tools-op.js');
+  const registry = buildOpRegistry({
+    concertoTool: () => ({ ok: true, text: '' }),
+    mergeTool: () => ({}),
+    cancelIssue: async () => {},
+    runCommand: async () => '',
+  });
+  assert.equal(registry.has('jobs'), true, '注册表必须登记 jobs');
+  const empty = await registry.run('jobs', { issueId: 'nope-429' });
+  assert.equal(empty.ok, true);
+  assert.equal(empty.text, '无');
+  await startJob({ issueId: '908', role: 'worker', prompt: 'x', startedAt: '2026-01-08T00:00:00.000Z' });
+  const hit = await registry.run('jobs', { issueId: '908', role: 'worker' });
+  assert.match(hit.text, /^908-worker-\d+ 908 worker dsh running - - 0$/);
+});
