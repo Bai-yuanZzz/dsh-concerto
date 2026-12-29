@@ -22,7 +22,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, statSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { createToolGate } from '../lib/concerto-tool-gate.js';
 import { markChild, unmarkChild, appendSettledTombstone } from '../lib/session-roles.js';
 
@@ -328,6 +328,87 @@ test('#416-L 副本切到别人的分支（不是 detached）→ 写者本人也
     assert.match(moved.reason, /switch issue-41617/, '拒因要给出回自己分支的命令');
   } finally {
     unmarkChild('cs-416-owner-l', { issue: '41617' });
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/**
+ * #416 五审 ①：`COPY_OFF_BRANCH` 曾把解药本身拦掉。拒因写着「先 `git -C <副本> switch <want>`」，
+ * 而那条命令本身又命中同一个判据 —— 写者手上再没有别的动作（换绑要主管、cancel 是关单）。
+ */
+test('#416-M COPY_OFF_BRANCH 不拦解药：detached 时 `git -C <副本> switch <自己的分支>` 放行，切完写权回来', async () => {
+  const { dir, worktree, inCopy } = gitFixture('41618');
+  markChild('cs-416-owner-m', { role: 'worker', label: 'issue:41618', issue: '41618', worktree, repo: dir });
+  try {
+    const handler = gateFor(dir, [{ id: '41618', status: 'RUNNING', childId: 'cs-416-owner-m', worktree }]);
+    inCopy('checkout', '--detach');
+    const detached = await call(handler, 'cs-416-owner-m', 'apply_patch', { input: patch('lib/a.js') });
+    assert.equal(detached.info?.code, 'COPY_OFF_BRANCH', `前提：detached 时写盘仍拒：${JSON.stringify(detached)}`);
+    // 解药：拒因点名的那条命令必须能跑（闸只判命令文本，不代跑 —— 真切换由下一步做）。
+    const remedy = await call(handler, 'cs-416-owner-m', 'pwsh', { command: `git -C ${worktree} switch issue-41618` });
+    assert.notEqual(remedy.kind, 'deny', `解药被自己拦掉了：${JSON.stringify(remedy)}`);
+    inCopy('switch', 'issue-41618');
+    const back = await call(handler, 'cs-416-owner-m', 'apply_patch', { input: patch('lib/a.js') });
+    assert.notEqual(back.kind, 'deny', `切回自己的分支后照常放行：${JSON.stringify(back)}`);
+    // 切到**别的**分支不算解药：分支名不同就还是 COPY_OFF_BRANCH（不然「解药」会扩成「任何 git 命令」）。
+    inCopy('switch', '-c', 'someone-elses-branch');
+    const wrong = await call(handler, 'cs-416-owner-m', 'pwsh', { command: `git -C ${worktree} switch main` });
+    assert.equal(wrong.kind, 'deny', `切到别的分支仍拒：${JSON.stringify(wrong)}`);
+    assert.equal(wrong.info?.code, 'COPY_OFF_BRANCH');
+  } finally {
+    unmarkChild('cs-416-owner-m', { issue: '41618' });
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/**
+ * #416 五审 ②：判不了被说成干净。`readCopyState` 只要 `rev-parse` 成功就返回对象，
+ * `status --porcelain` 探针失败时 `dirty` 落成空数组，取证就写「工作区干净」——
+ * 把「没判」写成「判过且没事」。这里真把状态探针弄坏（截断索引文件：`rev-parse` 不读索引，`status` 读）。
+ */
+test('#416-N status 探针失败 → 取证说「判不了」，不许说「工作区干净」', async () => {
+  const { dir, worktree } = gitFixture('41619');
+  markChild('cs-416-owner-n', { role: 'worker', label: 'issue:41619', issue: '41619', worktree, repo: dir });
+  markChild('cs-416-intruder-n', { role: 'worker', label: 'issue:41619', issue: '41619', worktree, repo: dir });
+  try {
+    const handler = gateFor(dir, [{ id: '41619', status: 'RUNNING', childId: 'cs-416-owner-n', worktree }]);
+    // 前提：探针正常时这份干净副本就是被说成「干净」的（对照，证明下面那条差别不是文案巧合）。
+    const clean = await call(handler, 'cs-416-intruder-n', 'apply_patch', { input: patch('lib/a.js') });
+    assert.equal(clean.info?.code, 'WRITER_SLOT_TAKEN', `前提：非写者被挡：${JSON.stringify(clean)}`);
+    assert.match(clean.reason, /工作区干净/, `前提：探针正常时取证说干净：${clean.reason}`);
+    // 弄坏 status 探针（索引文件截断）。rev-parse 不读索引 → 状态对象照样拿得到，只有 dirty 这一项判不出。
+    const index = resolve(worktree, execFileSync('git', ['-C', worktree, 'rev-parse', '--git-path', 'index'], { encoding: 'utf8' }).trim());
+    writeFileSync(index, 'garbage\n');
+    const unknown = await call(gateFor(dir, [{ id: '41619', status: 'RUNNING', childId: 'cs-416-owner-n', worktree }]),
+      'cs-416-intruder-n', 'apply_patch', { input: patch('lib/a.js') });
+    assert.equal(unknown.info?.code, 'WRITER_SLOT_TAKEN', `判据不变，仍是写者位：${JSON.stringify(unknown)}`);
+    assert.match(unknown.reason, /工作区状态判不了/, `取证要说判不了：${unknown.reason}`);
+    assert.doesNotMatch(unknown.reason, /工作区干净/, `判不了不许说成干净：${unknown.reason}`);
+  } finally {
+    unmarkChild('cs-416-intruder-n', { issue: '41619' });
+    unmarkChild('cs-416-owner-n', { issue: '41619' });
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/**
+ * #416 五审 ③：审校会话**没有草稿副本**时，它的只读校验（`node --check`）被写成「等写者结算」。
+ * 判据保留（没有草稿就没有该它写的目录，fail-closed），回执必须给出能照做的下一步。
+ */
+test('#416-O 审校会话没有草稿副本 → 拒因说「请由主 Agent 在副本外执行」，不说「等写者结算」', async () => {
+  const { dir, worktree, handler } = fixture('41620', 'cs-416-owner-o');
+  markChild('cs-416-owner-o', { role: 'worker', label: 'issue:41620', issue: '41620', worktree, repo: dir });
+  // 只登记 worktree、不带 scratch：这就是「派单没给草稿」的形态（`lib/tools-concerto-dispatch.js` 的 lead 分支）。
+  markChild('cs-416-reviewer-o', { role: 'reviewer', label: 'issue:41620', issue: '41620', worktree, repo: dir });
+  try {
+    const check = await call(handler, 'cs-416-reviewer-o', 'pwsh', { command: 'node --check lib/a.js' });
+    assert.equal(check.kind, 'deny', `没有草稿时碰副本照旧拒（fail-closed）：${JSON.stringify(check)}`);
+    assert.equal(check.info?.code, 'WRITER_SLOT_TAKEN');
+    assert.match(check.reason, /没有草稿副本，只读校验请由主 Agent 在副本外执行/, `回执要给出能照做的下一步：${check.reason}`);
+    assert.doesNotMatch(check.reason, /让写者改/, `别把只读校验说成「等写者结算」：${check.reason}`);
+  } finally {
+    unmarkChild('cs-416-reviewer-o', { issue: '41620' });
+    unmarkChild('cs-416-owner-o', { issue: '41620' });
     rmSync(dir, { recursive: true, force: true });
   }
 });
