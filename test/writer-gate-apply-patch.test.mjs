@@ -128,3 +128,25 @@ test('#416-D 表外工具同样核写者位（fail-closed）；只读工具与�
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('#416-E 一条补丁里文档 + 代码：文档那条放行不代表整条放行', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cs-416-multi-'));
+  mkdirSync(join(dir, '.Concerto'), { recursive: true });
+  const handler = gateFor(dir, [{ id: '41605', status: 'RUNNING', title: '改 lib', write_scope: ['lib/**'] }]);
+  try {
+    // 未登记会话（主 Agent 形态）：相对/绝对路径都按仓库根解析。
+    const docOnly = await call(handler, 'root-41605', 'apply_patch', {
+      input: `*** Begin Patch\n*** Update File: ${dir}/docs/note.md\n*** End Patch`,
+    });
+    assert.notEqual(docOnly.kind, 'deny', `只改文档照旧放行：${JSON.stringify(docOnly)}`);
+
+    // 文档排在前：先放行那一条就出结论的老写法会漏掉后面那条在飞单写域内的代码改动。
+    const mixed = await call(handler, 'root-41605', 'apply_patch', {
+      input: `*** Begin Patch\n*** Update File: ${dir}/docs/note.md\n*** Update File: ${dir}/lib/a.js\n*** End Patch`,
+    });
+    assert.equal(mixed.kind, 'deny', `多目标补丁要逐条判：${JSON.stringify(mixed)}`);
+    assert.match(mixed.reason, /#41605/, '拒的理由要点名那张在飞单');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
