@@ -124,7 +124,8 @@ export function buildPrompt({ scenario = 'new', issue, tags, body } = {}) {
     meta,
     '',
     '你是只读方案顾问。规则按优先级：',
-    '1. 只读：不许创建/修改/删除任何文件，不许执行会落盘或联网写入的命令。',
+    '1. 只读：不许创建/修改/删除任何文件；取证只用文件读取工具（读文件/列目录），不要调命令行 ——',
+    '   无头模式下命令工具弹不出确认、会被自动拒绝，被拒后整轮只会返回空结果。',
     '2. 默认先证伪：先找让方案不成立的证据（含提问里的错误前提），再谈可行；找不到反例再说 OK。',
     '3. 实证优先：每条判断尽量带真实存在的文件路径（+行号 +原文片段），evidence 不许凭印象写。',
     '4. 反方视角强制：risks 至少 2 条「什么情况下会烂掉」，alternatives 至少 1 条并写清取舍。',
@@ -171,11 +172,28 @@ export function parseOutput(stdout) {
     const shell = parsed && typeof parsed === 'object' && !Array.isArray(parsed)
       ? (parsed.result ?? parsed.response)
       : undefined;
+    if (parsed.status && parsed.status !== 'SUCCESS') {
+      throw new Error(`agy 外壳 status=${parsed.status}（不是 SUCCESS），本轮没有可用结论`);
+    }
     if (typeof shell !== 'string') return parsed;
     text = shell.trim();
-    if (!text) throw new Error('输出外壳是空串');
+    if (!text) throw new Error(describeEmptyShell(parsed));
   }
   throw new Error('输出外壳嵌套超过 3 层，拒绝继续解');
+}
+
+/**
+ * 空输出的真实成因：无头模式弹不出权限确认，顾问想调命令行就被自动拒绝，于是 status=SUCCESS 但
+ * response 是空串、denied_actions 里记着被拒的工具。不把这层话说出来，运维只会看到「空串」。
+ */
+function describeEmptyShell(shell) {
+  const denied = Array.isArray(shell && shell.denied_actions)
+    ? shell.denied_actions.map((item) => (item && (item.action || item.display_name)) || null).filter(Boolean)
+    : [];
+  if (!denied.length) return '输出外壳是空串';
+  return '输出外壳是空串：agy 拒绝了 ' + denied.join('/') + ' 工具（无头模式无法弹确认，自动拒绝）。'
+    + '让顾问只用文件读取工具取证（.agents/rules/advisor.md §1），'
+    + '或在 agy 的 settings.json 里给 permissions.allow 放行具体命令（如 command(rg)）。';
 }
 
 /**

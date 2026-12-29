@@ -89,6 +89,24 @@ test('parseOutput 解一层 {result|response} 外壳', () => {
   assert.throws(() => parseOutput('not json'), /Unexpected|JSON/);
 });
 
+test('parseOutput 认外壳的两个失败信号：status 非 SUCCESS、空 response 带 denied_actions', () => {
+  // 实测外壳：无头模式下工具被拒时 agy 仍退出 0，response 是空串，denied_actions 记着被拒的工具。
+  assert.throws(
+    () => parseOutput(JSON.stringify({ status: 'ERROR', response: '' })),
+    /status=ERROR/,
+  );
+  assert.throws(
+    () => parseOutput(JSON.stringify({ status: 'SUCCESS', response: '', denied_actions: [{ action: 'command', display_name: 'Bash' }] })),
+    /拒绝了 command 工具/,
+  );
+  assert.throws(() => parseOutput(JSON.stringify({ status: 'SUCCESS', response: '' })), /空串/);
+});
+
+test('提示词自己带「只用文件工具取证」约束，不依赖仓库规则文件被加载', () => {
+  // 实测：headless 下 --print 不保证加载 .agents/rules，靠规则文件拦不住顾问去调命令行。
+  assert.match(buildPrompt({ body: 'x' }), /不要调命令行/);
+});
+
 test('schema 是 JSON 且 required 十四项含关键字段', () => {
   const schema = JSON.parse(readFileSync(SCHEMA, 'utf8'));
   assert.equal(schema.type, 'object');
