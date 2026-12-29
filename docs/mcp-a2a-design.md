@@ -354,27 +354,27 @@ CONCERTO_HUB_TOKEN=<token> node scripts/concerto-hub-codex-register.mjs \
 | --- | --- | --- | --- |
 | `submit` | fail | `HOST_DEPS_MISSING` | **是**：宿主注入的 `ensureConcerto`（git 闸 + 建副本）；起会话还另需执行器 |
 | `dispatch` | fail | `HOST_DEPS_MISSING` | **是**：同 `submit`，另需子会话执行器（subagents） |
-| `pending` | ok | `—` | 否（纯台账/文件/只读） |
-| `merge` | fail | `NO_ISSUE` | 否（纯台账/文件/只读） |
-| `mergeStatus` | fail | `NO_ISSUE` | 否（纯台账/文件/只读） |
+| `pending` | ok | `—` | 否（本地台账/文件，不依赖宿主） |
+| `merge` | fail | `NO_ISSUE` | 否（本地台账/文件，不依赖宿主） |
+| `mergeStatus` | fail | `NO_ISSUE` | 否（本地台账/文件，不依赖宿主） |
 | `cancel` | fail | `HOST_DEPS_MISSING` | **是**：宿主 runtime 的 `cancelIssue`（打断该单的子会话） |
-| `issues` | ok | `—` | 否（纯台账/文件/只读） |
-| `plan` | ok | `—` | 否（纯台账/文件/只读） |
-| `set` | ok | `—` | 否（纯台账/文件/只读） |
-| `unmark` | fail | `—` | 否（纯台账/文件/只读） |
-| `regress` | ok | `—` | 否（纯台账/文件/只读） |
-| `promote` | fail | `NOT_CANDIDATE` | 否（纯台账/文件/只读） |
-| `repos` | ok | `—` | 否（纯台账/文件/只读） |
+| `issues` | ok | `—` | 否（本地台账/文件，不依赖宿主） |
+| `plan` | ok | `—` | 否（本地台账/文件，不依赖宿主） |
+| `set` | ok | `—` | 否（本地台账/文件，不依赖宿主） |
+| `unmark` | fail | `—` | 否（本地台账/文件，不依赖宿主） |
+| `regress` | ok | `—` | 否（本地台账/文件，不依赖宿主） |
+| `promote` | fail | `NOT_CANDIDATE` | 否（本地台账/文件，不依赖宿主） |
+| `repos` | ok | `—` | 否（本地台账/文件，不依赖宿主） |
 | `messenger` | ok | `—` | **是**：宿主会话（落信箱 + 唤醒其它项目的会长） |
 | `pr` | fail | `NOT_A_REPO` | **是**：会话 GitHub 绑定（`loadSessionGithub`）+ `gh` CLI |
 | `autoMerge` | fail | `HOST_DEPS_MISSING` | **是**：同 `pr`，另需 GitHub 远端与合并队列 |
 | `publish` | fail | `HOST_DEPS_MISSING` | **是**：同 `pr` |
 | `linkRemote` | fail | `HOST_DEPS_MISSING` | **是**：同 `pr` |
-| `rule` | ok | `—` | 否（纯台账/文件/只读） |
+| `rule` | ok | `—` | 否（本地台账/文件，不依赖宿主） |
 | `watch` | fail | `HOST_DEPS_MISSING` | **是**：会话 GitHub 绑定 + watcher（`ensureWatcher`/`runScan`） |
-| `authorize` | ok | `—` | 否（纯台账/文件/只读） |
-| `unauthorize` | ok | `—` | 否（纯台账/文件/只读） |
-| `openItems` | ok | `—` | 否（纯台账/文件/只读） |
+| `authorize` | ok | `—` | 否（本地台账/文件，不依赖宿主） |
+| `unauthorize` | ok | `—` | 否（本地台账/文件，不依赖宿主） |
+| `openItems` | ok | `—` | 否（本地台账/文件，不依赖宿主） |
 | `bindAssignments` | fail | `UNAVAILABLE` | **是**：botharness 调度适配器（agents 服务） |
 | `openItemVerify` | fail | `USER_ONLY` | **是**：面板令牌只有 Concerto 面板页面拿得到 |
 | `openItemClear` | fail | `USER_ONLY` | **是**：同 `openItemVerify` |
@@ -392,4 +392,14 @@ CONCERTO_HUB_TOKEN=<token> node scripts/concerto-hub-codex-register.mjs \
   这不是 hub 另加的闸，是同一个 `checkPanelToken` 判出来的（单一真相）。
 - `submit` / `dispatch` 在**真 git 仓**里也还是 `HOST_DEPS_MISSING`（`ensureConcerto` 那步也是宿主注入的），
   所以「经 MCP 派单」目前不可用 —— 这是上表里最要紧的一条。
+- 「不依赖宿主」不等于只读：`set` / `rule` / `authorize` / `unauthorize` / `regress`（以及 `merge` / `cancel` /
+  `promote` / `unmark`）都会**写**本地台账或文件（`authorize` / `unauthorize` 写的是
+  `~/.dsh/coordinate/workspaces.json`），只是写盘不需要 DSH 宿主，所以能在无宿主降级面上 ok。
+- **路径类入参统一过白名单**（#421）：`work` 与 `dir`（`authorize` / `unauthorize` / `messenger`）一律先相对
+  hub 的 workspace 根解析、再走同一个 `assertInWorkspace()`（即 `session_spawn` 的 workspace 那把尺），
+  越界回 `WORKSPACE_NOT_ALLOWED`。哪些 op 的哪个参数算路径由 `lib/concerto-hub.js` 的 `PATH_ARGS` 声明表决定，
+  OPS wrapper 在入口统一过筛 —— 新增 op 登记进表就自动被覆盖，不用在每个 op 里各抄一遍；表漏登记由
+  `test/concerto-hub.test.mjs` 的静态断言拦。
+- 状态目录默认 `<workspace>/.Concerto/hub`（`sessions/`、`mailboxes/`），hub 起来不再往仓库根拉未跟踪目录；
+  `--state-dir`（旧别名 `--dir`）显式覆盖。
 - 会话 7 件工具的行为与返回形状未动（Codex 侧已按现状调通）；OPS 面只多出 `{ok, code?, text, data?}` 这一层。

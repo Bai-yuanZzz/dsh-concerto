@@ -1,13 +1,17 @@
 import './helpers/coordinate-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, posix, win32 } from 'node:path';
-import { createHub, codexAdapter, resolveCodexCommand, wakeTextFor } from '../lib/concerto-hub.js';
+import { fileURLToPath } from 'node:url';
+import { createHub, codexAdapter, PATH_ARGS, resolveCodexCommand, wakeTextFor } from '../lib/concerto-hub.js';
 import { createHubHttp } from '../lib/concerto-hub-http.js';
 import { OPS } from '../lib/ops.js';
+import { workspacesFile } from '../lib/concerto-workspaces.js';
+import { childEnv } from './helpers/coordinate-home.mjs';
 
 function makeTmp(t) {
   const dir = mkdtempSync(join(tmpdir(), 'cs-hub-'));
@@ -1432,4 +1436,87 @@ test('#420 无宿主降级面：26 op 的 ok/code 与 docs §九 的表一致', 
     assert.ok(row, `docs §九 缺 ${op.name} 那一行`);
     assert.ok(row.includes(OPS_NO_HOST[op.name].code ?? '—'), `${op.name} 行的 code 与实测不符：${row}`);
   }
+});
+
+// ---- #421：路径类入参收口 + 状态目录 -------------------------------------------
+
+test('#421 路径类入参统一过白名单：白名单外的 authorize/unauthorize 被拒且清单字节不变', async (t) => {
+  const { ws, call } = await opsRig(t);
+  const outside = makeTmp(t);            // 与 ws 并列的另一个目录：白名单外
+  const file = workspacesFile();
+  const before = existsSync(file) ? readFileSync(file) : null;
+
+  for (const op of ['authorize', 'unauthorize']) {
+    const { out } = await call(op, { dir: outside });
+    assert.equal(out?.code, 'WORKSPACE_NOT_ALLOWED', `${op} 的 dir 越界却放行了：${JSON.stringify(out)}`);
+  }
+  const after = existsSync(file) ? readFileSync(file) : null;
+  assert.deepEqual(after, before, `workspaces.json 被白名单外的 dir 写脏了（${file}）`);
+
+  // 白名单内照旧放行：收口不是把 authorize 关掉
+  const ok = await call('authorize', { dir: ws });
+  assert.equal(ok.out?.ok, true, `白名单内 authorize 应仍可用：${JSON.stringify(ok.out)}`);
+});
+
+test('#421 PATH_ARGS 覆盖 OPS 里所有路径类入参（漏登记即红）', () => {
+  const PATHISH = new Set(['work', 'dir', 'cwd', 'path']);
+  assert.deepEqual(Object.keys(PATH_ARGS).sort(), OPS.map((op) => op.name).sort(), 'PATH_ARGS 的 op 集合应与 OPS 一致');
+  for (const op of OPS) {
+    const declared = new Set(PATH_ARGS[op.name] ?? []);
+    for (const p of op.params) {
+      if (PATHISH.has(p)) assert.ok(declared.has(p), `${op.name}.${p} 是路径类入参却没登记进 PATH_ARGS`);
+    }
+    for (const p of declared) assert.ok(op.params.includes(p), `${op.name}.${p} 登记进 PATH_ARGS 但 op.params 里没有`);
+  }
+  assert.deepEqual(PATH_ARGS.authorize, ['dir']);
+  assert.deepEqual(PATH_ARGS.messenger, ['work', 'dir'], 'messenger 两个路径类入参都要覆盖');
+});
+
+test('#421 hub 默认状态目录在 <workspace>/.Concerto/hub，仓库根不留未跟踪文件', async (t) => {
+  const dir = makeTmp(t);
+  const ws = join(dir, 'repo');
+  mkdirSync(ws, { recursive: true });
+  const git = (...args) => execFileSync('git', args, { cwd: ws, encoding: 'utf8' });
+  git('init', '-q');
+  writeFileSync(join(ws, '.gitignore'), '.Concerto/\n');
+  git('add', '-A');
+  git('-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '-m', 'init');
+
+  // 起真的入口脚本（不是 createHub 直调）：污染仓库根的是这个脚本的默认值。
+  const script = fileURLToPath(new URL('../scripts/concerto-hub.mjs', import.meta.url));
+  const child = spawn(process.execPath, [script, '--workspace', ws, '--client', 'tok:alice'], {
+    env: childEnv(),
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  t.after(() => child.kill());
+  const url = await new Promise((resolve, reject) => {
+    let buf = '';
+    const timer = setTimeout(() => reject(new Error(`hub 没起来：${buf}`)), 20000);
+    child.stdout.on('data', (chunk) => {
+      buf += String(chunk);
+      const m = buf.match(/listening on (http:\/\/\S+)\/mcp/);
+      if (!m) return;
+      clearTimeout(timer);
+      resolve(m[1]);
+    });
+    child.stderr.on('data', (chunk) => { buf += String(chunk); });
+    child.on('exit', (code) => reject(new Error(`hub 提前退出（${code}）：${buf}`)));
+  });
+
+  const rpc = async (method, params) => {
+    const res = await fetch(`${url}/mcp`, {
+      method: 'POST',
+      headers: { authorization: 'Bearer tok', 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+    });
+    return JSON.parse(await res.text());
+  };
+  await rpc('initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 't', version: '0' } });
+  // 真写一次会话，状态目录必须真的被用上（不然「git status 干净」等于没测）
+  const spawned = await rpc('tools/call', { name: 'session_spawn', arguments: { kind: 'codex', threadId: 'th-1', workspace: ws } });
+  const out = JSON.parse(spawned.result.content[0].text);
+  assert.equal(out.ok, true, `session_spawn 失败：${JSON.stringify(out)}`);
+
+  assert.ok(existsSync(join(ws, '.Concerto', 'hub', 'sessions')), '状态目录应在 <workspace>/.Concerto/hub/sessions');
+  assert.equal(git('status', '--porcelain').trim(), '', 'hub 起来后仓库根不许多出未跟踪文件');
 });
