@@ -246,3 +246,38 @@ test('#416-H 只判 HEAD 不够：apply_patch 落盘但没 commit 时，非写�
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+/**
+ * #416 ④：命令文本只从 `commandTextOf` 取。`mcp__fastsh__run` 的参数叫 `cmd`，不叫 `command` ——
+ * 内联 `String(args.command ?? '')` 会取到空串，写者本人换个口子就跳过 R1b/R1c。
+ * 这两条不核写者位（就是写者本人在自己副本里跑），只核命令内容判据有没有看到那条命令。
+ */
+test('#416-I 写者本人 mcp__fastsh__run {cmd:"npm test"} → FULL_TEST_IN_COPY', async () => {
+  const { dir, worktree, handler } = fixture('41614', 'cs-416-owner-i');
+  markChild('cs-416-owner-i', { role: 'worker', label: 'issue:41614', issue: '41614', worktree, repo: dir });
+  try {
+    const res = await call(handler, 'cs-416-owner-i', 'mcp__fastsh__run', { cmd: 'npm test' });
+    assert.equal(res.kind, 'deny', `写者本人也不能在副本里跑全量测试：${JSON.stringify(res)}`);
+    assert.equal(res.info?.code, 'FULL_TEST_IN_COPY', `命令文本要从 cmd 取到：${JSON.stringify(res.info)}`);
+    assert.match(res.reason, /npm test/, '回执要引用命中的那一段');
+  } finally {
+    unmarkChild('cs-416-owner-i', { issue: '41614' });
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('#416-J 写者本人 mcp__fastsh__run {cmd:"git -C <副本> reset --hard …"} → HISTORY_REWRITE_IN_COPY', async () => {
+  const { dir, worktree, handler } = fixture('41615', 'cs-416-owner-j');
+  markChild('cs-416-owner-j', { role: 'worker', label: 'issue:41615', issue: '41615', worktree, repo: dir });
+  try {
+    const res = await call(handler, 'cs-416-owner-j', 'mcp__fastsh__run', {
+      cmd: `git -C ${worktree} reset --hard origin/main`,
+    });
+    assert.equal(res.kind, 'deny', `副本里不许改已推送的历史：${JSON.stringify(res)}`);
+    assert.equal(res.info?.code, 'HISTORY_REWRITE_IN_COPY', `命令文本要从 cmd 取到：${JSON.stringify(res.info)}`);
+    assert.match(res.reason, /git reset --hard/, '回执要点名命中的那条命令');
+  } finally {
+    unmarkChild('cs-416-owner-j', { issue: '41615' });
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
