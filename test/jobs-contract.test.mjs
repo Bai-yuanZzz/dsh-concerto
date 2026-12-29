@@ -67,6 +67,8 @@ test('③ 报告没有 VERDICT 行 → verdict=null 且 status 不是 failed（�
   const onDisk = read(jobId);
   assert.equal(onDisk.verdict, null);
   assert.equal(onDisk.status, 'unknown');
+  // #430：`unknown` 必须自带「为什么没结论」—— 这份记录就是读侧能看到的全部证据，空串等于让人自己猜
+  assert.match(onDisk.stderrTail, /VERDICT/, '没结论的 job 要在 stderrTail 里说清为什么');
   // 崩了才是 failed：同一份 job 补一次带 failure 的结算
   await settleJob({ jobId, role: 'reviewer', report: '看了一半。', failure: '子会话异常结束：boom' });
   const failed = read(jobId);
@@ -130,4 +132,12 @@ test('⑧ 结算端接线：三处 `recordSettledJob`（reviewer/auditor/worker�
   const calls = src.match(/recordSettledJob\(ctx, \{[\s\S]*?\}\);/g) ?? [];
   assert.equal(calls.length, 3, `三处结算入口都该补记录，实际 ${calls.length} 处`);
   for (const call of calls) assert.match(call, /exitCode: info\?\.exitCode/, `漏传 exitCode：${call.slice(0, 120)}`);
+});
+test('⑨ worker 的报告不解析 VERDICT：结论只属于审校/审计（#430）', async () => {
+  const { jobId } = await startJob({ issueId: '910', role: 'worker', prompt: '写', startedAt: '2026-01-10T00:00:00.000Z' });
+  await settleJob({ jobId, role: 'worker', report: '顺手在总结里写了句 VERDICT: PASS\n' });
+  const onDisk = read(jobId);
+  assert.equal(onDisk.verdict, null, '实现者没有裁决权：报告里出现 VERDICT 也不记');
+  assert.equal(onDisk.status, 'done', '实现者跑完就是 done，不因为没 verdict 变成 unknown');
+  assert.equal(onDisk.stderrTail, '', 'done 的 job 不塞「没结论」的说明');
 });
