@@ -11,7 +11,7 @@
 import './helpers/coordinate-home.mjs'; // 必须第一行：把 marks.json 落盘目录挪出生产目录
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -185,6 +185,74 @@ test('#414 ④ 入口层判据：DONE 单派单 → ISSUE_ALREADY_CLOSED，建�
     });
     assert.equal(ab.code, 'ISSUE_ALREADY_CLOSED', `中止单也要拦：${JSON.stringify(ab)}`);
     assert.match(ab.report, /set id=41405 status=READY/, `中止单要给出重开命令：${ab.report}`);
+  } finally {
+    clearMarks();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// 三审：`publishedTraceOf` 以前 `catch { return null }` —— 台账读不到就等于「没有痕迹」，
+// 照样按全新单建空分支（fail-open）。现在读不到 / 解析失败回 `LEDGER_UNREADABLE`，不建分支。
+// 反证：去掉 `readErrors` 那一段（退回 fail-open），本用例必须红。
+test('#414 ⑤ 台账文件损坏/不可读：判不了就不建分支（LEDGER_UNREADABLE，fail-closed）', async () => {
+  const dir = await makeRepo('unreadable');
+  const id = '41406';
+  try {
+    // 台账实体面坏掉，且坏得持久：同名 `.json` 是个**目录**，读正文必炸、改名留档也留不成，
+    // 于是每次 `loadIssues` 都会把这次降级记进 `readErrors`（真实坏文件的形态：读不出来）。
+    mkdirSync(join(dir, '.Concerto', 'issues', `${id}.json`), { recursive: true });
+    const stub = subs();
+    const r = await dispatchIssue({
+      dir, parent: { id: 'cs-414-parent' }, executor: stub.ex, agents: {}, runCommand: rc,
+      issue: { id, title: 't', folders: ['lib'] }, prompt: '干活',
+    });
+    assert.equal(r.ok, false, `台账读不动时不许按全新单建副本：${JSON.stringify(r)}`);
+    assert.equal(r.code, 'LEDGER_UNREADABLE');
+    assert.match(r.reason, /台账/, `reason 要说清是台账判不了：${r.reason}`);
+    assert.equal(stub.calls.length, 0, '判不了不起会话');
+    const branches = (await git(dir, 'branch --list')).stdout;
+    assert.equal(branches.split('\n').filter((l) => l.includes(`issue-${id}`)).length, 0,
+      `判不了时一条 issue-${id} 分支都不许建：${branches}`);
+
+    // 同一现场另一种形态：坏行**已经被上一次读盘改名留档**（`.json.bad-<ts>`），这一行从此不在
+    // 扫描口径里 —— 若判据只认「本次读盘的 readErrors」，第二次派单就会把它当「这单不存在」，
+    // 又是 fail-open。留档文件本身要能证明「这一行读不出来」。
+    const id2 = '41407';
+    writeFileSync(join(dir, '.Concerto', 'issues', `${id2}.json.bad-1700000000000`), '{坏掉了');
+    const stub2 = subs();
+    const r2 = await dispatchIssue({
+      dir, parent: { id: 'cs-414-parent' }, executor: stub2.ex, agents: {}, runCommand: rc,
+      issue: { id: id2, title: 't', folders: ['lib'] }, prompt: '干活',
+    });
+    assert.equal(r2.code, 'LEDGER_UNREADABLE', `坏行留档也要判「判不了」：${JSON.stringify(r2)}`);
+    assert.equal(stub2.calls.length, 0, '判不了不起会话');
+    const branches2 = (await git(dir, 'branch --list')).stdout;
+    assert.equal(branches2.split('\n').filter((l) => l.includes(`issue-${id2}`)).length, 0,
+      `坏行留档时也不许建 issue-${id2} 分支：${branches2}`);
+  } finally {
+    clearMarks();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+// ⑤ 的第二形态：坏行已经被**上一次**读盘改名成 `.json.bad-<ts>` 留档了 —— 现场看起来是「台账干净、这单不存在」。
+// 只认本次读盘的 `readErrors` 会在这一步退回 fail-open（把「读不出来」读成「这单不存在」），
+// 所以 `loadIssues` 把 `.bad-` 留档也算一条，跨次可判。
+test('#414 ⑥ 坏行已被改名留档：跨次仍判不了（LEDGER_UNREADABLE，不按「这单不存在」建分支）', async () => {
+  const dir = await makeRepo('renamed-bad');
+  const id = '41407';
+  try {
+    const issuesDir = join(dir, '.Concerto', 'issues');
+    mkdirSync(issuesDir, { recursive: true });
+    writeFileSync(join(issuesDir, `${id}.json.bad-1756000000000`), '{"id":"41407","status":"DONE","headSh');
+    const stub = subs();
+    const r = await dispatchIssue({
+      dir, parent: { id: 'cs-414-parent' }, executor: stub.ex, agents: {}, runCommand: rc,
+      issue: { id, title: 't', folders: ['lib'] }, prompt: '干活',
+    });
+    assert.equal(r.ok, false, `坏行留档还在时不许当「这单不存在」建分支：${JSON.stringify(r)}`);
+    assert.equal(r.code, 'LEDGER_UNREADABLE');
+    assert.match(r.reason, /台账/, `reason 要说清是台账判不了：${r.reason}`);
+    assert.equal(stub.calls.length, 0, '判不了不起会话');
   } finally {
     clearMarks();
     rmSync(dir, { recursive: true, force: true });

@@ -53,9 +53,9 @@ reflog 文件还在吗                 = false
 
 1. **重建分支**（数据面）：`lib/watcher-sync.js:55 cleanupMergedPrCopies` 对
    `status===DONE && remoteMerged===true` 的单调 `cleanupWorkspace({deleteBranch:true, allowUnmerged:true})`，
-   既删副本目录也执行 `git branch -D`（`lib/concerto-worktree.js:1066`）。之后重派单无迹可循 → 空分支。
+   既删副本目录也执行 `git branch -D`（`lib/concerto-worktree.js:1099`）。之后重派单无迹可循 → 空分支。
    已核对：`lib/watcher-sync.js:61` 是那条 `DONE && remoteMerged !== true` 的 `continue`，两个开关在
-   `lib/watcher-sync.js:66-67`；`lib/concerto-worktree.js:1066` 是 `runCommand(\`git branch -D "${branch}"\`)`。
+   `lib/watcher-sync.js:66-67`；`lib/concerto-worktree.js:1099` 是 `runCommand(\`git branch -D "${branch}"\`)`。
    **这条清理链只在 DONE 上跑**，所以判据必须覆盖 DONE —— 见下（二审前这里对 DONE 早退，判据在最该生效的
    状态上被整段关掉）。
 2. **空副本闸**（判据面）：#399 的 `assertReviewable` **确实接在** `dispatch role=reviewer` 的派单链上
@@ -79,11 +79,11 @@ reflog 文件还在吗                 = false
 `ISSUE_ALREADY_CLOSED`，但那是**写台账**入口；`dispatch` 派单入口没有这道闸，等它开口时
 `ensureWorktree` 已经把空分支建出来了。现在两处各判一次：
 
-### 1. 副本层：`lib/concerto-worktree.js:489 publishedTraceOf`
+### 1. 副本层：`lib/concerto-worktree.js:494 publishedTraceOf`
 
 新建分支前（`branchNew && 无 trace 证据`）多一问 —— 台账是否说这份成果**已经出过本机**
 （`headSha` / `mergeCommit` / `prNumber` / `remoteMerged`）。是则拒建，回 `BRANCH_PUSHED_ALREADY`
-（`lib/concerto-worktree.js:502`），回执点名成果在哪个 sha / 哪个 PR，并给两条出口：
+（`lib/concerto-worktree.js:523`），回执点名成果在哪个 sha / 哪个 PR，并给两条出口：
 
 - `git branch "issue-N" <headSha>` —— 接着这批成果做（分支一存在，派单就复用，不再重建）；
 - `git branch "issue-N" HEAD` —— 确认要从当前 HEAD 另起。
@@ -97,6 +97,32 @@ reflog 文件还在吗                 = false
 直接回 `ISSUE_ALREADY_CLOSED`，并按中止单 / 已合并单给不同出口（中止单：`code_op set id=N status=READY`
 重开；已合并单：另开单，回归用 `code_op regress from=N`）。看**台账行**而不看本次 args：重开必须先走
 `set status=READY`，派单本身不是重开通道。这条也顺带管住 `submit`（同一个入口，同样不该给终态单建副本）。
+
+### 3. 备单入口同码（三审整改）：`lib/concerto-dispatch-bind.js:321-337`
+
+`prepareIssue` 在 `gitGate`（`:363`）/ `ensureWorktree`（`:373`）**之前**读到台账行，`status==='DONE'` 直接回
+`ISSUE_ALREADY_CLOSED`（`:332`）。以前只有工具入口有这道闸，直调 `prepareIssue` 的路径会先把空分支建出来、
+再由副本层回 `BRANCH_PUSHED_ALREADY` —— 同一个台账状态、两条路径两个码，既有契约用例
+`test/closed-write-guard.test.mjs:212` 要的就是 `ISSUE_ALREADY_CLOSED`（三审实测拿到
+`actual 'BRANCH_PUSHED_ALREADY'`，main 因此变红）。现在 `BRANCH_PUSHED_ALREADY` 只剩
+「非 DONE 且成果已出过本机」（REVIEW 等）那一条，两条路径不再各说各话。
+
+### 4. 判不了不放行（三审整改）：`LEDGER_UNREADABLE`
+
+`publishedTraceOf` 以前 `catch { return null }` —— 台账读不到就等于「没有痕迹」，照样按全新单建空分支。
+现在分两种：
+
+- 读到行、但四个字段都没有 → `null`（真无痕迹，按新单建）；
+- 读不到 / 解析失败 / 这一行已被改名留档 → `{ unreadable }`，`ensureWorktree` 回 `LEDGER_UNREADABLE`
+  （`lib/concerto-worktree.js:646`）并**不建分支**、不起会话。
+
+「读不到」的证据来自 `lib/concerto-store.js` 的 `loadIssues`：`:417` 起收集非枚举 `readErrors`
+（坏实体文件 `:426`、缺 id `:432`、`.json.bad-<ts>` 留档 `:439-444`）。判据只认**这一单**的坏档
+（文件名前缀 `<id>.json` / `<id>~`），别的单坏掉不拦本单 —— 一行坏档案卡死整仓派单不是 fail-closed。
+
+`.bad` 那一条为什么必须有：坏行被改名留档后就不在扫描口径里了（只认 `.json`），下一次读盘会把
+「这行读不出来」读成「这单不存在」。只认本次读盘的 `readErrors`，fail-closed 只在同一进程内成立，
+跨次（重派、换进程）就退回 fail-open —— ⑤ 的第二段就是照这个现场写的。
 
 ### 偏离 `怎么做`
 
@@ -120,13 +146,20 @@ reflog 文件还在吗                 = false
 - ③ 反证 ①：同一现场派审校 → 派单前就拒，不产生 reviewer 会话、不落 `review` / `reviewerChildId`；
 - ④ 入口层：DONE 单走 `dispatchSubmitAction` → `ISSUE_ALREADY_CLOSED`，台账不动、一条分支都不建；
   中止单（`closedReason=abandoned`，无 `headSha`/`prNumber`）同样被拦，回执给的是 `set status=READY` 重开出口。
+- ⑤ 台账损坏/不可读：实体面读不出来（`.json` 是目录，改名留档也留不成）→ `LEDGER_UNREADABLE`，
+  不建分支、不起会话；同一现场换成「坏行已被上一次读盘改名成 `.json.bad-<ts>`」也照样拒 —— 这条是
+  跨次可判的证据，不只认本次读盘的 `readErrors`。
 
 注掉判据的对照（两条判据一起注掉 = 二审复现的原现场）：
 
-| 注掉的判据 | ① 副本层 | ② 复用 | ③ 审校 | ④ 入口层 |
-| --- | --- | --- | --- | --- |
-| 两条都不注（本单交付） | 绿 | 绿 | 绿 | 绿 |
-| 副本层注掉（恢复 `if (DONE) return null`）+ 入口层注掉 | **红**（`ok:true`、空分支已建出来） | 绿 | **红**（`actual REVIEW_EMPTY_DIFF`） | **红**（`actual BODY_NO_PLAN`：一路走到施工单校验都没人拦） |
+| 注掉的判据 | ① 副本层 | ② 复用 | ③ 审校 | ④ 入口层 | ⑤ 台账坏 |
+| --- | --- | --- | --- | --- | --- |
+| 都不注（本单交付） | 绿 | 绿 | 绿 | 绿 | 绿 |
+| 副本层注掉（恢复 `catch { return null }` / 已推送判据注掉）+ 入口层注掉 | **红**（`ok:true`、空分支已建出来） | 绿 | **红**（`actual REVIEW_EMPTY_DIFF`） | **红**（`actual BODY_NO_PLAN`：一路走到施工单校验都没人拦） | 绿（不涉及） |
+| 只注掉 `prepareIssue` 的 DONE 闸 | 绿 | 绿 | 绿 | 绿（工具入口自己还有一道） | 绿 |
+| 只注掉 `LEDGER_UNREADABLE` 那条（退回 fail-open） | 绿 | 绿 | 绿 | 绿 | **红**（两段都是 `ok:true`、分支照建） |
 
 只注掉入口层时 ④ 会退到副本层的 `BRANCH_PUSHED_ALREADY`（仍拒，但拿不到 `ISSUE_ALREADY_CLOSED` 那条更根本的答案），
-只注掉副本层时 ①③ 红、④ 绿 —— 两道各有一条用例指着，删任何一条都不会静默放过。
+只注掉副本层时 ①③ 红、④ 绿 —— 两道各有一条用例指着，删任何一条都不会静默放过。三审补的第三条：
+注掉 `prepareIssue` 的 DONE 闸 → `test/closed-write-guard.test.mjs:212` 立刻拿回
+`BRANCH_PUSHED_ALREADY`（就是它把 main 打红的那次），所以这条闸的对照用例在既有契约里，不必新增。
