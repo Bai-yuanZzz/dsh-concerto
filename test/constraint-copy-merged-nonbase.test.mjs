@@ -274,3 +274,54 @@ test('#427 ⑫ 第二父是 refs/heads/issue-98（本地单分支）→ FAIL，�
     assert.ok(hits[0].evidence.includes('refs/heads/issue-98'), hits[0].evidence);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+// #427 ⑬：CI（`ci.yml` 的 `pull_request` checkout 没传 ref）检出的不是分支头，而是 GitHub 造的合成 merge
+// `refs/pull/N/merge`：第一父 = 主干 tip、第二父 = PR 头。它与 ⑤ 的形状**一模一样**（第一父同样是主干 tip），
+// 唯一的区别是 HEAD 不在任何本地分支上 —— 那是宿主检出的外壳，不是「副本并了谁」，拿它判等于把 PR 自己的头当兄弟单
+// （#427 第二次 CI 红就是这么来的：`merge f1611c70 并入的 383053c8c111 是兄弟单分支 refs/remotes/origin/issue-427 的头`）。
+test('#427 ⑬ CI 的合成 merge 外壳（HEAD 游离、第一父=主干 tip）→ PASS，不把 PR 自己的头当兄弟单', () => {
+  const dir = newRepo();
+  try {
+    git(dir, 'checkout', '-q', '-b', 'issue-427');
+    commit(dir, 'p', 'p.txt');
+    const prHead = git(dir, 'rev-parse', 'HEAD');
+    git(dir, 'update-ref', 'refs/remotes/origin/issue-427', prHead);
+    const mainSha = git(dir, 'rev-parse', 'main');
+    git(dir, 'update-ref', 'refs/remotes/origin/main', mainSha);
+    // GitHub 在主干上造外壳：第一父 = 主干 tip、第二父 = PR 头，检出点落在外壳上
+    git(dir, 'checkout', '-q', 'main');
+    git(dir, 'merge', '--no-ff', '-q', '-m', 'Merge pull request #119', 'refs/remotes/origin/issue-427');
+    const shell = git(dir, 'rev-parse', 'HEAD');
+    git(dir, 'reset', '-q', '--hard', mainSha); // 本地主干退回 tip：外壳不被任何本地分支指着（CI 就是这样）
+    git(dir, 'update-ref', 'refs/remotes/pull/119/merge', shell); // actions/checkout 检出的就是这条 ref
+    git(dir, 'checkout', '-q', '--detach', shell);
+    // 前置：这就是那笔外壳 —— 第一父是主干 tip、宿主用 refs/remotes/pull/119/merge 指着它、第二父是 PR 头
+    assert.equal(git(dir, 'rev-parse', 'HEAD^1'), mainSha, '前置：外壳第一父就是主干 tip');
+    assert.equal(git(dir, 'for-each-ref', '--format=%(refname)', '--points-at', shell), 'refs/remotes/pull/119/merge',
+      '前置：只有宿主写的 pull ref 指着外壳');
+    assert.equal(git(dir, 'rev-parse', 'HEAD^2'), prHead, '前置：外壳第二父是 PR 头');
+
+    const res = run(dir);
+    assert.equal(res.verdict, 'PASS', JSON.stringify(res));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// #427 ⑭：外壳识别不许把真案子放过 —— 普通 merge（第一父不是主干 tip）、并的是兄弟单分支头，HEAD 在本单分支上，
+// 照样 FAIL。它守的是「跳过 HEAD 自己那一笔」的条件必须同时要求第一父 = 主干 tip 且 HEAD 不在任何本地分支上。
+test('#427 ⑭ 第一父 ≠ 主干 tip 的普通 merge 并了 issue-* → 仍 FAIL', () => {
+  const dir = newRepo();
+  try {
+    git(dir, 'checkout', '-q', '-b', 'issue-98');
+    commit(dir, 'x', 'x.txt');
+    git(dir, 'checkout', '-q', '-b', 'issue-b', 'main');
+    commit(dir, 'b', 'b.txt');
+    git(dir, 'merge', '--no-ff', '-q', '-m', 'merge issue-98', 'issue-98');
+    assert.notEqual(git(dir, 'rev-parse', 'HEAD^1'), git(dir, 'rev-parse', 'main'), '前置：第一父不是主干 tip');
+
+    const res = run(dir);
+    assert.equal(res.verdict, 'FAIL', JSON.stringify(res));
+    const hits = res.hits.filter((h) => h.id === ID);
+    assert.equal(hits.length, 1, JSON.stringify(res.hits));
+    assert.ok(hits[0].evidence.includes('refs/heads/issue-98'), hits[0].evidence);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

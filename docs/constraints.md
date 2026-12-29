@@ -22,10 +22,15 @@
 - 一个 merge 里有多个非第一父（octopus）时，**每个**都要在主干上 —— 第一父是主干不能洗白其它父；
 - 只是 rebase / cherry-pick 过（历史上没有 merge commit）不触发本判据。
 
-**判哪段历史、跟谁比。** 判的就是 `HEAD` 自己（`base..HEAD`）：CI 的检出点是 PR 的**分支头**
-（`.github/workflows/gate.yml` 里钉着 `head.sha`），合并闸也是在副本里直接跑，两处拿到的都是分支头 ——
-没有「GitHub 套在分支外面的合成 merge」这种东西，所以判据不猜 HEAD 是谁（#427 删掉了 `branchHeadOf` 那层猜测：
-它把「副本零自有提交、HEAD 本身就是那笔兄弟 merge」整条漏判了）。比较的另一侧「主干 tip」：同一分支的
+**判哪段历史、跟谁比。** 判的就是 `HEAD` 自己（`base..HEAD`）：合并闸在副本里直接跑，`gate.yml` 钉的是 PR 的
+**分支头**（`head.sha`）—— 两处拿到的都是分支头，所以判据不猜 HEAD 是谁（#427 删掉了 `branchHeadOf` 那层猜测：
+它把「副本零自有提交、HEAD 本身就是那笔兄弟 merge」整条漏判了）。**唯一例外是被检出的那截合成外壳**：
+`ci.yml` 的 `pull_request` job 没给 `actions/checkout` 传 ref，检出的是 GitHub 造的 `refs/pull/N/merge`
+（第一父 = 主干 tip、第二父 = PR 头；`actions/checkout` 把该 sha 留在 `refs/remotes/pull/N/merge`）—— 判这笔
+等于把 PR 自己的头当兄弟单（#427 第二次 CI 红就是这个形状：`并入的 383053c8c111 是 refs/remotes/origin/issue-427 的头`）。
+识别靠两条可验的等式：merge sha === `HEAD` 且第一父 === 主干 tip，**并且**该 sha 被某条 `refs/pull/*/merge` 指着；
+成立就整笔跳过（它第二父以内的历史仍在区间里逐笔判，不给第二父开白名单）。外壳与「副本零自有提交、直接并兄弟单」
+形状完全一样，所以只凭「第一父是主干 tip」跳过会漏判 —— 那条真形状由夹具 ⑤ 钉住。比较的另一侧「主干 tip」：同一分支的
 `origin/<名>` 与 `<名>` 都在时取**较新**的那个（用 `is-ancestor` 判谁旧），两边已分叉判不出就整轮 UNKNOWN ——
 本地合并模式下 `main` 领先 `origin/main` 是常态，拿旧的那份判会把「副本追本地主干」误报成并兄弟单。证据里点名比对的是哪个 ref 与它的 sha。
 
@@ -66,6 +71,9 @@ cherry-pick 根本不产生 merge commit。
 - 合并过一笔**已过时**的主干快照（远端被重写、那笔快照被 squash 掉、也没有 ref 指着它）时**放行**：按形状它确实不是
   兄弟单，代价是「并了过时主干」这类冲突要留到下一次真并主干时由 git 自己撞出来。这条是 #427 有意选的取舍 ——
   换成判 FAIL，squash 仓里每次 `merge origin/main` 之后主干一动就把全仓冻结成 FAIL/UNKNOWN（#426 那类冻结）。
+- 兄弟单被 **force-push 重建**过就更不出名字：旧头已经没有任何 ref 指着（`refs/remotes/origin/issue-*` 早指向新头），
+  而那笔 merge 又不在当前主干祖先里 —— 它跟「老主干快照」是**同一个形状**（没人指着的历史快照），于是**放行**。
+  方向仍是放过而不是误杀：抄进来的内容照样会在下一次并主干时由 git 自己撞出来。
 - 认不出的活分支（`feature-x` 之类）判 **UNKNOWN 而非 FAIL**：判据只说「判不出它是什么」，要人工看一眼。
   `git log -1 --graph <sha>` 认清来源：是兄弟单就照样 rebase 掉那笔 merge；不是就人工确认后
   `code_merge skipAudit=true`（账本留痕）。上面「别 `skipAudit`」那句针对的是「抄了兄弟单、形状还能改」，两回事。
