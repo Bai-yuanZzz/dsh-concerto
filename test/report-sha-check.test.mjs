@@ -12,7 +12,10 @@ import { execFileSync } from 'node:child_process';
 
 import { settleIssue } from '../lib/concerto-dispatch-land.js';
 import { getIssue, upsertIssue } from '../lib/concerto-store.js';
-import { unresolvedReportShas, reportShas, exemptedReportShas, PLACEHOLDER_HINTS } from '../lib/report-sha-check.js';
+import {
+  unresolvedReportShas, reportShas, exemptedReportShas, PLACEHOLDER_HINTS,
+  exemptedReportShasByKind, exemptedReportNote,
+} from '../lib/report-sha-check.js';
 
 const FAKE = 'abcdef0'; // 7 位，仓库里不存在
 // gate: safe 数组参数直传 git，不经过 shell 拼接，无注入面
@@ -148,6 +151,10 @@ test('⑦ 外部仓库提交写 repo@sha ⇒ 不拿本仓校验，回执回显�
     assert.equal(res.ok, true, `repo@sha 必须放行：${JSON.stringify(res)}`);
     assert.deepEqual(res.exempted, ['8a6c4f0'], '回执必须回显豁免了哪几个 token');
     assert.match(String(res.note ?? ''), /8a6c4f0/, 'note 里也要点名');
+    // #428：回执不能再说「按 repo@sha 豁免」—— 豁免现在有两种来源（外部写法 / 句子自报）。
+    assert.match(String(res.note ?? ''), /1 个外部仓库写法/, `回执要分来源：${res.note}`);
+    assert.match(String(res.note ?? ''), /已豁免 1 个提交号/);
+    assert.doesNotMatch(String(res.note ?? ''), /按 repo@sha 豁免本仓校验/, '旧口径整句不许再出现');
   } finally { cleanup(repo); }
 });
 
@@ -257,4 +264,34 @@ test('⑮ 真实报告回归：#422 的被拒报告原文不再把临时仓 sha 
     assert.ok(exempted.includes(sha), `${sha} 必须在豁免清单里回显`);
   }
   return undefined;
+});
+
+// #428：#426 把豁免放宽成「外部写法 + 句子自报」两种后，回执只说 repo@sha 就是新的一句谎 ——
+// 审计者会去找那个不存在的 `@`。分流只读写法（前面紧挨 `@` 算外部写法），不重造扫描。
+test('⑯ 豁免清单按来源分流，回执两种计数分别点名（句子豁免由 #426 判据产出）', async () => {
+  // 判据扩宽之前在 `exempted` 里注入，照样能钉住这条分流与文案。
+  const text = '外部 owner/repo@8a6c4f0 已合并；另 abc1234 是 .Concerto\\tmp 里的临时值。';
+  assert.deepEqual(
+    exemptedReportShasByKind(text, ['8a6c4f0', 'abc1234']),
+    { repo: ['8a6c4f0'], sentence: ['abc1234'] },
+    '含 @ 的算外部仓库写法，其余算句子自报',
+  );
+  const both = exemptedReportNote(text, ['8a6c4f0', 'abc1234']);
+  assert.match(both, /已豁免 2 个提交号/);
+  assert.match(both, /1 个外部仓库写法 owner\/repo@sha：8a6c4f0/);
+  assert.match(both, /1 个句子自报临时\/复现\/示例：abc1234/);
+  assert.doesNotMatch(both, /按 repo@sha 豁免本仓校验/, '两种来源不许被压成一句旧口径');
+  // 只有一种来源时另一种不出现，计数仍各自成立。
+  assert.match(exemptedReportNote(text, ['abc1234']), /已豁免 1 个提交号（1 个句子自报/);
+  assert.equal(exemptedReportNote(text, []), '', '没豁免就不产出这一句');
+});
+
+// #428 自查：文案只有一份，四处（结算两处 + `set report=` + 子会话结束日志）都得走它。
+// 反证：把任一处改回「按 repo@sha 豁免本仓校验」，本条立刻红。
+test('⑰ 四处回执/日志不再自称「按 repo@sha 豁免本仓校验」，都走共用文案', async () => {
+  for (const file of ['lib/concerto-dispatch-land.js', 'lib/tools-concerto-set.js', 'lib/index-child-end.js']) {
+    const src = readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
+    assert.doesNotMatch(src, /按 repo@sha 豁免本仓校验/, `${file} 还留着旧口径整句`);
+    assert.match(src, /exemptedReportNote/, `${file} 必须用共用文案回显豁免`);
+  }
 });
