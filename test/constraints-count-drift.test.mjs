@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url';
 import { BUILTIN, COUNT_SOURCES } from '../lib/constraint-defs.js';
 import {
   APPENDIX_DOC, COUNT_KEYS, HISTORICAL_COUNT_DOCS, SKIP_DIRS, SYNC_COMMAND,
-  appendMissingRows, appendixAnchorLine, appendixIds, applyCounts, countProblems, driftItems,
+  appendMissingRows, appendixAnchorLine, appendixIds, applyCounts, countFiles, countProblems, driftItems,
   findUnmarkedCounts, isHistorical, markersIn, scanCounts,
 } from '../lib/constraint-count-sync.js';
 
@@ -41,6 +41,16 @@ test('#407 全仓：标记区间 == 真实条数，且没有标记之外的条�
     [],
     `条数漂移 ${problems.length} 处。${HINT}`,
   );
+});
+
+test('#415 扫描面含 lib/**/*.mjs：正则收窄回 `.js` 时条数闸与 #168 互锁会一起静默少扫', () => {
+  // `files.length >= 100` 那种松兜底挡不住「扫描面被悄悄收窄」。这里按名字钉住两个真实的 `.mjs` 成员：
+  // 正则改回 `/^lib\/.*\.js$/`（#413 之前的样子）时，`--check` 与 #168 互锁都不再扫它们却都不红 ——
+  // 只有这条会红。将来改名/删除这两个文件同样会红，那正是需要人看一眼的时刻。
+  const files = countFiles(ROOT);
+  for (const path of ['lib/constraint-cli.mjs', 'lib/constraint-audit-cli.mjs']) {
+    assert.ok(files.includes(path), `countFiles 少了 ${path}：扫描正则被收窄了，条数闸与 #168 互锁会一起静默少扫`);
+  }
 });
 
 test('#407 失败信息必须指路：漂移报告里带出要跑的命令', () => {
