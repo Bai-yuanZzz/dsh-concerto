@@ -32,7 +32,6 @@ node scripts/agy-advise.mjs ... > advice.json
 | `--issue <单号>` | 否 | 请求元数据，见第 5 节 |
 | `--tags a,b,c` | 否 | 请求元数据，见第 5 节 |
 | `--timeout <秒>` | 否 | 默认 600，脚本层超时；同时转成 agy 的 `--print-timeout <n>s` |
-| `--transport <cli>` | 否 | 默认 `cli`；**目前只接受 `cli`**，其它值报「未实现」退出 2 |
 | `--model` / `--effort` | 否 | 透传给 agy |
 | `--sandbox` | 否 | 透传 agy 的 `--sandbox` |
 | `--help` | 否 | 打印用法，退出 0 |
@@ -79,7 +78,10 @@ AGY_BIN='C:\Users\White\AppData\Local\agy\bin\agy.exe' node scripts/agy-advise.m
    `evidence[].path` 不存在**只警告、不阻断**（stderr 一行 `evidence 路径不存在，仅记录不阻断：<path>`）：
    「某文件/接口根本不存在」正是 `REVISE_PREMISE` 最该引用的证据，判无效等于把最正确的答案打回，用户只能把话塞进 `summary` 绕开。
 
-**不管 transport 选哪个，git status 前后兜底都不能省。**将来换成桌面端 MCP 调用，环境一样默认带写权限，这一层仍是唯一的硬证据。
+   **本地只验顶层结构与枚举**；嵌套项（`evidence[]` 缺 `quote`、`out_of_scope_paths` 该是对象却给了字符串、
+   `summary:''`、`line:'12'`）由 `--json-schema` 在 agy 生成侧约束，本地不复查。
+
+**将来不管换成哪种传输方式，git status 前后兜底都不能省。**换成桌面端 MCP 调用也一样默认带写权限，这一层仍是唯一的硬证据。
 
 **但这层的视野有边界**：它比的是 `git status --porcelain -uall` 的前后两份**被 Git 跟踪范围的快照**，所以
 
@@ -113,8 +115,9 @@ headless 下弹不出权限确认，顾问想调命令行（`Bash` 工具）会�
   `git status` 前后兜底、输出映射、退出码。
 - **传输层（一个函数）**：`runAgyCli(argv, cwd, timeoutMs) -> { stdout, stderr, code }`，主流程只从它拿 `stdout`。
 
-`--transport <cli>` 现在只认 `cli`。将来要接桌面端 Agy 的 MCP 工具，就是再写一个 `runAgyMcp()` 加一个 `if` 分支 ——
-**不为它预建工厂、基类、传输层注册表或 interface 文件**：一个实现不配抽象。
+将来要接桌面端 Agy 的 MCP 工具，就是再写一个 `runAgyMcp()` 加一个 `if` 分支 ——
+**不为它预建工厂、基类、传输层注册表或 interface 文件，也不先加一个只有 `cli` 一个合法取值的 `--transport` 开关**：
+一个实现不配抽象，等真有第二路传输时再加参数，那时它的取值有两个。
 
 ### 请求元数据：`--issue` / `--tags`
 
@@ -133,7 +136,7 @@ headless 下弹不出权限确认，顾问想调命令行（`Bash` 工具）会�
 | --- | --- | --- |
 | 0 | 成功，stdout 是校验过的 JSON | 粘进 issue |
 | 1 | agy 自身失败（退出码非 0 / 起不来） | 看 stderr 尾部 |
-| 2 | 用法错误（缺参数、未知参数、`--scenario`/`--effort` 取值非法、transport 未实现、repo 不存在、`--timeout` 非正数） | 改参数；stderr 会列出允许值 |
+| 2 | 用法错误（缺参数、未知参数、`--scenario`/`--effort` 取值非法、repo 不存在、`--timeout` 非正数） | 改参数；stderr 会列出允许值 |
 | 3 | **只读兜底破防**（前后 `git status` 不一致） | 输出已丢弃，先 `git status` 看被动了什么 |
 | 4 | 输出不是可用 JSON，或未通过 schema/语义校验 | 看 stderr：空 `response` 通常是被拒了命令权限（第 4 节） |
 | 5 | 超时 | 加大 `--timeout`，或把 prompt 收窄 |
@@ -176,3 +179,13 @@ headless 下弹不出权限确认，顾问想调命令行（`Bash` 工具）会�
 - **全局级**：`~/.gemini/config/` 下的配置（不是 `~/.gemini/GEMINI.md` 这个文件）；
 - **`-p` 打印模式不加载规则文件**（本机实测）——所以反迎合、只读取证那几条**必须写进提示词本身**
   （`buildPrompt` 里就是干的这件事），`.agents/rules/advisor.md` 只对交互式会话有用，不能当兜底。
+
+## 10. 测试覆盖到哪儿
+
+`node --test test/agy-advise.test.mjs` 覆盖：`--help`（真进程）；`assertSafeArgv` / `buildArgv` / `buildPrompt` /
+`parseOutput` / `validateAdvice`（纯函数）；`--scenario` / `--effort` 非法值 → exit 2（真进程）；
+外壳把结论放在对象里 `{status:'SUCCESS',response:{…}}` → exit 0 且 stdout 是校验过的 JSON（真进程 + 假 agy + 真 git 兜底）；
+`evidence` 路径不存在 → exit 0 + 一行 stderr（同上）。
+
+**exit 3（只读兜底破防）目前只有人工验证记录**（2026-12-29 审校实跑：假 agy 在仓库里写一个 tracked 文件 →
+exit 3、stdout 空、stderr 打出 drift 行），没有自动化用例 —— 补它另开单，别以为它在测试里。

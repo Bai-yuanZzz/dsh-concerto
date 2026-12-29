@@ -8,7 +8,7 @@
  * 设计取舍（照施工单，不发明框架）：
  *   - 协议层留在主流程：提示词组装、assertSafeArgv、--json-schema、git status 前后兜底、输出映射。
  *   - 传输层只有一个函数 runAgyCli()，主流程只从它拿 stdout。将来接桌面端 MCP 就是再写一个
- *     runAgyMcp() 加一个 if 分支 —— 现在不预建 transport 注册表/接口（YAGNI）。
+ *     runAgyMcp() 加一个 if 分支 —— 现在不预建传输层注册表/接口，也不加只有一个取值的开关（YAGNI）。
  *   - 无状态：不传 -c/--continue/-r/--conversation/--resume/-i/--prompt-interactive。续问靠
  *     「新调用 + 把上一版摘要追加进 prompt」，不是靠会话黏性。
  *   - 只读靠外部校验，不靠模型自律：调前调后各取一次 git status，不一致就丢输出并非零退出。
@@ -62,7 +62,6 @@ export const USAGE = `agy-advise —— 只读方案顾问（agy / Antigravity C
   --model <id>            透传 agy --model
   --effort <none|low|medium|high|xhigh|max>  透传 agy --effort
   --sandbox               传 agy --sandbox（带终端限制；注意沙箱≠只读，git 兜底照做）
-  --transport <cli>       传输层，当前只接受 cli（其它值报「未实现」退出 2）
   -h, --help              本说明
 
 固定参数（脚本自己加，不用你传，一条都不少）：
@@ -78,7 +77,7 @@ export const USAGE = `agy-advise —— 只读方案顾问（agy / Antigravity C
   · --dangerously-skip-permissions
 
 只读兜底：调前调后各跑一次 git -C <repo> status --porcelain -uall，两次不一致就丢弃输出、退出 3，
-并打印差异。换 transport（含将来的桌面端 MCP）也照样保留。
+并打印差异。将来换传输方式（含桌面端 MCP）也照样保留。
 
 环境变量：AGY_BIN 指定 agy 可执行文件，默认 "agy"（在 PATH 里时）；指到 .mjs/.cjs/.js 时用当前 node 跑它（测试用假 agy）。
 `;
@@ -181,6 +180,13 @@ export function parseOutput(stdout) {
     if (parsed.status && parsed.status !== 'SUCCESS') {
       throw new Error(`agy 外壳 status=${parsed.status}（不是 SUCCESS），本轮没有可用结论`);
     }
+    // 外壳把结论放在对象而不是字符串里（实测见过 {status,response:{…}}）：序列化后按同一条路再解一层。
+    // 直接返回外壳本体的话，下游 validateAdvice 只会报「缺 14 个字段 + 3 个多余字段」，看不出真因。
+    if (shell && typeof shell === 'object' && !Array.isArray(shell)) {
+      if (!Object.keys(shell).length) throw new Error(describeEmptyShell(parsed));
+      text = JSON.stringify(shell);
+      continue;
+    }
     if (typeof shell !== 'string') return parsed;
     text = shell.trim();
     if (!text) throw new Error(describeEmptyShell(parsed));
@@ -202,6 +208,7 @@ function describeEmptyShell(shell) {
     + '或在 agy 的 settings.json 里给 permissions.allow 放行具体命令（如 command(rg)）。';
 }
 
+// ponytail: 只验顶层，嵌套项交给 --json-schema；若实测 agy 吐出畸形嵌套再补手写校验
 /**
  * 按 schema 现读的 required/enum/minItems 校验，外加两条顾问语义：
  * 非 APPROVE 必须给 premise_issues；evidence 的 path 不存在只警告（见下）。
@@ -272,7 +279,7 @@ function describeDrift(before, after) {
 }
 
 export function parseArgs(argv) {
-  const args = { scenario: 'new', timeoutSec: 600, transport: 'cli', sandbox: false };
+  const args = { scenario: 'new', timeoutSec: 600, sandbox: false };
   const take = (index, name) => {
     const value = argv[index];
     if (value === undefined) throw new Error(`${name} 缺值`);
@@ -292,7 +299,6 @@ export function parseArgs(argv) {
       case '--timeout': args.timeoutSec = Number(take(++i, flag)); break;
       case '--issue': args.issue = take(++i, flag); break;
       case '--tags': args.tags = take(++i, flag); break;
-      case '--transport': args.transport = take(++i, flag); break;
       case '--sandbox': args.sandbox = true; break;
       default: throw new Error(`未知参数：${flag}（--help 看用法）`);
     }
@@ -318,10 +324,6 @@ export function main(argv) {
   }
   if (args.effort && !EFFORTS.includes(args.effort)) {
     console.error(`--effort 只接受 ${EFFORTS.join('|')}，收到：${args.effort}`);
-    return 2;
-  }
-  if (args.transport !== 'cli') {
-    console.error(`transport "${args.transport}" 未实现（当前只支持 cli）`);
     return 2;
   }
   if (!args.repo) {

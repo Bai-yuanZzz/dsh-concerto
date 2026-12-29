@@ -63,8 +63,22 @@ test('--help 走真进程：退出码 0，列出六个固定参数与禁传清�
   for (const banned of ['--continue', '--conversation', '--resume', '--prompt-interactive', '--dangerously-skip-permissions']) {
     assert.ok(out.includes(banned), `--help 缺禁传旗标：${banned}`);
   }
-  assert.ok(out.includes('--transport'), '--help 缺 --transport');
+  // 死开关不留：只有一个合法取值的传输开关已删除，将来真有第二路传输再连同文档一起加回来。
+  assert.ok(!out.includes('--transport'), '--help 不该再有只有一个取值的 --transport 开关');
 });
+
+/** 起一支假 agy 跑一次真进程（AGY_BIN 指向 .mjs 时脚本用当前 node 执行它），返回 spawnSync 结果。 */
+function runWithFakeAgy(stdoutText) {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-fake-'));
+  const fake = join(dir, 'fake-agy.mjs');
+  writeFileSync(fake, `process.stdout.write(${JSON.stringify(stdoutText)});\n`);
+  const run = spawnSync(process.execPath, [SCRIPT, '--repo', ROOT, '--prompt', 'x'], {
+    encoding: 'utf8',
+    env: { ...process.env, AGY_BIN: fake },
+  });
+  rmSync(dir, { recursive: true, force: true });
+  return run;
+}
 
 test('assertSafeArgv 对每个禁传旗标各抛一次，对合法组合不抛', () => {
   for (const bad of [['-c'], ['--continue'], ['-r'], ['--conversation'], ['--resume'], ['-i'], ['--prompt-interactive'], ['--dangerously-skip-permissions'], ['--mode', 'plan', '--resume=abc']]) {
@@ -101,6 +115,8 @@ test('parseOutput 解一层 {result|response} 外壳', () => {
   assert.deepEqual(parseOutput(JSON.stringify(SAMPLE)), SAMPLE);
   assert.deepEqual(parseOutput(JSON.stringify({ result: JSON.stringify(SAMPLE) })), SAMPLE);
   assert.deepEqual(parseOutput(JSON.stringify({ response: JSON.stringify(SAMPLE) })), SAMPLE);
+  // 外壳把结论放在对象而不是字符串里（审校实测形状）：序列化后再解一层，别把外壳本体当答案。
+  assert.deepEqual(parseOutput(JSON.stringify({ status: 'SUCCESS', response: SAMPLE })), SAMPLE);
   assert.throws(() => parseOutput('   '), /没有输出/);
   assert.throws(() => parseOutput('not json'), /Unexpected|JSON/);
 });
@@ -177,16 +193,17 @@ test('--scenario / --effort 非法值：退出 2 并列出允许值（真进程�
 test('evidence 路径不存在：整条链路仍退出 0，stderr 留一行警告（真进程 + 真 git 兜底）', () => {
   // 假 agy：忽略 argv，只把一份「证据指向不存在路径」的顾问输出吐到 stdout。
   const advice = { ...SAMPLE, evidence: [{ path: 'lib/definitely-not-here.js', quote: 'x' }] };
-  const dir = mkdtempSync(join(tmpdir(), 'agy-fake-'));
-  const fake = join(dir, 'fake-agy.mjs');
-  writeFileSync(fake, `process.stdout.write(${JSON.stringify(JSON.stringify(advice))});\n`);
-  const run = spawnSync(process.execPath, [SCRIPT, '--repo', ROOT, '--prompt', 'x'], {
-    encoding: 'utf8',
-    env: { ...process.env, AGY_BIN: fake },
-  });
-  rmSync(dir, { recursive: true, force: true });
+  const run = runWithFakeAgy(JSON.stringify(advice));
 
   assert.equal(run.status, 0, `应放行，实际退出 ${run.status}：${run.stderr}`);
   assert.match(run.stderr, /evidence 路径不存在，仅记录不阻断：lib\/definitely-not-here\.js/);
   assert.equal(JSON.parse(run.stdout).verdict, 'REJECT');
+});
+
+test('外壳把答案放在对象里（{status,response:{…}}）：整条链路退出 0 并拿到校验过的答案', () => {
+  // 旧行为：parseOutput 把这个外壳本体当答案交下去，validateAdvice 报 14 条缺字段 + 3 条多余字段，
+  // 运维看不出真因是「外壳该再解一层」。这里钉住的是 exit 0 + 输出等于那份答案，不是「不报那些条数」。
+  const run = runWithFakeAgy(JSON.stringify({ status: 'SUCCESS', response: SAMPLE }));
+  assert.equal(run.status, 0, `应放行，实际退出 ${run.status}：${run.stderr}`);
+  assert.deepEqual(JSON.parse(run.stdout), SAMPLE);
 });
