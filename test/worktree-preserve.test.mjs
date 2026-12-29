@@ -10,7 +10,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { cleanupWorkspace, ensureWorktree, unmergedCount } from '../lib/concerto-dispatch.js';
+import { cleanupWorkspace, ensureWorktree, prepareIssue, unmergedCount } from '../lib/concerto-dispatch.js';
 import { upsertIssue, savePrMode, loadIssues } from '../lib/concerto-store.js';
 import { branchNewText } from '../lib/tools-concerto-dispatch.js';
 
@@ -52,6 +52,38 @@ function makeRepoBehindOrigin(prefix) {
   commit(['commit', '-q', '-m', 'c2'], origin);
   git(['clone', '-q', origin, dir]);
   git(['reset', '--hard', 'HEAD~1'], dir);
+  return { root, dir };
+}
+
+/**
+ * 悬空 `origin/HEAD` 的仓：远端默认分支 `develop` 已被删（远端没这条），本地还留着**没刷新**的
+ * `origin/develop` 远端跟踪分支（停在 c1）；真正在前进的是 `origin/main`（c3），本地 main 落后两个提交。
+ */
+function makeRepoWithDanglingOriginHead(prefix) {
+  const root = mkdtempSync(join(tmpdir(), prefix));
+  const origin = join(root, 'origin');
+  const dir = join(root, 'repo');
+  mkdirSync(origin);
+  git(['init', '-q'], origin);
+  const cur = git(['symbolic-ref', '--short', 'HEAD'], origin).trim();
+  if (cur !== 'main') git(['branch', '-m', cur, 'main'], origin);
+  writeFileSync(join(origin, '.gitignore'), '.Concerto/\n');
+  writeFileSync(join(origin, 'f.txt'), 'A\n');
+  git(['add', '-A'], origin);
+  commit(['commit', '-q', '-m', 'c1'], origin);
+  writeFileSync(join(origin, 'f.txt'), 'B\n');
+  git(['add', '-A'], origin);
+  commit(['commit', '-q', '-m', 'c2'], origin);
+  // develop 停在 c2（落后 main 一个提交），这样三条 sha 互不相同：本地 HEAD / 残留 origin/develop / origin/main。
+  git(['branch', 'develop'], origin);
+  writeFileSync(join(origin, 'f.txt'), 'C\n');
+  git(['add', '-A'], origin);
+  commit(['commit', '-q', '-m', 'c3'], origin);
+  git(['clone', '-q', origin, dir]);
+  // 本地：origin/HEAD 指向一条远端已删掉的分支（tracking 分支还在，停在 c1）；本地 main 落后 origin/main 两个提交。
+  git(['symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/develop'], dir);
+  git(['branch', '-D', 'develop'], origin);
+  git(['reset', '--hard', 'HEAD~2'], dir);
   return { root, dir };
 }
 
@@ -193,7 +225,9 @@ test('⑧ prMode 下副本基座取远端默认分支，不取落后的本地 ma
     assert.equal(missingFromOrigin(wt), '0', '副本一个提交都不缺');
     assert.match(String(res.branchBasis), /origin\/main/, '回执说得出基座是远端默认分支');
     assert.match(branchNewText(res, '101'), /origin\/main/, '回执行里带基座来历');
-    assert.equal((await loadIssues(dir)).issues.find((i) => i.id === '101')?.baseSha, originSha, '台账记实际基座 sha');
+    assert.equal(res.worktreeBaseSha, originSha, '回执带实际基座 sha（台账那一笔由调用方带上，真顺序见 ⑪）');
+    // #424 审校：副本基座不许再借 `baseSha` —— 那键是 PR 的 baseRefOid，PR 基线判断会读到一个完全不同的 sha。
+    assert.equal((await loadIssues(dir)).issues.find((i) => i.id === '101')?.baseSha, undefined, '不占 PR 的 baseSha 字段');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -227,6 +261,47 @@ test('⑩ prMode 但没有 origin：回落本地 HEAD，回执写明基座来历
     assert.match(branchNewText(res, '103'), /回落本地 HEAD/, '回执行能读出基座来历');
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('⑪ 真顺序（台账无行 → 建副本 → 落行）：worktreeBaseSha 进台账（#424 审校中危①）', async () => {
+  const { root, dir } = makeRepoBehindOrigin('cs-prmode-order-');
+  try {
+    await savePrMode(dir, true);
+    // 真备单顺序：prepareIssue 先 ensureWorktree、后 upsertIssue —— ⑧ 那种「先预置行」把这个缺口遮住了。
+    const prepared = await prepareIssue({ dir, issue: { id: '104', title: 't', body: '' }, runCommand: rc });
+    assert.equal(prepared.ok, true, JSON.stringify(prepared));
+    const row = (await loadIssues(dir)).issues.find((i) => i.id === '104');
+    const originSha = git(['rev-parse', 'origin/main'], dir).trim();
+    assert.equal(row?.worktreeBaseSha, originSha, '台账记实际基座 sha（真顺序下不再静默丢）');
+    assert.equal(row?.baseSha, undefined, '不占 PR 的 baseSha 字段');
+    assert.equal(row?.status, 'READY', '行还是那一行，没有造出只有 id + sha 的半截行');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('⑫ 悬空 origin/HEAD：抓成功的是 main，就不许拿没刷新的 origin/develop 冒充默认分支（#424 审校中危②）', async () => {
+  const { root, dir } = makeRepoWithDanglingOriginHead('cs-dangling-head-');
+  try {
+    await savePrMode(dir, true);
+    const localHead = git(['rev-parse', 'HEAD'], dir).trim();
+    const staleDevelop = git(['rev-parse', 'origin/develop'], dir).trim();
+    const originMain = git(['rev-parse', 'origin/main'], dir).trim();
+    // 前置：残留的 origin/develop（c2）既不是本地 HEAD（c1），也不是 origin/main（c3）—— 冒充才看得出来。
+    assert.equal(new Set([localHead, staleDevelop, originMain]).size, 3, '前置：三条 sha 互不相同');
+    assert.equal(git(['rev-list', '--count', 'HEAD..origin/develop'], dir).trim(), '1', '前置：残留分支自己就落后 main 一个提交');
+    const res = await ensureWorktree(dir, '105', rc, { reuseIfExists: true });
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.equal(res.branchBase, localHead, '名字对不上就按回落处理：基座是本地 HEAD');
+    assert.notEqual(res.branchBase, staleDevelop, '不拿没刷新的 origin/develop 当基座');
+    assert.match(String(res.branchBasis), /origin\/develop 抓不到/, '说清是哪条抓不到');
+    assert.match(String(res.branchBasis), /回落本地 HEAD/, '说清是回落');
+    assert.match(String(res.branchBasis), /落后 origin\/main 2 个提交/, '落后数用本次真抓过的那条比');
+    assert.doesNotMatch(String(res.branchBasis), /prMode 远端默认分支/, '不再自称基座是远端默认分支');
+    assert.equal(missingFromOrigin(join(dir, '.Concerto', 'worktrees', 'issue-105')), '2', '回落就是落后：不靠在旧分支上骗人');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });
 
