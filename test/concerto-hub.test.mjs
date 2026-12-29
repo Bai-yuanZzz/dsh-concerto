@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join, posix, win32 } from 'node:path';
 import { createHub, codexAdapter, resolveCodexCommand, wakeTextFor } from '../lib/concerto-hub.js';
 import { createHubHttp } from '../lib/concerto-hub-http.js';
+import { OPS } from '../lib/ops.js';
 
 function makeTmp(t) {
   const dir = mkdtempSync(join(tmpdir(), 'cs-hub-'));
@@ -1297,4 +1298,138 @@ test('#351/#353 docs: Codex 接入一节含 config.toml、--approve-for-me、--c
   assert.match(doc, /"wakeError": \{ "code": "CODEX_CMD_NOT_EXECUTABLE"/);
   assert.ok(doc.includes('`ok:true` 只表示信已落信箱；`awakened:false` 不等于投递失败'), '必须写清 ok 与 awakened 的口径');
   assert.ok(doc.includes('桌面 GUI 里这个批准是**弹窗**'), '8.3 必须写清 GUI 是弹窗审批');
+});
+
+// ---- #420：hub 的 /mcp 挂上 OPS 全表（会话 7 件 + `lib/ops.js` 的 26 op）----
+
+const SESSION_TOOLS = ['session_spawn', 'session_send', 'session_inbox', 'session_list', 'session_resolve', 'session_status', 'session_close'];
+const OP_BODY = '## 目标\nx\n\n## 怎么做\n1. 只动 a.js\n';
+
+// 无宿主降级面：每条 op 在「空工作区 + 最小合规参数」下的 ok/code。
+// 与 docs/mcp-a2a-design.md §九 的表逐行对应（改一边就得改另一边，两个测试会一起红）。
+const OPS_NO_HOST = {
+  submit: { ok: false, code: 'HOST_DEPS_MISSING' },
+  dispatch: { ok: false, code: 'HOST_DEPS_MISSING' },
+  pending: { ok: true, code: null },
+  merge: { ok: false, code: 'NO_ISSUE' },
+  mergeStatus: { ok: false, code: 'NO_ISSUE' },
+  cancel: { ok: false, code: 'HOST_DEPS_MISSING' },
+  issues: { ok: true, code: null },
+  plan: { ok: true, code: null },
+  set: { ok: true, code: null },
+  unmark: { ok: false, code: null },
+  regress: { ok: true, code: null },
+  promote: { ok: false, code: 'NOT_CANDIDATE' },
+  repos: { ok: true, code: null },
+  messenger: { ok: true, code: null },
+  pr: { ok: false, code: 'NOT_A_REPO' },
+  autoMerge: { ok: false, code: 'HOST_DEPS_MISSING' },
+  publish: { ok: false, code: 'HOST_DEPS_MISSING' },
+  linkRemote: { ok: false, code: 'HOST_DEPS_MISSING' },
+  rule: { ok: true, code: null },
+  watch: { ok: false, code: 'HOST_DEPS_MISSING' },
+  authorize: { ok: true, code: null },
+  unauthorize: { ok: true, code: null },
+  openItems: { ok: true, code: null },
+  bindAssignments: { ok: false, code: 'UNAVAILABLE' },
+  openItemVerify: { ok: false, code: 'USER_ONLY' },
+  openItemClear: { ok: false, code: 'USER_ONLY' },
+};
+
+function opsArgs(ws) {
+  return {
+    submit: { id: '1', title: 't1', body: OP_BODY, write_scope: ['a.js'] },
+    dispatch: { id: '2', title: 't2', body: OP_BODY, write_scope: ['a.js'] },
+    pending: {},
+    merge: { id: '1' },
+    mergeStatus: { id: '1' },
+    cancel: { id: '1' },
+    issues: {},
+    plan: {},
+    set: { id: '9', status: 'READY' },
+    unmark: { id: '9' },
+    regress: { from: '9' },
+    promote: { knowledge: 'k-nope' },
+    repos: {},
+    messenger: {},
+    pr: { id: '9' },
+    autoMerge: { id: '9' },
+    publish: { id: '9' },
+    linkRemote: { id: '9', githubNumber: '1' },
+    rule: {},
+    watch: {},
+    authorize: { dir: ws },
+    unauthorize: { dir: ws },
+    openItems: {},
+    bindAssignments: {},
+    openItemVerify: { key: 'k1' },
+    openItemClear: { key: 'k1' },
+  };
+}
+
+// 走真的 HTTP 面（不是直接调 hub.tools）：验收要的是 Codex 那条路能到 OPS 面。
+async function opsRig(t) {
+  const dir = makeTmp(t);
+  const ws = join(dir, 'workspace');
+  mkdirSync(ws, { recursive: true });
+  const hub = createHub({ dir: join(dir, 'hub'), workspaces: [ws], adapters: {} });
+  const http = createHubHttp({ hub, clients: { tok: 'alice' }, host: '127.0.0.1', port: 0 });
+  const url = await http.listen();
+  t.after(() => http.close());
+  const headers = { authorization: 'Bearer tok', 'content-type': 'application/json' };
+  let id = 0;
+  const rpc = async (method, params) => {
+    const res = await fetch(`${url}/mcp`, { method: 'POST', headers, body: JSON.stringify({ jsonrpc: '2.0', id: (id += 1), method, params }) });
+    return JSON.parse(await res.text());
+  };
+  await rpc('initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 't', version: '0' } });
+  const call = async (name, args) => {
+    const body = await rpc('tools/call', { name, arguments: args });
+    const text = body.result?.content?.[0]?.text;
+    return { isError: body.result?.isError === true, out: text ? JSON.parse(text) : null, body };
+  };
+  const list = async () => (await rpc('tools/list', {})).result.tools;
+  return { ws, hub, url, call, list };
+}
+
+test('#420 hub 的 tools/list = 会话 7 件 + OPS 全表，每个 op 都经 tools/call 可达', async (t) => {
+  const { call, list } = await opsRig(t);
+  const tools = await list();
+  assert.equal(tools.length, SESSION_TOOLS.length + OPS.length, `tools/list 条数应 = 7 + ${OPS.length}`);
+  const names = tools.map((x) => x.name);
+  for (const want of [...SESSION_TOOLS, ...OPS.map((op) => op.name)]) {
+    assert.ok(names.includes(want), `tools/list 缺 ${want}`);
+  }
+  for (const spec of tools) assert.equal(spec.inputSchema?.type, 'object', `${spec.name} 缺 inputSchema`);
+
+  // 会话面行为一字不改：session_list 仍回会话清单
+  const sessions = await call('session_list', {});
+  assert.equal(sessions.isError, false);
+  assert.deepEqual(sessions.out.sessions, [], '空 hub 的 session_list 仍是空清单');
+
+  // OPS 面：一个都不许再回 TOOL_NOT_FOUND（业务失败是另一回事，回包必须是 op 自己的）
+  for (const op of OPS) {
+    const { out } = await call(op.name, {});
+    assert.notEqual(out?.code, 'TOOL_NOT_FOUND', `${op.name} 仍被判成未知工具`);
+    assert.equal(typeof (out?.text ?? out?.report), 'string', `${op.name} 没回文本`);
+  }
+});
+
+test('#420 无宿主降级面：26 op 的 ok/code 与 docs §九 的表一致', async (t) => {
+  const { ws, call } = await opsRig(t);
+  const args = opsArgs(ws);
+  const actual = {};
+  for (const op of OPS) {
+    const { out } = await call(op.name, args[op.name] ?? {});
+    actual[op.name] = { ok: out?.ok !== false, code: out?.code ?? null };
+  }
+  assert.deepEqual(actual, OPS_NO_HOST);
+
+  const doc = readFileSync(new URL('../docs/mcp-a2a-design.md', import.meta.url), 'utf8');
+  assert.match(doc, /## 九、无宿主降级面（MCP 侧）/);
+  for (const op of OPS) {
+    const row = doc.split('\n').find((line) => line.startsWith(`| \`${op.name}\` |`));
+    assert.ok(row, `docs §九 缺 ${op.name} 那一行`);
+    assert.ok(row.includes(OPS_NO_HOST[op.name].code ?? '—'), `${op.name} 行的 code 与实测不符：${row}`);
+  }
 });

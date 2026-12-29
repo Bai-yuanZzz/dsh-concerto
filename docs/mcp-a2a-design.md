@@ -49,6 +49,10 @@ DSH（阶段1：客户端） ──MCP──▶  concerto-hub（独立外部程�
 | `session_inbox` | 读自己信箱（`to` 由 hub 按连接主体注入，不接调用方传参） |
 | `session_status` / `session_close` | 查状态 / 关会话 |
 
+上表是 hub 自己的**会话**面。自 #420 起 `tools/list` = 这 7 件 + `lib/ops.js` 的 `OPS` 全表（26 op，与 stdio 面
+`lib/mcp.js` 由同一份 `OPS` 派生，不再各写一份工具面）；`tools/call` **先查会话 7 件、未命中才落 OPS 面**，
+将来 OPS 里出现同名 op 也顶不掉会话工具。逐 op 在无宿主时的降级面见 §九。
+
 ## 四、阶段
 
 1. **本机 hub + 一家外部 Agent 打通**（阶段 1 起点）：独立 hub 进程 + `claude`（或 `codex`）adapter，能起持久会话、经 MCP 发消息并唤醒它拿到回复；DSH 侧通过 MCP 连它。
@@ -334,3 +338,58 @@ CONCERTO_HUB_TOKEN=<token> node scripts/concerto-hub-codex-register.mjs \
   `agent` 是 hub 侧 `--codex-agent` 决定的收件方（缺省 `codex`，信落 `mailboxes/codex.json`）。
 - 显式给 `--thread <id>` 可跳过发现（该 thread 没有落盘文件、或在别的工作区用过时）；`--root` 可换 sessions 根（夹具/多 profile）。
 - 只做登记，不做会话复活、不解析 rollout 后续行；同工作区命中多条的取舍口径就是 mtime 最新 —— 要别的口径请显式 `--thread`。
+
+## 九、无宿主降级面（MCP 侧）
+
+#420 把 `OPS` 全表挂上了 hub 的 `/mcp`：Codex 侧 `tools/list` 从 7 条变成 33 条，调 `code_op` 那 26 个 op 不再回
+「未知工具」。OPS 面由 `createHeadlessRun(workspaceRoot)`（`lib/mcp.js`）承接 —— 与 stdio 面同一个 run，`args.work`
+相对 hub 的 workspace 根解析（同 stdio 面的 `resolve(root, String(args.work))` 口径）；`work` 落在未授权目录时回
+`WORKSPACE_NOT_ALLOWED`，`args` 不是对象时回 `INVALID_ARGUMENTS`。
+
+下表是**实测**：`test/concerto-hub.test.mjs` 的「#420 无宿主降级面」逐条经真 HTTP 面（`tools/call`）调一遍，
+与本表逐行比对 —— 改表不改测试（或反之）会红。口径：空工作区 + 各 op 的最小合规参数，记 `ok` 与机器码 `code`
+（没有码记 `—`）。
+
+| op | ok | code | 是否依赖宿主 |
+| --- | --- | --- | --- |
+| `submit` | fail | `HOST_DEPS_MISSING` | **是**：宿主注入的 `ensureConcerto`（git 闸 + 建副本）；起会话还另需执行器 |
+| `dispatch` | fail | `HOST_DEPS_MISSING` | **是**：同 `submit`，另需子会话执行器（subagents） |
+| `pending` | ok | `—` | 否（纯台账/文件/只读） |
+| `merge` | fail | `NO_ISSUE` | 否（纯台账/文件/只读） |
+| `mergeStatus` | fail | `NO_ISSUE` | 否（纯台账/文件/只读） |
+| `cancel` | fail | `HOST_DEPS_MISSING` | **是**：宿主 runtime 的 `cancelIssue`（打断该单的子会话） |
+| `issues` | ok | `—` | 否（纯台账/文件/只读） |
+| `plan` | ok | `—` | 否（纯台账/文件/只读） |
+| `set` | ok | `—` | 否（纯台账/文件/只读） |
+| `unmark` | fail | `—` | 否（纯台账/文件/只读） |
+| `regress` | ok | `—` | 否（纯台账/文件/只读） |
+| `promote` | fail | `NOT_CANDIDATE` | 否（纯台账/文件/只读） |
+| `repos` | ok | `—` | 否（纯台账/文件/只读） |
+| `messenger` | ok | `—` | **是**：宿主会话（落信箱 + 唤醒其它项目的会长） |
+| `pr` | fail | `NOT_A_REPO` | **是**：会话 GitHub 绑定（`loadSessionGithub`）+ `gh` CLI |
+| `autoMerge` | fail | `HOST_DEPS_MISSING` | **是**：同 `pr`，另需 GitHub 远端与合并队列 |
+| `publish` | fail | `HOST_DEPS_MISSING` | **是**：同 `pr` |
+| `linkRemote` | fail | `HOST_DEPS_MISSING` | **是**：同 `pr` |
+| `rule` | ok | `—` | 否（纯台账/文件/只读） |
+| `watch` | fail | `HOST_DEPS_MISSING` | **是**：会话 GitHub 绑定 + watcher（`ensureWatcher`/`runScan`） |
+| `authorize` | ok | `—` | 否（纯台账/文件/只读） |
+| `unauthorize` | ok | `—` | 否（纯台账/文件/只读） |
+| `openItems` | ok | `—` | 否（纯台账/文件/只读） |
+| `bindAssignments` | fail | `UNAVAILABLE` | **是**：botharness 调度适配器（agents 服务） |
+| `openItemVerify` | fail | `USER_ONLY` | **是**：面板令牌只有 Concerto 面板页面拿得到 |
+| `openItemClear` | fail | `USER_ONLY` | **是**：同 `openItemVerify` |
+
+读法：
+
+- `HOST_DEPS_MISSING` = 这条 op 实现的依赖由 DSH 宿主注入，hub 是独立进程、手里没有，工具里抛的 TypeError 被 op
+  层兜成 `ok:false`。原文（如 `cancel 失败：cancelIssue is not a function`）照旧透传，这个码只是给它标个类，
+  免得客户端把「要宿主」当成 bug。兜底在 `lib/mcp.js` 的 `createHeadlessRun` 里，将来宿主依赖缺失有了真错误码就该删。
+- 「是否依赖宿主」为**是**的那些 op 在 hub 侧必然降级，别指望经 MCP 干成：要么回 DSH 会话里用 `code_op`，
+  要么把对应依赖接进 hub（下一步的事，本单不做）。
+- `pr` / `autoMerge` / `publish` / `linkRemote` / `watch` 的降级点取决于工作区是不是 git 仓：非 git 仓先回
+  `NOT_A_REPO`，git 仓才走到 `loadSessionGithub`（→ `HOST_DEPS_MISSING`）。
+- `openItemVerify` / `openItemClear` 在 hub 侧始终 `USER_ONLY`：面板令牌是进程内随机生成、不落盘，hub 拿不到。
+  这不是 hub 另加的闸，是同一个 `checkPanelToken` 判出来的（单一真相）。
+- `submit` / `dispatch` 在**真 git 仓**里也还是 `HOST_DEPS_MISSING`（`ensureConcerto` 那步也是宿主注入的），
+  所以「经 MCP 派单」目前不可用 —— 这是上表里最要紧的一条。
+- 会话 7 件工具的行为与返回形状未动（Codex 侧已按现状调通）；OPS 面只多出 `{ok, code?, text, data?}` 这一层。
