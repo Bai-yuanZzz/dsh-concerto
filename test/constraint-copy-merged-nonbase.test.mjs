@@ -7,8 +7,9 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { checkDiff } from '../lib/constraint-engine.js';
+import { checkDiff, formatReport } from '../lib/constraint-engine.js';
 import { BUILTIN } from '../lib/constraint-defs.js';
+import { MAX_EVIDENCE } from '../lib/constraint-util.js';
 
 const ID = 'copy-merged-nonbase-branch';
 
@@ -55,8 +56,12 @@ test('#422 ① 副本并了兄弟 issue 分支 → FAIL（第二父不在主干�
     const hit = res.hits.find((h) => h.id === ID);
     assert.ok(hit, `应命中 ${ID}：${JSON.stringify(res.hits)}`);
     assert.equal(hit.level, 'FAIL');
-    assert.match(hit.evidence, /merge/, '证据里要有 merge sha');
-    assert.match(hit.evidence, /主干/, '证据里要说清不在主干上');
+    // #430：断言的是 `formatReport` 的产物 —— 证据在 lib/constraint-engine.js:99 处按 MAX_EVIDENCE 切片，
+    // 只查 raw `hits[].evidence` 时，截断把结论与建议吃掉这件事在测试里根本暴露不出来。
+    const report = formatReport(res);
+    assert.match(report, /并入的是兄弟单 refs\/heads\/issue-a/, `报告要点名那条兄弟 ref：${report}`);
+    assert.match(report, /主干 main（[0-9a-f]{7}）/, `报告要写明跟哪份主干比：${report}`);
+    assert.ok(hit.evidence.length <= MAX_EVIDENCE, `证据要一条就落进 ${MAX_EVIDENCE} 字：${hit.evidence}`);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -122,8 +127,10 @@ test('#427 ⑤ 副本零自有提交、直接并兄弟单 → FAIL（旧实现�
     assert.equal(res.verdict, 'FAIL', JSON.stringify(res));
     const hits = res.hits.filter((h) => h.id === ID);
     assert.equal(hits.length, 1, JSON.stringify(res.hits));
-    assert.match(hits[0].evidence, /比对的是主干 main/, '证据要点名比对的是哪个主干 ref');
-    assert.match(hits[0].evidence, /「a」/, '证据要点名被并进来的那笔提交');
+    // #430：subject 让位给「哪条 ref + 跟谁比」（80 字放不下四样东西），断言随之从 subject 换成报告。
+    const report = formatReport(res);
+    assert.match(report, /并入的是兄弟单 refs\/heads\/issue-a/, `证据要点名那条兄弟 ref：${report}`);
+    assert.match(report, /主干 main（[0-9a-f]{7}）/, `证据要点名比对的是哪个主干 ref：${report}`);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -235,8 +242,9 @@ test('#427 ⑩ 第二父是 refs/remotes/origin/issue-99 → FAIL，证据点名
     assert.equal(hits.length, 1, JSON.stringify(res.hits));
     assert.ok(hits[0].evidence.includes('refs/remotes/origin/issue-99'), hits[0].evidence);
     assert.ok(hits[0].evidence.indexOf('refs/remotes/origin/issue-99') < 80, `ref 要落在前 80 字内：${hits[0].evidence}`);
-    assert.ok(hits[0].evidence.indexOf('refs/remotes/origin/issue-99') < hits[0].evidence.indexOf('「'),
-      `ref 要排在 subject 之前：${hits[0].evidence}`);
+    // #430：最长的远端 ref 也要整条落进渲染窗口（截断处之外的东西读侧看不到）。
+    assert.ok(hits[0].evidence.length <= MAX_EVIDENCE, `证据要落进 ${MAX_EVIDENCE} 字：${hits[0].evidence}`);
+    assert.match(formatReport(res), /refs\/remotes\/origin\/issue-99；主干 main（[0-9a-f]{7}）/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
