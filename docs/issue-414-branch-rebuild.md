@@ -1,12 +1,29 @@
 # #414 已推送的单被清掉分支后再派单：现场、机制与判据
 
+> 行号按本单提交 `c18f9d3` 取（本单最后一次改动 `lib/concerto-worktree.js` 的提交）。main 上这些行号对不上 —— 本单改过被引用的文件。
+
 ## 现场（#403，真实仓库）
 
-```
-$ git branch -av
-  issue-403              6233400      ← 本地分支指回 base（= 重建出来的空分支）
-  remotes/origin/issue-403            ← 不存在（PR #98 合并后远端分支已删）
+两条命令都在本仓真跑，时间写在注释里：
 
+```
+# 08:29（副本还在的时候）
+$ git branch -av | grep 403
++ issue-403              6233400 fix(gate): TEST-COVERAGE 不再锚行首…(#409) (#96)
+$ git log --oneline -1 origin/issue-403
+fatal: ambiguous argument 'origin/issue-403': unknown revision
+
+# 08:32 再测（隔三分钟，issue-403 的分支与 worktree 已被清理扫掉 —— 又是一次同一机制）
+$ git worktree list | grep 403      # 无输出
+$ git branch -av | grep 403         # 无输出
+```
+
+`6233400` 是 main 历史里的 #96 合并提交（= base），不是成果：本地也没有任何 ref 指向 `headSha`
+`ceb9f672436f…`，真实实现只活在对象库里。远端同名分支不存在（`git rev-parse origin/issue-403` 两次都回
+unknown revision）—— 审校报告里那句「`origin/issue-403` 现指 `6233400`」是把 `git branch -av` 里带 `+`
+的**本地**那行读成了远端，此处按实测更正。
+
+```
 $ cat .git/logs/refs/heads/issue-403   # mtime 07:39
 0000000000000000000000000000000000000000 6233400e97bd3c649d0374642b273e51723109ea t <t@t> 1798501181 +0800	branch: Created from 6233400e97bd3c649d0374642b273e51723109ea
 ```
@@ -36,7 +53,9 @@ reflog 文件还在吗                 = false
 
 1. **重建分支**（数据面）：`lib/watcher-sync.js:55 cleanupMergedPrCopies` 对
    `status===DONE && remoteMerged===true` 的单调 `cleanupWorkspace({deleteBranch:true, allowUnmerged:true})`，
-   既删副本目录也执行 `git branch -D`（`lib/concerto-worktree.js:999`）。之后重派单无迹可循 → 空分支。
+   既删副本目录也执行 `git branch -D`（`lib/concerto-worktree.js:1063`）。之后重派单无迹可循 → 空分支。
+   已核对：`lib/watcher-sync.js:61` 是那条 `DONE && remoteMerged !== true` 的 `continue`，两个开关在
+   `lib/watcher-sync.js:66-67`；`lib/concerto-worktree.js:1063` 是 `runCommand(\`git branch -D "${branch}"\`)`。
    本条已修：见下。
 2. **空副本闸**（判据面）：#399 的 `assertReviewable` **确实接在** `dispatch role=reviewer` 的派单链上
    （`lib/concerto-dispatch-send.js:185`，在起会话、建草稿之前）；在空副本上实测会拒：
@@ -63,7 +82,19 @@ reflog 文件还在吗                 = false
 关单态（`status===DONE`）不进这条判据：「这单已经结束」由既有守卫回 `ISSUE_ALREADY_CLOSED`，
 同一个现场两个码时先答更根本的那个（#258 的对外契约）。
 
-## 反证（选项：`node --test test/worktree-published-rebuild.test.mjs`）
+## 偏离 `怎么做`
+
+施工单第 2 步要求：新建分支前「先断言该单在远端没有同名分支（`git ls-remote --heads origin issue-<id>`）、
+台账里也没有已推送记录」。前半句没有做进代码，只做后半句 —— 判据读台账的机器字段
+（`headSha` / `mergeCommit` / `prNumber` / `remoteMerged`），不发网络请求。
+
+- 理由：这四个字段本身就是「推送」「建 PR」「远端已合并」三条路径各写一次的机器证据，已经回答了「成果出过本机吗」；
+  `ls-remote` 多一次出网，离线或凭据失效时它返回的是「判不了」，而判不了既不能当拒也不能当放行 ——
+  派单路径上多一个只能降级成「跳过」的判据，等于把硬闸变成软提醒。
+- 代价（已知缺口）：远端有同名分支、台账却没记过的单看不见 —— 本判据放行，`git worktree add -b` 照旧从当前 HEAD
+  建分支。这个方向只会多出一条与远端分叉的本地分支，不丢提交；要收这个口子得单独一次出网探测，属另一档取舍。
+
+## 反证（选项：`node --import ./test/helpers/coordinate-home.mjs --test --test-isolation=none test/worktree-published-rebuild.test.mjs`）
 
 - ① 已推送单（`headSha`/`prNumber` 在册）+ 分支与副本都没了 → `BRANCH_PUSHED_ALREADY`，一条分支都不建、不起会话；
 - ② 分支上还有未合并提交、只拆了副本目录 → 重派复用分支，`main..issue-N` 计数不减；
