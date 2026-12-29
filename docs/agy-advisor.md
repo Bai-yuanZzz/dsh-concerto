@@ -136,7 +136,7 @@ headless 下弹不出权限确认，顾问想调命令行（`Bash` 工具）会�
 | --- | --- | --- |
 | 0 | 成功，stdout 是校验过的 JSON | 粘进 issue |
 | 1 | agy 自身失败（退出码非 0 / 起不来） | 看 stderr 尾部 |
-| 2 | 用法错误（缺参数、未知参数、`--scenario`/`--effort` 取值非法、repo 不存在、`--timeout` 非正数） | 改参数；stderr 会列出允许值 |
+| 2 | 用法错误（缺参数、未知参数、`--scenario`/`--effort` 取值非法、repo 不存在、`--timeout` 非正数、参数位漏进禁传旗标如 `--model --resume`） | 改参数；stderr 会列出允许值 |
 | 3 | **只读兜底破防**（前后 `git status` 不一致） | 输出已丢弃，先 `git status` 看被动了什么 |
 | 4 | 输出不是可用 JSON，或未通过 schema/语义校验 | 看 stderr：空 `response` 通常是被拒了命令权限（第 4 节） |
 | 5 | 超时 | 加大 `--timeout`，或把 prompt 收窄 |
