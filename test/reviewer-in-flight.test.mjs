@@ -1,0 +1,182 @@
+/**
+ * #419：同一单同时只许一个审校在飞。
+ *
+ * 现场：两个审校会话并行审同一单，结论互相覆盖 —— `recordReview` 按时间覆盖 `review.verdict`，
+ * 后结算的赢，先结算那份的 PASS/FAIL 静默消失，合并闸读到的是一次来历不明的结论。
+ * 派单侧原来只判「身份是不是主 Agent」，从不看台账里 `reviewerChildId` 是不是还活着。
+ *
+ * 断言落在派单之前：被拒的派单不起会话（`startActivation` 一次都不许调）、不提交副本、不落 review。
+ *
+ * 判活只复用既有四态（`session-classify.classify` + `reuseStateOf`），本文件按四态各钉一条：
+ * 没有指针 / DEAD 放行；LIVE / RESUMABLE 拒；UNKNOWN 也拒（判不了不等于不在）。
+ */
+import './helpers/coordinate-home.mjs';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { zstdCompressSync } from 'node:zlib';
+
+import { runCommand } from '../lib/runner.js';
+import { dispatchIssue } from '../lib/concerto-dispatch.js';
+import { getIssue, upsertIssue } from '../lib/concerto-store.js';
+import { assertReviewerIdle } from '../lib/review-preconditions.js';
+import { DSH_SESSION_FILE } from '../lib/session-classify.js';
+
+async function makeRepo(label) {
+  const dir = mkdtempSync(join(tmpdir(), `cs-419-${label}-`));
+  const init = await runCommand(`git init -q -b main "${dir}"`, { cwd: tmpdir(), timeoutMs: 60000 });
+  assert.equal(init.code, 0, `git 不可用：${init.stderr}`);
+  writeFileSync(join(dir, 'f.txt'), 'BASE\n');
+  writeFileSync(join(dir, '.gitignore'), '.Concerto/\n');
+  const commit = await runCommand(
+    `git -C "${dir}" -c user.name=t -c user.email=t@t add -A && git -C "${dir}" -c user.name=t -c user.email=t@t commit -q -m base`,
+    { cwd: tmpdir(), timeoutMs: 60000 },
+  );
+  assert.equal(commit.code, 0, `git commit 不可用：${commit.stderr}`);
+  mkdirSync(join(dir, '.Concerto'), { recursive: true });
+  return dir;
+}
+
+/** 假执行器：`liveness` 自报四态之一的原始值（classify 只认 alive/dead，其余归 unknown）。 */
+function fakeEx(state) {
+  const ex = { kind: 'fake', asked: 0 };
+  if (state !== undefined) ex.liveness = async () => { ex.asked += 1; return state; };
+  return ex;
+}
+
+/** 按宿主的格式造一份会话日志（`session.v4.jsonl.zstd`，一帧装完）。 */
+function writeSessionLog(sessionRoot, sid, events) {
+  const at = join(sessionRoot, 'ws-1', sid);
+  mkdirSync(at, { recursive: true });
+  const body = events.map((item) => JSON.stringify(item)).join('\n') + '\n';
+  writeFileSync(join(at, DSH_SESSION_FILE), zstdCompressSync(Buffer.from(body)));
+}
+
+test('#419 台账没有 reviewerChildId / auditorChildId → 放行，且一次判活都不问', async () => {
+  const dir = await makeRepo('idle');
+  const ex = fakeEx('alive');
+  try {
+    assert.deepEqual(await assertReviewerIdle(ex, { id: '41900' }, { root: dir }), { ok: true });
+    assert.deepEqual(await assertReviewerIdle(ex, { id: '41900', reviewerChildId: '   ' }, { root: dir }), { ok: true });
+    assert.equal(ex.asked, 0, '没有指针就没有判活对象，不许为空的字段白问一次');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('#419 指针指向活会话（LIVE）→ REVIEWER_IN_FLIGHT，回执点名那个会话', async () => {
+  const dir = await makeRepo('live');
+  try {
+    const r = await assertReviewerIdle(fakeEx('alive'), { id: '41901', reviewerChildId: 'cs-419-live' }, { root: dir });
+    assert.equal(r.ok, false, `活会话必须拒：${JSON.stringify(r)}`);
+    assert.equal(r.code, 'REVIEWER_IN_FLIGHT');
+    assert.match(r.reason, /cs-419-live/, '回执要点名那个在飞的会话');
+    assert.match(r.reason, /LIVE/);
+    assert.match(r.next, /cancel/, '要给出路，否则人只能干等');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('#419 指针指向已结算的会话（DEAD）→ 放行：结算过的审校正是「再审一轮」的起点', async () => {
+  const dir = await makeRepo('dead');
+  try {
+    assert.deepEqual(
+      await assertReviewerIdle(fakeEx('dead'), { id: '41902', reviewerChildId: 'cs-419-old' }, { root: dir }),
+      { ok: true },
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('#419 指针指向中断未结算的会话（RESUMABLE）→ 同样拒：那一轮的结论没进台账，覆盖了就找不回', async () => {
+  const dir = await makeRepo('resumable');
+  const sessionRoot = mkdtempSync(join(tmpdir(), 'cs-419-sessions-'));
+  const sid = 'cs-419-interrupted';
+  try {
+    // 只有 turn/start、没有 turn/end = 这一轮被中断（宿主关闭 / 429 / 停摆）
+    writeSessionLog(sessionRoot, sid, [{ seq: 1, type: 'turn/start' }, { seq: 2, type: 'tool/call' }]);
+    const ex = { kind: 'dsh', async liveness() { return 'dead'; } };
+    const r = await assertReviewerIdle(ex, { id: '41903', reviewerChildId: sid }, {
+      root: dir, sessionRoot, parentId: 'cs-419-parent',
+    });
+    assert.equal(r.ok, false, `中断未结算的会话要拒：${JSON.stringify(r)}`);
+    assert.equal(r.code, 'REVIEWER_IN_FLIGHT');
+    assert.match(r.reason, new RegExp(sid));
+    assert.match(r.reason, /RESUMABLE/);
+    assert.match(r.next, /没结算/, '文案要说清它没结算，别让人以为在等一个活会话');
+  } finally {
+    rmSync(sessionRoot, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('#419 判不出死活（UNKNOWN）→ 拒：判不了不等于不在', async () => {
+  const dir = await makeRepo('unknown');
+  try {
+    // 执行器没有 liveness 实现 = 判不了（childLiveness 归 unknown）
+    const r = await assertReviewerIdle(fakeEx(undefined), { id: '41904', reviewerChildId: 'cs-419-blind' }, { root: dir });
+    assert.equal(r.ok, false, `判不出要拒：${JSON.stringify(r)}`);
+    assert.equal(r.code, 'REVIEWER_IN_FLIGHT');
+    assert.match(r.reason, /UNKNOWN/);
+    assert.match(r.next, /人工确认/, '判不了只能人工确认，别把出路写成「再派一次」');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('#419 只查本次要写的那个指针：派审计不看审校指针', async () => {
+  const dir = await makeRepo('fields');
+  try {
+    const row = { id: '41905', reviewerChildId: 'cs-419-live' };
+    assert.equal((await assertReviewerIdle(fakeEx('alive'), row, { root: dir })).ok, false, '派审校看 reviewerChildId');
+    assert.deepEqual(
+      await assertReviewerIdle(fakeEx('alive'), row, { root: dir, field: 'auditorChildId' }),
+      { ok: true },
+      '派审计只看 auditorChildId（审校在飞不妨碍另派审计）',
+    );
+    const both = { ...row, auditorChildId: 'cs-419-aud' };
+    assert.equal(
+      (await assertReviewerIdle(fakeEx('alive'), both, { root: dir, field: 'auditorChildId' })).code,
+      'REVIEWER_IN_FLIGHT',
+      '审计指针活着同样拒（两个审计并行会互相覆盖 audit 结论）',
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('#419 dispatch role=reviewer：审校还在飞 → 拒，且一个会话都不许起', async () => {
+  const dir = await makeRepo('dispatch');
+  const calls = [];
+  const subagents = {
+    listDescendants: async () => [],
+    startActivation: async (spec) => { calls.push(spec); return { childId: spec?.childId ?? 'cs-419-new' }; },
+    sendMessage: async () => ({ ok: true }),
+  };
+  try {
+    await upsertIssue(dir, {
+      id: '41910', title: 't', folders: ['src'], status: 'READY',
+      progress: [{ at: '2026-12-29T00:00:00Z', text: '实现：改了 lib/x.js' }],
+      reviewerChildId: 'cs-419-rv',
+    });
+    const refused = await dispatchIssue({
+      dir, parent: { id: 'cs-419-parent' }, subagents,
+      // 运行集里有它 = LIVE（makeDshExecutor 的 liveness 主证）
+      agents: { get: (key) => (key === 'cs-419-rv' ? {} : undefined) },
+      runCommand, issue: await getIssue(dir, '41910'), role: 'reviewer', prompt: '审 #41910',
+    });
+    assert.equal(refused.ok, false, `双审校要拒：${JSON.stringify(refused)}`);
+    assert.equal(refused.code, 'REVIEWER_IN_FLIGHT');
+    assert.match(refused.reason, /cs-419-rv/);
+    assert.equal(calls.length, 0, '被拒的派单不许起会话（禁止 spawn）');
+    const row = await getIssue(dir, '41910');
+    assert.equal(row.reviewerChildId, 'cs-419-rv', '指针不许被覆盖成新会话');
+    assert.equal(row.review, undefined, '被拒的派单不落 review 记录');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
