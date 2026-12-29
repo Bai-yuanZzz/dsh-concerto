@@ -26,15 +26,13 @@ import { DSH_SESSION_FILE } from '../lib/session-classify.js';
 
 async function makeRepo(label) {
   const dir = mkdtempSync(join(tmpdir(), `cs-419-${label}-`));
-  const init = await runCommand(`git init -q -b main "${dir}"`, { cwd: tmpdir(), timeoutMs: 60000 });
-  assert.equal(init.code, 0, `git 不可用：${init.stderr}`);
   writeFileSync(join(dir, 'f.txt'), 'BASE\n');
   writeFileSync(join(dir, '.gitignore'), '.Concerto/\n');
-  const commit = await runCommand(
-    `git -C "${dir}" -c user.name=t -c user.email=t@t add -A && git -C "${dir}" -c user.name=t -c user.email=t@t commit -q -m base`,
-    { cwd: tmpdir(), timeoutMs: 60000 },
-  );
-  assert.equal(commit.code, 0, `git commit 不可用：${commit.stderr}`);
+  const opts = { cwd: dir, timeoutMs: 60000 };
+  for (const command of ['git init -q -b main', 'git add -A', 'git -c user.name=t -c user.email=t@t commit -q -m base']) {
+    const r = await runCommand(command, opts);
+    assert.equal(r.code, 0, `${command} 不可用：${r.stderr}`);
+  }
   mkdirSync(join(dir, '.Concerto'), { recursive: true });
   return dir;
 }
@@ -47,7 +45,7 @@ function fakeEx(state) {
 }
 
 /** 按宿主的格式造一份会话日志（`session.v4.jsonl.zstd`，一帧装完）。 */
-function writeSessionLog(sessionRoot, sid, events) {
+function writeSessionFile(sessionRoot, sid, events) {
   const at = join(sessionRoot, 'ws-1', sid);
   mkdirSync(at, { recursive: true });
   const body = events.map((item) => JSON.stringify(item)).join('\n') + '\n';
@@ -98,7 +96,7 @@ test('#419 指针指向中断未结算的会话（RESUMABLE）→ 同样拒：�
   const sid = 'cs-419-interrupted';
   try {
     // 只有 turn/start、没有 turn/end = 这一轮被中断（宿主关闭 / 429 / 停摆）
-    writeSessionLog(sessionRoot, sid, [{ seq: 1, type: 'turn/start' }, { seq: 2, type: 'tool/call' }]);
+    writeSessionFile(sessionRoot, sid, [{ seq: 1, type: 'turn/start' }, { seq: 2, type: 'tool/call' }]);
     const ex = { kind: 'dsh', async liveness() { return 'dead'; } };
     const r = await assertReviewerIdle(ex, { id: '41903', reviewerChildId: sid }, {
       root: dir, sessionRoot, parentId: 'cs-419-parent',
