@@ -146,8 +146,8 @@ test('#427 ⑥ 本地 main 领先 origin/main、副本 merge 本地 main → PAS
 });
 
 // #427 ⑦：同一分支的两个 ref 各有独占提交（远端被重写 / 本地 rebase 过）时判不出主干 tip ——
-// 宁可整轮 UNKNOWN（合并闸按 CONSTRAINT_UNVERIFIED 拒），也不随手挑一个继续判。
-test('#427 ⑦ origin/main 与 main 已分叉 → UNKNOWN（判不了 ≠ 通过）', () => {
+// 真有 merge 要判时宁可整轮 UNKNOWN（合并闸按 CONSTRAINT_UNVERIFIED 拒），也不随手挑一个继续判。
+test('#427 ⑦ origin/main 与 main 已分叉、副本里有兄弟 merge → UNKNOWN（判不了 ≠ 通过）', () => {
   const dir = newRepo();
   try {
     git(dir, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
@@ -156,10 +156,32 @@ test('#427 ⑦ origin/main 与 main 已分叉 → UNKNOWN（判不了 ≠ 通过
     git(dir, 'update-ref', 'refs/remotes/origin/main', 'HEAD'); // 远端侧前进了
     git(dir, 'checkout', '-q', 'main');
     commit(dir, 'c', 'c.txt'); // 本地侧也前进了：两边分叉
-    git(dir, 'checkout', '-q', '-b', 'issue-b');
+    git(dir, 'checkout', '-q', '-b', 'issue-a');
+    commit(dir, 'a', 'a.txt');
+    git(dir, 'checkout', '-q', '-b', 'issue-b', 'main');
+    git(dir, 'merge', '--no-ff', '-q', '-m', 'merge issue-a', 'issue-a');
 
     const res = run(dir);
     assert.equal(res.verdict, 'UNKNOWN', JSON.stringify(res));
     assert.match(String(res.reason ?? ''), /已分叉/, JSON.stringify(res));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// #427 ⑧：同样的主干 ref 分叉，但副本零 merge commit —— 这条判据无事可判。
+// 旧顺序（先解析主干 tip 再取区间）把它也判成 UNKNOWN，于是一处 ref 分叉冻结全部单的合并（#426 审校中危）。
+test('#427 ⑧ origin/main 与 main 已分叉、副本零 merge → PASS（无事可判就放行）', () => {
+  const dir = newRepo();
+  try {
+    git(dir, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+    git(dir, 'checkout', '-q', '-b', 'remote-side');
+    commit(dir, 'r', 'r.txt');
+    git(dir, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+    git(dir, 'checkout', '-q', 'main');
+    commit(dir, 'c', 'c.txt');
+    git(dir, 'checkout', '-q', '-b', 'issue-b');
+    commit(dir, 'b', 'b.txt'); // 只有自己一笔提交，没有 merge commit
+
+    const res = run(dir);
+    assert.equal(res.verdict, 'PASS', JSON.stringify(res));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

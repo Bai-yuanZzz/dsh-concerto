@@ -31,7 +31,8 @@
 **判 FAIL 怎么解。** 缺前置就**等它先合主干**，别把兄弟单分支并进副本：要它的代码就等它进 `origin/main`
 之后 `git merge origin/main`，或者在本单里自己把那部分重写一遍。已经并进去了：
 
-- 副本还没推远端时最干净：`git reset --hard <merge 之前的自己提交>`，然后只从 `origin/main` 追主干；
+- 副本还没推远端时最干净：`git reset --hard <merge 之前的自己提交>`，然后只从主干追（`git merge origin/main`，
+  本地合并模式下本地 `main` 领先时 `git merge main` 同样合法 —— 判据取的是较新的那份主干 ref）；
 - 想从主干 tip 重做：`git reset --hard <主干 tip>` 再 `git cherry-pick <自己那笔提交>`；
 - 已经推过、要保住后续提交时：`git revert -m 1 <merge sha>` 把抄进来的兄弟 commit 反掉，然后按正常路径走；
 - 别用 `git merge -s ours` 之类的办法绕开判据，也别 `skipAudit` 跳过这一条 —— 判的是历史的形状，
