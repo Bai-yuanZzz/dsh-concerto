@@ -360,3 +360,29 @@ test('#427 ⑮ 外壳第一父是旧主干 tip（主干已前进）→ 仍 PASS'
     assert.equal(res.verdict, 'PASS', JSON.stringify(res));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+// #430 ⑯：兄弟分支**合并后被删**（GitHub 仓库默认开着 delete_branch_on_merge，squash 进主干后远端那条
+// `issue-*` 就没了）。那笔兄弟 merge 的第二父既不是当前主干祖先、也没有任何 ref 再指着它 —— 与「老主干快照」
+// 同一个形状，只能放行。这是「检测窗口 = 分支还活着」的代价（方向是放过不是误杀），夹具把它钉住：
+// 下一轮谁把这条 PASS 当漏判「修回去」，先看这里 —— 判据认的是当前 ref 形状，删掉 ref 的证据它看不见。
+test('#430 ⑯ 兄弟分支已被删（合并后删分支）→ PASS，不把认不出的历史快照当兄弟单', () => {
+  const dir = newRepo();
+  try {
+    git(dir, 'checkout', '-q', '-b', 'issue-a');
+    commit(dir, 'a', 'a.txt');
+    git(dir, 'update-ref', 'refs/remotes/origin/issue-a', 'HEAD'); // 推过远端
+    git(dir, 'checkout', '-q', 'main');
+    git(dir, 'checkout', '-q', '-b', 'issue-b');
+    commit(dir, 'b', 'b.txt');
+    git(dir, 'merge', '--no-ff', '-q', '-m', 'merge issue-a', 'issue-a');
+    assert.equal(run(dir).verdict, 'FAIL', '前置：分支还在时这条判据认得出它是兄弟单');
+    // 分支被删：本地与远端两条 ref 都没了（GitHub 合并后删的就是远端那条）
+    git(dir, 'update-ref', '-d', 'refs/remotes/origin/issue-a');
+    git(dir, 'branch', '-D', 'issue-a');
+    assert.equal(git(dir, 'for-each-ref', '--format=%(refname)', '--points-at', 'HEAD^2'), '',
+      '前置：没有任何 ref 还指着那笔第二父');
+
+    const res = run(dir);
+    assert.match(formatReport(res), /VERDICT: PASS/, JSON.stringify(res.hits));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
