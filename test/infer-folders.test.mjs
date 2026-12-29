@@ -15,7 +15,9 @@ import { deriveWriteScope } from '../lib/concerto-dispatch-decide.js';
 import { normalizeIssue } from '../lib/concerto-intake.js';
 import { scopeCovers } from '../lib/concerto-tool-gate.js';
 import { resolveIssueFields } from '../lib/concerto-dispatch-prepare.js';
-import { HISTORICAL_COUNT_DOCS } from '../scripts/self-check-constraints.mjs';
+import {
+  countFiles, findUnmarkedCounts, isHistorical, markersIn,
+} from '../lib/constraint-count-sync.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '..');
@@ -86,32 +88,62 @@ test('#168 大小写不一致不得让并入失效（Lib/ 与 lib 同口径）',
   assert.ok(scope.includes('README.md'), `Lib/ 也应并入根级同步文件，got=${scope.join(',')}`);
 });
 
-test('#168 互锁：条数闸扫描的每个路径都落在生产派生写域内；根级新文件名必须判越界', () => {
-  // 从 test/constraints-count-drift.test.mjs 抽它实际扫描的路径（引号里的相对路径），
-  // 别手工抄清单 —— 那清单漂了这里察觉不到。
-  const scan = readFileSync(join(HERE, 'constraints-count-drift.test.mjs'), 'utf8');
-  const paths = [...new Set([...scan.matchAll(/['"]([A-Za-z0-9_./-]+\.(?:md|js))['"]/g)].map((m) => m[1]))]
-    .filter((p) => !p.startsWith('../')); // 排除 import 路径（../lib/...），只留被扫描的仓内路径
-  assert.ok(paths.length >= 5, `前提：扫描路径抽到了（got=${paths.join(',')}）`);
-  const scope = normalizeIssue({ id: '994', folders: ['lib', 'docs'] }).issue.write_scope;
+/**
+ * #168 互锁判据本体：给一份「条数闸扫描清单」，逐项判三件事 ——
+ *   1. 路径真实存在（清单漂了要当场红，不许靠猜）；
+ *   2. 文件里真有条数（标记区间或手抄的「内置/判据 …… N 条」）才关心写域 ——
+ *      `.github/pull_request_template.md`、`TODO.md` 这类被扫到却没有条数的文件不算；
+ *   3. 带条数的文件必须在生产派生写域内，否则改条数的单只能越界写。
+ * 真实清单只有一份来源：`countFiles`（`scanCounts` 用的也是它）。反证用塞了假路径的清单喂同一个函数。
+ */
+function scanScopeProblems(paths, scope) {
+  const problems = [];
   for (const p of paths) {
-    // 历史快照豁免文件（CHANGELOG.md 等）天然不在派生写域里 —— 显式排除，不用任何兜底洗白
-    if (HISTORICAL_COUNT_DOCS.has(p) || HISTORICAL_COUNT_DOCS.has(`docs/${p}`)) continue;
-    // 按真实存在性解析路径：根级存在按根级判；只有 docs/x 真实存在时才按 docs/x 判。
-    // 禁止无条件 `docs/${p}` 兜底 —— 它把任何根级裸文件名洗成 docs/ 命中（reviewer 第 1 条）。
-    const resolved = existsSync(join(ROOT, p))
-      ? p
-      : existsSync(join(ROOT, 'docs', p))
-        ? `docs/${p}`
-        : null;
-    assert.ok(resolved, `${p} 在仓库根和 docs/ 下都不存在 —— 扫描清单漂了，先修清单再谈互锁`);
-    assert.ok(scopeCovers(resolved, scope, ''), `${resolved} 被条数闸扫描却不在派生写域里 —— 要么并进 ROOT_SYNCED_WITH_LIB，要么它天然在 folders 下`);
+    if (isHistorical(p)) continue; // 历史快照（CHANGELOG.md 等）天然不在派生写域里，整份豁免
+    const full = join(ROOT, ...p.split('/'));
+    if (!existsSync(full)) {
+      problems.push(`${p} 不存在 —— 扫描清单漂了，先修清单再谈互锁`);
+      continue;
+    }
+    const text = readFileSync(full, 'utf8');
+    const carries = markersIn(text).length > 0 || findUnmarkedCounts(p, text).length > 0;
+    if (!carries) continue;
+    if (!scopeCovers(p, scope, '')) {
+      problems.push(`${p} 带条数却不在派生写域里 —— 要么并进 ROOT_SYNCED_WITH_LIB，要么它天然在 folders 下`);
+    }
   }
+  return problems;
+}
+
+test('#168 互锁：条数闸扫到且带条数的文件都落在生产派生写域内；根级新文件名必须判越界', () => {
+  // 扫描清单问 countFiles 要，不再从 test/constraints-count-drift.test.mjs 的文本里抽引号路径：
+  // 那种抽法把 `countDriftIn(path, text, n)` 的合成夹具（docs/x.md 之类）当成扫描目标，
+  // #403/#407 两单各自把夹具改反引号绕开 —— 机制没变，只是把坑让给下一个人。
+  const files = countFiles(ROOT);
+  assert.ok(files.length >= 100, `前提：条数闸真的扫到了文件（got=${files.length}）`);
+  const scope = normalizeIssue({ id: '994', folders: ['lib', 'docs'] }).issue.write_scope;
+  assert.deepEqual(scanScopeProblems(files, scope), []);
   // 反事实：未被任何闸强制同步的根级裸文件名必须判越界。按真实存在性解析后，
   // 它解析不出真实路径就红 —— 不存在能把它洗成 docs/ 命中的兜底（reviewer 第 3 条）。
   for (const p of ['NOTES.md', 'TODO.md']) {
     assert.equal(scopeCovers(p, scope, ''), false, `${p} 不应被派生写域覆盖`);
   }
+});
+
+test('#168 互锁反证一：清单里塞一个不存在的路径 → 红（哨兵自己不许先瞎）', () => {
+  const scope = normalizeIssue({ id: '993', folders: ['lib', 'docs'] }).issue.write_scope;
+  const problems = scanScopeProblems(['README.md', 'docs/ghost-fixture.md'], scope);
+  assert.equal(problems.length, 1, `got=${problems.join('；')}`);
+  assert.match(problems[0], /docs\/ghost-fixture\.md 不存在/);
+});
+
+test('#168 互锁反证二：测试里的合成路径字面量（普通引号，不躲）不再进清单', () => {
+  // constraints-count-drift.test.mjs 的夹具路径已从反引号恢复成普通单引号；互锁只看 countFiles 的
+  // 结果、不看任何测试文本，所以合成字面量再多也判不红它。这条就是「新增夹具字面量 → 不红」的反证。
+  const drift = readFileSync(join(HERE, 'constraints-count-drift.test.mjs'), 'utf8');
+  assert.ok(drift.includes("'docs/x.md'"), '前提：夹具路径仍是普通引号字面量（改回反引号则本条反证失效）');
+  const scope = normalizeIssue({ id: '992', folders: ['lib', 'docs'] }).issue.write_scope;
+  assert.deepEqual(scanScopeProblems(countFiles(ROOT), scope), []);
 });
 
 test('resolveIssueFields：semanticRoute 猜的目录只进 foldersHint，不进 folders', async () => {

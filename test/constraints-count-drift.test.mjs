@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url';
 import { BUILTIN, COUNT_SOURCES } from '../lib/constraint-defs.js';
 import {
   APPENDIX_DOC, COUNT_KEYS, HISTORICAL_COUNT_DOCS, SKIP_DIRS, SYNC_COMMAND,
-  appendMissingRows, appendixAnchorLine, appendixIds, applyCounts, countProblems, driftItems,
+  appendMissingRows, appendixAnchorLine, appendixIds, applyCounts, countFiles, countProblems, driftItems,
   findUnmarkedCounts, isHistorical, markersIn, scanCounts,
 } from '../lib/constraint-count-sync.js';
 
@@ -41,6 +41,16 @@ test('#407 全仓：标记区间 == 真实条数，且没有标记之外的条�
     [],
     `条数漂移 ${problems.length} 处。${HINT}`,
   );
+});
+
+test('#415 扫描面含 lib/**/*.mjs：正则收窄回 `.js` 时条数闸与 #168 互锁会一起静默少扫', () => {
+  // `files.length >= 100` 那种松兜底挡不住「扫描面被悄悄收窄」。这里按名字钉住两个真实的 `.mjs` 成员：
+  // 正则改回 `/^lib\/.*\.js$/`（#413 之前的样子）时，`--check` 与 #168 互锁都不再扫它们却都不红 ——
+  // 只有这条会红。将来改名/删除这两个文件同样会红，那正是需要人看一眼的时刻。
+  const files = countFiles(ROOT);
+  for (const path of ['lib/constraint-cli.mjs', 'lib/constraint-audit-cli.mjs']) {
+    assert.ok(files.includes(path), `countFiles 少了 ${path}：扫描正则被收窄了，条数闸与 #168 互锁会一起静默少扫`);
+  }
 });
 
 test('#407 失败信息必须指路：漂移报告里带出要跑的命令', () => {
@@ -97,18 +107,17 @@ test('#407 未知标记键立刻报错，不静默跳过（打错键名等于那
 });
 
 test('#407 手抄的条数落网：标记之外、历史快照例外', () => {
-  // 夹具路径用反引号写：它们不是仓库文件，只用来判「这条路径算不算历史快照」；
-  // #168 互锁会抽本文件里的引号字面量并要求真实存在（test/infer-folders.test.mjs:92），
-  // 真实被扫描的路径仍写在 read(...) 里按引号字面量，互锁照旧生效。
+  // 夹具路径是合成路径（仓库里没有 docs/x.md），只用来判「这条路径算不算历史快照」。
+  // #168 互锁改成读 `countFiles` 的扫描清单了，不再从本文件抽引号字面量 —— 普通字符串照写，不必躲。
   const unmarked = (path, text) => findUnmarkedCounts(path, text).map((u) => u.text);
   assert.equal(unmarked('README.md', '本插件内置 13 条判据。').length, 1);
   // 加粗变体与「内置默认判据集（v1，N 条）」这种插话也要落网（附录 A 的标题就是这形状）。
   assert.equal(unmarked('README.md', '- 内置判据 **13 条**（…）').length, 1);
-  assert.equal(unmarked(`docs/x.md`, '**附录 A：内置默认判据集（v1，13 条）**').length, 1);
-  assert.equal(unmarked(`docs/x.md`, '三层判据（判据 13 条 + 项目层）').length, 1);
+  assert.equal(unmarked('docs/x.md', '**附录 A：内置默认判据集（v1，13 条）**').length, 1);
+  assert.equal(unmarked('docs/x.md', '三层判据（判据 13 条 + 项目层）').length, 1);
   // 锚点与数字之间还夹着别的字（`判据` + `共 **`）也要落网：窗口原来只有 10 个字符，
   // docs/rules-injection-design.md 第 10 行就是这么写的，整段漏在扫描之外（#407 审校）。
-  assert.equal(unmarked(`docs/x.md`, '`code_constraints action=list` 判据共 **13 条**（已含档②）').length, 1);
+  assert.equal(unmarked('docs/x.md', '`code_constraints action=list` 判据共 **13 条**（已含档②）').length, 1);
   // 标记区间里的数字不算手抄（整段抹掉后再扫）。
   assert.deepEqual(unmarked('README.md', '本插件内置 <!-- constraints:count -->13<!-- /constraints:count --> 条判据。'), []);
   // 带空格的标记写法同样是标记，不能被当成手抄的 13 条（#407 二审·低①）。
@@ -122,8 +131,8 @@ test('#407 手抄的条数落网：标记之外、历史快照例外', () => {
   // 现场记录按命名约定豁免（那是当时的数），但同一句话放进描述当前状态的文档照样落网。
   assert.deepEqual(unmarked('docs/issue-196-marks-ttl.md', '判据闸复算：审校报的 6 条'), []);
   assert.deepEqual(unmarked('docs/review-r1-r6.md', '判据本身可绕过（见第 2 条）'), []);
-  assert.equal(unmarked(`docs/constraints.md`, '判据闸复算：审校报的 6 条').length, 1);
-  assert.equal(unmarked(`docs/issue-notes.md`, '判据闸复算：审校报的 6 条').length, 1, '没有单号的 issue-*.md 不是现场记录');
+  assert.equal(unmarked('docs/constraints.md', '判据闸复算：审校报的 6 条').length, 1);
+  assert.equal(unmarked('docs/issue-notes.md', '判据闸复算：审校报的 6 条').length, 1, '没有单号的 issue-*.md 不是现场记录');
 });
 
 test('#98 口径表：历史快照就这三个，白名单不许无声膨胀', () => {
@@ -269,12 +278,12 @@ test('#407 附录 A 补行：字段里的竖线要转义（否则一行被撑成
 
 test('#403 附录 A 的「（v1，N 条）」也认作条数：旧口径只认「内置 N 条」，扫不到它', () => {
   const text = '**附录 A：内置默认判据集（v1，40 条）**\n\n| id | 层级 |\n|---|---|\n| `a` | FAIL |\n';
-  // 反引号字面量：夹具路径不是真实文件，单/双引号会被 #168 互锁当扫描清单抽走。
+  // 夹具路径不是真实文件；#168 互锁不再抽本文件的文本字面量（读 `countFiles`），普通字符串照写。
   assert.deepEqual(markersIn(text), [], '手写的条数没有标记区间，脚本改不到它 —— 所以必须靠未标记检测抓');
-  const unmarked = findUnmarkedCounts(`docs/x.md`, text);
+  const unmarked = findUnmarkedCounts('docs/x.md', text);
   assert.equal(unmarked.length, 1);
   assert.match(unmarked[0].text, /40 条/);
-  assert.equal(isHistorical(`docs/x.md`), false, '报告要落到人眼前，不能被当历史快照豁免');
+  assert.equal(isHistorical('docs/x.md'), false, '报告要落到人眼前，不能被当历史快照豁免');
 });
 
 test('#403 附录 A：条数写对、表格少一行 → 仍必红（表行数必须等于内置条数）', () => {
