@@ -218,7 +218,7 @@
 ```
 
 - tag 段只在 issue 有显式 tags 时出现；folders 不进标题。
-- **报告里的提交号必须可解析**（#227）：`settleIssue`（`lib/concerto-dispatch-land.js:237`，判定在 `lib/report-sha-check.js:109` 的 `unresolvedReportShas`）把报告里每个像提交号的 token 逐个在「副本 → 主仓」两级里 `git cat-file` 验（大小写不敏感，比对前归一为小写）。副本已合完被拆掉时先试主仓 —— 引用主干 merge commit 照常放行；两级都解析不出来 ⇒ 结算拒绝（`REPORT_SHA_UNVERIFIED`，status 不前移），报告正文与幽灵 sha 照录进 `reportUnverified` 留证，且这一轮**不回写 GitHub 评论**（幽灵 sha 不对外发）。出口只有一条：把报告里的号换成 `git -C <副本> log --oneline -1` 的真值，再 `code_op set id=N status=REVIEW report='<修正后的报告>'` 重落（`reportUnverified` 由这次重算清掉）。外部仓库的提交写 `owner/repo@<sha>`：`@` 后的 sha 不纳入本仓校验，但结算与 `set report=` 的回执会列出「豁免了哪几个 token」。纯十进制 7–39 位（日期 `20261211`、单号 `#1234567`、计数）不算提交号形态；`executed=21/24`、`VERDICT:` 协议行同理不误判。行号按 main `388cb9f34c2d91c405fbb8f5a6c69c433504db3d` 取（`settleIssue` 与 `unresolvedReportShas` 两处已按该树核对）。
+- **报告里的提交号必须可解析**（#227）：`settleIssue`（`lib/concerto-dispatch-land.js:237`，判定在 `lib/report-sha-check.js:109` 的 `unresolvedReportShas`）把报告里每个像提交号的 token 逐个在「副本 → 主仓」两级里 `git cat-file` 验（大小写不敏感，比对前归一为小写）。副本已合完被拆掉时先试主仓 —— 引用主干 merge commit 照常放行；两级都解析不出来 ⇒ 结算拒绝（`REPORT_SHA_UNVERIFIED`，status 不前移），报告正文与幽灵 sha 照录进 `reportUnverified` 留证，且这一轮**不回写 GitHub 评论**（幽灵 sha 不对外发）。出口只有一条：把报告里的号换成 `git -C <副本> log --oneline -1` 的真值，再 `code_op set id=N status=REVIEW report='<修正后的报告>'` 重落（`reportUnverified` 由这次重算清掉）。豁免有**两种**，回执与日志按来源分别点名（`已豁免 N 个提交号（X 个外部仓库写法 owner/repo@sha：…；Y 个句子自报临时/复现/示例：…）`，结算、`set report=` 与子会话结束日志共用 `lib/report-sha-check.js` 里同一份文案，别各写一套）：① **外部仓库写法** `owner/repo@<sha>` —— `@` 后的 sha 不纳入本仓校验，引用外部提交最稳的写法就是它；② **句子自报**（#426）—— token 所在的**那一句**（按句号、分号、换行、竖线硬切句；逗号、冒号**不**切——真实报告里标记词与提交号常被它们隔开，切了就会误拒）里出现「临时仓 / 复现仓 / 探针 / 沙箱仓 / 示例 / 占位 / example」这类标记词时才豁免，且**只豁免那一句**：同一行别处裸写的号照旧要能解析，所以「一句标记词 + 整篇编造」不成立。两种豁免回执都会点名具体 token —— 豁免是「说清楚为什么不是本仓号」，不是「说一声就放过」。纯十进制 7–39 位（日期 `20261211`、单号 `#1234567`、计数）不算提交号形态；`executed=21/24`、`VERDICT:` 协议行同理不误判。行号按 main `388cb9f34c2d91c405fbb8f5a6c69c433504db3d` 取（`settleIssue` 与 `unresolvedReportShas` 两处已按该树核对）。
 - reviewer 报告的发现表放在「做法」，「需人工确认」写进「遗留」，`- [经验]` 行在 `VERDICT:` 之前，`VERDICT:` 仍是最后一行。
 - 面板渲染只把 `问题/做法/验证/遗留` 四个标签行加粗换色，正文与段落顺序不动（不引 markdown 渲染库）。
 
@@ -337,6 +337,20 @@
    回写成功/失败记台账 `prReview`（失败只作 warning 进进度/回执，不回滚本地 `review.verdict`）。PR 模式里审校 PASS
    落账时 PR 还不存在，PR 身份落账后（`submitPrForIssue` / `code_op pr` / watcher 建 PR）补触发一次回写，幂等仍由
    marker 保证。未绑定 PR 的 issue 零 gh 调用、原行为不变。
+
+`prMode` 下副本基座取**远端默认分支**（`origin/HEAD` 指的那条，经 `git fetch` 刷新），不取本地 `main`：
+合并发生在 GitHub 侧，本地 `main` 只在有人手动 ff 时前进，从它开副本会系统性落后 `origin/main`，副本缺的
+正好是它要复用的那部分代码，到合并时才以冲突形式暴露（#424）。抓不到远端（本地仓 / 没有 origin / 离线）
+就回落本地 HEAD —— 但派单回执要写明基座来历与落后几个提交（「基座 f5dcd17；本地 HEAD 落后 origin/main 3 个提交」），
+比不了（没有远端跟踪分支）就写「无远端跟踪分支可比」，不编数字。抓取在派单主链上，带超时且失败不抛。
+抓到的分支名必须**就是**解析出来的那条基线（`origin/HEAD` 悬空时不算数）：否则一条没刷新的远端跟踪分支会冒充
+「已刷新的远端默认分支」，回执把假话说实。实际基座 sha 记台账 `worktreeBaseSha`（`baseSha` 是 PR 的 `baseRefOid`，
+两个语义不许挤一个键），由备单/派单那一笔台账写带上 —— 建副本时新单的行还没立起来。
+
+这是把基座钉死在远端换来的代价：`prMode` 下副本基座**只来自** origin，主工作树本地未推送的提交不继承
+（要带上就先 push；本地合并模式 `prMode=false` 不受影响，基座仍是本地 HEAD）。回执的回落文案同理只报**取数的那条**：
+基座 sha 来自 `git rev-parse HEAD`，就只说「基座回落本地 HEAD」，即使 `reviewBaseRef` 解析到某条本地分支也不替它说话
+（主工作树在 feature 上时，照抄 baseNote 会写成「回落到本地 main」而基座是 feature 的尖）。
 
 `prMode=false`（默认）路径与旧行为完全一致。
 

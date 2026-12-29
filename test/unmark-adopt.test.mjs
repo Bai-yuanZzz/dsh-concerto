@@ -49,7 +49,7 @@ test('无主登记 + adopt=true → 删掉；回执写「已接管无主登记 <
   markChild('cs-legacy-orphan', { role: 'worker' }); // 没有 issue 字段 / label / issue-N 副本路径
 
   const res = await opRegistry().run(
-    'unmark', { id: '218', sessionId: 'cs-legacy-orphan', adopt: true }, { dir, agent: AGENT },
+    'unmark', { id: '218', sessionId: 'cs-legacy-orphan', adopt: true }, { dir, exec: { agent: AGENT } },
   );
   assert.equal(res.ok, true, res.text);
   assert.match(res.text, /已接管无主登记 cs-legacy-orphan（原 issue 字段为空/);
@@ -78,7 +78,7 @@ test('红线：有归属的键传 adopt 也删不掉（MISMATCH），登记原�
   markChild('cs-301-worker', { role: 'worker', label: 'issue:301' }); // 属于 #301，调用方是 #999
 
   const res = await opRegistry().run(
-    'unmark', { id: '999', sessionId: 'cs-301-worker', adopt: true }, { dir, agent: AGENT },
+    'unmark', { id: '999', sessionId: 'cs-301-worker', adopt: true }, { dir, exec: { agent: AGENT } },
   );
   assert.equal(res.ok, false, res.text);
   assert.equal(res.data?.code, 'MARK_OWNERSHIP_MISMATCH', res.text);
@@ -101,7 +101,7 @@ test('adopt 只接管真存在且真删掉的键：不存在的键照旧「没�
   await upsertIssue(dir, { id: '218', title: 't' });
   const before = adoptionLog().length;
   const res = await opRegistry().run(
-    'unmark', { id: '218', sessionId: 'cs-never-existed', adopt: true }, { dir, agent: AGENT },
+    'unmark', { id: '218', sessionId: 'cs-never-existed', adopt: true }, { dir, exec: { agent: AGENT } },
   );
   assert.equal(res.ok, false, res.text);
   assert.match(res.text, /没有可抹的会话登记/);
@@ -115,14 +115,14 @@ test('无宿主路径（context 里没有 agent）：by 回落 name 再回落 un
   markChild('cs-legacy-headless', { role: 'worker' });
   markChild('cs-legacy-named', { role: 'worker' });
 
-  // MCP / CLI 的 opRegistry.run 只给 exec:{}，context.agent 是 undefined（lib/mcp.js createHeadlessRun）
+  // MCP / CLI 的 opRegistry.run 只给 exec:{}，exec.agent 是 undefined（lib/mcp.js createHeadlessRun）
   const headless = await opRegistry().run(
     'unmark', { id: '218', sessionId: 'cs-legacy-headless', adopt: true }, { dir, exec: {} },
   );
   assert.equal(headless.ok, true, headless.text);
-  // 只有 name 的 agent（没有 session/header.id）：回落 name
+  // 只有 name 的 agent（没有 session/header.id）：回落 name。身份只落 exec.agent（#423：顶层那份删了）
   const named = await opRegistry().run(
-    'unmark', { id: '218', sessionId: 'cs-legacy-named', adopt: true }, { dir, agent: { name: 'cli-operator' } },
+    'unmark', { id: '218', sessionId: 'cs-legacy-named', adopt: true }, { dir, exec: { agent: { name: 'cli-operator' } } },
   );
   assert.equal(named.ok, true, named.text);
 
