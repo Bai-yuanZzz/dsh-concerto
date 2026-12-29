@@ -1,0 +1,154 @@
+// #414：已推送/已合并的单，分支 ref 与副本目录都被清理干净（`cleanupMergedPrCopies` 的 deleteBranch）
+// 之后又派单 —— `branchTraceOf` 三条证据全空，于是被当成「全新单」从当前 HEAD 建空分支：
+// 本地提交成孤儿、审校对着空树审（#403 的实证路径）。
+//   ① 台账里有 headSha/mergeCommit/PR（成果已出过本机）→ BRANCH_PUSHED_ALREADY，一条分支都不建、不起会话；
+//   ② 反证 ①：分支上还有未合并提交（副本被拆、分支留着）→ 重派复用，`main..issue-N` 计数不减；
+//   ③ 反证 ②：同一现场派审校 → 派单前就拒，不产生 reviewer 会话（不落 review / reviewerChildId）。
+// 全部用真 git（临时仓 + 真 worktree + 真提交），不 mock。
+import './helpers/coordinate-home.mjs'; // 必须第一行：把 marks.json 落盘目录挪出生产目录
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync, rmSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { dispatchIssue } from '../lib/concerto-dispatch.js';
+import { getIssue, upsertIssue } from '../lib/concerto-store.js';
+import { clearMarks } from '../lib/session-roles.js';
+import { runCommand as rc } from '../lib/runner.js';
+
+async function git(cwd, cmd) {
+  const r = await rc(`git -C "${cwd}" ${cmd}`, { cwd, timeoutMs: 60000 });
+  assert.equal(r.code, 0, `git ${cmd} 失败：${r.stderr || r.stdout}`);
+  return r;
+}
+
+async function makeRepo(label) {
+  const dir = mkdtempSync(join(tmpdir(), `cs-414-${label}-`));
+  await git(dir, 'init -q -b main');
+  writeFileSync(join(dir, '.gitignore'), '.Concerto/\n');
+  writeFileSync(join(dir, 'f.txt'), 'BASE\n');
+  await git(dir, 'add -A');
+  await git(dir, '-c user.name=t -c user.email=t@t commit -q -m base');
+  return dir;
+}
+
+/** 假执行器：老会话一律判「活着」（#220 的夹具形状）—— 这里要测的是副本重建与派单前拒，不是判活。 */
+function subs() {
+  const calls = [];
+  return {
+    calls,
+    ex: {
+      kind: 'fake', adapter: 'fake', caps: { sandbox: true },
+      listDescendants: async () => [],
+      list: async () => [],
+      isLive: () => true,
+      liveness: async () => 'alive',
+      start: async (spec) => { calls.push(spec); return { childId: spec?.childId ?? `cs-414-${calls.length}` }; },
+      send: async () => ({ ok: true }),
+    },
+  };
+}
+
+/** 派一次实现者：副本与分支就位，再在副本里真提交一条实现。 */
+async function implement(dir, id) {
+  const w = await dispatchIssue({
+    dir, parent: { id: 'cs-414-parent' }, executor: subs().ex, agents: {}, runCommand: rc,
+    issue: { id, title: 't', folders: ['lib'] }, prompt: '实现',
+  });
+  assert.equal(w.ok, true, `实现者派单要成功：${JSON.stringify(w)}`);
+  writeFileSync(join(w.worktree, 'work.txt'), 'THE WORK\n');
+  await git(w.worktree, 'add -A');
+  await git(w.worktree, '-c user.name=t -c user.email=t@t commit -q -m "issue-414 work"');
+  const head = (await git(w.worktree, 'rev-parse HEAD')).stdout.trim();
+  return { worktree: w.worktree, head };
+}
+
+/** 模拟清理：副本目录 + 分支 ref + reflog 文件一起没（`cleanupMergedPrCopies` 的现场）。 */
+async function wipeCopy(dir, worktree, id) {
+  await git(dir, `worktree remove --force "${worktree}"`);
+  await git(dir, `branch -D "issue-${id}"`);
+  assert.equal(existsSync(worktree), false, '前置：副本目录没了');
+}
+
+test('#414 ① 已推送的单：分支与副本都没了 → BRANCH_PUSHED_ALREADY，不建分支、不起会话', async () => {
+  const dir = await makeRepo('published');
+  const id = '41401';
+  try {
+    const { worktree, head } = await implement(dir, id);
+    await wipeCopy(dir, worktree, id);
+    await upsertIssue(dir, {
+      id, title: 't', folders: ['lib'], status: 'DONE', closedReason: 'merged',
+      headSha: head, mergeCommit: head, prNumber: 98, remoteMerged: true,
+    });
+
+    const stub = subs();
+    const r = await dispatchIssue({
+      dir, parent: { id: 'cs-414-parent' }, executor: stub.ex, agents: {}, runCommand: rc,
+      issue: await getIssue(dir, id), prompt: '接着干',
+    });
+    assert.equal(r.ok, false, `已推送的单重派要拒：${JSON.stringify(r)}`);
+    assert.equal(r.code, 'BRANCH_PUSHED_ALREADY');
+    assert.match(r.reason, new RegExp(head), `reason 要点名成果在哪（headSha）：${r.reason}`);
+    assert.match(r.reason, /#98/, `reason 要带 PR 号：${r.reason}`);
+    assert.match(r.reason, /git branch "issue-41401"/, `reason 要给出口命令：${r.reason}`);
+    assert.equal(stub.calls.length, 0, '被拒的派单不起会话');
+    const branches = (await git(dir, 'branch --list')).stdout;
+    assert.equal(branches.split('\n').filter((l) => l.includes(`issue-${id}`)).length, 0,
+      `一条 issue-${id} 分支都不许建出来：${branches}`);
+  } finally {
+    clearMarks();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('#414 ② 反证：分支上有未合并提交、副本被拆 → 重派复用分支，计数不减', async () => {
+  const dir = await makeRepo('reuse');
+  const id = '41402';
+  try {
+    const { worktree } = await implement(dir, id);
+    const before = (await git(dir, `rev-list --count main.."issue-${id}"`)).stdout.trim();
+    assert.equal(before, '1', '前置：分支上有一条未合并实现');
+    await git(dir, `worktree remove --force "${worktree}"`);
+    assert.equal(existsSync(worktree), false, '前置：只拆了副本目录，分支留着');
+
+    const r = await dispatchIssue({
+      dir, parent: { id: 'cs-414-parent' }, executor: subs().ex, agents: {}, runCommand: rc,
+      issue: await getIssue(dir, id), prompt: '接着干',
+    });
+    assert.equal(r.ok, true, `分支还在就该照常重建副本：${JSON.stringify(r)}`);
+    const after = (await git(dir, `rev-list --count main.."issue-${id}"`)).stdout.trim();
+    assert.equal(after, before, `提交一条都不许少（重建不该重置分支）：before=${before} after=${after}`);
+    assert.ok(existsSync(join(r.worktree, '.git')), '副本目录回来了');
+  } finally {
+    clearMarks();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('#414 ③ 反证：同一现场派审校 → 派单前拒，不产生 reviewer 会话', async () => {
+  const dir = await makeRepo('review');
+  const id = '41403';
+  try {
+    const { worktree, head } = await implement(dir, id);
+    await wipeCopy(dir, worktree, id);
+    await upsertIssue(dir, {
+      id, title: 't', folders: ['lib'], status: 'REVIEW', headSha: head, mergeCommit: head, prNumber: 98, remoteMerged: true,
+    });
+
+    const stub = subs();
+    const r = await dispatchIssue({
+      dir, parent: { id: 'cs-414-parent' }, executor: stub.ex, agents: {}, runCommand: rc,
+      issue: await getIssue(dir, id), role: 'reviewer', prompt: '审 #41403',
+    });
+    assert.equal(r.ok, false, `空副本派审校要被拒：${JSON.stringify(r)}`);
+    assert.equal(r.code, 'BRANCH_PUSHED_ALREADY');
+    assert.equal(stub.calls.length, 0, '被拒的审校不起会话');
+    const row = await getIssue(dir, id);
+    assert.equal(row.review, undefined, '被拒的审校不落 review 记录');
+    assert.ok(!row.reviewerChildId, '被拒的审校不登记 reviewerChildId');
+  } finally {
+    clearMarks();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
