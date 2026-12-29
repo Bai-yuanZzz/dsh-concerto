@@ -1,6 +1,9 @@
 // #393 四审高危回归：`syncBranchForPr` 的 refspec 拼错（`refs/remotes/origin/X` → `refs/heads/origin/X`）
 // 时两次 fetch 全 `fatal: couldn't find remote ref`，又被 catch 吞成 `ok:true, merged:[]` —— 静态读代码
 // 一切正常，只有真 remote 才暴露。这里全部用真 git 仓 + 真 origin（本地裸仓），不走命令替身。
+//
+// #418 九审契约（主管裁定，#401 优先）：抓取只用来判态 + 追主干，**不并远端 issue 分支** ——
+// 远端领先是「多写者同抢一条分支」的信号，拒推、让人看一眼，不替人合。
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -9,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { runCommand } from '../lib/runner.js';
-import { restampIfHeadMoved, syncBranchForPr } from '../lib/concerto-pr-create.js';
+import { assertAppendOnlyPush, restampIfHeadMoved, syncBranchForPr } from '../lib/concerto-pr-create.js';
 
 function git(dir, ...args) {
   return execFileSync('git', ['--no-optional-locks', '-C', dir, ...args], {
@@ -42,7 +45,7 @@ function makeOrigin(root) {
   return origin;
 }
 
-test('#393 syncBranchForPr：真 origin 上追远端头，push 不再 non-fast-forward', async () => {
+test('#418 syncBranchForPr：远端 issue 分支领先 → 不并、不推，远端 ref 一个字节不动；基线照旧追', async () => {
   const root = mkdtempSync(join(tmpdir(), 'cs-sync-branch-'));
   try {
     const origin = makeOrigin(root);
@@ -69,17 +72,34 @@ test('#393 syncBranchForPr：真 origin 上追远端头，push 不再 non-fast-f
     const remoteHead = git(other, 'rev-parse', 'HEAD');
     assert.notEqual(remoteHead, localHead);
 
+    // 远端 main 也前进（改的是另一个文件，不跟 b.txt 撞）：追主干那半必须照旧生效。
+    const seed = join(root, 'seed');
+    writeFileSync(join(seed, 'a.txt'), 'a\nadvanced\n');
+    git(seed, 'add', '-A');
+    git(seed, 'commit', '-q', '-m', 'advance main');
+    git(seed, 'push', '-q', 'origin', 'main');
+
     const run = (argv) => runCommand(argv, { cwd: wt, timeoutMs: 120000 });
     const sync = await syncBranchForPr({ run, base: 'main', branch: 'issue-1' });
     assert.equal(sync.ok, true, JSON.stringify(sync));
-    assert.deepEqual(sync.merged, ['origin/issue-1'], `必须真的并了远端头：${JSON.stringify(sync)}`);
+    assert.deepEqual(sync.merged, ['origin/main'], `只许追主干，不许并远端 issue 分支：${JSON.stringify(sync)}`);
     assert.ok(!sync.absent?.includes('issue-1'), '远端有这条分支，不许判成 absent');
-    assert.equal(git(wt, 'rev-parse', 'HEAD'), remoteHead, '快进之后本地头就是远端头');
-    // 真正要消的形态：push 不再被拒（旧 refspec 拼错时这里 exit 1 / fetch first）
+    const ancestor = spawnSync('git', ['--no-optional-locks', '-C', wt, 'merge-base', '--is-ancestor', remoteHead, 'HEAD'], {
+      encoding: 'utf8', windowsHide: true,
+    });
+    assert.notEqual(ancestor.status, 0, '远端那条提交不许被并进本地（拒推契约：不替人合）');
+
+    // 推侧闸负责拒（createPr 走的就是这条），端到端拒态由 `test/branch-append-only.test.mjs` #401-3 断言。
+    const gate = await assertAppendOnlyPush({ dir: wt, branch: 'issue-1', run });
+    assert.equal(gate.ok, false, JSON.stringify(gate));
+    assert.equal(gate.code, 'BRANCH_NOT_FAST_FORWARD');
+    assert.match(gate.reason, /git merge/);
+    // 真推也不许过去：远端 ref 一个字节不动。
     const push = spawnSync('git', ['--no-optional-locks', '-C', wt, 'push', 'origin', 'issue-1'], {
       encoding: 'utf8', windowsHide: true,
     });
-    assert.equal(push.status, 0, `push 被拒：${push.stderr || push.stdout}`);
+    assert.notEqual(push.status, 0, '远端领先时 push 必须被拒');
+    assert.equal(git(origin, 'rev-parse', 'refs/heads/issue-1'), remoteHead, '远端 ref 一个字节不动');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
