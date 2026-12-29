@@ -2,7 +2,7 @@
 
 > 本文是开发规则：多人协作、GitHub 同步、PR 合并、CI 红处理、预防措施的定稿。
 > GitHub 侧状态标签、`/claim` 机器人、分支与 PR 约定见 [github-workflow.md](github-workflow.md)（#297；状态标签与认领规则以该文为准，§4 已按 #298 改写）。
-> 2026-11-27 与用户讨论定稿。SKILL.md 的开工五阶段是「怎么开发」，本文是「怎么合流」。行号按本单提交 `ab18f4aab7a9f896f8ea14ff9c6e483620d5bc98` 取（#416 按合并后会落地的那棵树重核：`git merge-tree origin/main HEAD` 的树里 `lib/concerto-tool-gate.js` 与本单提交同一份，main 没动过它；跨 commit 会漂，引用前先重 grep）。
+> 2026-11-27 与用户讨论定稿。SKILL.md 的开工五阶段是「怎么开发」，本文是「怎么合流」。行号按合并后的 main 树 `4344a4521baf9543dc3aaaa270d8ca3c80b2cc76` 取；跨 commit 会漂，引用前先重 grep。
 
 ## 0. 总原则
 
@@ -437,9 +437,18 @@ PR 模式里首次 PASS 落账时 PR 尚未创建，建 PR 落账后会补触发
   `gateWorkflowOf(<本地目录>)` 只扫工作区、**只用来解释为什么回退**（典型：workflow 还只在本分支、base 上还没有
   → 本地照旧盖章），不参与「让不让位」的判定。两个来源盖同一个 context 只会互相覆盖 —— 这正是「已补盖」
   与 `PUSH_FAILED` 同框的来源。`restampIfHeadMoved` 直接返回 `{covered:'workflow'}`，回执不再出现「已补盖」。
-- push 前先本地并一次远端：`syncBranchForPr` 分别 `fetch` `origin/<branch>` 与 `origin/<base>`，落后就
-  `git merge`（已经是祖先就跳过，最常见的路径零成本）。non-fast-forward 这一类于是不再出现；真冲突老实报
-  `MERGE_CONFLICT`（副本留作现场，解完 `code_merge rebased=true`）。
+- push 前先判清远端，再决定推不推：`syncBranchForPr` 分别 `fetch` `origin/<branch>` 与 `origin/<base>`，
+  **不并远端 issue 分支** —— 这条分支上有本地没有的提交，是「多写者同抢一条分支」的信号（#401：`issue-396`
+  被 reset 后远端 `(forced update)`，中间那版提交丢了、审校报告指向的 sha 在远端已不存在），自动并进来再快进推
+  等于把这个坑合法化。这种情形 `assertAppendOnlyPush` 回 `BRANCH_NOT_FAST_FORWARD` 并列出远端独有提交，
+  替代做法是人工 `git fetch && git merge origin/<branch>` 看一眼再推。
+  落后 `origin/<base>` 才并（已经是祖先就跳过，最常见的路径零成本）：落后主干是常态，并进来才有普通合并提交；
+  真冲突老实报 `MERGE_CONFLICT` 并回滚这次合并（副本保持干净、不留冲突标记，人工在副本里重解后再跑）。
+  抓取失败怎么分：远端有没有这条引用问 `ls-remote --exit-code --heads`，**没有**记 `absent`（首次 push 的
+  正常形态，静默跳过）；远端**有**却抓不下来（权限、refspec 拼错）报 `FETCH_FAILED` 冒出来；连 `ls-remote`
+  都跑不动（离线 / 远端不可用）只记 `unreachable`，交给紧接着的 `push` 报真错（`PUSH_FAILED` 回执里会同时
+  写明「判不出远端有没有这些引用」，别把报错读成「远端没有这条分支」）—— 把「有没有这条引用」和
+  「抓不动」混成「抓不到就算了」，判态机制就会静默失效（四审高危）。
 - **偏离声明（有意，不是漏改）**：`code_merge` 的 `BEHIND` 走上面那条本地合并，但 `lib/auto-merge.js` 里
   `requestAutoMerge` 处理 `BEHIND` 仍是 `gh pr update-branch`。原因是那条路径**纯远端**：它只碰 GitHub 上的 PR
   （`mergeStateStatus` / `--match-head-commit` / auto-merge 队列），没有「本地副本」这个对象可以合并进 ——
