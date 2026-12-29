@@ -338,6 +338,20 @@
    落账时 PR 还不存在，PR 身份落账后（`submitPrForIssue` / `code_op pr` / watcher 建 PR）补触发一次回写，幂等仍由
    marker 保证。未绑定 PR 的 issue 零 gh 调用、原行为不变。
 
+`prMode` 下副本基座取**远端默认分支**（`origin/HEAD` 指的那条，经 `git fetch` 刷新），不取本地 `main`：
+合并发生在 GitHub 侧，本地 `main` 只在有人手动 ff 时前进，从它开副本会系统性落后 `origin/main`，副本缺的
+正好是它要复用的那部分代码，到合并时才以冲突形式暴露（#424）。抓不到远端（本地仓 / 没有 origin / 离线）
+就回落本地 HEAD —— 但派单回执要写明基座来历与落后几个提交（「基座 f5dcd17；本地 HEAD 落后 origin/main 3 个提交」），
+比不了（没有远端跟踪分支）就写「无远端跟踪分支可比」，不编数字。抓取在派单主链上，带超时且失败不抛。
+抓到的分支名必须**就是**解析出来的那条基线（`origin/HEAD` 悬空时不算数）：否则一条没刷新的远端跟踪分支会冒充
+「已刷新的远端默认分支」，回执把假话说实。实际基座 sha 记台账 `worktreeBaseSha`（`baseSha` 是 PR 的 `baseRefOid`，
+两个语义不许挤一个键），由备单/派单那一笔台账写带上 —— 建副本时新单的行还没立起来。
+
+这是把基座钉死在远端换来的代价：`prMode` 下副本基座**只来自** origin，主工作树本地未推送的提交不继承
+（要带上就先 push；本地合并模式 `prMode=false` 不受影响，基座仍是本地 HEAD）。回执的回落文案同理只报**取数的那条**：
+基座 sha 来自 `git rev-parse HEAD`，就只说「基座回落本地 HEAD」，即使 `reviewBaseRef` 解析到某条本地分支也不替它说话
+（主工作树在 feature 上时，照抄 baseNote 会写成「回落到本地 main」而基座是 feature 的尖）。
+
 `prMode=false`（默认）路径与旧行为完全一致。
 
 ## 8. 管理者合并 PR 五步
