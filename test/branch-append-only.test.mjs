@@ -114,13 +114,15 @@ test('#401-4 写侧闸：强推/reset --hard/rebase/已推送的 amend 拒，同
   const pushed = await mkdtemp(join(tmpdir(), 'branch-append-gate-'));
   const remote = pushed + "-remote.git";
   await runCommand(["git", "init", "--bare", "-q", "-b", "main", remote], { timeoutMs: 60000 });
-  await git(pushed, ['init', '-q', '-b', 'main']);
+  // 夹具要像真副本（#416 三审 ②）：闸现在会核对实际分支是不是 `issue-<id>`
+  // （`lib/concerto-tool-gate.js` 的 R1d），停在 `main` 上的「副本」不是真副本的样子。
+  await git(pushed, ['init', '-q', '-b', BRANCH]);
   await commit(pushed, 'base');
   await git(pushed, ["remote", "add", "origin", remote]);
-  await git(pushed, ['push', '-q', '-u', 'origin', 'main']);
+  await git(pushed, ['push', '-q', '-u', 'origin', BRANCH]);
 
   const unpushed = await mkdtemp(join(tmpdir(), 'branch-append-new-'));
-  await git(unpushed, ['init', '-q', '-b', 'main']);
+  await git(unpushed, ['init', '-q', '-b', BRANCH]);
   await commit(unpushed, 'base');
 
   markChild('cs-401-writer', { role: 'worker', label: 'issue:401', issue: '401', worktree: pushed });

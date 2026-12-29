@@ -281,3 +281,53 @@ test('#416-J 写者本人 mcp__fastsh__run {cmd:"git -C <副本> reset --hard �
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+/**
+ * #416 三审 ①：审校/审计会话的登记**带真副本 worktree**（`lib/tools-concerto-dispatch.js:238`）。
+ * 所以「角色是 reviewer」不能当成「不用核写者位」—— 那是相对主干的行为回归（main 上回
+ * `WRITER_SLOT_TAKEN`）。它唯一该写的目录是自己的草稿副本（主 Agent 从那里读审校报告）。
+ */
+test('#416-K 审校会话：写实现者的真副本 → WRITER_SLOT_TAKEN（edit / apply_patch 同码）；写自己的草稿 → 放行', async () => {
+  const { dir, worktree, handler } = fixture('41616', 'cs-416-owner-k');
+  const scratch = join(dir, '.Concerto', 'tmp', 'review-41616');
+  mkdirSync(scratch, { recursive: true });
+  markChild('cs-416-owner-k', { role: 'worker', label: 'issue:41616', issue: '41616', worktree, repo: dir });
+  markChild('cs-416-reviewer-k', { role: 'reviewer', label: 'issue:41616', issue: '41616', worktree, repo: dir, scratch });
+  try {
+    const viaEdit = await call(handler, 'cs-416-reviewer-k', 'edit', { file_path: join(worktree, 'lib/a.js'), old_string: 'x', new_string: 'y' });
+    const viaPatch = await call(handler, 'cs-416-reviewer-k', 'apply_patch', { input: patch(join(worktree, 'lib/a.js')) });
+    assert.equal(viaEdit.kind, 'deny', `审校会话不许写实现者的副本：${JSON.stringify(viaEdit)}`);
+    assert.equal(viaEdit.info?.code, 'WRITER_SLOT_TAKEN', `要回结构化码：${JSON.stringify(viaEdit.info)}`);
+    assert.equal(viaPatch.info?.code, viaEdit.info?.code, 'edit 与 apply_patch 同码');
+
+    const toScratch = await call(handler, 'cs-416-reviewer-k', 'write', { file_path: join(scratch, 'report.md'), content: '# 审校\n' });
+    assert.notEqual(toScratch.kind, 'deny', `审校自己的草稿必须能写：${JSON.stringify(toScratch)}`);
+  } finally {
+    unmarkChild('cs-416-reviewer-k', { issue: '41616' });
+    unmarkChild('cs-416-owner-k', { issue: '41616' });
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/**
+ * #416 三审 ②：二审只判了 detached。`git switch main` / `git switch -c 别人的分支` 之后副本还在
+ * 某个分支上，但已经不是 `issue-N` —— 合并闸按分支取改动、审校基线按分支核 sha，同样核不到。
+ */
+test('#416-L 副本切到别人的分支（不是 detached）→ 写者本人也拒 COPY_OFF_BRANCH', async () => {
+  const { dir, worktree, inCopy } = gitFixture('41617');
+  markChild('cs-416-owner-l', { role: 'worker', label: 'issue:41617', issue: '41617', worktree, repo: dir });
+  try {
+    const handler = gateFor(dir, [{ id: '41617', status: 'RUNNING', childId: 'cs-416-owner-l', worktree }]);
+    const before = await call(handler, 'cs-416-owner-l', 'apply_patch', { input: patch('lib/a.js') });
+    assert.notEqual(before.kind, 'deny', `前提：挂在自己分支上时放行（${JSON.stringify(before)}）`);
+    inCopy('switch', '-c', 'someone-elses-branch');
+    const moved = await call(handler, 'cs-416-owner-l', 'apply_patch', { input: patch('lib/a.js') });
+    assert.equal(moved.kind, 'deny', `分支不对的副本不许再写：${JSON.stringify(moved)}`);
+    assert.equal(moved.info?.code, 'COPY_OFF_BRANCH');
+    assert.match(moved.reason, /someone-elses-branch/, '拒因要点名实际所在的分支');
+    assert.match(moved.reason, /switch issue-41617/, '拒因要给出回自己分支的命令');
+  } finally {
+    unmarkChild('cs-416-owner-l', { issue: '41617' });
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
