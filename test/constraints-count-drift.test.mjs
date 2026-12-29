@@ -266,3 +266,37 @@ test('#407 附录 A 补行：字段里的竖线要转义（否则一行被撑成
     assert.equal(cells, 4, `${d.id} 补出来的行是 ${cells} 列：${row}`);
   }
 });
+
+test('#403 附录 A 的「（v1，N 条）」也认作条数：旧口径只认「内置 N 条」，扫不到它', () => {
+  const text = '**附录 A：内置默认判据集（v1，40 条）**\n\n| id | 层级 |\n|---|---|\n| `a` | FAIL |\n';
+  // 反引号字面量：夹具路径不是真实文件，单/双引号会被 #168 互锁当扫描清单抽走。
+  assert.deepEqual(markersIn(text), [], '手写的条数没有标记区间，脚本改不到它 —— 所以必须靠未标记检测抓');
+  const unmarked = findUnmarkedCounts(`docs/x.md`, text);
+  assert.equal(unmarked.length, 1);
+  assert.match(unmarked[0].text, /40 条/);
+  assert.equal(isHistorical(`docs/x.md`), false, '报告要落到人眼前，不能被当历史快照豁免');
+});
+
+test('#403 附录 A：条数写对、表格少一行 → 仍必红（表行数必须等于内置条数）', () => {
+  const defs = [
+    { id: 'a', level: 'FAIL', when: 'x', check: '`a`', action: '打回' },
+    { id: 'b', level: 'WARN', when: 'y', check: '`b`', action: '记录' },
+  ];
+  const text = '**附录 A：内置默认判据集（v1，<!-- constraints:count -->2<!-- /constraints:count --> 条）**\n\n'
+    + '| id | 层级 | 判据 | 动作 |\n|---|---|---|---|\n| `a` | FAIL | x | 打回 |\n';
+  assert.deepEqual(appendixIds(text), ['a']);
+  assert.deepEqual(appendMissingRows(text, defs).added, ['b'], '条数对了但表少一行，脚本必须把缺的行补出来');
+});
+
+test('#403 附录 A：条数与表格行数都对 → 一个字都不改', () => {
+  const defs = [
+    { id: 'a', level: 'FAIL', when: 'x', check: '`a`', action: '打回' },
+    { id: 'b', level: 'WARN', when: 'y', check: '`b`', action: '记录' },
+  ];
+  const text = '**附录 A：内置默认判据集（v2，2 条）**\n\n| id | 层级 | 判据 | 动作 |\n|---|---|---|---|\n'
+    + '| `a` | FAIL | x | 打回 |\n| `b` | WARN | y | 记录 |\n\n**下一节**\n';
+  const patched = appendMissingRows(text, defs);
+  assert.deepEqual(patched.added, []);
+  assert.deepEqual(patched.removed, []);
+  assert.equal(patched.text, text);
+});
