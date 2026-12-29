@@ -82,14 +82,19 @@ reflog 文件还在吗                 = false
 ### 1. 副本层：`lib/concerto-worktree.js:494 publishedTraceOf`
 
 新建分支前（`branchNew && 无 trace 证据`）多一问 —— 台账是否说这份成果**已经出过本机**
-（`headSha` / `mergeCommit` / `prNumber` / `remoteMerged`）。是则拒建，回 `BRANCH_PUSHED_ALREADY`
+（只认**未合并**的外证：`headSha`，或 `prNumber` 且 `remoteMerged !== true`）。是则拒建，回 `BRANCH_PUSHED_ALREADY`
 （`lib/concerto-worktree.js:523`），回执点名成果在哪个 sha / 哪个 PR，并给两条出口：
 
 - `git branch "issue-N" <headSha>` —— 接着这批成果做（分支一存在，派单就复用，不再重建）；
 - `git branch "issue-N" HEAD` —— 确认要从当前 HEAD 另起。
 
-**DONE 不再豁免**（二审整改）：`status` 不参与这条判据的放行，只认那四个机器字段。关单态正是清理链
+**DONE 不再豁免**（二审整改）：`status` 不参与这条判据的放行，只认台账里的机器字段（限未合并外证）。关单态正是清理链
 删过分支的状态，豁免它等于把判据从最需要的现场上摘掉。
+
+**`mergeCommit` / `remoteMerged===true` 不算 trace**（四审整改）：它们恰好是「已经进主干」的证据，
+从当前 HEAD 另起分支不丢任何东西（旧成果已在 main 里）；拿它拦只会把「本地重开的 DONE 单」误判成
+成果被顶掉（`test/plan-scope-fixtures.test.mjs` ④ 段的 CI 现场）。DONE 单重派那一半由入口层 DONE 闸
+（下面第 2、3 段）挡住，不需要副本层再拦一遍。
 
 ### 2. 入口层：`lib/tools-concerto-dispatch.js:52-66`
 
@@ -112,7 +117,7 @@ reflog 文件还在吗                 = false
 `publishedTraceOf` 以前 `catch { return null }` —— 台账读不到就等于「没有痕迹」，照样按全新单建空分支。
 现在分两种：
 
-- 读到行、但四个字段都没有 → `null`（真无痕迹，按新单建）；
+- 读到行、但没有未合并的外证 → `null`（真无痕迹，按新单建）；
 - 读不到 / 解析失败 / 这一行已被改名留档 → `{ unreadable }`，`ensureWorktree` 回 `LEDGER_UNREADABLE`
   （`lib/concerto-worktree.js:646`）并**不建分支**、不起会话。
 
