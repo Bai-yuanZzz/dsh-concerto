@@ -347,6 +347,11 @@
 「已刷新的远端默认分支」，回执把假话说实。实际基座 sha 记台账 `worktreeBaseSha`（`baseSha` 是 PR 的 `baseRefOid`，
 两个语义不许挤一个键），由备单/派单那一笔台账写带上 —— 建副本时新单的行还没立起来。
 
+这是把基座钉死在远端换来的代价：`prMode` 下副本基座**只来自** origin，主工作树本地未推送的提交不继承
+（要带上就先 push；本地合并模式 `prMode=false` 不受影响，基座仍是本地 HEAD）。回执的回落文案同理只报**取数的那条**：
+基座 sha 来自 `git rev-parse HEAD`，就只说「基座回落本地 HEAD」，即使 `reviewBaseRef` 解析到某条本地分支也不替它说话
+（主工作树在 feature 上时，照抄 baseNote 会写成「回落到本地 main」而基座是 feature 的尖）。
+
 `prMode=false`（默认）路径与旧行为完全一致。
 
 ## 8. 管理者合并 PR 五步

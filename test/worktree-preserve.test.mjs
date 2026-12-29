@@ -90,6 +90,35 @@ function makeRepoWithDanglingOriginHead(prefix) {
 /** 副本还缺 origin/main 上几个提交（0 = 基座已到远端；1 = 仍从落后的本地 HEAD 开）。 */
 const missingFromOrigin = (cwd) => git(['rev-list', '--count', 'HEAD..origin/main'], cwd).trim();
 
+/**
+ * 「origin 可达、但没有 main」的仓（#424 审校中危）：远端默认分支叫 trunk（远端没有 main），
+ * clone 后删掉 `origin/HEAD`（否则名字清单先问出 trunk，抓 trunk 就成功了，构造不出「抓不到」），
+ * 本地另建一条停在旧提交的 main、主树切到 feature —— 基座 sha 来自 `git rev-parse HEAD`（feature），
+ * 而 reviewBaseRef 只能解析到本地 main：两者不是同一个提交，回执替本地 main 说话才看得出来。
+ */
+function makeRepoNoOriginMain(prefix) {
+  const root = mkdtempSync(join(tmpdir(), prefix));
+  const origin = join(root, 'origin');
+  const dir = join(root, 'repo');
+  mkdirSync(origin);
+  git(['init', '-q'], origin);
+  const cur = git(['symbolic-ref', '--short', 'HEAD'], origin).trim();
+  if (cur !== 'trunk') git(['branch', '-m', cur, 'trunk'], origin);
+  writeFileSync(join(origin, '.gitignore'), '.Concerto/\n');
+  writeFileSync(join(origin, 'f.txt'), 'A\n');
+  git(['add', '-A'], origin);
+  commit(['commit', '-q', '-m', 'c1'], origin);
+  writeFileSync(join(origin, 'f.txt'), 'B\n');
+  git(['add', '-A'], origin);
+  commit(['commit', '-q', '-m', 'c2'], origin);
+  git(['clone', '-q', origin, dir]);
+  // 用 symbolic-ref --delete：`update-ref -d` 会顺着符号引用删掉 refs/remotes/origin/trunk，symref 还在。
+  git(['symbolic-ref', '--delete', 'refs/remotes/origin/HEAD'], dir);
+  git(['branch', 'main', 'HEAD~1'], dir);
+  git(['checkout', '-q', '-b', 'feature'], dir);
+  return { root, dir };
+}
+
 /** 仓库 + 一条 issue-<id> 分支的副本，分支上有一个未合并提交（副本本身干净）。 */
 function makeRepo(prefix, id) {
   const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -300,6 +329,27 @@ test('⑫ 悬空 origin/HEAD：抓成功的是 main，就不许拿没刷新的 o
     assert.match(String(res.branchBasis), /落后 origin\/main 2 个提交/, '落后数用本次真抓过的那条比');
     assert.doesNotMatch(String(res.branchBasis), /prMode 远端默认分支/, '不再自称基座是远端默认分支');
     assert.equal(missingFromOrigin(join(dir, '.Concerto', 'worktrees', 'issue-105')), '2', '回落就是落后：不靠在旧分支上骗人');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('⑬ origin 上没有 main：回落文案只报本地 HEAD，不替本地 main 说话（#424 审校中危）', async () => {
+  const { root, dir } = makeRepoNoOriginMain('cs-prmode-nomain-');
+  try {
+    await savePrMode(dir, true);
+    const featureHead = git(['rev-parse', 'HEAD'], dir).trim();
+    const localMain = git(['rev-parse', 'refs/heads/main'], dir).trim();
+    assert.notEqual(featureHead, localMain, '前置：主树在 feature，本地 main 停在旧提交');
+    const res = await ensureWorktree(dir, '106', rc, { reuseIfExists: true });
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.equal(res.branchBase, featureHead, '基座是当前 HEAD（feature）');
+    assert.notEqual(res.branchBase, localMain, '不是本地 main 的尖');
+    const basis = String(res.branchBasis);
+    assert.match(basis, /本地 HEAD/, '说清基座是哪个标识');
+    assert.doesNotMatch(basis, /main/, '回执不点任何 main：取数的那条与报告的那条必须是同一个标识');
+    assert.match(basis, /无远端跟踪分支可比/, '比不了就写明，不编数字');
+    assert.equal(git(['rev-parse', 'issue-106'], dir).trim(), featureHead, '盘上分支也真从 HEAD 开的');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
