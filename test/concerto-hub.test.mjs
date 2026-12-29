@@ -9,6 +9,8 @@ import { join, posix, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHub, codexAdapter, PATH_ARGS, resolveCodexCommand, wakeTextFor } from '../lib/concerto-hub.js';
 import { createHubHttp } from '../lib/concerto-hub-http.js';
+import { headlessRunContext } from '../lib/mcp.js';
+import { opsAuditPath } from '../lib/session-roles.js';
 import { OPS } from '../lib/ops.js';
 import { workspacesFile } from '../lib/concerto-workspaces.js';
 import { childEnv } from './helpers/coordinate-home.mjs';
@@ -1519,4 +1521,78 @@ test('#421 hub 默认状态目录在 <workspace>/.Concerto/hub，仓库根不留
 
   assert.ok(existsSync(join(ws, '.Concerto', 'hub', 'sessions')), '状态目录应在 <workspace>/.Concerto/hub/sessions');
   assert.equal(git('status', '--porcelain').trim(), '', 'hub 起来后仓库根不许多出未跟踪文件');
+});
+
+// ---- #423：外部调用的 principal 进 OPS 上下文（只作留痕名，不给身份权）----------
+
+/** 读回今天的 OPS 审计流水（没有文件 = 还没记过）。 */
+function readOpsAudit() {
+  const file = opsAuditPath();
+  if (!existsSync(file)) return [];
+  return readFileSync(file, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line));
+}
+
+test('#423 hub 的 principal 落成 op 上下文的 agent.name，且不带 id', () => {
+  const withWho = headlessRunContext('/w', 'alice');
+  assert.deepEqual(withWho.exec, { agent: { name: 'alice' } });
+  assert.equal('agent' in withWho, false, '身份只落 exec.agent：顶层再放一份就是第二个事实源（op 只解构 exec）');
+  assert.equal('id' in withWho.exec.agent, false, 'principal 不许落成 agent.id —— 那会撞上 marks 里按 session id 记的角色');
+
+  // 没有连接主体时上下文与改前一致（stdio 面/本地 CLI 没有 principal）
+  assert.deepEqual(headlessRunContext('/w'), { dir: '/w', exec: {} });
+});
+
+test('#423 外部宿主调一次 op 就在流水里留一行 actor，并记下调的是哪条单', async (t) => {
+  const { call } = await opsRig(t); // 连接主体固定 alice（见 opsRig 的 clients）
+  const before = readOpsAudit().length;
+  const res = await call('set', { id: '9', title: '审计用' });
+  assert.equal(res.out?.ok, true, `set 应成功：${JSON.stringify(res.out)}`);
+  const added = readOpsAudit().slice(before);
+  const row = added.find((r) => r.op === 'set' && r.actor === 'alice');
+  assert.ok(row, `流水里应有一条 actor=alice 的 set：${JSON.stringify(added)}`);
+  assert.equal(row.ok, true);
+  assert.equal(row.code, null);
+  // 「alice 在某个 work 上调过 set」不够：调的是哪条单必须查得到
+  assert.equal(row.target, '9', `流水缺目标单号：${JSON.stringify(row)}`);
+  assert.equal('target' in row, true, 'target 键不许省 —— 字段集稳定才 grep 得动');
+});
+
+test('#423 入口前置拒绝也落流水：work 越白名单的那次调用有 code=WORKSPACE_NOT_ALLOWED 的行', async (t) => {
+  const { call } = await opsRig(t); // 白名单只有 opsRig 的 ws
+  const outside = makeTmp(t);     // 与 ws 并列的另一个目录 = work_root 外
+  const before = readOpsAudit().length;
+  const res = await call('issues', { work: outside });
+  assert.equal(res.out?.code, 'WORKSPACE_NOT_ALLOWED', `越界应先被入口拒掉：${JSON.stringify(res.out)}`);
+  const added = readOpsAudit().slice(before);
+  const row = added.find((r) => r.op === 'issues' && r.actor === 'alice');
+  assert.ok(row, `前置拒绝也必须留痕（这正是最可疑的那类调用）：${JSON.stringify(added)}`);
+  assert.equal(row.ok, false);
+  assert.equal(row.code, 'WORKSPACE_NOT_ALLOWED');
+  assert.equal(row.target, null, '没有目标的 op 写 null，不省键');
+});
+
+test('#423 没有连接主体就一行都不记（stdio 面／宿主内路径）', async (t) => {
+  const dir = makeTmp(t);
+  const ws = join(dir, 'workspace');
+  mkdirSync(ws, { recursive: true });
+  const hub = createHub({ dir: join(dir, 'hub'), workspaces: [ws], adapters: {} });
+  const before = readOpsAudit().length;
+  // 不带 principal 直接调 OPS 工具（stdio 面/本地 CLI 就是这条形态）
+  const out = await hub.tools.issues({});
+  assert.equal(out?.ok, true, `issues 应正常返回：${JSON.stringify(out)}`);
+  assert.equal(readOpsAudit().length, before, '没有 principal 不许记流水，更不许拿 unknown 冒充主体');
+});
+
+test('#423 外部宿主的 principal 拿不到身份权：写域仍被判 unknown 拒掉', async (t) => {
+  const { call } = await opsRig(t); // 连接主体固定 alice（见 opsRig 的 clients）
+  // 首次登记判据输入是「收紧」，谁都能写（备单/落账走的就是这条路）
+  const initial = await call('set', { id: '9', write_scope: ['a.js'] });
+  assert.equal(initial.out?.ok, true, `首次登记写域应放行：${JSON.stringify(initial.out)}`);
+  // 扩域是「改判据范围」，只认主 Agent：外部宿主拿 token 也不行
+  const denied = await call('set', { id: '9', write_scope: ['a.js', 'b.js'] });
+  assert.equal(denied.out?.ok, false, `外部宿主改写域应被拒：${JSON.stringify(denied.out)}`);
+  assert.equal(denied.out?.code, 'WRITE_SCOPE_IDENTITY_UNKNOWN');
+  // 同一主体调非判据字段照旧能写（收口只收身份类字段，不是把 OPS 面关掉）
+  const ok = await call('set', { id: '9', title: '外部建的' });
+  assert.equal(ok.out?.ok, true, `普通字段应可写：${JSON.stringify(ok.out)}`);
 });
