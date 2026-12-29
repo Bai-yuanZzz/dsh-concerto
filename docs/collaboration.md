@@ -218,7 +218,7 @@
 ```
 
 - tag 段只在 issue 有显式 tags 时出现；folders 不进标题。
-- **报告里的提交号必须可解析**（#227）：`settleIssue`（`lib/concerto-dispatch-land.js:237`，判定在 `lib/report-sha-check.js:109` 的 `unresolvedReportShas`）把报告里每个像提交号的 token 逐个在「副本 → 主仓」两级里 `git cat-file` 验（大小写不敏感，比对前归一为小写）。副本已合完被拆掉时先试主仓 —— 引用主干 merge commit 照常放行；两级都解析不出来 ⇒ 结算拒绝（`REPORT_SHA_UNVERIFIED`，status 不前移），报告正文与幽灵 sha 照录进 `reportUnverified` 留证，且这一轮**不回写 GitHub 评论**（幽灵 sha 不对外发）。出口只有一条：把报告里的号换成 `git -C <副本> log --oneline -1` 的真值，再 `code_op set id=N status=REVIEW report='<修正后的报告>'` 重落（`reportUnverified` 由这次重算清掉）。外部仓库的提交写 `owner/repo@<sha>`：`@` 后的 sha 不纳入本仓校验，但结算与 `set report=` 的回执会列出「豁免了哪几个 token」。纯十进制 7–39 位（日期 `20261211`、单号 `#1234567`、计数）不算提交号形态；`executed=21/24`、`VERDICT:` 协议行同理不误判。行号按 main `388cb9f34c2d91c405fbb8f5a6c69c433504db3d` 取（`settleIssue` 与 `unresolvedReportShas` 两处已按该树核对）。
+- **报告里的提交号必须可解析**（#227）：`settleIssue`（`lib/concerto-dispatch-land.js:237`，判定在 `lib/report-sha-check.js:109` 的 `unresolvedReportShas`）把报告里每个像提交号的 token 逐个在「副本 → 主仓」两级里 `git cat-file` 验（大小写不敏感，比对前归一为小写）。副本已合完被拆掉时先试主仓 —— 引用主干 merge commit 照常放行；两级都解析不出来 ⇒ 结算拒绝（`REPORT_SHA_UNVERIFIED`，status 不前移），报告正文与幽灵 sha 照录进 `reportUnverified` 留证，且这一轮**不回写 GitHub 评论**（幽灵 sha 不对外发）。出口只有一条：把报告里的号换成 `git -C <副本> log --oneline -1` 的真值，再 `code_op set id=N status=REVIEW report='<修正后的报告>'` 重落（`reportUnverified` 由这次重算清掉）。豁免有**两种**，回执与日志按来源分别点名（`已豁免 N 个提交号（X 个外部仓库写法 owner/repo@sha：…；Y 个句子自报临时/复现/示例：…）`，结算、`set report=` 与子会话结束日志共用 `lib/report-sha-check.js` 里同一份文案，别各写一套）：① **外部仓库写法** `owner/repo@<sha>` —— `@` 后的 sha 不纳入本仓校验，引用外部提交最稳的写法就是它；② **句子自报**（#426）—— token 所在的**那一句**（按句号、分号、换行、竖线硬切句；逗号、冒号**不**切——真实报告里标记词与提交号常被它们隔开，切了就会误拒）里出现「临时仓 / 复现仓 / 探针 / 沙箱仓 / 示例 / 占位 / example」这类标记词时才豁免，且**只豁免那一句**：同一行别处裸写的号照旧要能解析，所以「一句标记词 + 整篇编造」不成立。两种豁免回执都会点名具体 token —— 豁免是「说清楚为什么不是本仓号」，不是「说一声就放过」。纯十进制 7–39 位（日期 `20261211`、单号 `#1234567`、计数）不算提交号形态；`executed=21/24`、`VERDICT:` 协议行同理不误判。行号按 main `388cb9f34c2d91c405fbb8f5a6c69c433504db3d` 取（`settleIssue` 与 `unresolvedReportShas` 两处已按该树核对）。
 - reviewer 报告的发现表放在「做法」，「需人工确认」写进「遗留」，`- [经验]` 行在 `VERDICT:` 之前，`VERDICT:` 仍是最后一行。
 - 面板渲染只把 `问题/做法/验证/遗留` 四个标签行加粗换色，正文与段落顺序不动（不引 markdown 渲染库）。
 
@@ -649,3 +649,30 @@ node scripts/migrate-issues-to-github.mjs --work <仓库根> --json             
 - **受保护核心清单**：`lib/concerto-core-guard.js` 的 `PROTECTED_CORE` 是**推导出来的**（#363）：`CORE_FLOOR`（历史上逐单审过签字的 81 条地板，只许变多）∪ 脊柱种子（`CORE_SEEDS`：判据引擎/判据定义/判据零件（含 `constraint-shell-scan.js`、`constraint-doc-line-ref.js`、`constraint-replay.js`）/gate-policy/合并闸/合并锁（`concerto-merge-lock.js`）/fs-lock/审校六件）沿相对 import 递归的闭包 ∪ 身份转发启发式（身份转发入口/身份源/装配层：op 桥 `tools-op.js`、工具路由 `tools-concerto.js`/`tools-concerto-dispatch.js`、面板 `web-server-actions.js` 及其身份源与装配层 `web-server-panel.js`/`web-server.js`/`index.js`/`tools.js`、会话层 `concerto-sessions.js`、MCP `mcp.js` 等：扫 `lib/` 中出现身份谓词、读取 `exec/context/opts.agent`、调用 `opRegistry.run`、读宿主 `ctx.get('agents')`、调用 `liveAgent`/`resolveAgent`、持有 `opRegistry`/`buildOpRegistry`/`cancelIssue` 治理句柄或构造 `agent:` 字面量的模块必须全部受保护；并按受保护模块消费的 agent 助手名反推导其声明方作为身份源，例如 `web-server-panel.js` 的 `liveAgent`、`concerto-memory.js` 的 `readAgentMemory`。有机器推导测试 + 改 `tools-op.js`/`web-server-panel.js` 转 APPROVING 的反证）；地板**不**递归它的依赖 —— 执行器/派单后端（`lib/dispatch.js`、`lib/executor.js`、`lib/adapters/**`）改不动闸的判决，全递归会把范围推到近全仓（实测 168/176 个 lib 文件），等于「任何改动都要签字」；缩小保护范围要人工签字：测试里有冻结快照，推导结果必须覆盖它，少一条就红（报「保护范围缩小了，需人工确认后同步快照」），另有推导自证（种子实地存在、没有解析不到的相对 import、动态 import 盲点冻结在 `lib/constraint-cli.mjs`）与「沿真实 import 图走」的反证夹具（种子新增依赖自动纳入、断开来源就不再纳入）。判定随判据子进程跑 —— guard 从合并目标（可信 rulesRoot）加载、diff 读副本，副本改 guard 不能给自己降级；合并闸（`lib/concerto-gates-merge.js`）命中即转 `APPROVING` 交人确认；删/弱化判据定义（`id:` / `level: 'FAIL'` 行）硬拒 `PROTECTED_CORE_WEAKENED`，`skipAudit` 也绕不过（单跑 core 模式）；diff 不可判拒绝 `PROTECTED_CORE_UNVERIFIED`。
 - **skip 过期**：`lib/concerto-skip-policy.js`；`reviewSkip/auditSkip/testSkip` 留痕带 `expiresAt`（默认 7 天）与 `binding`（审校 verdict + 副本 HEAD + diff patch-id + 审校结论身份：review 时间/报告摘要/覆盖率），绑定一致且未过期才沿用（原样保留 `expiresAt`、不重写留痕、不重发 `skip_grant`）；patchId 参与比较，同 HEAD 下 diff 变化也不继承；旧留痕缺审校结论身份时按 fail-closed 处理（不再按 verdict+HEAD 继承）。过期或新提交/新审校结论导致 binding 不一致都不再放行，写回 `expiredAt` + 事件 `skip_expire`；新跳过写 `skip_grant` 事件。
 - **结果指标**：`lib/concerto-metrics.js` 只从台账字段/事件算六项（规则净增、注入字符、闸命中/误杀、缺陷逃逸、返工轮次），缺字段显式 `unknown`；`code_state` 末尾渲染「结果指标」一行（`readAllEvents` 读 workspace 热层+归档冷层，`rollEvents` 下沉后指标不缩水）。测试见 `test/review-triage.test.mjs`、`test/protected-core-gate.test.mjs`、`test/metrics.test.mjs`。
+
+## 15. 派发与结果的机读契约（#429）
+
+一次派发「到底发生了什么」只认一份文件：`runtime/jobs/<jobId>.json`（`runtimeDir()` 取自 `lib/session-roles.js:103`，不要自己拼 `runtime/`）。人读回执是它的渲染结果 —— 回执里那行 `jobId=<id>` 就是指到这份文件的指针。写读实现在 `lib/concerto-jobs.js`，查询走 `code_op op=jobs`。
+
+| 字段 | 谁写 | 含义 |
+| --- | --- | --- |
+| `jobId` | 派发端 | `<issueId>-<role>-<startedAt 的 epoch ms>`，够唯一且能从文件名看出是哪单 |
+| `issueId` / `role` | 派发端 | `role` = `worker`/`reviewer`/`auditor` |
+| `executor` | 派发端 | 本次派单**真用的**执行器：`dsh`（in-process 子 Agent）/ `cli`（`config.executor.command` 的本机 CLI 执行器）；**字符串，不建枚举表** |
+| `startedAt` / `endedAt` | 派发端 / 结算端 | ISO；未结束时 `endedAt:null` |
+| `status` | 结算端 | **执行事实**：`running`/`done`/`failed`/`unknown` |
+| `exitCode` | 结算端 | `number|null`：取结束事件的 `info.exitCode`（CLI 执行器的 `end` 带它，见 `lib/adapters/cli.js`）；in-process 会话没有退出码，就是 null |
+| `verdict` | 结算端 | **审校结论**：`PASS`/`FAIL`/`null`，只对 reviewer/auditor 有意义；解析走现成的 `parseVerdict`（`lib/concerto-review-parse.js:34`） |
+| `promptSha256` / `reportSha256` | 派发端 / 结算端 | 各 8 位十六进制前缀，用途是「同一份任务书/同一份报告」比对，**不承担防篡改** |
+| `artifacts` | 结算端 | 字符串数组。今天只有实现者结算写 `git status --porcelain` 抽出的**仓库相对路径** |
+| `stderrTail` | 结算端 | 截断到 4KB 的尾巴：失败原因 + 调用方的说明（截的是尾巴，所以失败原因在前、细节在后） |
+
+- **两个写者，字段所有权写死**：派发端在拿到 `childId` 之后建文件（`status:'running'`、`endedAt:null`），结算端补后半段。写盘是「读-改-写 + 同目录 tmp→rename」（复用 `lib/fs-lock.js` 的 `writeFileAtomicAsync`）：**补写永远保留对方那半**，谁覆盖谁写在 `START_OWNED` / `SETTLE_OWNED` 里，调用方不能自由拼。派发被闸拒 / `CAPS_MISSING` / `TOO_MANY_GROUPS` 时**不建**文件 —— 没发生的事不留痕。
+- **`status` 与 `verdict` 是两件事**：前者是执行事实（跑完没跑完、崩没崩），后者是审校结论。报告里没有 `VERDICT:` 行 ⇒ `verdict:null` 且 `status:'unknown'`（「没结论」），与 `status:'failed'`（「崩了」）**不许合并**。结算时读不到台账、结论没落账这类**台账侧**事实进 `stderrTail`，不改 `status`。
+- **`unknown` 只在 reviewer/auditor 上可达**：实现者没有 `VERDICT:` 行可解，结算走到补记录这一步就记 `done`（`verdict:null`）；实现者那一侧的拒收/异常只进 `stderrTail`，不改 `status`（要判「实现者到底跑完没有」看 `stopReason` 给的 `failure`）。
+- **`promptSha256` 记的是真发出去的那份**：`dispatchIssue` 会用角色卡/规则前缀/能力提醒改写任务书，审校与审计的任务书更是插件自己铸的 —— 所以指纹取 `result.promptText`，不是调用方传进来的 `prompt`。
+- **不记 argv**：参数里可能带 token/URL，脱敏是另一个活。要定位一次派发，`executor` + `promptSha256` 已经够。
+- **将来接第二个执行器（agy）**：只增 `executor` 取值，字段一个不加、不改。今天 in-process 子会话与将来的 CLI 写同一份契约，所以读侧（闸、面板、人）不必知道是谁跑的。
+- **查询**：`code_op op=jobs`（只读，参数 `issueId?`/`role?`/`status?`/`limit?` 默认 20），一行一个 job：`<jobId> <issue> <role> <executor> <status> <verdict> <耗时> <artifacts 数>`；没有记录返回「无」。
+- **已知上限**（`ponytail:` 注释在 `lib/concerto-jobs.js` 的 `findJobId`）：结算端按 `(issueId, role)` 找回自己的 job，取该单该角色最新一份还在 `running` 的。同单同角色真并发两个 job 时会归到最新那份；要精确就在 `markChild` 里存一个 `jobId` 字段、改查登记。
+- 本轮**不做**：argv 脱敏、job 的清理/轮转（`runtime/` 已有既有清理路径，将来一起做）、以及派单判定逻辑的任何改动（只在通过之后多写一个文件）。
