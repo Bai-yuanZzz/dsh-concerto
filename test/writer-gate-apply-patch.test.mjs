@@ -10,10 +10,16 @@
  *   C. 已结算会话（墓碑）的 `apply_patch` → `MARK_SETTLED`，与 `edit` 一致；
  *   D. 表外工具（既不是已知写工具、也不在只读表里）同样被写者位挡住（fail-closed），只读工具放行，
  *      写者本人的 `apply_patch` 照常放行。
+ *
+ * #416 二审又抓出三条「闸装上了但装错了层」，各留一条反证（F/G/H）：
+ *   F. 写者位排在内容判据**之前**：表外工具与 shell 带了历史改写命令时，最硬的那条（写者位）先出结论；
+ *   G. 副本必须还挂在**实际**的分支上（`git checkout --detach` 之后 base 一字未变，判 base 等于没判）；
+ *   H. 写入面要看得见**未提交**的改动（只判 HEAD 会把 apply_patch 落盘未 commit 的现场当成「无改动」）。
  */
 import './helpers/coordinate-home.mjs'; // 必须第一行：#147 把 marks.json 落盘目录挪到本进程独占的临时目录
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, statSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -147,6 +153,96 @@ test('#416-E 一条补丁里文档 + 代码：文档那条放行不代表整条�
     assert.equal(mixed.kind, 'deny', `多目标补丁要逐条判：${JSON.stringify(mixed)}`);
     assert.match(mixed.reason, /#41605/, '拒的理由要点名那张在飞单');
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/** 真 git 仓 + 一份真副本（分支 `issue-<id>`）：F/G/H 要判的是实际工作区，糊一个目录不够。 */
+function gitFixture(issueId) {
+  const dir = mkdtempSync(join(tmpdir(), 'cs-416-git-'));
+  mkdirSync(join(dir, '.Concerto'), { recursive: true });
+  const g = (...args) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8' });
+  execFileSync('git', ['init', '-q', '-b', 'main', dir]);
+  g('config', 'user.email', 'a@b.c');
+  g('config', 'user.name', 'a');
+  writeFileSync(join(dir, 'seed.txt'), 'x\n');
+  g('add', '-A');
+  g('commit', '-qm', 'base');
+  const worktree = join(dir, 'wt');
+  g('worktree', 'add', '-q', '-b', `issue-${issueId}`, worktree);
+  mkdirSync(join(worktree, 'lib'), { recursive: true });
+  writeFileSync(join(worktree, 'lib/a.js'), 'x\n');
+  // 提交要落在副本自己的索引上（`git -C <副本>`），别用主树的 `g` —— 那会把 wt 当嵌入仓库 add 进去。
+  const inCopy = (...args) => execFileSync('git', ['-C', worktree, ...args], { encoding: 'utf8' });
+  inCopy('add', '-A');
+  inCopy('commit', '-qm', 'copy base');
+  return { dir, worktree, file: join(worktree, 'lib/a.js'), g, inCopy };
+}
+
+test('#416-F 写者位先判：表外工具与 shell 都先回 WRITER_SLOT_TAKEN，不被 R1c（历史改写）抢答', async () => {
+  const { dir, worktree } = fixture('41611', 'cs-416-owner-f');
+  markChild('cs-416-owner-f', { role: 'worker', label: 'issue:41611', issue: '41611', worktree, repo: dir });
+  markChild('cs-416-intruder-f', { role: 'worker', label: 'issue:41611', issue: '41611', worktree, repo: dir });
+  try {
+    const handler = gateFor(dir, [{ id: '41611', status: 'RUNNING', childId: 'cs-416-owner-f', worktree }]);
+    // 二审现场：`mcp__fastsh__run` 带 `rm -rf <别人的副本>`，回执给的是 R1c（命中 1 条）——
+    // 「这个工具不许你碰」比「命令内容命中某条判据」硬，必须它先说。
+    const foreign = await call(handler, 'cs-416-intruder-f', 'mcp__fastsh__run', { cmd: `rm -rf ${worktree}` });
+    assert.equal(foreign.info?.code, 'WRITER_SLOT_TAKEN', `表外工具先说写者位：${JSON.stringify(foreign)}`);
+    const shell = await call(handler, 'cs-416-intruder-f', 'pwsh', { command: 'git reset --hard origin/main' });
+    assert.equal(shell.info?.code, 'WRITER_SLOT_TAKEN', `shell 也先说写者位：${JSON.stringify(shell)}`);
+    // 反过来：写者本人敲同一条命令，内容判据照旧生效（前移没有把 R1c 吞掉）。
+    const mine = await call(handler, 'cs-416-owner-f', 'pwsh', { command: 'git reset --hard origin/main' });
+    assert.equal(mine.info?.code, 'HISTORY_REWRITE_IN_COPY', `写者本人的历史改写仍要拒：${JSON.stringify(mine)}`);
+  } finally {
+    unmarkChild('cs-416-intruder-f', { issue: '41611' });
+    unmarkChild('cs-416-owner-f', { issue: '41611' });
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('#416-G 副本不在自己的分支上（detached）→ 写者本人也拒 COPY_OFF_BRANCH', async () => {
+  const { dir, worktree, inCopy } = gitFixture('41612');
+  markChild('cs-416-owner-g', { role: 'worker', label: 'issue:41612', issue: '41612', worktree, repo: dir });
+  try {
+    const handler = gateFor(dir, [{ id: '41612', status: 'RUNNING', childId: 'cs-416-owner-g', worktree }]);
+    const before = await call(handler, 'cs-416-owner-g', 'apply_patch', { input: patch('lib/a.js') });
+    assert.notEqual(before.kind, 'deny', `前提：挂在自己分支上时写者本人放行（${JSON.stringify(before)}）`);
+    // 二审 ②：`base` 是路径字符串，`git checkout <sha>` 改的是 HEAD —— 拿 base 比等于没比。
+    inCopy('checkout', '--detach'); // 改的是**副本**的 HEAD，主树不动（二审 ②：判的就是这份实际工作区）
+    const detached = await call(handler, 'cs-416-owner-g', 'apply_patch', { input: patch('lib/a.js') });
+    assert.equal(detached.kind, 'deny', `detached 的副本不许再写：${JSON.stringify(detached)}`);
+    assert.equal(detached.info?.code, 'COPY_OFF_BRANCH');
+    assert.match(detached.reason, /issue-41612/, '拒因要给出回自己分支的命令');
+    // 回到分支上（新 handler：状态缓存 2 秒），写权随副本一起恢复。
+    inCopy('switch', 'issue-41612');
+    const back = await call(gateFor(dir, [{ id: '41612', status: 'RUNNING', childId: 'cs-416-owner-g', worktree }]), 'cs-416-owner-g', 'apply_patch', { input: patch('lib/a.js') });
+    assert.notEqual(back.kind, 'deny', `回到分支后照常放行：${JSON.stringify(back)}`);
+  } finally {
+    unmarkChild('cs-416-owner-g', { issue: '41612' });
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('#416-H 只判 HEAD 不够：apply_patch 落盘但没 commit 时，非写者照样拒（拒因点名未提交改动）', async () => {
+  const { dir, worktree, file } = gitFixture('41613');
+  markChild('cs-416-owner-h', { role: 'worker', label: 'issue:41613', issue: '41613', worktree, repo: dir });
+  markChild('cs-416-intruder-h', { role: 'worker', label: 'issue:41613', issue: '41613', worktree, repo: dir });
+  try {
+    const handler = gateFor(dir, [{ id: '41613', status: 'RUNNING', childId: 'cs-416-owner-h', worktree }]);
+    const mine = await call(handler, 'cs-416-owner-h', 'apply_patch', { input: patch('lib/a.js') });
+    assert.notEqual(mine.kind, 'deny', `前提：写者本人放行：${JSON.stringify(mine)}`);
+    // 写者落了盘但没提交（apply_patch 就是这么用的）：HEAD 一点没动，工作区已经不是基线的样子了。
+    writeFileSync(file, 'patched by owner\n');
+    const before = shot(file);
+    const intruder = await call(handler, 'cs-416-intruder-h', 'apply_patch', { input: patch('lib/a.js') });
+    assert.equal(intruder.kind, 'deny', `未提交的改动也是改动：${JSON.stringify(intruder)}`);
+    assert.equal(intruder.info?.code, 'WRITER_SLOT_TAKEN');
+    assert.match(intruder.reason, /未提交改动 1 个（lib\/a\.js）/, `拒因要点名那个没提交的文件：${intruder.reason}`);
+    assert.equal(shot(file).text, before.text, '拒绝之后现场不许被动过');
+  } finally {
+    unmarkChild('cs-416-intruder-h', { issue: '41613' });
+    unmarkChild('cs-416-owner-h', { issue: '41613' });
     rmSync(dir, { recursive: true, force: true });
   }
 });
