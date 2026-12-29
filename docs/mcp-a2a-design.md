@@ -402,12 +402,19 @@ CONCERTO_HUB_TOKEN=<token> node scripts/concerto-hub-codex-register.mjs \
   `test/concerto-hub.test.mjs` 的静态断言拦。
 - **调用主体只作留痕名，不给身份权**（#423）：`--client <token>:<principal>` 映射出的主体一路传到 OPS 上下文
   （`createHeadlessRun` 的 `principal` → `headlessRunContext()` → `agent.name`，见 `lib/mcp.js`），
-  台账里 `closedReasonBy` / `unmarkAdopted.by` 这类「谁调的」字段于是能看出是谁，而不是一律 `unknown`。
+  并经 OPS 入口落一条审计流水 `~/.dsh/coordinate/runtime/ops-<YYYY-MM-DD>.jsonl`
+  （一行 `{ts, op, actor, work, ok, code}`，按日切；字段由写侧写死、调用方不能覆盖）——
+  「谁调了什么」看这条，不靠台账字段：台账的留痕点普遍带「判不出身份就不记」的守卫，
+  外部宿主只带 name 时的写入会被丢掉。没有连接主体（stdio 面／宿主内路径）时流水一行都不写，
+  也不拿 `unknown` 冒充主体。`closedReasonBy` **经 hub 写不到**：无宿主时 `cancel` 降级成
+  `HOST_DEPS_MISSING`（`cancelIssue` 没有注入），它的写入方全在宿主路径
+  （`lib/runtime.js`、`lib/watcher-command.js`、`lib/concerto-dispatch-land.js` 的 `closedBy` 写入）；
+  `unmarkAdopted.by` 能看出主体，但那条路同样只走宿主内的 `adopt` 通道。
   **故意不落成 `agent.id`**：`marks.json` 是按 session id 记角色的，撞上同名 id 就等于外部宿主白拿 worker/reviewer
   身份；只给 name 时 `reviewIdentityOf` / `auditIdentityOf` 恒判 `unknown`，于是 review / audit / approve /
   `skip*` / 写域扩域这些闸一点没放宽 —— 外部宿主 `set` 一条已登记单的 `write_scope`（扩域）仍回
   `WRITE_SCOPE_IDENTITY_UNKNOWN`（首次登记写域是「收紧」，谁都能写，见 `writeScopeGate`）。
-  对应用例：`test/concerto-hub.test.mjs` 的 #423 两条。
+  对应用例：`test/concerto-hub.test.mjs` 的 #423 三条（映射形状；真 hub 调 op 后流水里有 `alice`；无主体不记）。
 - 状态目录默认 `<workspace>/.Concerto/hub`（`sessions/`、`mailboxes/`），hub 起来不再往仓库根拉未跟踪目录；
   `--state-dir`（旧别名 `--dir`）显式覆盖。
 - 会话 7 件工具的行为与返回形状未动（Codex 侧已按现状调通）；OPS 面只多出 `{ok, code?, text, data?}` 这一层。

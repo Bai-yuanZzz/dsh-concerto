@@ -9,7 +9,8 @@ import { join, posix, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHub, codexAdapter, PATH_ARGS, resolveCodexCommand, wakeTextFor } from '../lib/concerto-hub.js';
 import { createHubHttp } from '../lib/concerto-hub-http.js';
-import { headlessRunContext } from '../lib/mcp.js';
+import { createHeadlessRun, headlessRunContext } from '../lib/mcp.js';
+import { opsAuditPath } from '../lib/session-roles.js';
 import { OPS } from '../lib/ops.js';
 import { workspacesFile } from '../lib/concerto-workspaces.js';
 import { childEnv } from './helpers/coordinate-home.mjs';
@@ -1524,6 +1525,13 @@ test('#421 hub 默认状态目录在 <workspace>/.Concerto/hub，仓库根不留
 
 // ---- #423：外部调用的 principal 进 OPS 上下文（只作留痕名，不给身份权）----------
 
+/** 读回今天的 OPS 审计流水（没有文件 = 还没记过）。 */
+function readOpsAudit() {
+  const file = opsAuditPath();
+  if (!existsSync(file)) return [];
+  return readFileSync(file, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line));
+}
+
 test('#423 hub 的 principal 落成 op 上下文的 agent.name，且不带 id', () => {
   const withWho = headlessRunContext('/w', 'alice');
   assert.deepEqual(withWho.agent, { name: 'alice' });
@@ -1532,10 +1540,23 @@ test('#423 hub 的 principal 落成 op 上下文的 agent.name，且不带 id', 
 
   // 没有连接主体时上下文与改前一致（stdio 面/本地 CLI 没有 principal）
   assert.deepEqual(headlessRunContext('/w'), { dir: '/w', exec: {} });
+});
 
-  // hub 那半边必须把它透传下去：漏掉这一行，上面的映射就成了摆设
-  const src = readFileSync(new URL('../lib/concerto-hub.js', import.meta.url), 'utf8');
-  assert.match(src, /runOp\(\{ name: op\.name, args: argv, work: argv\.work, principal \}\)/);
+test('#423 外部宿主调一次 op 就在流水里留一行 actor（映射值真被消费，不只是透传）', async (t) => {
+  const { call } = await opsRig(t); // 连接主体固定 alice（见 opsRig 的 clients）
+  const before = readOpsAudit().length;
+  await call('set', { id: '9', title: '审计用' });
+  const added = readOpsAudit().slice(before);
+  const row = added.find((r) => r.op === 'set' && r.actor === 'alice');
+  assert.ok(row, `流水里应有一条 actor=alice 的 set：${JSON.stringify(added)}`);
+  assert.equal(row.ok, true);
+});
+
+test('#423 没有连接主体就一行都不记（stdio 面／宿主内路径）', async (t) => {
+  const dir = makeTmp(t);
+  const before = readOpsAudit().length;
+  await createHeadlessRun(dir)({ name: 'issues', args: {}, work: dir });
+  assert.equal(readOpsAudit().length, before, '没有 principal 不许记流水，更不许拿 unknown 冒充主体');
 });
 
 test('#423 外部宿主的 principal 拿不到身份权：写域仍被判 unknown 拒掉', async (t) => {
