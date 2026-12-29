@@ -167,9 +167,18 @@ headless 下弹不出权限确认，顾问想调命令行（`Bash` 工具）会�
 | # | 草稿怎么说 | 实测后改成什么 | 记在哪 |
 | --- | --- | --- | --- |
 | 1 | 全局规则落 `~/.gemini/GEMINI.md` | **不是 agy 的全局规则路径**（见下） | 本节 |
-| 2 | `--mode plan` 保证只读 | 与 `--disable-slash-commands` 同给时它会被静默忽略（实测 warning），只读不押在它身上 | 第 2 节 |
-| 3 | 只读靠 `.agents/rules/advisor.md` 拦 | `-p` 打印模式**不加载规则文件**，拦不住，规则必须写进提示词 | 第 4 节 |
-| 4 | 传输层留 interface 方便将来接 MCP | 一个实现不配抽象：只留一个 `runAgyCli()` 函数，接 MCP 时再加一个函数与一个 `if` | 第 5 节 |
+| 2 | 固定参数照草稿抄（草稿漏了 `--output-format`） | 必须显式给 `--output-format json`：单给 `--json-schema` 不保证 stdout 是 JSON（默认 `text`） | 第 2 节 |
+| 3 | `--print-timeout` 传裸秒数 | 必须带单位：Go 的 `time.Duration`，`600` 非法、`600s`/`10m` 合法 | 第 2 节 |
+| 4 | 禁传清单照草稿列 | 补 `--dangerously-skip-permissions`（无头下等于自己给自己开闸），且对最终 argv 做断言而不是靠注释 | 第 2 节 |
+
+实现时另外撞出三处（issue 没点名，做法同样改了）：`--mode plan` 与 `--disable-slash-commands` 同给时被静默忽略
+（第 2 节）、`-p` 打印模式不加载规则文件所以只读规则必须写进提示词（第 4 节）、传输层只留一个 `runAgyCli()`
+函数不做 interface（第 5 节）。
+
+> 本表按 `git show --stat 57973b9` 数：#425 的合并提交共 6 个文件，其中实现件 4 个 ——
+> `scripts/agy-advise.mjs`、`schemas/agy-advisor.schema.json`、`.agents/rules/advisor.md`、
+> `test/agy-advise.test.mjs`；另 2 个是本单自己的 `docs/agy-advisor.md` 与 `changelog.d/425.md`
+> （文档与碎片，不算「被改掉的处」）。
 
 ### 第 1 处：agy 到底从哪儿读规则
 
