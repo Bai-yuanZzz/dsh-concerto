@@ -75,8 +75,30 @@
   `mark.issue` 非空且不等于本单号 → 抛 `CHILD_ID_FOREIGN`（回执点名它属于哪张单）。`mark.issue` 为空的历史
   登记照旧放行（不追溯老台账），来源豁免（`remote` / `rollback`）同样不受影响。`set` 侧把这两条横向拒绝
   （`CHILD_ID_UNRESOLVED` / `CHILD_ID_FOREIGN`）都收成结构化回执，不再以裸异常逃出。
-- **工具闸是已知不完整的**：主 Agent / 未登记会话的 shell、CLI 执行器的会话（不过工具钩子）都拦不到，
-  命令内部落了什么盘它更看不见。那两层归沙箱与合并闸；别把工具闸当唯一防线。
+- **工具闸是已知不完整的（#416 后的形态）**：受管表不再是白名单 —— `write`/`edit` 取 `file_path`，`apply_patch`
+  取补丁文本里的 `*** Update File:` / `*** Add File:` / `*** Delete File:` / `*** Move to:` 行（`PATCH_TOOLS` /
+  `patchTargetsOf`，`lib/concerto-tool-gate.js:46`、`:70`），`READ_ONLY_TOOLS`（`:56`）里列的工具本闸不判，
+  **表外**工具一律只核对写者位 —— 目标路径判不了就按「可能写盘」处理。这是 fail-closed：漏登记的代价只是
+  「非写者会话多拒一条命令」，而白名单 + 表外放行正是 #416 本体那个 bug（一个被判「没有写权」的会话换个工具
+  就改了副本）。命令类工具的文本由 `commandTextOf`（`:107`）统一取，一份判定只用一次。
+  - **写者位排在命令判据之前**（R1d）：`WRITER_SLOT_TAKEN` 先于 `HISTORY_REWRITE_IN_COPY` / `FULL_TEST_IN_COPY`
+    求值 ——「这个工具不许你碰」先说，再谈命令里写了什么。审校/审计会话不是整类豁免：目标落在 `mark.worktree`
+    内照样拒，写自己的草稿（`mark.scratch`）才放行（`inCopy`，`:557`）；没有草稿副本的审校会话做只读校验
+    （`node --check <副本>/<文件>`）会被回「只读校验请由主 Agent 在副本外执行」—— 判据不放宽，拒因给能照做的下一步。
+  - **归属按实际工作区判**（`readCopyState`，`:236`）：`rev-parse --abbrev-ref HEAD` 取实际分支名，`rev-parse
+    --short` 与 `status --porcelain -uall` 并行探 HEAD 与未提交清单；期望分支名取 `mark.branch`，没有就按仓内
+    约定 `issue-<id>`，不一致即拒 `COPY_OFF_BRANCH`（`:587`）—— `git checkout <sha>` / `--detach` / `git switch main`
+    / `git switch -c 别人的分支` 之后写者本人也拒。拒因里给的那条解药自己也得能跑：`switchCommandOf`（`:201`）
+    只放行**分支名与期望分支同名**的 `git switch <want>` / `git checkout <want>`（含 `git -C <副本>` 写法），
+    切到别的分支、`-c` 新建、带别的参数照旧拒。
+  - **判不了就说判不了**：状态探针失败时取证写「工作区状态判不了（status 探针失败），有没有未提交改动这一项没判」
+    （`dirtyKnown`，`:246`、`copyEvidence` `:475`），不再落成「工作区干净」—— 把「没判」说成「判过且没事」比不判更糟。
+- **闸只判得到这一层语义**：它判的是「这条工具调用的**目标路径**属不属于本会话的受管写域」+「这个工作区还挂不挂着
+  这条分支」，判不到一次调用**真正写了什么**，也判不到命令内部落了什么盘。已知拦不到的还有：跨调用拼命令（两次
+  `pwsh` 各写半条，单独看都不像写盘）、交互式 REPL 的 stdin（`terminal_send` 算会话状态、不算命令文本）、
+  CLI 执行器的会话（不过工具钩子）、主 Agent / 未登记会话的 shell。漂移检测的范围也只是副本当前的分支头
+  （`rev-parse`）与工作区状态（`status --porcelain`）—— 章头与它附近那份改动清单，不做全树逐文件比对：`git stash`、
+  子模块内的改动、同一分支上被 amend 掉的历史都看不见。那两层归沙箱与合并闸；别把工具闸当唯一防线。
 - **副本里不跑全量测试（#371）**：登记了 `worktree` 且角色不是 reviewer/auditor 的会话，`bash`/`pwsh`
   命令命中 `npm test` / `npm run test:single` / `node scripts/run-tests-sharded.mjs` / `node --test`
   带通配或目录（或什么都不带）时一律拒 `FULL_TEST_IN_COPY`（`lib/concerto-tool-gate.js` R1b，
