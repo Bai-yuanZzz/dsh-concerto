@@ -2401,15 +2401,15 @@ test('defBlocksOf：仓内全部判据定义块（含 constraint-defs-rules 的 
   const { RULES_DEFS } = await import('../lib/constraint-defs-rules.js');
   assert.equal(parsed.size, RULES_DEFS.length, `rules def() 块应解析出 ${RULES_DEFS.length} 条，实为 ${parsed.size}`);
   for (const d of RULES_DEFS) assert.ok(parsed.has(d.id), `缺 ${d.id}`);
-  // 与加载的内置判据对账：任何内置判据的 id 都必须能从 lib/constraint-defs*.js 的文本解析出来。
-  // 条数不比字面量（#142 口径）：下面的 id 集等式已经蕴含条数相等，写死一个数字只会让
-  // 「加一条判据」在两处同时改 —— 抄漏一处就是自检绿、npm test 红（#403 三审就栽在这里）。
+  // 与载入的内置判据集合对账：任何内置判据的 id 都必须能从 lib/constraint-defs*.js 的文本解析出来。
   const dir = fileURLToPath(new URL('../lib/', import.meta.url));
   const all = new Set();
   for (const name of readdirSync(dir).filter((f) => /^constraint-defs.*\.js$/.test(f)).sort()) {
     for (const id of defBlocksOf(readFileSync(join(dir, name), 'utf8')).keys()) all.add(id);
   }
-  assert.deepEqual([...all].sort(), BUILTIN.map((d) => d.id).sort(), `解析出的 id 必须与 loadConstraints 的 ${BUILTIN.length} 条一致`);
+  // 条数是派生值（COUNT_SOURCES.total），这里不手抄数字：#403/#404 就是各自把同一个数改成下一个数、
+  // 撞在同一行断言上。集合相等已经覆盖了「有没有重复/漏解析」，数字本身由条数漂移测试兜。
+  assert.deepEqual([...all].sort(), BUILTIN.map((d) => d.id).sort(), '解析出的 id 必须与 loadConstraints 载入的内置判据集合一致（条数见 COUNT_SOURCES.total）');
 });
 
 test('auditKnowledge / code_memory：降级写盘失败（锁被占）不抛错、不改持久状态，报告照出', async () => {
