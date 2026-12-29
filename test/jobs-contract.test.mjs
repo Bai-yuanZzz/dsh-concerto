@@ -114,3 +114,20 @@ test('⑥ op 表接线：`code_op op=jobs` 走的就是这个实现（注册表�
   const hit = await registry.run('jobs', { issueId: '908', role: 'worker' });
   assert.match(hit.text, /^908-worker-\d+ 908 worker dsh running - - 0$/);
 });
+
+test('⑦ exitCode：传 1 就记 1，不传（in-process 会话）记 null', async () => {
+  const { jobId } = await startJob({ issueId: '909', role: 'auditor', prompt: 'x', startedAt: '2026-01-09T00:00:00.000Z' });
+  await settleJob({ jobId, role: 'auditor', report: 'VERDICT: PASS', exitCode: 1 });
+  assert.equal(read(jobId).exitCode, 1, 'CLI 执行器的退出码要原样落盘');
+  await settleJob({ jobId, role: 'auditor', report: 'VERDICT: PASS' });
+  assert.equal(read(jobId).exitCode, null, '没给退出码就是 null，不编一个 0');
+});
+
+test('⑧ 结算端接线：三处 `recordSettledJob`（reviewer/auditor/worker）都把 `info.exitCode` 传下去', () => {
+  // 结算入口 `handleChildEnd(info)` 手里就有退出码，但它是宿主事件回调、没有便宜的替身可直接跑，
+  // 所以在源码上钉住这三行：少传一处，CLI 执行器的退出码就又一次成了摆设（#429 审校发现 2）。
+  const src = readFileSync(new URL('../lib/index-child-end.js', import.meta.url), 'utf8');
+  const calls = src.match(/recordSettledJob\(ctx, \{[\s\S]*?\}\);/g) ?? [];
+  assert.equal(calls.length, 3, `三处结算入口都该补记录，实际 ${calls.length} 处`);
+  for (const call of calls) assert.match(call, /exitCode: info\?\.exitCode/, `漏传 exitCode：${call.slice(0, 120)}`);
+});
