@@ -214,7 +214,7 @@ test('#416-G 副本不在自己的分支上（detached）→ 写者本人也拒 
     assert.equal(detached.kind, 'deny', `detached 的副本不许再写：${JSON.stringify(detached)}`);
     assert.equal(detached.info?.code, 'COPY_OFF_BRANCH');
     assert.match(detached.reason, /issue-41612/, '拒因要给出回自己分支的命令');
-    // 回到分支上（新 handler：状态缓存 2 秒），写权随副本一起恢复。
+    // 回到分支上（新 handler：`readCopyState` 每次调用现读，没有缓存），写权随副本一起恢复。
     inCopy('switch', 'issue-41612');
     const back = await call(gateFor(dir, [{ id: '41612', status: 'RUNNING', childId: 'cs-416-owner-g', worktree }]), 'cs-416-owner-g', 'apply_patch', { input: patch('lib/a.js') });
     assert.notEqual(back.kind, 'deny', `回到分支后照常放行：${JSON.stringify(back)}`);

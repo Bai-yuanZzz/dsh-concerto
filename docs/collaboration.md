@@ -82,8 +82,12 @@
   「非写者会话多拒一条命令」，而白名单 + 表外放行正是 #416 本体那个 bug（一个被判「没有写权」的会话换个工具
   就改了副本）。命令类工具的文本由 `commandTextOf`（`:107`）统一取，一份判定只用一次。
   - **写者位排在命令判据之前**（R1d）：`WRITER_SLOT_TAKEN` 先于 `HISTORY_REWRITE_IN_COPY` / `FULL_TEST_IN_COPY`
-    求值 ——「这个工具不许你碰」先说，再谈命令里写了什么。审校/审计会话不是整类豁免：目标落在 `mark.worktree`
-    内照样拒，写自己的草稿（`mark.scratch`）才放行（`inCopy`，`:557`）；没有草稿副本的审校会话做只读校验
+    求值 ——「这个工具不许你碰」先说，再谈命令里写了什么。审校/审计会话不是整类豁免，但这条只对**路径工具**成立：
+     `write` / `edit` / `apply_patch` 按目标路径判，落在 `mark.worktree` 内照样拒，写自己的草稿（`mark.scratch`）
+     才放行（`inCopy`，`:557`）；**shell 只判命令文本，判不到「这条命令打的是真副本」这一层** —— `bash` / `pwsh` /
+     `code_check` 没有静态目标路径，`resolved` 退回会话自己的 `base`（草稿/副本），带草稿的审校会话
+     `pwsh {command:"git -C <实现者真副本> checkout -- lib/a.js"}` 实测放行且真执行；R1c / R1b 这两条内容判据也只对
+     副本 worker 求值（`metaRole` 豁免，`:608`），补不上这一层。没有草稿副本的审校会话做只读校验
     （`node --check <副本>/<文件>`）会被回「只读校验请由主 Agent 在副本外执行」—— 判据不放宽，拒因给能照做的下一步。
   - **归属按实际工作区判**（`readCopyState`，`:236`）：`rev-parse --abbrev-ref HEAD` 取实际分支名，`rev-parse
     --short` 与 `status --porcelain -uall` 并行探 HEAD 与未提交清单；期望分支名取 `mark.branch`，没有就按仓内
