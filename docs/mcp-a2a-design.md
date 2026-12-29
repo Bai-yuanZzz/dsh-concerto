@@ -400,6 +400,14 @@ CONCERTO_HUB_TOKEN=<token> node scripts/concerto-hub-codex-register.mjs \
   越界回 `WORKSPACE_NOT_ALLOWED`。哪些 op 的哪个参数算路径由 `lib/concerto-hub.js` 的 `PATH_ARGS` 声明表决定，
   OPS wrapper 在入口统一过筛 —— 新增 op 登记进表就自动被覆盖，不用在每个 op 里各抄一遍；表漏登记由
   `test/concerto-hub.test.mjs` 的静态断言拦。
+- **调用主体只作留痕名，不给身份权**（#423）：`--client <token>:<principal>` 映射出的主体一路传到 OPS 上下文
+  （`createHeadlessRun` 的 `principal` → `headlessRunContext()` → `agent.name`，见 `lib/mcp.js`），
+  台账里 `closedReasonBy` / `unmarkAdopted.by` 这类「谁调的」字段于是能看出是谁，而不是一律 `unknown`。
+  **故意不落成 `agent.id`**：`marks.json` 是按 session id 记角色的，撞上同名 id 就等于外部宿主白拿 worker/reviewer
+  身份；只给 name 时 `reviewIdentityOf` / `auditIdentityOf` 恒判 `unknown`，于是 review / audit / approve /
+  `skip*` / 写域扩域这些闸一点没放宽 —— 外部宿主 `set` 一条已登记单的 `write_scope`（扩域）仍回
+  `WRITE_SCOPE_IDENTITY_UNKNOWN`（首次登记写域是「收紧」，谁都能写，见 `writeScopeGate`）。
+  对应用例：`test/concerto-hub.test.mjs` 的 #423 两条。
 - 状态目录默认 `<workspace>/.Concerto/hub`（`sessions/`、`mailboxes/`），hub 起来不再往仓库根拉未跟踪目录；
   `--state-dir`（旧别名 `--dir`）显式覆盖。
 - 会话 7 件工具的行为与返回形状未动（Codex 侧已按现状调通）；OPS 面只多出 `{ok, code?, text, data?}` 这一层。

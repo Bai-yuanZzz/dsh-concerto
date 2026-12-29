@@ -9,6 +9,7 @@ import { join, posix, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHub, codexAdapter, PATH_ARGS, resolveCodexCommand, wakeTextFor } from '../lib/concerto-hub.js';
 import { createHubHttp } from '../lib/concerto-hub-http.js';
+import { headlessRunContext } from '../lib/mcp.js';
 import { OPS } from '../lib/ops.js';
 import { workspacesFile } from '../lib/concerto-workspaces.js';
 import { childEnv } from './helpers/coordinate-home.mjs';
@@ -1519,4 +1520,34 @@ test('#421 hub 默认状态目录在 <workspace>/.Concerto/hub，仓库根不留
 
   assert.ok(existsSync(join(ws, '.Concerto', 'hub', 'sessions')), '状态目录应在 <workspace>/.Concerto/hub/sessions');
   assert.equal(git('status', '--porcelain').trim(), '', 'hub 起来后仓库根不许多出未跟踪文件');
+});
+
+// ---- #423：外部调用的 principal 进 OPS 上下文（只作留痕名，不给身份权）----------
+
+test('#423 hub 的 principal 落成 op 上下文的 agent.name，且不带 id', () => {
+  const withWho = headlessRunContext('/w', 'alice');
+  assert.deepEqual(withWho.agent, { name: 'alice' });
+  assert.deepEqual(withWho.exec, { agent: { name: 'alice' } });
+  assert.equal('id' in withWho.agent, false, 'principal 不许落成 agent.id —— 那会撞上 marks 里按 session id 记的角色');
+
+  // 没有连接主体时上下文与改前一致（stdio 面/本地 CLI 没有 principal）
+  assert.deepEqual(headlessRunContext('/w'), { dir: '/w', exec: {} });
+
+  // hub 那半边必须把它透传下去：漏掉这一行，上面的映射就成了摆设
+  const src = readFileSync(new URL('../lib/concerto-hub.js', import.meta.url), 'utf8');
+  assert.match(src, /runOp\(\{ name: op\.name, args: argv, work: argv\.work, principal \}\)/);
+});
+
+test('#423 外部宿主的 principal 拿不到身份权：写域仍被判 unknown 拒掉', async (t) => {
+  const { call } = await opsRig(t); // 连接主体固定 alice（见 opsRig 的 clients）
+  // 首次登记判据输入是「收紧」，谁都能写（备单/落账走的就是这条路）
+  const initial = await call('set', { id: '9', write_scope: ['a.js'] });
+  assert.equal(initial.out?.ok, true, `首次登记写域应放行：${JSON.stringify(initial.out)}`);
+  // 扩域是「改判据范围」，只认主 Agent：外部宿主拿 token 也不行
+  const denied = await call('set', { id: '9', write_scope: ['a.js', 'b.js'] });
+  assert.equal(denied.out?.ok, false, `外部宿主改写域应被拒：${JSON.stringify(denied.out)}`);
+  assert.equal(denied.out?.code, 'WRITE_SCOPE_IDENTITY_UNKNOWN');
+  // 同一主体调非判据字段照旧能写（收口只收身份类字段，不是把 OPS 面关掉）
+  const ok = await call('set', { id: '9', title: '外部建的' });
+  assert.equal(ok.out?.ok, true, `普通字段应可写：${JSON.stringify(ok.out)}`);
 });
