@@ -185,3 +185,92 @@ test('#427 ⑧ origin/main 与 main 已分叉、副本零 merge → PASS（无�
     assert.equal(res.verdict, 'PASS', JSON.stringify(res));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+// #427 ⑨：本单要修的现场。副本 `git merge origin/main` 之后，主干（squash 仓）被重写/被快进到别处，
+// 那笔快照于是不再是新主干的祖先 —— 但它**没有任何活分支指着**，它不是兄弟单，不许判 FAIL。
+// 「兄弟单」用 `issue-*` 登记集合认，祖先关系只是快路径（squash 仓里祖先关系不是不变量）。
+test('#427 ⑨ 并过 origin/main、主干随后被重写 → PASS（第二父是老主干快照，不是活分支）', () => {
+  const dir = newRepo();
+  try {
+    const initSha = git(dir, 'rev-parse', 'HEAD');
+    commit(dir, 'm1', 'm1.txt');
+    const oldMain = git(dir, 'rev-parse', 'HEAD');
+    git(dir, 'update-ref', 'refs/remotes/origin/main', oldMain);
+    git(dir, 'checkout', '-q', '-b', 'issue-b', initSha); // 副本从 init 长出去，主干已前进一步
+    commit(dir, 'b', 'b.txt');
+    git(dir, 'merge', '--no-ff', '-q', '-m', 'merge origin/main', 'origin/main');
+    assert.equal(git(dir, 'rev-list', '--merges', '--count', `${initSha}..HEAD`), '1', '前置：副本里真有一笔并主干的 merge');
+    // 主干被 squash 重写：从 init 重新长出一条历史，旧快照 oldMain 不在新主干祖先里
+    git(dir, 'checkout', '-q', '--detach', 'main');
+    git(dir, 'reset', '-q', '--hard', initSha);
+    commit(dir, 'm3', 'm3.txt');
+    const newMain = git(dir, 'rev-parse', 'HEAD');
+    git(dir, 'update-ref', 'refs/heads/main', newMain);
+    git(dir, 'update-ref', 'refs/remotes/origin/main', newMain);
+    git(dir, 'checkout', '-q', 'issue-b');
+    // 前提：老快照既不是新主干祖先，也没有任何 ref 指着它
+    assert.throws(() => git(dir, 'merge-base', '--is-ancestor', oldMain, newMain));
+    assert.equal(git(dir, 'for-each-ref', '--format=%(refname)', oldMain), '');
+
+    const res = run(dir);
+    assert.equal(res.verdict, 'PASS', JSON.stringify(res));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// #427 ⑩：远端单分支头被并进来 → FAIL，证据点名叫出那条 ref（且排在 subject 之前）。
+test('#427 ⑩ 第二父是 refs/remotes/origin/issue-99 → FAIL，证据点名那条 ref', () => {
+  const dir = newRepo();
+  try {
+    git(dir, 'checkout', '-q', '--detach', 'main');
+    commit(dir, 'x', 'x.txt');
+    git(dir, 'update-ref', 'refs/remotes/origin/issue-99', 'HEAD');
+    git(dir, 'checkout', '-q', 'main');
+    git(dir, 'checkout', '-q', '-b', 'issue-b');
+    commit(dir, 'b', 'b.txt');
+    git(dir, 'merge', '--no-ff', '-q', '-m', 'merge sibling', 'origin/issue-99');
+
+    const res = run(dir);
+    assert.equal(res.verdict, 'FAIL', JSON.stringify(res));
+    const hits = res.hits.filter((h) => h.id === ID);
+    assert.equal(hits.length, 1, JSON.stringify(res.hits));
+    assert.ok(hits[0].evidence.includes('refs/remotes/origin/issue-99'), hits[0].evidence);
+    assert.ok(hits[0].evidence.indexOf('refs/remotes/origin/issue-99') < 80, `ref 要落在前 80 字内：${hits[0].evidence}`);
+    assert.ok(hits[0].evidence.indexOf('refs/remotes/origin/issue-99') < hits[0].evidence.indexOf('「'),
+      `ref 要排在 subject 之前：${hits[0].evidence}`);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// #427 ⑪：既不是主干祖先、也不在 issue-* 登记集合里的活分支 —— 判不出它是什么，宁可 UNKNOWN。
+test('#427 ⑪ 第二父是认不出的活分支（feature-x）→ UNKNOWN（判不了 ≠ 通过）', () => {
+  const dir = newRepo();
+  try {
+    git(dir, 'checkout', '-q', '-b', 'feature-x');
+    commit(dir, 'x', 'x.txt');
+    git(dir, 'checkout', '-q', '-b', 'issue-b', 'main');
+    commit(dir, 'b', 'b.txt');
+    git(dir, 'merge', '--no-ff', '-q', '-m', 'merge feature-x', 'feature-x');
+
+    const res = run(dir);
+    assert.equal(res.verdict, 'UNKNOWN', JSON.stringify(res));
+    assert.match(String(res.reason ?? ''), /判不出它是什么/, JSON.stringify(res));
+    assert.match(String(res.reason ?? ''), /feature-x/, JSON.stringify(res));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// #427 ⑫：本地单分支头（没有远端）同样按登记集合认出来 → FAIL，证据点名 refs/heads/issue-98。
+test('#427 ⑫ 第二父是 refs/heads/issue-98（本地单分支）→ FAIL，证据点名那条 ref', () => {
+  const dir = newRepo();
+  try {
+    git(dir, 'checkout', '-q', '-b', 'issue-98');
+    commit(dir, 'x', 'x.txt');
+    git(dir, 'checkout', '-q', '-b', 'issue-b', 'main');
+    commit(dir, 'b', 'b.txt');
+    git(dir, 'merge', '--no-ff', '-q', '-m', 'merge issue-98', 'issue-98');
+
+    const res = run(dir);
+    assert.equal(res.verdict, 'FAIL', JSON.stringify(res));
+    const hits = res.hits.filter((h) => h.id === ID);
+    assert.equal(hits.length, 1, JSON.stringify(res.hits));
+    assert.ok(hits[0].evidence.includes('refs/heads/issue-98'), hits[0].evidence);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
