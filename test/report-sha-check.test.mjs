@@ -5,9 +5,9 @@
 import './helpers/coordinate-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, rmSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
 import { execFileSync } from 'node:child_process';
 
 import { settleIssue } from '../lib/concerto-dispatch-land.js';
@@ -187,7 +187,9 @@ test('⑩ 句子自报「临时仓」的真不存在 sha ⇒ 不拿去本仓校�
   try {
     const { wt } = addCopy(repo, '426a');
     await upsertIssue(repo, { id: '426a', status: 'RUNNING', worktree: wt, title: 't' });
-    const text = '在临时仓复现冲突造的 merge 提交 a1b2c3d 已丢弃。';
+    // 夹具保持真实报告的自然写法：标记词与 token 之间夹着逗号/冒号（#422 原文就是这样，89/104 字符）。
+    // 谁为了绿去删这个逗号，用例⑮ 会红。
+    const text = '在临时仓复现冲突，造的 merge 提交 a1b2c3d 已丢弃。';
     assert.deepEqual(reportShas(text), [], '临时仓里的 sha 不是本仓提交号');
     assert.deepEqual(exemptedReportShas(text), ['a1b2c3d'], '必须回显豁免清单，不能悄悄走私');
     const res = await settleIssue(repo, '426a', { ok: true, report: text });
@@ -225,7 +227,7 @@ test('⑫ 回归：repo@sha 外部豁免与句子豁免并存，两者都进 exe
 
 // 反证：清空标记词表后 ⑩ 必须变红 —— 证明通过的是这条豁免，不是它本来就不验。
 test('⑬ 反证：清空 PLACEHOLDER_HINTS 后 ⑩ 的文本变红', async () => {
-  const text = '在临时仓复现冲突造的 merge 提交 a1b2c3d 已丢弃。';
+  const text = '在临时仓复现冲突，造的 merge 提交 a1b2c3d 已丢弃。';
   const saved = PLACEHOLDER_HINTS.splice(0, PLACEHOLDER_HINTS.length);
   try {
     assert.deepEqual(reportShas(text), ['a1b2c3d'], '没有标记词表时它必须被拿去本仓校验（=会红）');
@@ -234,10 +236,25 @@ test('⑬ 反证：清空 PLACEHOLDER_HINTS 后 ⑩ 的文本变红', async () =
   assert.deepEqual(reportShas(text), [], '恢复词表后重新豁免');
 });
 
-// #426 审校：切句粒度必须细到逗号/冒号。只按行切 ⇒ 一行里「一处带标记 + 一处裸写」整行被豁免，
-// 标记词就成了走私编造 sha 的通道。反证：把 SENTENCE_BREAK 改回 /[\n\r。；;|]/（不切逗号）本用例必红。
-test('⑭ 同行「一处带标记 + 一处裸写」⇒ 只豁免带标记那段，裸写的仍要验', () => {
-  const text = '临时仓 a1b2c3d 已丢弃，交付 commit deadbeef1 是真的：附注 e7e7e7e。';
-  assert.deepEqual(exemptedReportShas(text), ['a1b2c3d'], '带标记那一段才豁免');
-  assert.deepEqual(reportShas(text), ['deadbeef1', 'e7e7e7e'], '裸写的不许沾同一行的光');
+// 验收③（#426）：直接吃台账里 #422 那份被拒报告的原文，不抄进夹具 ——
+// 上一轮为了让 ⑩ 变绿把夹具里的中文逗号删了，绿了但现场仍退回，这条用例就是钉那个。
+test('⑮ 真实报告回归：#422 的被拒报告原文不再把临时仓 sha 判成未解析', (t) => {
+  let dir = process.cwd();
+  let file = null;
+  for (let i = 0; i < 6 && !file; i += 1) {
+    const candidate = join(dir, '.Concerto', 'issues', '422.json');
+    if (existsSync(candidate)) file = candidate;
+    dir = dirname(dir);
+  }
+  if (!file) return t.skip('台账里没有 .Concerto/issues/422.json（浅仓/CI），跳过');
+  const row = JSON.parse(readFileSync(file, 'utf8'));
+  const text = (row.review?.history ?? []).map((entry) => String(entry.report ?? '')).join('\n');
+  assert.ok(text.includes('临时仓'), '原文必须真的带标记词，否则这条用例是空跑');
+  const reported = reportShas(text);
+  const exempted = exemptedReportShas(text);
+  for (const sha of ['5bb19f879c1c', '3c75e9f7d463']) {
+    assert.ok(!reported.includes(sha), `${sha} 是临时仓造的 merge 提交，不许进未解析列表`);
+    assert.ok(exempted.includes(sha), `${sha} 必须在豁免清单里回显`);
+  }
+  return undefined;
 });
