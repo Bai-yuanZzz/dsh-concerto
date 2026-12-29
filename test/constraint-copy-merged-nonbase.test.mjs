@@ -106,3 +106,46 @@ test('#422 ④ 并过 origin/main 之后又并兄弟单 → 仍 FAIL（追主干
     assert.equal(res.hits.filter((h) => h.id === ID).length, 1, '只报兄弟分支那一处，主干那次不算');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+// ⑬⑭：CI 上的 HEAD 不是副本分支头，是 GitHub 套在分支外面造的 PR 合成 merge
+// （parent1 = 主干 tip、parent2 = 分支头）。判据必须判分支自己的历史，不能把外层那层 merge 当历史。
+test('#422 ⑬ PR 合成 merge 套在分支外（parent1 = 主干 tip）→ PASS（CI 形状不许误判）', () => {
+  const dir = newRepo();
+  try {
+    git(dir, 'checkout', '-q', '-b', 'issue-b');
+    commit(dir, 'f1', 'f1.txt');
+    git(dir, 'checkout', '-q', 'main');
+    commit(dir, 'b2', 'b2.txt');
+    // 主干停在 b2 不动，检出 b2 造合成 merge：分支头永远不是主干祖先（正是每次 PR CI 的形状）
+    git(dir, 'checkout', '-q', '--detach', 'main');
+    git(dir, 'merge', '--no-ff', '-q', '-m', 'Merge pull request #113 from o/issue-b', 'issue-b');
+
+    const res = run(dir);
+    assert.equal(res.verdict, 'PASS', JSON.stringify(res));
+    assert.equal(res.hits.filter((h) => h.id === ID).length, 0, JSON.stringify(res.hits));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('#422 ⑭ 合成 merge 套着的分支历史里混了兄弟 merge → 仍 FAIL，且只指兄弟那条', () => {
+  const dir = newRepo();
+  try {
+    git(dir, 'checkout', '-q', '-b', 'issue-x');
+    commit(dir, 'x', 'x.txt');
+    git(dir, 'checkout', '-q', '-b', 'issue-b', 'main');
+    commit(dir, 'f1', 'f1.txt');
+    git(dir, 'merge', '--no-ff', '-q', '-m', 'merge issue-x', 'issue-x');
+    const sibling = git(dir, 'rev-parse', 'HEAD');
+    git(dir, 'checkout', '-q', 'main');
+    commit(dir, 'b2', 'b2.txt');
+    git(dir, 'checkout', '-q', '--detach', 'main');
+    git(dir, 'merge', '--no-ff', '-q', '-m', 'Merge pull request #113 from o/issue-b', 'issue-b');
+    const wrapper = git(dir, 'rev-parse', 'HEAD');
+
+    const res = run(dir);
+    assert.equal(res.verdict, 'FAIL', JSON.stringify(res));
+    const hits = res.hits.filter((h) => h.id === ID);
+    assert.equal(hits.length, 1, `只报兄弟那一处，合成 merge 那次不算：${JSON.stringify(res.hits)}`);
+    assert.ok(hits[0].evidence.includes(sibling.slice(0, 12)), hits[0].evidence);
+    assert.ok(!hits[0].evidence.includes(wrapper.slice(0, 12)), `证据不许指合成 merge：${hits[0].evidence}`);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
