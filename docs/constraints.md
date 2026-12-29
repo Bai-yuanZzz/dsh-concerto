@@ -24,10 +24,18 @@
 **判 FAIL 怎么解。** 缺前置就**等它先合主干**，别把兄弟单分支并进副本：要它的代码就等它进 `origin/main`
 之后 `git merge origin/main`，或者在本单里自己把那部分重写一遍。已经并进去了：
 
-- 副本还没并过主干时最干净：`git reset --hard <自己那条分支的提交>`，再从 `origin/main` 重来；
-- 已经落地、要保住后续提交时：`git revert -m 1 <merge sha>`，然后按正常路径走；
-- 别用 `git merge -s ours` 之类的办法绕开判据 —— 判的是历史的形状，绕过去只会把冲突推到合并那一刻。
+- 副本还没推远端时最干净：`git reset --hard <merge 之前的自己提交>`，然后只从 `origin/main` 追主干；
+- 想从主干 tip 重做：`git reset --hard <主干 tip>` 再 `git cherry-pick <自己那笔提交>`；
+- 已经推过、要保住后续提交时：`git revert -m 1 <merge sha>` 把抄进来的兄弟 commit 反掉，然后按正常路径走；
+- 别用 `git merge -s ours` 之类的办法绕开判据，也别 `skipAudit` 跳过这一条 —— 判的是历史的形状，
+  绕过去只会把冲突推到合并那一刻（#421 就是这么撞的）。
 
-**老副本不回溯。** 这条判据只看它**启用之后**跑的合并：判据上线前就已经混进兄弟分支、冲突也解过的历史副本
-不会被清算（除非那之后又并了一次），那些单继续走合并闸的冲突/审校闸。这是有意为之 —— 判据是用来挡下一次的，
-不是用来给历史上已经付过代价的单再补一刀。
+**也回溯（不是「只管新副本」）。** 判的是副本历史 `base..HEAD` 的**当下形状**，没有「判据启用时间」口径：
+判据上线前就建好、里面早就混进兄弟 merge、冲突也解过的老副本，一样会被拦成 `CONSTRAINT_FAILED`。
+撞上了就按上面「判 FAIL 怎么解」办 —— 副本里 `git reset --hard <主干 tip>`（自己那笔提交 `git cherry-pick` 回来）、
+或 `git revert -m 1 <merge sha>` 把抄进来的兄弟 commit 反掉，然后只从 `origin/main` 追主干。
+**不要**用 `skipAudit` 跳过这一条：它守的是「副本只从主干长出去」这个前提，跳过去，合并那一刻的冲突与重审一分都不少。
+
+**为什么不会误伤正常副本。** 它只拦「非主干 tip 祖先的 merge 父」。正常副本里 merge 的第二父只有两类：
+主干 tip 本身（`git merge origin/main`）与主干上已有的提交，两类都是祖先；追主干的 `--ff-only`、rebase、
+cherry-pick 根本不产生 merge commit。
