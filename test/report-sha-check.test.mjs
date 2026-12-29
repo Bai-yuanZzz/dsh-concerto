@@ -187,7 +187,7 @@ test('⑩ 句子自报「临时仓」的真不存在 sha ⇒ 不拿去本仓校�
   try {
     const { wt } = addCopy(repo, '426a');
     await upsertIssue(repo, { id: '426a', status: 'RUNNING', worktree: wt, title: 't' });
-    const text = '在临时仓复现冲突，造的 merge 提交 a1b2c3d 已丢弃。';
+    const text = '在临时仓复现冲突造的 merge 提交 a1b2c3d 已丢弃。';
     assert.deepEqual(reportShas(text), [], '临时仓里的 sha 不是本仓提交号');
     assert.deepEqual(exemptedReportShas(text), ['a1b2c3d'], '必须回显豁免清单，不能悄悄走私');
     const res = await settleIssue(repo, '426a', { ok: true, report: text });
@@ -225,11 +225,19 @@ test('⑫ 回归：repo@sha 外部豁免与句子豁免并存，两者都进 exe
 
 // 反证：清空标记词表后 ⑩ 必须变红 —— 证明通过的是这条豁免，不是它本来就不验。
 test('⑬ 反证：清空 PLACEHOLDER_HINTS 后 ⑩ 的文本变红', async () => {
-  const text = '在临时仓复现冲突，造的 merge 提交 a1b2c3d 已丢弃。';
+  const text = '在临时仓复现冲突造的 merge 提交 a1b2c3d 已丢弃。';
   const saved = PLACEHOLDER_HINTS.splice(0, PLACEHOLDER_HINTS.length);
   try {
     assert.deepEqual(reportShas(text), ['a1b2c3d'], '没有标记词表时它必须被拿去本仓校验（=会红）');
     assert.deepEqual(exemptedReportShas(text), []);
   } finally { PLACEHOLDER_HINTS.push(...saved); }
   assert.deepEqual(reportShas(text), [], '恢复词表后重新豁免');
+});
+
+// #426 审校：切句粒度必须细到逗号/冒号。只按行切 ⇒ 一行里「一处带标记 + 一处裸写」整行被豁免，
+// 标记词就成了走私编造 sha 的通道。反证：把 SENTENCE_BREAK 改回 /[\n\r。；;|]/（不切逗号）本用例必红。
+test('⑭ 同行「一处带标记 + 一处裸写」⇒ 只豁免带标记那段，裸写的仍要验', () => {
+  const text = '临时仓 a1b2c3d 已丢弃，交付 commit deadbeef1 是真的：附注 e7e7e7e。';
+  assert.deepEqual(exemptedReportShas(text), ['a1b2c3d'], '带标记那一段才豁免');
+  assert.deepEqual(reportShas(text), ['deadbeef1', 'e7e7e7e'], '裸写的不许沾同一行的光');
 });
