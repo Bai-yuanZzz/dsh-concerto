@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { runCommand } from '../lib/runner.js';
-import { syncBranchForPr } from '../lib/concerto-pr-create.js';
+import { restampIfHeadMoved, syncBranchForPr } from '../lib/concerto-pr-create.js';
 
 function git(dir, ...args) {
   return execFileSync('git', ['--no-optional-locks', '-C', dir, ...args], {
@@ -109,6 +109,44 @@ test('#393 syncBranchForPr：远端没有该分支 = absent（正常）；refspe
     assert.equal(failed.ok, false, JSON.stringify(failed));
     assert.equal(failed.code, 'FETCH_FAILED', '远端明明有这条分支，抓不下来不许当 ok:true');
     assert.match(failed.reason, /远端有这条分支/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// #418 八审：`restampIfHeadMoved` 抓目标分支时目的端写成 `origin/<base>`（而不是
+// `refs/remotes/origin/<base>`），git 会猜成 `refs/heads/origin/<base>` —— 在副本里造一条本地影子分支，
+// 并让 `origin/<base>` 变歧义名（本地分支压过远端跟踪引用）。之后默认抓取把远端跟踪引用刷到新提交，
+// 读 `origin/<base>` 仍是旧影子 → 「base 上已有 gate workflow」被判成没有 → 回退本地盖章（现象③）。
+// 静态读代码看不出歧义名，只有真仓能断言，所以这里用真 origin。
+test('#418 restampIfHeadMoved：抓目标分支不许造 refs/heads/origin/<base> 影子分支，且 origin/<base> 解析到远端跟踪引用', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'cs-restamp-base-'));
+  try {
+    const origin = makeOrigin(root);
+    const wt = join(root, 'wt');
+    git(root, 'clone', '-q', origin, wt);
+    setup(wt);
+    const stale = git(wt, 'rev-parse', 'refs/remotes/origin/main');
+    // 远端 main 前进：抓下来的引用必须是新的，否则补盖仍拿旧树判「base 上没有 workflow」
+    const seed = join(root, 'seed');
+    writeFileSync(join(seed, 'a.txt'), 'a\nadvanced\n');
+    git(seed, 'add', '-A');
+    git(seed, 'commit', '-q', '-m', 'advance main');
+    git(seed, 'push', '-q', 'origin', 'main');
+    const advanced = git(seed, 'rev-parse', 'HEAD');
+    assert.notEqual(advanced, stale);
+
+    const run = (argv) => runCommand(argv, { cwd: wt, timeoutMs: 120000 });
+    // 审校不是 PASS：走完抓取就停在 NOT_GATED —— 本用例要验的正是抓取那一步。
+    const res = await restampIfHeadMoved({ dir: wt, issue: { prNumber: '7', review: { verdict: 'NONE' } }, run });
+    assert.equal(res.code, 'NOT_GATED', JSON.stringify(res));
+    assert.equal(git(wt, 'rev-parse', 'refs/remotes/origin/main'), advanced, '远端跟踪引用要被抓新');
+
+    const localBranches = git(wt, 'for-each-ref', '--format=%(refname)', 'refs/heads/').split('\n');
+    assert.ok(!localBranches.includes('refs/heads/origin/main'),
+      `抓取造出了影子本地分支：${localBranches.join(',')}`);
+    assert.equal(git(wt, 'rev-parse', 'origin/main'), git(wt, 'rev-parse', 'refs/remotes/origin/main'),
+      'origin/main 必须解析到远端跟踪引用，不能是歧义名指到的本地影子分支');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
