@@ -77,9 +77,10 @@ test('#414 ① 已推送的单：分支与副本都没了 → BRANCH_PUSHED_ALRE
   try {
     const { worktree, head } = await implement(dir, id);
     await wipeCopy(dir, worktree, id);
+    // 现场：PR 已建、分支已推（headSha/prNumber 在册），远端分支与本地副本都被清掉，人重开后再派
+    // （关单态 DONE 由「这单已经结束」那条既有判据答 ISSUE_ALREADY_CLOSED，见 ③ 之外的契约测试）
     await upsertIssue(dir, {
-      id, title: 't', folders: ['lib'], status: 'DONE', closedReason: 'merged',
-      headSha: head, mergeCommit: head, prNumber: 98, remoteMerged: true,
+      id, title: 't', folders: ['lib'], status: 'REVIEW', headSha: head, prNumber: 98,
     });
 
     const stub = subs();
@@ -133,7 +134,7 @@ test('#414 ③ 反证：同一现场派审校 → 派单前拒，不产生 revie
     const { worktree, head } = await implement(dir, id);
     await wipeCopy(dir, worktree, id);
     await upsertIssue(dir, {
-      id, title: 't', folders: ['lib'], status: 'REVIEW', headSha: head, mergeCommit: head, prNumber: 98, remoteMerged: true,
+      id, title: 't', folders: ['lib'], status: 'REVIEW', headSha: head, prNumber: 98, remoteMerged: true,
     });
 
     const stub = subs();
