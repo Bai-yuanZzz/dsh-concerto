@@ -276,8 +276,9 @@ test('#427 ⑫ 第二父是 refs/heads/issue-98（本地单分支）→ FAIL，�
 });
 
 // #427 ⑬：CI（`ci.yml` 的 `pull_request` checkout 没传 ref）检出的不是分支头，而是 GitHub 造的合成 merge
-// `refs/pull/N/merge`：第一父 = 主干 tip、第二父 = PR 头。它与 ⑤ 的形状**一模一样**（第一父同样是主干 tip），
-// 唯一的区别是 HEAD 不在任何本地分支上 —— 那是宿主检出的外壳，不是「副本并了谁」，拿它判等于把 PR 自己的头当兄弟单
+// `refs/pull/N/merge`：第一父 = 主干 tip、第二父 = PR 头，`actions/checkout` 把它留在 `refs/remotes/pull/N/merge`。
+// 它与 ⑤ 的形状**一模一样**（第一父同样是主干 tip），唯一的区别是只有那条 pull ref 指着它 ——
+// 那是宿主检出的外壳，不是「副本并了谁」，拿它判等于把 PR 自己的头当兄弟单
 // （#427 第二次 CI 红就是这么来的：`merge f1611c70 并入的 383053c8c111 是兄弟单分支 refs/remotes/origin/issue-427 的头`）。
 test('#427 ⑬ CI 的合成 merge 外壳（HEAD 游离、第一父=主干 tip）→ PASS，不把 PR 自己的头当兄弟单', () => {
   const dir = newRepo();
@@ -307,7 +308,7 @@ test('#427 ⑬ CI 的合成 merge 外壳（HEAD 游离、第一父=主干 tip）
 });
 
 // #427 ⑭：外壳识别不许把真案子放过 —— 普通 merge（第一父不是主干 tip）、并的是兄弟单分支头，HEAD 在本单分支上，
-// 照样 FAIL。它守的是「跳过 HEAD 自己那一笔」的条件必须同时要求第一父 = 主干 tip 且 HEAD 不在任何本地分支上。
+// 照样 FAIL。它守的是「跳过 HEAD 自己那一笔」不能只看形状：真正把外壳与 ⑤ 分开的是 `refs/pull/*/merge`。
 test('#427 ⑭ 第一父 ≠ 主干 tip 的普通 merge 并了 issue-* → 仍 FAIL', () => {
   const dir = newRepo();
   try {
@@ -323,5 +324,31 @@ test('#427 ⑭ 第一父 ≠ 主干 tip 的普通 merge 并了 issue-* → 仍 F
     const hits = res.hits.filter((h) => h.id === ID);
     assert.equal(hits.length, 1, JSON.stringify(res.hits));
     assert.ok(hits[0].evidence.includes('refs/heads/issue-98'), hits[0].evidence);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// #427 ⑮：外壳的第一父是「造外壳那一刻的主干 tip」。主干在 workflow 跑起来之前又前进了一步（别的单合进去了），
+// 第一父就是**旧** tip —— 判据不能因此认不出外壳而重新红一遍，按祖先关系判即可。
+test('#427 ⑮ 外壳第一父是旧主干 tip（主干已前进）→ 仍 PASS', () => {
+  const dir = newRepo();
+  try {
+    git(dir, 'checkout', '-q', '-b', 'issue-427');
+    commit(dir, 'p', 'p.txt');
+    git(dir, 'update-ref', 'refs/remotes/origin/issue-427', 'HEAD');
+    const oldMain = git(dir, 'rev-parse', 'main');
+    git(dir, 'update-ref', 'refs/remotes/origin/main', oldMain);
+    git(dir, 'checkout', '-q', 'main');
+    git(dir, 'merge', '--no-ff', '-q', '-m', 'Merge pull request #120', 'refs/remotes/origin/issue-427');
+    const shell = git(dir, 'rev-parse', 'HEAD');
+    git(dir, 'reset', '-q', '--hard', oldMain);
+    git(dir, 'update-ref', 'refs/remotes/pull/120/merge', shell);
+    commit(dir, 'm2', 'm2.txt'); // 主干又前进一步：外壳第一父成了旧 tip
+    git(dir, 'update-ref', 'refs/remotes/origin/main', git(dir, 'rev-parse', 'HEAD'));
+    git(dir, 'checkout', '-q', '--detach', shell);
+    assert.equal(git(dir, 'rev-parse', 'HEAD^1'), oldMain, '前置：外壳第一父是旧主干 tip');
+    assert.equal(git(dir, 'rev-parse', 'origin/main'), git(dir, 'rev-parse', 'main'), '前置：主干 tip 已前进');
+
+    const res = run(dir);
+    assert.equal(res.verdict, 'PASS', JSON.stringify(res));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

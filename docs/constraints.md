@@ -28,7 +28,8 @@
 `ci.yml` 的 `pull_request` job 没给 `actions/checkout` 传 ref，检出的是 GitHub 造的 `refs/pull/N/merge`
 （第一父 = 主干 tip、第二父 = PR 头；`actions/checkout` 把该 sha 留在 `refs/remotes/pull/N/merge`）—— 判这笔
 等于把 PR 自己的头当兄弟单（#427 第二次 CI 红就是这个形状：`并入的 383053c8c111 是 refs/remotes/origin/issue-427 的头`）。
-识别靠两条可验的等式：merge sha === `HEAD` 且第一父 === 主干 tip，**并且**该 sha 被某条 `refs/pull/*/merge` 指着；
+识别靠两条可验的等式：merge sha === `HEAD` 且第一父是主干 tip（造外壳时的那个；主干在 run 之前又前进过就是旧 tip，
+按祖先判），**并且**该 sha 被某条 `refs/pull/*/merge` 指着；
 成立就整笔跳过（它第二父以内的历史仍在区间里逐笔判，不给第二父开白名单）。外壳与「副本零自有提交、直接并兄弟单」
 形状完全一样，所以只凭「第一父是主干 tip」跳过会漏判 —— 那条真形状由夹具 ⑤ 钉住。比较的另一侧「主干 tip」：同一分支的
 `origin/<名>` 与 `<名>` 都在时取**较新**的那个（用 `is-ancestor` 判谁旧），两边已分叉判不出就整轮 UNKNOWN ——
