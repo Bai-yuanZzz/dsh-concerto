@@ -5,7 +5,8 @@
 //      判据扫自己就 FAIL，靠人工发现）。做法：把 lib/**/*.js 全量当「新增行」跑一遍
 //      shell-template-injection，命中集合必须等于 scripts/constraint-self-allow.json。
 //      新增命中 → 失败；白名单条目不再命中 → 也失败（白名单会腐烂，得有人删）。
-//   2. 条数漂移：全仓 .md 与 lib/tools*.js 里的「内置 N 条」必须等于 BUILTIN.length。
+//   2. 条数漂移：全仓 .md 与 lib/**/*.js 里的标记区间必须等于 BUILTIN.length，标记之外不许再有
+//      手抄的「内置/判据 …… N 条」。判定整个交给 `scripts/sync-constraint-count.mjs --check` 子进程。
 //   3. gate: safe 台账：把生产代码里的 `// gate: safe` 出口全量列出并计数，只统计不判定。
 //   4. 文档行号基准（#235）：在临时仓里对 docs/*.md 真跑一次引擎子进程 —— 加一条判据必须
 //      证明它真被引擎调用过；注册漏接线、run() 被 try 吞掉，都只有这里看得见。
@@ -28,6 +29,9 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { GIT_STDIO } from '../lib/concerto-constraints.js';
+import {
+  HISTORICAL_COUNT_DOCS, SKIP_DIRS, SYNC_COMMAND, driftItems, repoFiles,
+} from '../lib/constraint-count-sync.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, '..');
@@ -35,42 +39,24 @@ const ALLOW_PATH = join(HERE, 'constraint-self-allow.json');
 // #93：自查也必须走盘上的判据入口。本进程 import 的 concerto-constraints.js 是启动那一刻的旧模块
 // （它能算 BUILTIN.length，但「跑判定」只能交给子进程，否则自查仍是旧代码测新代码）。
 const CONSTRAINT_CLI = join(HERE, '..', 'lib', 'constraint-cli.mjs');
+const SYNC_SCRIPT = join(HERE, 'sync-constraint-count.mjs');
 
 const INJECTION_ID = 'shell-template-injection';
 const DOC_LINE_REF_ID = 'doc-line-ref-basis';
 const DOC_LINE_REF_TARGETS_ID = 'doc-line-ref-targets';
-// 「内置 N 条」与「内置默认判据集（v1，N 条）」两种写法都要认：附录 A 的标题用的是后者，
-// 它停在 40 条而引擎已 41 条时旧正则扫不到 —— selfcheck 绿着、文档已经 stale（#403 审校实测）。
-// 第二种只认「默认判据集」这个短语：模块头「内置判据（…，N 条）」说的是本模块 N 条，不是总数。
-const COUNT_TEXT = /内置\s*(\d+)\s*条|内置默认判据集[^\n]{0,10}?(\d+)\s*条/g;
-// 附录 A 是「当前状态」表：一条判据一行。条数写对了表里少一行，读者照样拿不到那条判据，
-// 所以数据行数也要跟内置条数对齐（#403）。
-const APPENDIX_HEAD = /^\*\*附录 A：内置默认判据集/m;
-const APPENDIX_ROW = /^\|\s*`[a-z0-9][a-z0-9-]*`\s*\|/gm;
 // 与 lib/concerto-constraints.js 的 GATE_SAFE 同形，但**锚在注释开头**：真豁免是一条只有
 // `// gate: safe <理由>` 的注释；而「文档里提到这个语法」的句子（判据自己的 check/action
 // 描述、本文件的说明）不算出口。判据那边不锚是因为它要认整行任意位置，这里统计的是「谁在用」。
 const GATE_SAFE = /^\/\/\s*gate:\s*safe\s+(\S.*)$/;
 
-// .released 是已发版的历史碎片（changelog.d/.released/）：那是「当时」的记录，
-// 条数一变不该逼人去改历史碎片。
-// 扫描排除项不跟产品名改名：旧状态目录在重启窗口迁移完之前仍需跳过。
-export const SKIP_DIRS = new Set(['node_modules', '.git', '.coordinate', '.Concerto', 'dist', 'coverage', '.vite', '.released']);
+// 扫描排除项与历史快照口径跟条数同步脚本共用一份（lib/constraint-count-sync.js），
+// 免得「自查扫到的文件」与「同步脚本扫到的文件」是两个集合。
+export { HISTORICAL_COUNT_DOCS, SKIP_DIRS };
 // 台账只扫生产代码：test/ 里的 gate 是被测样例，不是真的豁免。
 const LEDGER_DIRS = ['lib', 'scripts'];
 
 /** 仓库内文件（相对路径，正斜杠），跳过依赖/构建/工作区目录。 */
-function walk(dir = ROOT, out = []) {
-  for (const name of readdirSync(dir)) {
-    if (SKIP_DIRS.has(name)) continue;
-    const full = join(dir, name);
-    let st;
-    try { st = statSync(full); } catch { continue; }
-    if (st.isDirectory()) walk(full, out);
-    else out.push(relative(ROOT, full).replace(/\\/g, '/'));
-  }
-  return out;
-}
+const walk = (dir) => repoFiles(ROOT, dir);
 
 function lineOf(text, index) {
   return text.slice(0, index).split('\n').length;
@@ -175,13 +161,6 @@ function runConstraintCli(payload, exec = execFileSync) {
   return JSON.parse(raw);
 }
 
-/** 盘上判据引擎的 BUILTIN 条数（子进程现读，不用本进程启动时缓存的旧模块）。 */
-function builtinCount(exec = execFileSync) {
-  const parsed = runConstraintCli({ mode: 'count' }, exec);
-  if (!Number.isInteger(parsed?.builtinCount)) throw new Error('count 子进程输出缺 builtinCount');
-  return parsed.builtinCount;
-}
-
 /**
  * 1. 自指命中：把 lib/**\/*.js 复制进一个临时 git 仓（未跟踪 = 全新增行），跑真实 checkDiff。
  * exec 可注入：用例要模拟「探测通过、执行 EPERM」。
@@ -258,46 +237,21 @@ function snippetAt(path, line) {
   }
 }
 
-/** 2. 条数漂移：.md 与 lib/tools*.js 里的「内置 N 条」（历史性文档除外，见 HISTORICAL_COUNT_DOCS）。 */
-function scanCountDrift(want) {
-  const files = walk().filter((p) => p.endsWith('.md') || /^lib\/tools(-[\w-]+)?\.js$/.test(p.replace(/\\/g, '/')));
-  const problems = [];
-  for (const path of files) {
-    let text;
-    try { text = readFileSync(join(ROOT, path), 'utf8'); } catch { continue; }
-    problems.push(...countDriftIn(path, text, want));
+/**
+ * 2. 条数标记（#407）：条数只有一处算出来（lib/constraint-defs.js 的 COUNT_SOURCES），
+ * 文档里写的是 `<!-- constraints:count -->N<!-- /constraints:count -->` 标记区间，由
+ * `scripts/sync-constraint-count.mjs` 重写。标记值不对、或标记之外还有人手抄的「内置/判据 …… N 条」，
+ * 都算漂移。
+ *
+ * 判定交给那个脚本的 `--check` 子进程：它现读盘上的判据模块，本进程 import 的是启动那一刻的旧模块（#93）。
+ * 历史快照文档（HISTORICAL_COUNT_DOCS）仍豁免，口径随标记一起挪到 lib/constraint-count-sync.js。
+ */
+function scanCountSync(exec = execFileSync) {
+  try {
+    return { output: exec(process.execPath, [SYNC_SCRIPT, '--check'], { cwd: ROOT, encoding: 'utf8', stdio: EXEC_STDIO }) };
+  } catch (error) {
+    return { output: typeof error?.stdout === 'string' ? error.stdout : '', error };
   }
-  return problems;
-}
-
-// 历史性文档：记录的是「当时」的快照，不随引擎条数漂移。把它们强制改到当前值等于伪造历史 ——
-// CHANGELOG 里当年发布的就是 13 条，implementation-plan 是立项时的计划，永远写 13 条才对。
-// 判断标准不是文件名拍脑袋：描述**当前状态**的文档（README、附录 A、工具 description）要扫，
-// 描述**当时事实**的快照（发布记录、旧计划）跳过。新增历史性文档时才往这里加，并在这说明它为什么是快照。
-export const HISTORICAL_COUNT_DOCS = new Set(['CHANGELOG.md', 'docs/implementation-plan.md']);
-
-/** 单文件条数漂移判定（纯函数，test 直接钉口径用）。 */
-export function countDriftIn(path, text, want) {
-  const p = String(path).replace(/\\/g, '/');
-  if (HISTORICAL_COUNT_DOCS.has(p)) return [];
-  const problems = [];
-  COUNT_TEXT.lastIndex = 0;
-  for (let m = COUNT_TEXT.exec(text); m; m = COUNT_TEXT.exec(text)) {
-    const got = Number(m[1] ?? m[2]);
-    if (got !== want) {
-      problems.push({ path, line: lineOf(text, m.index), text: m[0], got, want });
-    }
-  }
-  // #403：附录 A 的表格数据行数也要与内置条数对齐（只认标题起、下一个加粗小节止的那张表）。
-  const head = APPENDIX_HEAD.exec(text);
-  if (head) {
-    const table = text.slice(head.index).split(/\n\n(?=\*\*)/)[0];
-    const rows = [...table.matchAll(APPENDIX_ROW)].length;
-    if (rows !== want) {
-      problems.push({ path, line: lineOf(text, head.index), text: `附录 A 表格数据行 ${rows} 行`, got: rows, want });
-    }
-  }
-  return problems;
 }
 
 /** 一行里第一个「真注释」`//` 的下标；落在字符串/模板字面量里的不算。没有就返回 -1。 */
@@ -508,14 +462,23 @@ function main() {
     }
   }
 
-  console.log('\n== 2. 条数漂移（全仓 .md + lib/tools.js 的「内置 N 条」）==');
-  // 条数也从盘上现读：.md 是此刻的，判据条数也必须是此刻的，否则一次引擎合并就让第 2 项永久误报。
-  let builtinLen = null;
-  try { builtinLen = builtinCount(); } catch (error) { problems.push(failSelf(error, '盘上判据条数读不到')); }
-  const drift = builtinLen == null ? [] : scanCountDrift(builtinLen);
-  console.log(`BUILTIN.length = ${builtinLen ?? '？（子进程没跑通）'}；不一致 ${drift.length} 处`);
-  for (const d of drift) {
-    problems.push(`条数漂移：${d.path}:${d.line} 写「${d.text}」，应为 ${d.want}`);
+  console.log('\n== 2. 条数标记（唯一来源 COUNT_SOURCES；标记之外的条数文本也算漂移）==');
+  const sync = scanCountSync();
+  // 子进程的结论行（`PASS：…` / `FAIL：…`）不转发：本脚本的行首 PASS 才是「这次自检判了什么」，
+  // 转发来的 PASS 会让「自检自身出错时输出不得出现行首 PASS」这条断言误红（#407 二审·高）。
+  // 明细（`- ` 条目、扫描计数）照旧打出来，driftItems 也靠它们分流。
+  const forwarded = sync.output.split('\n').filter((line) => !/^\s*(?:PASS|FAIL)[:：]/.test(line)).join('\n').trim();
+  if (forwarded) console.log(forwarded);
+  // `--check` 在漂移时也 exit 1，`execFileSync` 必抛 —— 只看 error 会把主失败路径报成
+  // 「条数同步脚本没跑通」（环境问题）。分流靠 stdout 的 `- ` 条目：有条目 = 判到了漂移，
+  // 没有条目（spawn 失败 / 脚本自己崩）才是真的「判不了」。
+  const drift = sync.error?.status === 1 ? driftItems(sync.output) : [];
+  if (drift.length) {
+    for (const item of drift) {
+      problems.push(`条数漂移：${item}${item.includes(SYNC_COMMAND) ? '' : `\n    → 运行 \`${SYNC_COMMAND}\``}`);
+    }
+  } else if (sync.error) {
+    problems.push(failSelf(sync.error, '第 2 项跑不动（条数同步脚本没跑通）'));
   }
 
   console.log('\n== 3. gate: safe 台账（lib/ + scripts/，只统计）==');

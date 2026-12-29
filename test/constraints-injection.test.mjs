@@ -220,38 +220,8 @@ test('#77 非首参模板：上一行 // gate: safe 带理由 → 放行', () =>
   assert.equal(res.mine.length, 0, JSON.stringify(res.mine));
 });
 
-test('条数不漂移：BUILTIN 与文档附录 A 逐条一致', () => {
-  const doc = readFileSync(join(HERE, '..', 'docs', 'scheduling-architecture.md'), 'utf8');
-  const appendix = doc.slice(doc.indexOf('附录 A：内置默认判据集'));
-  const rows = [...appendix.matchAll(/^\| `([a-z-]+)` \|/gm)].map((m) => m[1]);
-  const want = BUILTIN.map((d) => d.id);
-  const missing = want.filter((id) => !rows.includes(id));
-  const extra = rows.filter((id) => !want.includes(id));
-  assert.deepEqual(
-    { missing, extra },
-    { missing: [], extra: [] },
-    `附录 A 与 BUILTIN 不一致：表格缺 ${missing.join(',') || '无'}；表格多 ${extra.join(',') || '无'}`,
-  );
-  assert.ok(
-    appendix.includes(`内置默认判据集（v1，${BUILTIN.length} 条）`),
-    `附录 A 的条数没跟着 BUILTIN 走（应为 ${BUILTIN.length} 条）`,
-  );
-});
-
-// #76 审校遗留：工具 description 里的「内置 N 条」在 lib/tools-introspect.js（#112 拆分），附录 A 的比对抓不到它。
-// #201 审校遗留：lib/concerto-constraints.js 的头注释也写条数，同样抓不到（曾停在「内置 16 条」）。
-// 弱校验：扫出这两处源码里的「内置 N 条」必须等于 BUILTIN.length —— 再漂一次就能被抓到。
-test('条数不漂移：lib/tools-introspect.js 与 lib/concerto-constraints.js 的「内置 N 条」跟 BUILTIN.length 对齐', () => {
-  const files = ['lib/tools-introspect.js', 'lib/concerto-constraints.js'];
-  for (const p of files) {
-    const src = readFileSync(join(HERE, '..', p), 'utf8');
-    const counts = [...src.matchAll(/内置 (\d+) 条/g)].map((m) => Number(m[1]));
-    assert.ok(counts.length > 0, `${p} 里应至少有一处「内置 N 条」文案`);
-    for (const n of counts) {
-      assert.equal(n, BUILTIN.length, `${p} 写「内置 ${n} 条」，实际 BUILTIN.length=${BUILTIN.length} —— 条数漂了`);
-    }
-  }
-});
+// #407 把条数漂移的校验从「这几处点名的文件」升级成「全仓标记区间 + 附录 A 行集合」，
+// 挪到 test/constraints-count-drift.test.mjs（#76/#201 点名的两处现在也写标记，同一份扫描覆盖）。
 
 // ---------------------------------------------------------------------------
 // #80：嵌套模板与判不了信号

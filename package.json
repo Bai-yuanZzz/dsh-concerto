@@ -93,6 +93,7 @@
     "test:single": "node scripts/self-check-constraints.mjs && node --import ./test/helpers/coordinate-home.mjs --test test/*.test.mjs",
     "selfcheck": "node scripts/self-check-constraints.mjs",
     "derive:constraints": "node scripts/derive-constraints.mjs",
+    "sync:constraints": "node scripts/sync-constraint-count.mjs",
     "smoke": "node -e \"import('./lib/index.js')\"",
     "build:web": "node scripts/mkappcss.cjs && vite build",
     "dev:web": "node scripts/mkappcss.cjs && vite build --watch"
