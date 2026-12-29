@@ -13,16 +13,17 @@
 import './helpers/coordinate-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { zstdCompressSync } from 'node:zlib';
 
 import { runCommand } from '../lib/runner.js';
 import { dispatchIssue } from '../lib/concerto-dispatch.js';
-import { getIssue, upsertIssue } from '../lib/concerto-store.js';
+import { getIssue, mutateLedger, upsertIssue } from '../lib/concerto-store.js';
 import { assertReviewerIdle } from '../lib/review-preconditions.js';
 import { createRuntime } from '../lib/runtime.js';
+import { ensureWorktree } from '../lib/concerto-worktree.js';
 import { DSH_SESSION_FILE } from '../lib/session-classify.js';
 
 async function makeRepo(label) {
@@ -98,7 +99,11 @@ test('#419 拒态可解：cancel 清掉审校指针后，再派审校真的起�
     const cleaned = await getIssue(dir, '41911');
     assert.equal(cleaned.reviewerChildId, '', 'cancel 必须清掉审校指针，否则拒态永久锁死');
     await upsertIssue(dir, { id: '41911', status: 'READY' }, { reopen: true });
-    // ③ 副本里得有可审的东西（第一派已经建出副本；审校闸查的就是它）
+    // ③ 副本里得有可审的东西。注意 #419 之后被拒的派单不再建副本（闸提到了 makeWorkspace 之前），
+    // 所以这里显式建一份 —— 拒单不留下副本本身也是一条要守住的性质（见下一条用例）。
+    assert.equal(existsSync(join(dir, '.Concerto', 'worktrees', 'issue-41911')), false, '被拒的派单不许建副本');
+    const built = await ensureWorktree(dir, '41911', runCommand);
+    assert.equal(built.ok, true, `建副本失败：${JSON.stringify(built)}`);
     const wt = join(dir, '.Concerto', 'worktrees', 'issue-41911');
     writeFileSync(join(wt, 'work.txt'), 'the work\n');
     for (const command of ['git add -A', 'git -c user.name=t -c user.email=t@t commit -q -m work']) {
@@ -228,6 +233,82 @@ test('#419 dispatch role=reviewer：审校还在飞 → 拒，且一个会话都
     const row = await getIssue(dir, '41910');
     assert.equal(row.reviewerChildId, 'cs-419-rv', '指针不许被覆盖成新会话');
     assert.equal(row.review, undefined, '被拒的派单不落 review 记录');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// 判活与写指针原来是两段：判活在派单里、指针要等 dispatchIssue 返回后由工具层写，中间没有互斥。
+// 竞赛现场（race-probe）显示两个并发派单都判成「没人审」，然后 startActivation 被调了 3 次。
+// 修法是把判活之后的占位做成台账写锁内的 CAS，所以这条用例必须真的并发，不能顺序调两次。
+test('#419 并发派两个审校：只有一个起得来，另一个按在飞拒（判活+占位不再有缝）', async () => {
+  const dir = await makeRepo('race');
+  const calls = [];
+  const subagents = {
+    listDescendants: async () => [],
+    startActivation: async (spec) => { calls.push(spec); return { childId: spec?.childId ?? 'cs-419-race' }; },
+    sendMessage: async () => ({ ok: true }),
+  };
+  try {
+    await upsertIssue(dir, {
+      id: '41930', title: 't', folders: ['src'], status: 'READY',
+      progress: [{ at: '2026-12-29T00:00:00Z', text: '实现：改了 lib/x.js' }],
+    });
+    // 副本里要有可审的 commit（否则两条都会死在 REVIEW_EMPTY_DIFF，测不到这条闸）
+    assert.equal((await ensureWorktree(dir, '41930', runCommand)).ok, true);
+    const wt = join(dir, '.Concerto', 'worktrees', 'issue-41930');
+    writeFileSync(join(wt, 'work.txt'), 'the work\n');
+    for (const command of ['git add -A', 'git -c user.name=t -c user.email=t@t commit -q -m work']) {
+      const r = await runCommand(command, { cwd: wt, timeoutMs: 60000 });
+      assert.equal(r.code, 0, `${command} 失败：${r.stderr}`);
+    }
+    const dispatch = async () => dispatchIssue({
+      dir, parent: { id: 'cs-419-parent' }, subagents, agents: { get: () => undefined },
+      runCommand, issue: await getIssue(dir, '41930'), role: 'reviewer', prompt: '审 #41930',
+    });
+    const [a, b] = await Promise.all([dispatch(), dispatch()]);
+    const ok = [a, b].filter((r) => r.ok);
+    const refused = [a, b].filter((r) => !r.ok);
+    assert.equal(ok.length, 1, `必须只起一个：${JSON.stringify([a, b])}`);
+    assert.equal(refused.length, 1, `另一个要拒：${JSON.stringify([a, b])}`);
+    assert.equal(refused[0].code, 'REVIEWER_IN_FLIGHT', `拒因要是 REVIEWER_IN_FLIGHT：${JSON.stringify(refused[0])}`);
+    assert.equal(calls.length, 1, '并发下也只能起一个会话（startActivation 恰好一次）');
+    const row = await getIssue(dir, '41930');
+    assert.equal(row.reviewerChildId, ok[0].childId, '台账指针要指向真起来的那个会话');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// 只清指针不打断会话，等于让老审校继续跑、新的又能起来 —— 上一轮审校把它判成高危。
+test('#419 cancel 连带打断审校/审计会话：三个指针（含实现者）都要收到打断', async () => {
+  const dir = await makeRepo('cancel-meta');
+  const stopped = [];
+  const runtime = createRuntime({
+    ctx: {
+      get: (key) => (key === 'subagents'
+        ? { interrupt: async (sid) => { stopped.push(sid); return { ok: true }; } }
+        : null),
+    },
+    config: {},
+  });
+  try {
+    await upsertIssue(dir, { id: '41920', title: 't', status: 'RUNNING' });
+    // childId 走 upsert 会被「会话登记必须存在」的守卫拦下（名字不是身份）—— 这条用例只测 cancel 的打断范围，
+    // 所以直接按台账实况摆一份：三个指针各指一个会话。
+    await mutateLedger(dir, (data) => {
+      const row = (data.issues ?? []).find((it) => String(it?.id) === '41920');
+      row.childId = 'cs-419-impl';
+      row.reviewerChildId = 'cs-419-rv';
+      row.auditorChildId = 'cs-419-au';
+    }, { ids: ['41920'] });
+    const cancelled = await runtime.cancelIssue(dir, '41920', null);
+    assert.equal(cancelled.ok, true, `cancel 要成功：${JSON.stringify(cancelled)}`);
+    assert.deepEqual(stopped.sort(), ['cs-419-au', 'cs-419-impl', 'cs-419-rv'], '三个会话都要打断，不只是实现者');
+    assert.match(String(cancelled.text), /审校\/审计指针已清/, '回执要交代审校/审计会话也被打断、指针已清');
+    const after = await getIssue(dir, '41920');
+    assert.equal(String(after.reviewerChildId ?? ''), '', 'reviewerChildId 要清空');
+    assert.equal(String(after.auditorChildId ?? ''), '', 'auditorChildId 要清空');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
