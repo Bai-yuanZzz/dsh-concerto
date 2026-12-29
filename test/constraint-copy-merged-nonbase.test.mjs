@@ -224,7 +224,7 @@ test('#427 ⑨ 并过 origin/main、主干随后被重写 → PASS（第二父�
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-// #427 ⑩：远端单分支头被并进来 → FAIL，证据点名叫出那条 ref（且排在 subject 之前）。
+// #427 ⑩：远端单分支头被并进来 → FAIL，证据点名叫出那条 ref（整条证据不超 `MAX_EVIDENCE`）。
 test('#427 ⑩ 第二父是 refs/remotes/origin/issue-99 → FAIL，证据点名那条 ref', () => {
   const dir = newRepo();
   try {

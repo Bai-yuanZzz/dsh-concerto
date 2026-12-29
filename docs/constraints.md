@@ -61,7 +61,8 @@
 判据上线前就建好、里面早就混进兄弟 merge、冲突也解过的老副本，只要那条兄弟分支**此刻还有 ref 指着那笔第二父**
 （`refs/heads/issue-*` / `refs/remotes/origin/issue-*`），一样会被拦成 `CONSTRAINT_FAILED`。
 撞上了就按上面「判 FAIL 怎么解」办 —— 副本里 `git reset --hard <主干 tip>`（自己那笔提交 `git cherry-pick` 回来）、
-或 `git revert -m 1 <merge sha>` 把抄进来的兄弟 commit 反掉，然后只从 `origin/main` 追主干。
+或 `git revert -m 1 <merge sha>` 把抄进来的兄弟 commit 反掉，然后只从主干追（`git merge origin/main`，
+本地合并模式下本地 `main` 领先时 `git merge main` 同样合法）。
 反过来，那条分支早被删掉、或被 force-push 重建到别处，当时并的是哪张单从当前 ref 集合里已经认不出来，判据只能**放行**
 （见下面「已知上限」）。它认的是「此刻谁指着那笔第二父」，不是「当时并了谁」—— 祖先关系只是快路径，不是判据本身。
 **不要**用 `skipAudit` 跳过这一条：它守的是「副本只从主干长出去」这个前提，跳过去，合并那一刻的冲突与重审一分都不少。
