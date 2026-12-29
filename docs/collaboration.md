@@ -338,6 +338,12 @@
    落账时 PR 还不存在，PR 身份落账后（`submitPrForIssue` / `code_op pr` / watcher 建 PR）补触发一次回写，幂等仍由
    marker 保证。未绑定 PR 的 issue 零 gh 调用、原行为不变。
 
+`prMode` 下副本基座取**远端默认分支**（`origin/HEAD` 指的那条，经 `git fetch` 刷新），不取本地 `main`：
+合并发生在 GitHub 侧，本地 `main` 只在有人手动 ff 时前进，从它开副本会系统性落后 `origin/main`，副本缺的
+正好是它要复用的那部分代码，到合并时才以冲突形式暴露（#424）。抓不到远端（本地仓 / 没有 origin / 离线）
+就回落本地 HEAD —— 但派单回执要写明基座来历与落后几个提交（「基座 f5dcd17；本地 HEAD 落后 origin/main 3 个提交」），
+比不了（没有远端跟踪分支）就写「无远端跟踪分支可比」，不编数字。抓取在派单主链上，带超时且失败不抛。
+
 `prMode=false`（默认）路径与旧行为完全一致。
 
 ## 8. 管理者合并 PR 五步
