@@ -8,8 +8,9 @@
 
 ## `copy-merged-nonbase-branch`：副本里别并兄弟 issue 分支
 
-**挡什么。** 副本历史里出现一个 merge，而它的第二父（被并进来的那一侧）不在主干上 —— 典型形状是
-「#421 的副本里 `git merge issue-420`」。合并闸与 CI 对兄弟单走的是 **squash**：同一份内容在主干上只有一个
+**挡什么。** 副本历史里出现一个 merge，而它的第二父（被并进来的那一侧）是**兄弟单分支的头** —— 即
+`refs/heads/issue-*` / `refs/remotes/origin/issue-*` 里的某一条（典型形状：「#421 的副本里 `git merge issue-420`」）。
+合并闸与 CI 对兄弟单走的是 **squash**：同一份内容在主干上只有一个
 新 sha，副本里却带着兄弟单的**原始 commit**。两条历史不同源，合并时同一片代码被当成两笔独立改动，
 `git merge origin/main` 必撞冲突（#421 实测冲突了三个文件）；解完冲突 sha 又变，审校结论被 `REVIEW_STALE`
 判失效，还得重审一遍。一张单平白多出「解冲突 + 重审」两步 —— 而在「副本只从主干长出去」的前提下这两步根本不该存在。
@@ -28,6 +29,18 @@
 `origin/<名>` 与 `<名>` 都在时取**较新**的那个（用 `is-ancestor` 判谁旧），两边已分叉判不出就整轮 UNKNOWN ——
 本地合并模式下 `main` 领先 `origin/main` 是常态，拿旧的那份判会把「副本追本地主干」误报成并兄弟单。证据里点名比对的是哪个 ref 与它的 sha。
 
+**兄弟单按 `issue-*` 登记集合认，祖先关系只作快路径（#427 口径改锚点）。** 每个非第一父先跑
+`git merge-base --is-ancestor <第二父> <主干 tip>`：成立就直接通过（主干上已有的提交，正常追主干）。
+**不成立时不再直接判命中** —— squash 仓里「第二父是主干祖先」不是不变量：`git merge origin/main` 那一刻它成立，
+主干随后被 squash 重写/推进，那笔快照就成了**没谁指着的游离提交**，按祖先关系判会把每次正常追主干都误杀
+（#427 CI 红就是这个形状）。改成看**谁指着那个 sha**（`git for-each-ref`）：
+
+- 指着它的是别的 `issue-*` 单分支头 → FAIL，证据点名叫出那条 ref（`refs/heads/issue-98` / `refs/remotes/origin/issue-99`）；
+- 指着它的是**别的活 ref**（`refs/heads`、`refs/remotes` 下非 `issue-*`）→ 认不出这是什么分支，整轮 UNKNOWN，不猜；
+- 没有任何 ref 指着它 → 历史快照（老主干 / 自己早先的合并头），不是兄弟单，放行。
+
+本单自己的分支（副本目录名 `issue-<号>`、当前检出分支）不算兄弟单，别拿自己判自己。
+
 **判 FAIL 怎么解。** 缺前置就**等它先合主干**，别把兄弟单分支并进副本：要它的代码就等它进 `origin/main`
 之后 `git merge origin/main`，或者在本单里自己把那部分重写一遍。已经并进去了：
 
@@ -44,16 +57,20 @@
 或 `git revert -m 1 <merge sha>` 把抄进来的兄弟 commit 反掉，然后只从 `origin/main` 追主干。
 **不要**用 `skipAudit` 跳过这一条：它守的是「副本只从主干长出去」这个前提，跳过去，合并那一刻的冲突与重审一分都不少。
 
-**为什么不会误伤正常副本。** 它只拦「非主干 tip 祖先的 merge 父」。正常副本里 merge 的第二父只有两类：
-主干 tip 本身（`git merge origin/main`）与主干上已有的提交，两类都是祖先；追主干的 `--ff-only`、rebase、
+**为什么不会误伤正常副本。** 它只拦「指向兄弟单分支头的 merge 父」。正常副本里 merge 的第二父只有两类：
+主干 tip 本身（`git merge origin/main`）与主干上已有的提交，两类都走快路径；追主干的 `--ff-only`、rebase、
 cherry-pick 根本不产生 merge commit。
 
 **已知上限（写清，免得下一个人对着一片红猜）。**
 
-- 分支里合并过一笔**已过时**的主干快照（远端被重写、那笔快照被 squash 掉）时，那笔 merge 的第二父不在当前主干的
-  祖先里，照样判 FAIL。这不是误报而是真上限：先 `git log --graph --merges` 看形状，能 rebase 掉那笔 merge 就
-  rebase 再追主干；历史确实不能动（已推远端且后续提交要保住）就人工确认后 `code_merge skipAudit=true`（账本留痕）。
-  上面那句「别 `skipAudit`」针对的是「抄了兄弟单、形状还能改」，这里的前提是形状已经改不动 —— 两回事。
-- 只判「第二父在不在主干」，不判内容是否重复：squash 之后再用 cherry-pick / rebase 把兄弟单抄进来的形态看不出
+- 合并过一笔**已过时**的主干快照（远端被重写、那笔快照被 squash 掉、也没有 ref 指着它）时**放行**：按形状它确实不是
+  兄弟单，代价是「并了过时主干」这类冲突要留到下一次真并主干时由 git 自己撞出来。这条是 #427 有意选的取舍 ——
+  换成判 FAIL，squash 仓里每次 `merge origin/main` 之后主干一动就把全仓冻结成 FAIL/UNKNOWN（#426 那类冻结）。
+- 认不出的活分支（`feature-x` 之类）判 **UNKNOWN 而非 FAIL**：判据只说「判不出它是什么」，要人工看一眼。
+  `git log -1 --graph <sha>` 认清来源：是兄弟单就照样 rebase 掉那笔 merge；不是就人工确认后
+  `code_merge skipAudit=true`（账本留痕）。上面「别 `skipAudit`」那句针对的是「抄了兄弟单、形状还能改」，两回事。
+- 第二父的 sha 不在本仓（浅克隆）同样判 UNKNOWN，先 `git fetch --unshallow` 或 `git fetch origin` 补齐历史 ——
+  看不到的提交不能当「没人指着它」放行。
+- 只判「第二父指向谁」，不判内容是否重复：squash 之后再用 cherry-pick / rebase 把兄弟单抄进来的形态看不出
   （那是另一类事故，靠 patch-id 与审校发现）。
-- 不判上游 fork 分支：第二父在任意一支主干上即通过。
+- 不判上游 fork 分支：第二父在任意一支主干上即通过（走了快路径）。
