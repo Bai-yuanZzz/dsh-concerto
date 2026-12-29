@@ -1,6 +1,6 @@
 # #414 已推送的单被清掉分支后再派单：现场、机制与判据
 
-> 行号按本单提交 `bb1f946` 取（本单最后一次改动 lib/concerto-worktree.js 与 lib/tools-concerto-dispatch.js 的提交）。main 上这些行号对不上 —— 本单改过被引用的文件。
+> 行号按本单提交 `6de9a4f` 取（三审整改那次提交：lib/concerto-worktree.js、lib/concerto-store.js、lib/concerto-dispatch-bind.js 都在这里改完）。main 上这些行号对不上 —— 本单改过被引用的文件。
 
 ## 现场（#403，真实仓库）
 
