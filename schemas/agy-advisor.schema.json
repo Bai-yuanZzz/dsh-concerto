@@ -1,0 +1,117 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "concerto/agy-advisor.schema.json",
+  "title": "agy 只读方案顾问输出",
+  "description": "顾问输出契约。字段与 Concerto 施工单/任务包一一对齐：objective/contracts/constraints/acceptance 是任务包要素，plan_steps 落 issue 的「## 怎么做」，touched_paths 落写域，out_of_scope_paths 落「不在写域」。additionalProperties=false：多一个字段就算违约，schema 即唯一定义。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "verdict",
+    "summary",
+    "premise_issues",
+    "objective",
+    "plan_steps",
+    "touched_paths",
+    "out_of_scope_paths",
+    "contracts",
+    "constraints",
+    "acceptance",
+    "risks",
+    "alternatives",
+    "evidence",
+    "open_questions"
+  ],
+  "properties": {
+    "verdict": {
+      "type": "string",
+      "description": "APPROVE=方案可开工；REVISE_PREMISE=前提/需求有错，先改前提（不是改措辞）；REJECT=方案不成立，换路子。",
+      "enum": ["APPROVE", "REVISE_PREMISE", "REJECT"]
+    },
+    "summary": {
+      "type": "string",
+      "minLength": 1,
+      "description": "结论一到三句，不复述问题、不客套。"
+    },
+    "premise_issues": {
+      "type": "array",
+      "description": "前提层面的错漏，逐条写「哪个假设不成立、为什么不成立」。verdict 非 APPROVE 时必须非空。",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "objective": {
+      "type": "string",
+      "minLength": 1,
+      "description": "这一步要达成什么（任务包 objective）。与提问者原话不一致时要写明差异。"
+    },
+    "plan_steps": {
+      "type": "array",
+      "minItems": 1,
+      "description": "可直接粘进 issue 的「## 怎么做」：按施工顺序的步骤，每步写到文件级。",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "touched_paths": {
+      "type": "array",
+      "description": "写域：要读/要改的仓库相对路径或 glob，同时充当任务包 source_paths。",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "out_of_scope_paths": {
+      "type": "array",
+      "description": "明确不碰的路径及理由（落 issue 的「不在写域」）。",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "reason"],
+        "properties": {
+          "path": { "type": "string", "minLength": 1 },
+          "reason": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "contracts": {
+      "type": "array",
+      "description": "契约/接口边界：函数签名、入参出参、错误码、不可破坏的不变量。",
+      "items": { "type": "string" }
+    },
+    "constraints": {
+      "type": "array",
+      "description": "硬约束（不许做什么）：零新依赖、不许改某目录、必须走真实进程边界等。",
+      "items": { "type": "string" }
+    },
+    "acceptance": {
+      "type": "array",
+      "description": "验收标准：机器门命令 + 人工判据，逐条可断言。",
+      "items": { "type": "string" }
+    },
+    "risks": {
+      "type": "array",
+      "minItems": 2,
+      "description": "失败边界：至少两条「什么情况下这个方案会烂掉/出事」，不是「注意风险」这种空话。",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "alternatives": {
+      "type": "array",
+      "minItems": 1,
+      "description": "备选方案：至少一条，写清取舍（选它要付什么代价）。",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "evidence": {
+      "type": "array",
+      "minItems": 1,
+      "description": "代码实证：真实存在的仓库相对路径 + 行号 + 原文片段。凭印象写的一律不算。",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "quote"],
+        "properties": {
+          "path": { "type": "string", "minLength": 1 },
+          "line": { "type": "integer", "minimum": 1 },
+          "quote": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "open_questions": {
+      "type": "array",
+      "description": "只读视角下判不了、必须问用户的问题。没有就留空数组，不要凑。",
+      "items": { "type": "string" }
+    }
+  }
+}
