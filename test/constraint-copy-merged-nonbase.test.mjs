@@ -107,45 +107,248 @@ test('#422 ④ 并过 origin/main 之后又并兄弟单 → 仍 FAIL（追主干
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-// ⑬⑭：CI 上的 HEAD 不是副本分支头，是 GitHub 套在分支外面造的 PR 合成 merge
-// （parent1 = 主干 tip、parent2 = 分支头）。判据必须判分支自己的历史，不能把外层那层 merge 当历史。
-test('#422 ⑬ PR 合成 merge 套在分支外（parent1 = 主干 tip）→ PASS（CI 形状不许误判）', () => {
+// #427 ⑤：副本零自有提交、上来就 `git merge --no-ff issue-<兄弟单>`。旧实现见「HEAD 是 merge 且第一父在主干上」
+// 就当它是 CI 套在分支外面的合成 merge，改判 HEAD^2 —— 这一形状正好被跳过（#427 漏判的真形状）。
+test('#427 ⑤ 副本零自有提交、直接并兄弟单 → FAIL（旧实现漏判的形状）', () => {
   const dir = newRepo();
   try {
-    git(dir, 'checkout', '-q', '-b', 'issue-b');
-    commit(dir, 'f1', 'f1.txt');
+    git(dir, 'checkout', '-q', '-b', 'issue-a');
+    commit(dir, 'a', 'a.txt');
     git(dir, 'checkout', '-q', 'main');
-    commit(dir, 'b2', 'b2.txt');
-    // 主干停在 b2 不动，检出 b2 造合成 merge：分支头永远不是主干祖先（正是每次 PR CI 的形状）
-    git(dir, 'checkout', '-q', '--detach', 'main');
-    git(dir, 'merge', '--no-ff', '-q', '-m', 'Merge pull request #113 from o/issue-b', 'issue-b');
-
-    const res = run(dir);
-    assert.equal(res.verdict, 'PASS', JSON.stringify(res));
-    assert.equal(res.hits.filter((h) => h.id === ID).length, 0, JSON.stringify(res.hits));
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-});
-
-test('#422 ⑭ 合成 merge 套着的分支历史里混了兄弟 merge → 仍 FAIL，且只指兄弟那条', () => {
-  const dir = newRepo();
-  try {
-    git(dir, 'checkout', '-q', '-b', 'issue-x');
-    commit(dir, 'x', 'x.txt');
-    git(dir, 'checkout', '-q', '-b', 'issue-b', 'main');
-    commit(dir, 'f1', 'f1.txt');
-    git(dir, 'merge', '--no-ff', '-q', '-m', 'merge issue-x', 'issue-x');
-    const sibling = git(dir, 'rev-parse', 'HEAD');
-    git(dir, 'checkout', '-q', 'main');
-    commit(dir, 'b2', 'b2.txt');
-    git(dir, 'checkout', '-q', '--detach', 'main');
-    git(dir, 'merge', '--no-ff', '-q', '-m', 'Merge pull request #113 from o/issue-b', 'issue-b');
-    const wrapper = git(dir, 'rev-parse', 'HEAD');
+    git(dir, 'checkout', '-q', '-b', 'issue-b'); // 分支头就是主干 tip，自己一笔提交都没有
+    git(dir, 'merge', '--no-ff', '-q', '-m', 'merge issue-a', 'issue-a');
 
     const res = run(dir);
     assert.equal(res.verdict, 'FAIL', JSON.stringify(res));
     const hits = res.hits.filter((h) => h.id === ID);
-    assert.equal(hits.length, 1, `只报兄弟那一处，合成 merge 那次不算：${JSON.stringify(res.hits)}`);
-    assert.ok(hits[0].evidence.includes(sibling.slice(0, 12)), hits[0].evidence);
-    assert.ok(!hits[0].evidence.includes(wrapper.slice(0, 12)), `证据不许指合成 merge：${hits[0].evidence}`);
+    assert.equal(hits.length, 1, JSON.stringify(res.hits));
+    assert.match(hits[0].evidence, /比对的是主干 main/, '证据要点名比对的是哪个主干 ref');
+    assert.match(hits[0].evidence, /「a」/, '证据要点名被并进来的那笔提交');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// #427 ⑥：本地合并模式下 `main` 领先 `origin/main` 是常态（squash 只在远端发生）。
+// 旧实现远程优先，拿旧的那份 origin/main 当主干 tip，会把「副本追本地主干」误报成并兄弟单。
+test('#427 ⑥ 本地 main 领先 origin/main、副本 merge 本地 main → PASS', () => {
+  const dir = newRepo();
+  try {
+    git(dir, 'update-ref', 'refs/remotes/origin/main', 'HEAD'); // origin/main 停在 init
+    git(dir, 'checkout', '-q', '-b', 'issue-b');
+    commit(dir, 'b', 'b.txt');
+    git(dir, 'checkout', '-q', 'main');
+    commit(dir, 'c', 'c.txt'); // 只在本地主干上
+    git(dir, 'checkout', '-q', 'issue-b');
+    git(dir, 'merge', '--no-ff', '-q', '-m', 'merge main', 'main');
+
+    const res = run(dir);
+    assert.equal(res.verdict, 'PASS', JSON.stringify(res));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// #427 ⑦：同一分支的两个 ref 各有独占提交（远端被重写 / 本地 rebase 过）时判不出主干 tip ——
+// 真有 merge 要判时宁可整轮 UNKNOWN（合并闸按 CONSTRAINT_UNVERIFIED 拒），也不随手挑一个继续判。
+test('#427 ⑦ origin/main 与 main 已分叉、副本里有兄弟 merge → UNKNOWN（判不了 ≠ 通过）', () => {
+  const dir = newRepo();
+  try {
+    git(dir, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+    git(dir, 'checkout', '-q', '-b', 'remote-side');
+    commit(dir, 'r', 'r.txt');
+    git(dir, 'update-ref', 'refs/remotes/origin/main', 'HEAD'); // 远端侧前进了
+    git(dir, 'checkout', '-q', 'main');
+    commit(dir, 'c', 'c.txt'); // 本地侧也前进了：两边分叉
+    git(dir, 'checkout', '-q', '-b', 'issue-a');
+    commit(dir, 'a', 'a.txt');
+    git(dir, 'checkout', '-q', '-b', 'issue-b', 'main');
+    git(dir, 'merge', '--no-ff', '-q', '-m', 'merge issue-a', 'issue-a');
+
+    const res = run(dir);
+    assert.equal(res.verdict, 'UNKNOWN', JSON.stringify(res));
+    assert.match(String(res.reason ?? ''), /已分叉/, JSON.stringify(res));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// #427 ⑧：同样的主干 ref 分叉，但副本零 merge commit —— 这条判据无事可判。
+// 旧顺序（先解析主干 tip 再取区间）把它也判成 UNKNOWN，于是一处 ref 分叉冻结全部单的合并（#426 审校中危）。
+test('#427 ⑧ origin/main 与 main 已分叉、副本零 merge → PASS（无事可判就放行）', () => {
+  const dir = newRepo();
+  try {
+    git(dir, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+    git(dir, 'checkout', '-q', '-b', 'remote-side');
+    commit(dir, 'r', 'r.txt');
+    git(dir, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+    git(dir, 'checkout', '-q', 'main');
+    commit(dir, 'c', 'c.txt');
+    git(dir, 'checkout', '-q', '-b', 'issue-b');
+    commit(dir, 'b', 'b.txt'); // 只有自己一笔提交，没有 merge commit
+
+    const res = run(dir);
+    assert.equal(res.verdict, 'PASS', JSON.stringify(res));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// #427 ⑨：本单要修的现场。副本 `git merge origin/main` 之后，主干（squash 仓）被重写/被快进到别处，
+// 那笔快照于是不再是新主干的祖先 —— 但它**没有任何活分支指着**，它不是兄弟单，不许判 FAIL。
+// 「兄弟单」用 `issue-*` 登记集合认，祖先关系只是快路径（squash 仓里祖先关系不是不变量）。
+test('#427 ⑨ 并过 origin/main、主干随后被重写 → PASS（第二父是老主干快照，不是活分支）', () => {
+  const dir = newRepo();
+  try {
+    const initSha = git(dir, 'rev-parse', 'HEAD');
+    commit(dir, 'm1', 'm1.txt');
+    const oldMain = git(dir, 'rev-parse', 'HEAD');
+    git(dir, 'update-ref', 'refs/remotes/origin/main', oldMain);
+    git(dir, 'checkout', '-q', '-b', 'issue-b', initSha); // 副本从 init 长出去，主干已前进一步
+    commit(dir, 'b', 'b.txt');
+    git(dir, 'merge', '--no-ff', '-q', '-m', 'merge origin/main', 'origin/main');
+    assert.equal(git(dir, 'rev-list', '--merges', '--count', `${initSha}..HEAD`), '1', '前置：副本里真有一笔并主干的 merge');
+    // 主干被 squash 重写：从 init 重新长出一条历史，旧快照 oldMain 不在新主干祖先里
+    git(dir, 'checkout', '-q', '--detach', 'main');
+    git(dir, 'reset', '-q', '--hard', initSha);
+    commit(dir, 'm3', 'm3.txt');
+    const newMain = git(dir, 'rev-parse', 'HEAD');
+    git(dir, 'update-ref', 'refs/heads/main', newMain);
+    git(dir, 'update-ref', 'refs/remotes/origin/main', newMain);
+    git(dir, 'checkout', '-q', 'issue-b');
+    // 前提：老快照既不是新主干祖先，也没有任何 ref 指着它
+    assert.throws(() => git(dir, 'merge-base', '--is-ancestor', oldMain, newMain));
+    assert.equal(git(dir, 'for-each-ref', '--format=%(refname)', oldMain), '');
+
+    const res = run(dir);
+    assert.equal(res.verdict, 'PASS', JSON.stringify(res));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// #427 ⑩：远端单分支头被并进来 → FAIL，证据点名叫出那条 ref（且排在 subject 之前）。
+test('#427 ⑩ 第二父是 refs/remotes/origin/issue-99 → FAIL，证据点名那条 ref', () => {
+  const dir = newRepo();
+  try {
+    git(dir, 'checkout', '-q', '--detach', 'main');
+    commit(dir, 'x', 'x.txt');
+    git(dir, 'update-ref', 'refs/remotes/origin/issue-99', 'HEAD');
+    git(dir, 'checkout', '-q', 'main');
+    git(dir, 'checkout', '-q', '-b', 'issue-b');
+    commit(dir, 'b', 'b.txt');
+    git(dir, 'merge', '--no-ff', '-q', '-m', 'merge sibling', 'origin/issue-99');
+
+    const res = run(dir);
+    assert.equal(res.verdict, 'FAIL', JSON.stringify(res));
+    const hits = res.hits.filter((h) => h.id === ID);
+    assert.equal(hits.length, 1, JSON.stringify(res.hits));
+    assert.ok(hits[0].evidence.includes('refs/remotes/origin/issue-99'), hits[0].evidence);
+    assert.ok(hits[0].evidence.indexOf('refs/remotes/origin/issue-99') < 80, `ref 要落在前 80 字内：${hits[0].evidence}`);
+    assert.ok(hits[0].evidence.indexOf('refs/remotes/origin/issue-99') < hits[0].evidence.indexOf('「'),
+      `ref 要排在 subject 之前：${hits[0].evidence}`);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// #427 ⑪：既不是主干祖先、也不在 issue-* 登记集合里的活分支 —— 判不出它是什么，宁可 UNKNOWN。
+test('#427 ⑪ 第二父是认不出的活分支（feature-x）→ UNKNOWN（判不了 ≠ 通过）', () => {
+  const dir = newRepo();
+  try {
+    git(dir, 'checkout', '-q', '-b', 'feature-x');
+    commit(dir, 'x', 'x.txt');
+    git(dir, 'checkout', '-q', '-b', 'issue-b', 'main');
+    commit(dir, 'b', 'b.txt');
+    git(dir, 'merge', '--no-ff', '-q', '-m', 'merge feature-x', 'feature-x');
+
+    const res = run(dir);
+    assert.equal(res.verdict, 'UNKNOWN', JSON.stringify(res));
+    assert.match(String(res.reason ?? ''), /判不出它是什么/, JSON.stringify(res));
+    assert.match(String(res.reason ?? ''), /feature-x/, JSON.stringify(res));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// #427 ⑫：本地单分支头（没有远端）同样按登记集合认出来 → FAIL，证据点名 refs/heads/issue-98。
+test('#427 ⑫ 第二父是 refs/heads/issue-98（本地单分支）→ FAIL，证据点名那条 ref', () => {
+  const dir = newRepo();
+  try {
+    git(dir, 'checkout', '-q', '-b', 'issue-98');
+    commit(dir, 'x', 'x.txt');
+    git(dir, 'checkout', '-q', '-b', 'issue-b', 'main');
+    commit(dir, 'b', 'b.txt');
+    git(dir, 'merge', '--no-ff', '-q', '-m', 'merge issue-98', 'issue-98');
+
+    const res = run(dir);
+    assert.equal(res.verdict, 'FAIL', JSON.stringify(res));
+    const hits = res.hits.filter((h) => h.id === ID);
+    assert.equal(hits.length, 1, JSON.stringify(res.hits));
+    assert.ok(hits[0].evidence.includes('refs/heads/issue-98'), hits[0].evidence);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// #427 ⑬：CI（`ci.yml` 的 `pull_request` checkout 没传 ref）检出的不是分支头，而是 GitHub 造的合成 merge
+// `refs/pull/N/merge`：第一父 = 主干 tip、第二父 = PR 头，`actions/checkout` 把它留在 `refs/remotes/pull/N/merge`。
+// 它与 ⑤ 的形状**一模一样**（第一父同样是主干 tip），唯一的区别是只有那条 pull ref 指着它 ——
+// 那是宿主检出的外壳，不是「副本并了谁」，拿它判等于把 PR 自己的头当兄弟单
+// （#427 第二次 CI 红就是这么来的：`merge f1611c70 并入的 383053c8c111 是兄弟单分支 refs/remotes/origin/issue-427 的头`）。
+test('#427 ⑬ CI 的合成 merge 外壳（HEAD 游离、第一父=主干 tip）→ PASS，不把 PR 自己的头当兄弟单', () => {
+  const dir = newRepo();
+  try {
+    git(dir, 'checkout', '-q', '-b', 'issue-427');
+    commit(dir, 'p', 'p.txt');
+    const prHead = git(dir, 'rev-parse', 'HEAD');
+    git(dir, 'update-ref', 'refs/remotes/origin/issue-427', prHead);
+    const mainSha = git(dir, 'rev-parse', 'main');
+    git(dir, 'update-ref', 'refs/remotes/origin/main', mainSha);
+    // GitHub 在主干上造外壳：第一父 = 主干 tip、第二父 = PR 头，检出点落在外壳上
+    git(dir, 'checkout', '-q', 'main');
+    git(dir, 'merge', '--no-ff', '-q', '-m', 'Merge pull request #119', 'refs/remotes/origin/issue-427');
+    const shell = git(dir, 'rev-parse', 'HEAD');
+    git(dir, 'reset', '-q', '--hard', mainSha); // 本地主干退回 tip：外壳不被任何本地分支指着（CI 就是这样）
+    git(dir, 'update-ref', 'refs/remotes/pull/119/merge', shell); // actions/checkout 检出的就是这条 ref
+    git(dir, 'checkout', '-q', '--detach', shell);
+    // 前置：这就是那笔外壳 —— 第一父是主干 tip、宿主用 refs/remotes/pull/119/merge 指着它、第二父是 PR 头
+    assert.equal(git(dir, 'rev-parse', 'HEAD^1'), mainSha, '前置：外壳第一父就是主干 tip');
+    assert.equal(git(dir, 'for-each-ref', '--format=%(refname)', '--points-at', shell), 'refs/remotes/pull/119/merge',
+      '前置：只有宿主写的 pull ref 指着外壳');
+    assert.equal(git(dir, 'rev-parse', 'HEAD^2'), prHead, '前置：外壳第二父是 PR 头');
+
+    const res = run(dir);
+    assert.equal(res.verdict, 'PASS', JSON.stringify(res));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// #427 ⑭：外壳识别不许把真案子放过 —— 普通 merge（第一父不是主干 tip）、并的是兄弟单分支头，HEAD 在本单分支上，
+// 照样 FAIL。它守的是「跳过 HEAD 自己那一笔」不能只看形状：真正把外壳与 ⑤ 分开的是 `refs/pull/*/merge`。
+test('#427 ⑭ 第一父 ≠ 主干 tip 的普通 merge 并了 issue-* → 仍 FAIL', () => {
+  const dir = newRepo();
+  try {
+    git(dir, 'checkout', '-q', '-b', 'issue-98');
+    commit(dir, 'x', 'x.txt');
+    git(dir, 'checkout', '-q', '-b', 'issue-b', 'main');
+    commit(dir, 'b', 'b.txt');
+    git(dir, 'merge', '--no-ff', '-q', '-m', 'merge issue-98', 'issue-98');
+    assert.notEqual(git(dir, 'rev-parse', 'HEAD^1'), git(dir, 'rev-parse', 'main'), '前置：第一父不是主干 tip');
+
+    const res = run(dir);
+    assert.equal(res.verdict, 'FAIL', JSON.stringify(res));
+    const hits = res.hits.filter((h) => h.id === ID);
+    assert.equal(hits.length, 1, JSON.stringify(res.hits));
+    assert.ok(hits[0].evidence.includes('refs/heads/issue-98'), hits[0].evidence);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// #427 ⑮：外壳的第一父是「造外壳那一刻的主干 tip」。主干在 workflow 跑起来之前又前进了一步（别的单合进去了），
+// 第一父就是**旧** tip —— 判据不能因此认不出外壳而重新红一遍，按祖先关系判即可。
+test('#427 ⑮ 外壳第一父是旧主干 tip（主干已前进）→ 仍 PASS', () => {
+  const dir = newRepo();
+  try {
+    git(dir, 'checkout', '-q', '-b', 'issue-427');
+    commit(dir, 'p', 'p.txt');
+    git(dir, 'update-ref', 'refs/remotes/origin/issue-427', 'HEAD');
+    const oldMain = git(dir, 'rev-parse', 'main');
+    git(dir, 'update-ref', 'refs/remotes/origin/main', oldMain);
+    git(dir, 'checkout', '-q', 'main');
+    git(dir, 'merge', '--no-ff', '-q', '-m', 'Merge pull request #120', 'refs/remotes/origin/issue-427');
+    const shell = git(dir, 'rev-parse', 'HEAD');
+    git(dir, 'reset', '-q', '--hard', oldMain);
+    git(dir, 'update-ref', 'refs/remotes/pull/120/merge', shell);
+    commit(dir, 'm2', 'm2.txt'); // 主干又前进一步：外壳第一父成了旧 tip
+    git(dir, 'update-ref', 'refs/remotes/origin/main', git(dir, 'rev-parse', 'HEAD'));
+    git(dir, 'checkout', '-q', '--detach', shell);
+    assert.equal(git(dir, 'rev-parse', 'HEAD^1'), oldMain, '前置：外壳第一父是旧主干 tip');
+    assert.equal(git(dir, 'rev-parse', 'origin/main'), git(dir, 'rev-parse', 'main'), '前置：主干 tip 已前进');
+
+    const res = run(dir);
+    assert.equal(res.verdict, 'PASS', JSON.stringify(res));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
