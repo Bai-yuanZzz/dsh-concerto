@@ -662,10 +662,10 @@ node scripts/migrate-issues-to-github.mjs --work <仓库根> --json             
 | `startedAt` / `endedAt` | 派发端 / 结算端 | ISO；未结束时 `endedAt:null` |
 | `status` | 结算端 | **执行事实**：`running`/`done`/`failed`/`unknown` |
 | `exitCode` | 结算端 | `number|null`：取结束事件的 `info.exitCode`（CLI 执行器的 `end` 带它，见 `lib/adapters/cli.js`）；in-process 会话没有退出码，就是 null |
-| `verdict` | 结算端 | **审校结论**：`PASS`/`FAIL`/`null`，只对 reviewer/auditor 有意义；解析走现成的 `parseVerdict`（`lib/concerto-review-parse.js:34`） |
+| `verdict` | 结算端 | **审校结论**：`PASS`/`FAIL`/`null`，只对 reviewer/auditor 有意义（实现者的报告不解析，里面出现 `VERDICT:` 也不记，`status` 照样是 `done`）；解析走现成的 `parseVerdict`（`lib/concerto-review-parse.js:34`） |
 | `promptSha256` / `reportSha256` | 派发端 / 结算端 | 各 8 位十六进制前缀，用途是「同一份任务书/同一份报告」比对，**不承担防篡改** |
 | `artifacts` | 结算端 | 字符串数组。今天只有实现者结算写 `git status --porcelain` 抽出的**仓库相对路径** |
-| `stderrTail` | 结算端 | 截断到 4KB 的尾巴：失败原因 + 调用方的说明（截的是尾巴，所以失败原因在前、细节在后） |
+| `stderrTail` | 结算端 | 截断到 4KB 的尾巴：失败原因 + 调用方的说明（截的是尾巴，所以失败原因在前、细节在后）；`status:'unknown'` 时结算端自己补一句「报告里没有可解析的 `VERDICT:` 行」—— 这份记录是读侧唯一能看到的证据，不许空着 |
 
 - **两个写者，字段所有权写死**：派发端在拿到 `childId` 之后建文件（`status:'running'`、`endedAt:null`），结算端补后半段。写盘是「读-改-写 + 同目录 tmp→rename」（复用 `lib/fs-lock.js` 的 `writeFileAtomicAsync`）：**补写永远保留对方那半**，谁覆盖谁写在 `START_OWNED` / `SETTLE_OWNED` 里，调用方不能自由拼。派发被闸拒 / `CAPS_MISSING` / `TOO_MANY_GROUPS` 时**不建**文件 —— 没发生的事不留痕。
 - **`status` 与 `verdict` 是两件事**：前者是执行事实（跑完没跑完、崩没崩），后者是审校结论。报告里没有 `VERDICT:` 行 ⇒ `verdict:null` 且 `status:'unknown'`（「没结论」），与 `status:'failed'`（「崩了」）**不许合并**。结算时读不到台账、结论没落账这类**台账侧**事实进 `stderrTail`，不改 `status`。
