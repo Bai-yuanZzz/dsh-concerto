@@ -56,6 +56,10 @@
  * lib/concerto-dispatch-send.js` 后跑本文件 → ⑪⑫⑬ 三条全红，原文
  * 「副本仍停在旧基座 e79015a045（主干已到 456db40817）」。反证：把 `baseDriftCheck` 开头改成
  * `return { ok:true }` → 同样三条红（⑬ 甚至放行起会话）。判据掉一条，这三条一起响。
+ *
+ * ⑪⑫ 的红证（#445 审校中危 1）：只断 `/没有重建/` 是**零覆盖** —— `baseNote` 的正文本身就含这四个字，
+ * 把 `baseShiftNotice` 的分支条件改坏（`shift === 'kept'` → `'keptXX'`）它照样 pass。所以这里改断
+ * `baseShift` 这个**结构**字段的值 + 抬头字面量「副本基座没有重建」，并反向断「不许出现『基座移动了』」。
  */
 import './helpers/coordinate-home.mjs';
 import test from 'node:test';
@@ -589,6 +593,8 @@ test('#445 ⑪ main 前进后复用副本：干净且无本单提交 → 重置�
   assert.ok(existsSync(join(wt, 'main-ahead.txt')), '主干上的新文件必须出现在副本里');
   // 回执与正文都要说：回执是 `baseNote`/`worktreeBaseSha`，正文是那句「环境通告」（#438 的拼接点）。
   assert.match(String(res.baseNote ?? ''), /重置/, `回执应说明基座被重置：${JSON.stringify(res.baseNote)}`);
+  // 换了树就要让下游知道「讲哪一段通告」：判据是字段，不是文案前缀。
+  assert.equal(res.baseShift, 'moved', `真重置过就必须是 moved（下游按它选通告，不按措辞猜）：${JSON.stringify(res)}`);
   assert.equal(res.worktreeBaseSha, newHead, '回执要说出重建到了哪一笔，不是只让人去 git 里猜');
   // 回执正文那一行是 `copyBaseText(result)` 拼的：字段有了但没进回执等于没说。
   assert.ok(copyBaseText(res).includes(`重置到 ${newHead.slice(0, 10)}`),
@@ -597,6 +603,9 @@ test('#445 ⑪ main 前进后复用副本：干净且无本单提交 → 重置�
   assert.match(prompt, /环境通告/, `投给写者的正文必须带基座移动通告：${prompt}`);
   assert.ok(prompt.includes(oldHead.slice(0, 10)) && prompt.includes(newHead.slice(0, 10)),
     `通告要点名「从哪到哪」（${oldHead.slice(0, 10)} → ${newHead.slice(0, 10)}）：${prompt}`);
+  // 抬头也要对：换过树讲「移动了」那段，不许讲「没重建」那段（两段告警的是相反的事）。
+  assert.match(prompt, /副本基座移动了/, `换过树要讲「移动了」那一段：${prompt}`);
+  assert.doesNotMatch(prompt, /副本基座没有重建/, `换过树就不许讲「没重建」：${prompt}`);
 });
 
 test('#445 ⑫ main 前进但副本里有本单自己的提交 → 不重置，正文里明说没重建', async () => {
@@ -620,8 +629,12 @@ test('#445 ⑫ main 前进但副本里有本单自己的提交 → 不重置，�
   // 回执同样不许沉默：写者拿到「工作树 …」一句会以为自己在最新主干上。
   assert.match(String(res.baseNote ?? ''), /没有重建/, `回执应明说没重建：${JSON.stringify(res.baseNote)}`);
   assert.match(copyBaseText(res), /没有重建/, `回执正文必须带这句：${copyBaseText(res)}`);
+  assert.equal(res.baseShift, 'kept', `没重置必须是 kept（这是下游选哪段通告的唯一判据）：${JSON.stringify(res)}`);
   const prompt = seen.join('\n');
-  assert.match(prompt, /没有重建/, `没换树就必须明说「没有重建」（否则写者以为自己在最新主干上）：${prompt}`);
+  // 断抬头**字面量**，不断「没有重建」四个字：#445 审校实测，只断 /没有重建/ 时把分支条件改坏照样 pass
+  // （`baseNote` 正文自己也含这四个字 —— 那是零覆盖的假绿）。
+  assert.match(prompt, /副本基座没有重建/, `没换树就必须明说「没有重建」（否则写者以为自己在最新主干上）：${prompt}`);
+  assert.doesNotMatch(prompt, /基座移动了/, `树一个字都没动，就不许说「移动了」（写者会白重读一遍）：${prompt}`);
   assert.ok(prompt.includes(newHead.slice(0, 10)), `通告要点名主干已经到哪一笔：${prompt}`);
 });
 
