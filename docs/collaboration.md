@@ -789,3 +789,36 @@ node scripts/migrate-issues-to-github.mjs --work <仓库根> --json             
 - **查询**：`code_op op=jobs`（只读，参数 `issueId?`/`role?`/`status?`/`limit?` 默认 20），一行一个 job：`<jobId> <issue> <role> <executor> <status> <verdict> <耗时> <artifacts 数>`；没有记录返回「无」。
 - **已知上限**（`ponytail:` 注释在 `lib/concerto-jobs.js` 的 `findJobId`）：结算端按 `(issueId, role)` 找回自己的 job，取该单该角色最新一份还在 `running` 的。同单同角色真并发两个 job 时会归到最新那份；要精确就在 `markChild` 里存一个 `jobId` 字段、改查登记。
 - 本轮**不做**：argv 脱敏、job 的清理/轮转（`runtime/` 已有既有清理路径，将来一起做）、以及派单判定逻辑的任何改动（只在通过之后多写一个文件）。
+
+## 16. 注意力通道（#436）
+
+框架的默认姿态是「等人开口才动」：单子跑挂、审校判负、待合并区积起来了，只要没人先说话，这些事就一直躺在台账里。注意力通道是那一声 —— 事件由**发生方**在落账那一刻自己记下来，由**轮询**喊出去，喊不出去就靠**注入**兜底。
+
+落盘（一处在主工作区，副本里的事件也归到主仓，与信箱同一口径）：
+
+- `.Concerto/attention/events.jsonl`：一行一条 `{id, at, kind, subject, severity, reason}`，只追加。
+- `.Concerto/attention/acks.jsonl`：一行一条 `{id, state:'delivered'|'silent', at}`，标记「已喊过 / 已静默」。
+- 读侧只认 24 小时内的事件（文件不轮转，见 `lib/concerto-attention.js` 的 `ponytail:` 说明）。
+
+id 就是去重规则：`<kind>:<subject>:<10 分钟窗口>:<reason 摘要>`。
+
+- 同一 subject 同一状态在窗口内反复 raise → id 相同 → 只留一行，也只喊一次（喊过就进 acks，同一 id 不再进 pending）。
+- 状态变了（reason 变了）→ id 变了 → 这是新事实，允许再喊一声。所以「喊过且状态没变不喊第二次」与「状态变了要报」是同一个机制的两半。
+
+五类固定枚举，不做通用事件总线：
+
+| kind | 默认 severity | 抛点 | 状态 |
+| --- | --- | --- | --- |
+| `issue-failed` | high | `lib/concerto-dispatch-land.js` 的 `settleIssue`（`finalStatus === 'FAILED'`） | 已接 |
+| `review-failed` | high | `lib/concerto-review-record.js` 的 `recordReview`（`verdict === 'FAIL'`）—— 单个抛点覆盖 settle 与 set 两条路 | 已接 |
+| `merge-queue-nonempty` | low | `lib/tools-merge.js` 的 `action=pending` 非空分支 | 已接 |
+| `ci-failed` | low | 拿不到 CI 结论 | 留空，不接 |
+| `gate-unverified` | low | 判据闸判不了时 | 枚举留位，暂不接 |
+
+三个动作（都不新开进程、不新写投递通道）：
+
+- **喊**：`lib/watcher-poll.js` 的 tick 尾部（与 #431 的依赖唤醒同一位置）。**一个 tick 最多喊一次**：有 high 就只喊 high（立刻），没 high 才轮到低频摘要（10 分钟一次，与静默窗口同一个常量）。投递复用轮询器现成的 `deliver`（失败按 tickMs 退避，不做重试风暴，失败的**不 markDelivered**）。
+- **兜底**：`lib/preset.js` 的动态注入段。`attentionSectionText` 非空才出现，所以「没 pending 时整段不存在」；任意一次会话起来都会重报一次，直到投递成功或被 `markSilent`。
+- **静默**：`markSilent(ids)` —— 人工处置完不想再被念的时候用。
+
+失败语义（这一层自己不能成为新的失败点）：`raiseAttention` 永不抛，抛点在结算/审校/合并的收尾里，挡住正事比漏报更糟；读坏了当空（坏行跳过、不删文件）。测试见 `test/attention.test.mjs`。
