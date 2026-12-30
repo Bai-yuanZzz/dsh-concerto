@@ -60,6 +60,17 @@
  * ⑪⑫ 的红证（#445 审校中危 1）：只断 `/没有重建/` 是**零覆盖** —— `baseNote` 的正文本身就含这四个字，
  * 把 `baseShiftNotice` 的分支条件改坏（`shift === 'kept'` → `'keptXX'`）它照样 pass。所以这里改断
  * `baseShift` 这个**结构**字段的值 + 抬头字面量「副本基座没有重建」，并反向断「不许出现『基座移动了』」。
+ *
+ * #445 复审补的三条（通告里的「怎么办」以前是假话，而那段通告是直接投给写者当指令用的）：
+ *   ⑭ `kept`（副本里有本单自己的提交）时通告**不许**承诺「commit 后重派会自动重置」—— 重置分支只在
+ *      **副本零提交**时可达，`git commit` 一笔就让 `own ≥ 1`，照做永远不生效；
+ *   ⑮ 通告给的那条出口真能跑：脏工作区拒派 `WORKTREE_DIRTY` → `git stash` → 重派 → 结局 `moved`、
+ *      副本 HEAD 到新主干、`stash pop` 后手头改动回得来（把「照做有效」写进机器判据）；
+ *   ⑯ `baseDriftCheck` 的 `BASE_STALE_UNVERIFIED`（`git rev-list` 判不了落后没落后）以前零覆盖 → 拒派、不起会话。
+ * 反证：把 `catchUpBaseText` 的措辞改回「commit 后重派，那时会自动把副本重置到最新基座」→ ⑭ 必红。
+ *
+ * 措辞只有一份（`lib/concerto-worktree.js` 的 `catchUpBaseText`）：投递通告与两处 `WORKTREE_DIRTY`
+ * 回执共用，不再各写一份 —— 同一句话在三处漂移就是三颗同款雷。
  */
 import './helpers/coordinate-home.mjs';
 import test from 'node:test';
@@ -657,4 +668,74 @@ test('#445 ⑬ main 前进 + 副本有未提交改动 → 拒派 WORKTREE_DIRTY�
   assert.equal(await git(wt, 'rev-parse HEAD'), headSha, '拒派不许挪 HEAD');
   assert.ok(!existsSync(join(wt, 'main-ahead.txt')), '拒派不许顺手 reset');
   assert.match(String(res.reason ?? ''), new RegExp(newHead.slice(0, 8)), '回执要点名主干已经到哪一笔');
+});
+
+test('#445 ⑭ 有本单提交时通告不许承诺「commit 后重派会自动重置」（照做永远不生效）', async () => {
+  const dir = await makeRepo('kept-truthful');
+  const issue = { id: '44514', title: 't', folders: ['lib'] };
+  const prepared = await prepareIssue({ dir, issue, runCommand });
+  assert.equal(prepared.ok, true, JSON.stringify(prepared));
+  const wt = prepared.worktree;
+  writeFileSync(join(wt, 'mine.txt'), 'MINE\n');
+  await git(wt, 'add -A');
+  await git(wt, '-c user.name=t -c user.email=t@t commit -q -m "my own work"');
+  await landDep(dir, 'main-ahead.txt');
+
+  const seen = [];
+  const res = await dispatch(dir, issue, { seen });
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.equal(res.baseShift, 'kept', `有本单自己的提交就必须 kept：${JSON.stringify(res)}`);
+  const prompt = seen.join('\n');
+  // 机制事实：`own ≥ 1` 时 `baseDriftCheck` 先返回 `kept`，重置那一支根本不可达 ——
+  // 「commit（或 stash）后重派，那时会自动把副本重置到最新基座」所以是假话，而这段通告是当指令发给写者的。
+  // 红证：把 `catchUpBaseText` 的措辞改回那句 → 下面两条 doesNotMatch 全红（⑮ 仍绿：stash 那条本来就对）。
+  assert.doesNotMatch(prompt, /commit[^。\n]*重置/, `不许承诺 commit 会带来重置（own≥1 永远不重置）：${prompt}`);
+  assert.doesNotMatch(prompt, /commit[^。\n]*重派/, `不许再把「commit 后重派」当出口：${prompt}`);
+  // 正向：两条真能动的出口必须在，否则写者只能抱着旧树硬改。
+  assert.match(prompt, /merge origin\/main/, `要给一条真能跑的路：${prompt}`);
+  assert.match(prompt, /stash/, `要给 stash 那条真出口：${prompt}`);
+});
+
+test('#445 ⑮ 通告给的那条出口真能跑：stash 后重派 → moved，HEAD 到新主干，改动回得来', async () => {
+  const dir = await makeRepo('stash-catchup');
+  const issue = { id: '44515', title: 't', folders: ['lib'] };
+  const prepared = await prepareIssue({ dir, issue, runCommand });
+  assert.equal(prepared.ok, true, JSON.stringify(prepared));
+  const wt = prepared.worktree;
+  writeFileSync(join(wt, 'wip.txt'), 'WIP\n');
+  const newHead = await landDep(dir, 'main-ahead.txt');
+
+  const blocked = await dispatch(dir, issue);
+  assert.equal(blocked.code, 'WORKTREE_DIRTY', `脏工作区先拒派：${JSON.stringify(blocked)}`);
+  assert.match(String(blocked.reason ?? ''), /stash -u/, '拒派回执必须给出真能跑的那条出口（-u 不能省）');
+  // 照回执做：`-u` 是必须的 —— 只写新文件时默认 `git stash` 不收未跟踪文件，做完仍是 WORKTREE_DIRTY。
+  await git(wt, '-c user.name=t -c user.email=t@t stash -u');
+  const seen = [];
+  const res = await dispatch(dir, issue, { seen });
+  assert.equal(res.ok, true, JSON.stringify(res));
+  // 这就是「通告给的步骤真的可达」：stash 后副本零提交 → 重派走 `reset --hard`，不是一个空的承诺。
+  assert.equal(res.baseShift, 'moved', `stash 后重派必须真重置：${JSON.stringify(res)}`);
+  assert.equal(await git(wt, 'rev-parse HEAD'), newHead, '副本 HEAD 必须到新主干');
+  assert.ok(existsSync(join(wt, 'main-ahead.txt')), '主干的新文件要进副本');
+  await git(wt, 'stash pop');
+  // 内容不断行尾（Windows 上 core.autocrlf 会把 \n 换成 \r\n）—— 断的是「改动回来了」这件事。
+  assert.match(readFileSync(join(wt, 'wip.txt'), 'utf8'), /WIP/, 'stash pop 之后手头的改动必须回来');
+});
+
+test('#445 ⑯ 判不了「副本落后没落后」→ 拒派 BASE_STALE_UNVERIFIED，不静默复用旧树', async () => {
+  const dir = await makeRepo('drift-unverified');
+  const issue = { id: '44516', title: 't', folders: ['lib'] };
+  const prepared = await prepareIssue({ dir, issue, runCommand });
+  assert.equal(prepared.ok, true, JSON.stringify(prepared));
+  await landDep(dir, 'main-ahead.txt');
+  const seen = [];
+  // 只弄坏一处 git：left-right 计数取不到 → `baseDriftCheck` 的 rev-list 出口（rev-parse 那个出口的同款守卫）。
+  const run = (cmd, opts) => (/rev-list --left-right --count/.test(String(cmd))
+    ? Promise.resolve({ code: 128, stdout: '', stderr: 'fatal: 模拟判不了' })
+    : runCommand(cmd, opts));
+  const res = await dispatch(dir, issue, { run, seen });
+  assert.equal(res.ok, false, `判不了就不许放行（判不了 ≠ 没问题）：${JSON.stringify(res)}`);
+  assert.equal(res.code, 'BASE_STALE_UNVERIFIED', res.reason);
+  assert.match(String(res.reason ?? ''), /rev-list/, `回执要说清是哪一步判不了：${res.reason}`);
+  assert.equal(seen.length, 0, '判不了就不许起会话');
 });
