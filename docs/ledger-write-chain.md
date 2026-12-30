@@ -1,5 +1,7 @@
 # 台账写链（`.Concerto/issues/`，一实体一文件）
 
+> 行号按本单提交 `28493fa66e0eae543c7b856f93966c176315e434` 取（本文引用的 `lib/fs-lock.js` 行号以该提交的树为准，含 #446 重算后的值）。
+
 实现见 `lib/concerto-store.js`；合并闸的闸码写入见 `lib/concerto-gates-merge.js` 的 `recordGate`。
 
 ## 文件形态（#163 起一实体一文件）
