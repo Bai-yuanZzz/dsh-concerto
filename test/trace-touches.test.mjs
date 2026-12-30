@@ -4,6 +4,7 @@ import './helpers/coordinate-home.mjs'; // #405：必须第一个 import，把�
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
 import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -99,6 +100,7 @@ test('真合并：mergeCommit 与 touches 同一笔落账，dependsOn/write_scop
   assert.deepEqual(touches.modules, ['lib/fs-lock.js']);
   assert.ok(touches.importers.includes('lib/concerto-store.js'), `importers 该含引用方：${JSON.stringify(touches.importers)}`);
   assert.deepEqual(touches.tests, ['test/trace-touches.test.mjs'], 'tests 直接取 G3 选测闸的结果，不重算');
+  assert.equal(touches.testsKnown, true, '有 gate.test.files 就是「已知」');
   assert.equal(touches.batch, null);
 
   // 验收 2：原串比对 —— 合并前/后 dependsOn 与写域必须完全一致（深比较看不出顺序问题，这里看字符串）。
@@ -179,12 +181,90 @@ test('importersKnown：图不可用时 importers:[] 是「不知道」，不是�
   const touches = touchesOfMerge({ dir, files: ['lib/x.js'], sha: 'b'.repeat(40) });
   assert.equal(touches.graph.files, 2, '图可用，x.js 只是不在图里');
   assert.equal(touches.importersKnown, false, '种子不在图里 = 不知道，不是没人引用');
+  assert.equal(touches.testsKnown, false, '没传 tests = 不知道，与「确实没有相关测试」分开');
   renameSync(join(dir, 'lib'), join(dir, 'lib-moved'));
   const blind = touchesOfMerge({ dir, files: ['lib/x.js'], sha: 'b'.repeat(40) });
   assert.deepEqual(blind.importers, []);
   assert.equal(blind.importersKnown, false, '图建不出来（available:false）同样是不知道');
   assert.equal(blind.graph.files, 0);
   assert.equal(blind.graph.edgeHash, 'e3b0c442', '空图的指纹照记，不编假边');
+});
+
+test('testsKnown：skipTest 的闸证据没有 files → 不知道；docs-only 的空数组 → 已知', async (t) => {
+  const { dir } = setupRepo(t);
+  // skipTest=true 的证据形态（lib/concerto-gates-merge.js）：只有 why/total/pass，没有 files 也没有 reason。
+  await upsertIssue(dir, { id: '456f', title: '跳测', status: 'REVIEW', gate: { test: { ranOn: null, why: 'skipTest=true', total: 0, pass: 0 } } });
+  const sha1 = mergeOneChange(dir);
+  const skipped = (await landMerge({ dir, issue: { id: '456f' }, id: '456f', runCommand, mergeCommit: sha1 }));
+  assert.equal(skipped.ok, true, JSON.stringify(skipped));
+  const skippedTouches = touchesOf(await getIssue(dir, '456f'));
+  assert.deepEqual(skippedTouches.tests, []);
+  assert.equal(skippedTouches.testsKnown, false, '跳测时的 tests:[] 是「不知道」，不许读成「确实没有相关测试」');
+
+  await upsertIssue(dir, { id: '456g', title: '只改文档', status: 'REVIEW', gate: { test: { mode: 'impact', reason: 'docs-only' } } });
+  const sha2 = mergeFileChange(dir, { branch: 'issue-456g', file: 'c.js', body: 'export const c = 3;\n' });
+  const docs = await landMerge({ dir, issue: { id: '456g' }, id: '456g', runCommand, mergeCommit: sha2 });
+  assert.equal(docs.ok, true, JSON.stringify(docs));
+  const docTouches = touchesOf(await getIssue(dir, '456g'));
+  assert.deepEqual(docTouches.tests, []);
+  assert.equal(docTouches.testsKnown, true, 'docs-only 的空数组是「已知没有」，不是不知道');
+});
+
+/**
+ * 复审②的重试链：第一次 ancestry 收尾 upsert 成功、`settleIssue` 写失败 → 台账停在
+ * 「非 DONE + mergeCommit=主干 HEAD + touchesWriteFailedAt」；再合一次仍走 ancestry 分支。
+ * 旧守卫（`row.mergeCommit !== sha` 才拒）在这个状态上放行 —— 主干 HEAD 正是其中记着的值 ——
+ * 于是 `${sha}^1..${sha}` 算出主干上**别人**那笔合并的 diff，别人的模块记到本单头上。
+ */
+test('重试链：ancestry 收尾写失败后再来一次，仍不把别人的 diff 记成本单留痕', async (t) => {
+  const { dir } = setupRepo(t);
+  mergeFileChange(dir, { branch: 'issue-300', file: 'a.js', body: 'export const a = 1;\n' });
+  const otherHead = mergeFileChange(dir, { branch: 'issue-400', file: 'b.js', body: 'export const b = 2;\n' });
+  await upsertIssue(dir, { id: '456h', title: '已合·重试', status: 'REVIEW' });
+
+  // 只让**结算那一笔**失败：写 mergeCommit/缺留痕原因的那笔照常落地，写 status:DONE 的那笔抛 ENOSPC
+  // （写阶段的 errno 直接是硬失败 LEDGER_WRITE_FAILED，不会陪跑重试预算）。
+  const realWrite = fs.writeFileSync;
+  fs.writeFileSync = (file, data, ...rest) => {
+    // 只打本单实体的原子写（`issues/456h.json.<pid>.<ts>.tmp`），且只在它写 DONE 那一笔 ——
+    // 前一笔（mergeCommit + touchesWriteFailedAt，status 仍是 REVIEW）照常落地。
+    if (/[\\/]issues[\\/]456h\.json\./.test(String(file)) && /"status"\s*:\s*"DONE"/.test(String(data))) {
+      const e = new Error('ENOSPC: no space left on device, write');
+      e.code = 'ENOSPC';
+      throw e;
+    }
+    return realWrite(file, data, ...rest);
+  };
+  let first;
+  try {
+    first = await settleAlreadyMerged({ dir, issue: { id: '456h' }, id: '456h', runCommand, res: { ancestry: { sha: otherHead } } });
+  } finally {
+    fs.writeFileSync = realWrite;
+  }
+  assert.equal(first.ledgerFailed, true, `第一笔该成功、第二笔该失败：${JSON.stringify(first)}`);
+  assert.equal(first.code, 'LEDGER_WRITE_FAILED');
+  assert.match(String(first.note), /留痕未写（not-own-merge-commit）/, '回执不许说「留痕已落账」—— 那笔写的是 touchesWriteFailedAt');
+
+  // 中断现场：非 DONE + mergeCommit=主干 HEAD + 缺留痕原因。
+  const stuck = await getIssue(dir, '456h');
+  assert.notEqual(stuck.status, 'DONE');
+  assert.equal(stuck.mergeCommit, otherHead);
+  assert.equal(stuck.touchesWriteFailedReason, 'not-own-merge-commit');
+  assert.ok(stuck.touchesWriteFailedAt);
+
+  // 对照组：同一个 sha 当显式 mergeCommit 用时，diff 确实是别人的 lib/b.js（旧守卫放行的就是这一笔）。
+  await upsertIssue(dir, { id: '456i', title: '显式证据对照组', status: 'REVIEW' });
+  const control = await settleAlreadyMerged({ dir, issue: { id: '456i' }, id: '456i', runCommand, res: { mergeCommit: otherHead } });
+  assert.equal(control.ok, true, JSON.stringify(control));
+  assert.ok(touchesOf(await getIssue(dir, '456i')).modules.includes('lib/b.js'), '对照组证明那个 sha 的 diff 是别人的');
+
+  // 重试：仍走 ancestry 分支，必须仍不写留痕。
+  const again = await settleAlreadyMerged({ dir, issue: { id: '456h' }, id: '456h', runCommand, res: { ancestry: { sha: otherHead } } });
+  assert.equal(again.ok, true, JSON.stringify(again));
+  const after = await getIssue(dir, '456h');
+  assert.equal(after.status, 'DONE');
+  assert.equal(touchesOf(after), null, '重试仍认不出是本单的合并提交 → 不许有 touches');
+  assert.equal(after.touchesWriteFailedReason, 'not-own-merge-commit');
 });
 
 test('touchesWarning：老单无留痕不判违规，只有刚合并又漏写才 WARN', () => {
