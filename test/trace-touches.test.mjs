@@ -333,7 +333,8 @@ test('mergeTouches 的 prev：换 commit 压一跳，同 commit 重放不压也�
 function failSettleWriteOnce(id) {
   const realWrite = fs.writeFileSync;
   fs.writeFileSync = (file, data, ...rest) => {
-    if (new RegExp(`[\\\\/]issues[\\\\/]${id}\\.json\\.`).test(String(file)) && /"status"\s*:\s*"DONE"/.test(String(data))) {
+    const p = String(file).replace(/\\/g, '/');
+    if (p.includes(`/issues/${id}.json.`) && /"status"\s*:\s*"DONE"/.test(String(data))) {
       const e = new Error('ENOSPC: no space left on device, write');
       e.code = 'ENOSPC';
       throw e;
