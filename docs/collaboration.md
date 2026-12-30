@@ -860,3 +860,14 @@ id 就是去重规则：`<kind>:<subject>:<10 分钟窗口>:<reason 摘要>`。
 - **静默**：没有对应的 op（`markSilent` 只是库函数，操作者调不到）。可执行的两条出路：在 `.Concerto/attention/acks.jsonl` 追加一行 `{"id":"<events.jsonl 里那条 id>","state":"silent"}`，或什么都不做 —— 读侧只认 24 小时内的事件，过期后自然不再进 pending。
 
 失败语义（这一层自己不能成为新的失败点）：`raiseAttention` 永不抛，抛点在结算/审校/合并的收尾里，挡住正事比漏报更糟；读坏了当空（坏行跳过、不删文件）。测试见 `test/attention.test.mjs`。
+
+## 17. 合并留痕：issue.touches（#456）
+
+一次合并「碰了哪些模块、谁会被牵连」记在该单的 `touches` 上，**与 `mergeCommit` 同一笔**写（`lib/concerto-dispatch-land.js` 的 `landMerge`）。分两笔会留下「已 DONE、无 touches」的单，而这种分叉没有任何闸能发现。
+
+- 形状 `touches@1`：`{schema, at, commit, modules, core, importers, tests, graph:{files,edges,edgeHash}, by:{host,sessionId,via}, batch, prev?}`（`lib/trace-touches.js` 是唯一实现）。`commit` 就是 mergeCommit；`modules` 是这次 diff 里 `lib/` 下的路径；`core` 是其中命中受保护核心的；`importers` 是**主树**反向图上的引用闭包；`tests` 直接取 G3 选测闸算好的 `impact.files`（`reason` 为 `docs-only`/`no-changes` 时为空），不重算。
+- 机器边与人边**分字段**：`modules`/`importers` 只进 `touches`，**不进 `dependsOn`**。`dependsOn` 是人声明的顺序依赖，机器算出来的命中不是同一回事 —— 混进去会让依赖唤醒按 import 关系乱唤醒。
+- 算不出留痕（拿不到 diff、反向图不可用）就不写 `touches`，改记 `touchesWriteFailedAt`：一棵声称「没碰过任何文件」的 `touches` 会让之后所有反向查询拿到假绿，比没有更坏。
+- 幂等：同一 commit 重放逐字段相等（`at` 不刷新）；换了 commit 才覆盖，旧的一笔压进 `prev`。不建 history 数组 —— 没有消费方。
+- 台账写失败走既有的 `LEDGER_WRITE_FAILED`：合并已落地，回执给 `merged:true, ledgerWritten:false`，副本保留不拆，进度那笔是 best-effort（写失败不盖掉失败码）。
+- 迁移兼容 `TOUCHES_MISSING`（**只提醒，不拒合并**）：老单没有这个字段，只有「已 DONE + 有 mergeCommit + `touches` 缺 + 没记 `touchesWriteFailedAt`」才算漏写。判据闸不回 FAIL —— 老单一律按「无留痕」读，不许因为历史数据把合并判违规。
