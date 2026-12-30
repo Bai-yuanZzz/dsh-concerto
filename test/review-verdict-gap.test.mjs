@@ -22,6 +22,9 @@ import { getIssue, upsertIssue } from '../lib/concerto-store.js';
 import { clearMarks, markChild } from '../lib/session-roles.js';
 import { createChildEnd, outgoingVerdictText } from '../lib/index-child-end.js';
 import { reviewTextDir } from '../lib/concerto-review-record.js';
+import { parseVerdict } from '../lib/concerto-review-parse.js';
+import { resolveReviewerOutcome } from '../lib/concerto-review-bounce.js';
+import { startJob, settleJob, jobPath } from '../lib/concerto-jobs.js';
 
 async function git(cwd, args) {
   // gate: safe cwd 是 mkdtempSync 现建的临时目录，args 全是本文件硬编码串，不接用户输入
@@ -460,4 +463,45 @@ test('#447 ② 句中的 VERDICT 字样（格式模板 / 引用旧结论）依�
   } finally {
     cleanup(dir);
   }
+});
+
+// ---------------------------------------------------------------------------
+// ⑤ #447 复审：采信边界收窄到「一路延续到行尾」+ 四个消费者各一条断言
+// ---------------------------------------------------------------------------
+// 这三句是审校用 `node --input-type=module` 直接 import `parseVerdict` 打出来的假阳性：
+// 句式都长得像「引用旧结论」，实际是「本轮我没给结论」。放宽必须同时证「哪些仍不采信」。
+const NOT_VERDICTS = [
+  '上一轮结论是 PASS。VERDICT: PASS 那行是旧的，本轮我没给结论。',
+  '上一轮我判了 FAIL。VERDICT: FAIL 之后又补了件，本轮未出结论。',
+  '标签写在任务书里。VERDICT: PASS|FAIL',
+];
+
+test('#447 ③ 采信边界：续写的字样逐条不算结论，行尾结论才算', () => {
+  for (const text of NOT_VERDICTS) assert.equal(parseVerdict(text), null, `不许采信：${text}`);
+  assert.equal(parseVerdict('#435 审校完成，报告已发给 lead。**VERDICT: PASS**'), 'PASS', '行尾句末结论要采信');
+  assert.equal(parseVerdict('#445 审校完成 · VERDICT: FAIL'), 'FAIL', '同一行 `·` 之后的结论要采信');
+  assert.equal(parseVerdict('正文\nVERDICT: PASS'), 'PASS', '独占一行照旧');
+  assert.equal(parseVerdict('**VERDICT: PASS**.  '), 'PASS', '尾部 `**` 与句号照旧容忍');
+  assert.equal(parseVerdict('VERDICT: PASS 那行是上一轮的'), null, '行尾续写说明同样不采信（宁可判没结论）');
+});
+
+test('#447 ④ 四个消费者同源：审校 / 审计 / job 结算 / 回冲 都按同一份采信边界', async () => {
+  // 审校（concerto-review-bounce 的 resolveReviewerOutcome，review 与 audit 共用同一个解析）
+  assert.equal(resolveReviewerOutcome({ report: NOT_VERDICTS[0] }).verdict, null);
+  assert.equal(resolveReviewerOutcome({ report: '#435 审校完成。**VERDICT: PASS**' }).verdict, 'PASS');
+  // 审计
+  assert.equal(resolveReviewerOutcome({ kind: 'audit', report: NOT_VERDICTS[2] }).verdict, null);
+  assert.equal(resolveReviewerOutcome({ kind: 'audit', report: '审计完成。VERDICT: FAIL' }).verdict, 'FAIL');
+  // 回冲：会话中途失败 + 正文只引用旧结论 → `failure` 分支必须轮得到（不许先判出结论）
+  const failed = resolveReviewerOutcome({
+    failure: '子会话异常结束：boom', stopReason: 'error', report: NOT_VERDICTS[0],
+  });
+  assert.equal(failed.verdict, null, '引用旧结论不许把会话失败洗成 PASS');
+  assert.equal(failed.gap?.reason, 'session-failed');
+  // job 结算（lib/concerto-jobs.js:186）
+  const { jobId } = await startJob({ issueId: '44703', role: 'auditor', prompt: '审它', startedAt: '2026-03-01T00:00:00.000Z' });
+  await settleJob({ jobId, role: 'auditor', report: NOT_VERDICTS[1] });
+  const job = JSON.parse(readFileSync(jobPath(jobId), 'utf8'));
+  assert.equal(job.verdict, null, 'job 结算同一份边界');
+  assert.equal(job.status, 'unknown', '没结论就是 unknown，不是 done');
 });
