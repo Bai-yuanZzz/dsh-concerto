@@ -76,13 +76,18 @@
  * `origin/`；⑰ 照正文里那条 merge 命令真跑一次（exit 0、主干新文件进副本、本单文件还在）——
  * merge 出口此前全仓从未被执行过。红证：把目标改回 `origin/main`，⑭⑰ 双红。
  *
+ * #445 回归（CI shard 3）：这条闸只该管**写者**。审校/审计派单复用同一份副本，审的就是实现者那棵树，
+ * 基座由 `refreshReviewBase` 另管；闸跑到那条路上时，fail-closed 抢在 `commitWorktreePending` 前面早退，
+ * 把 `WORKTREE_COMMIT_FAILED` 顶成 `BASE_STALE_UNVERIFIED`（`test/review-object.test.mjs` ③）。
+ *   ⑱ 审校派单 + `rev-list` 判不了 → 拒因仍是 `WORKTREE_COMMIT_FAILED`（⑯ 保证写者侧的 fail-closed 没放宽）。
+ *
  * 措辞只有一份（`lib/concerto-worktree.js` 的 `catchUpBaseText`）：投递通告与两处 `WORKTREE_DIRTY`
  * 回执共用，不再各写一份 —— 同一句话在三处漂移就是三颗同款雷。
  */
 import './helpers/coordinate-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -149,6 +154,7 @@ function dispatch(dir, issue, arg = {}) {
   return dispatchIssue({
     dir, issue, prompt: '接着干', parent: { id: 'p-1' }, executor: ex, runCommand: run,
     trackConcertoChild: () => {},
+    ...(arg.role ? { role: arg.role } : {}),
   });
 }
 
@@ -776,4 +782,31 @@ test('#445 ⑯ 判不了「副本落后没落后」→ 拒派 BASE_STALE_UNVERIF
   assert.equal(res.code, 'BASE_STALE_UNVERIFIED', res.reason);
   assert.match(String(res.reason ?? ''), /rev-list/, `回执要说清是哪一步判不了：${res.reason}`);
   assert.equal(seen.length, 0, '判不了就不许起会话');
+});
+
+// #445 回归（CI shard 3 红）：这条闸装上之后也跑到了**审校**派单的复用路径上。审校副本的基座由
+// `lib/concerto-gates-merge.js` 的 `refreshReviewBase` 另管，不归它判；而它的 fail-closed 抢在
+// `commitWorktreePending` 前面早退，于是「未提交改动提交失败」被报成了「判不了基座落后没落后」——
+// 两个完全不同的现场，回执指错了要人去看的东西。审校审的是实现者的树，也绝不能在这里被 reset。
+// 判据：同样弄坏 rev-list（闸若还在这条路上，一定报 BASE_STALE_UNVERIFIED）→ 拒因必须仍是 commit 那件事。
+test('#445 ⑱ 审校派单不判基座新鲜度：rev-list 判不了也照旧报 WORKTREE_COMMIT_FAILED', async () => {
+  const dir = await makeRepo('review-no-drift');
+  const issue = { id: '44518', title: 't', folders: ['lib'] };
+  const w = await dispatch(dir, issue);
+  assert.equal(w.ok, true, `worker 派单成功（只有它才该判基座）：${JSON.stringify(w)}`);
+  // 写域内（folders:['lib']）：域外改动会被 `commitWorktreePending` 以 `COMMIT_OUT_OF_SCOPE` 拒掉，
+  // 那样这条用例测的就不是基座闸了。
+  mkdirSync(join(w.worktree, 'lib'), { recursive: true });
+  writeFileSync(join(w.worktree, 'lib', 'f.txt'), 'WORK\n');
+  // 两处 git 一起弄坏：commit 失败（该报的那件事）+ left-right 判不了（不许在审校路径上抢答的那件事）。
+  const run = (cmd, opts) => {
+    const s = String(cmd);
+    if (/commit/.test(s)) return Promise.resolve({ code: 1, stdout: '', stderr: 'fatal: simulated commit failure' });
+    if (/rev-list --left-right --count/.test(s)) return Promise.resolve({ code: 128, stdout: '', stderr: 'fatal: 模拟判不了' });
+    return runCommand(cmd, opts);
+  };
+  const rv = await dispatch(dir, issue, { run, role: 'reviewer' });
+  assert.equal(rv.ok, false, `审校派单该被拒：${JSON.stringify(rv)}`);
+  assert.equal(rv.code, 'WORKTREE_COMMIT_FAILED', `审校副本的基座不归基座新鲜度闸管：${JSON.stringify(rv)}`);
+  assert.match(String(rv.reason ?? ''), /simulated commit failure/, '拒因要带上真实那件事的 git 报错');
 });
