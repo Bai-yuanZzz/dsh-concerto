@@ -5,6 +5,8 @@
 // ②e 持有人已死（pid 可证明不存在）→ 不等超龄，立刻按无主锁接管（#443）；
 // ②f 别机持有人的锁（owner.json 的 host 不是本机）→ 判不出死活，只按 mtime 超龄，不许立刻接管（#444）；
 // ②g K 个等锁方同时接管「持有人被 SIGKILL」的锁 → 计数不丢、临界区不重叠（#444：接管本身曾是竞态的）；
+// ②h 接管闸残留（接管方崩在闸内）→ 超龄自愈，死锁照样能被接管（#444：闸也要有 mtime 兜底）；
+// ②i 闸被别人占着（另一个等锁方正在接管）→ 当轮不接管、不乱删，等一轮再看（#444：跟着删就是双写者）；
 // ③ 升级兼容：旧版 `openSync('wx')` 留下的普通文件锁 → 超龄才清，未超龄只等；
 // ④ 空锁（目录刚建、owner.json 还没写）按 mtime 判 ≠ stale（.Concerto/memory/rules.json 那条）；
 // ⑤ writeFileAtomic 的读回校验真能发现「rename 回来了但盘上是空的」；
@@ -157,9 +159,9 @@ test('②f 别机持有人的锁（host 不是本机）→ 不按「持有人已
 // 各自进临界区把同一个计数 +1，并在临界区里留 `in=<pid>` 旁路标记：谁看到别人的标记就记一行。
 // 这条交错有多容易撞上取决于调度：8 个进程同一微秒起来、又都跑在空核上时，「判死」到「动手」之间没有人被打断，
 // 于是撞不上（实测 20 核机器上空跑 3 次全绿）。操作系统本来就会按时间片（Windows 默认 15.6ms）在这段窗口里
-// 打断进程，夹具不赌它什么时候排 —— 指定一个等锁方在**它自己动手的那一步**（旧实现 `rmSync(锁目录)`、
-// 新实现 `renameSync(锁目录, .dead.*)`，两条都拦）按住 30ms，把「读到 pid 已死 → 动手」这一步的错位固定下来：
-// 它动手时，那把锁已经是别人刚建好的新锁。
+// 打断进程，夹具不赌它什么时候排 —— 指定一个等锁方在**它自己动手的那一步**按住 30ms，把「读到 pid 已死 → 动手」
+// 这一步的错位固定下来：它动手时，那把锁已经是别人刚建好的新锁。两条动手路径都拦：`rmSync(锁目录)`
+// （直接删，也是接管闸内那一次）与 `renameSync(锁目录, …)`（曾试过的「先搬走再删」方案）。
 const TAKEOVER_WAITERS = 8;
 const TAKEOVER_DELAY_MS = 30;
 
@@ -254,6 +256,67 @@ test('②g 持有人被 SIGKILL 后 8 个等锁方同时接管：计数不丢、
   } finally { cleanup(dir); }
 });
 
+// #444：接管闸自己也可能被「崩在闸内」的接管方留在盘上（闸内只有一次 stat + 一次 rm，正常毫秒级）。
+// 残留闸过了 `GATE_STALE_MS`(2000) 必须自愈 —— 否则「死锁 + 残留闸」= 谁都进不去，等于把锁永久焊死。
+test('②h 接管闸残留（接管方崩在闸内）→ 超龄自愈，死锁照样能接管', async () => {
+  const dir = makeDir();
+  const lock = join(dir, 'orphan.lock');
+  const gate = `${lock}.takeover`;
+  const warn = console.warn;
+  const lines = [];
+  const dead = spawn(process.execPath, ['-e', 'process.exit(0)'], { stdio: 'ignore' });
+  const deadPid = dead.pid;
+  await new Promise((resolve) => dead.on('exit', resolve));
+  try {
+    mkdirSync(lock);
+    writeFileSync(join(lock, 'owner.json'), JSON.stringify({ pid: deadPid, at: new Date().toISOString(), token: 'crashed' }));
+    mkdirSync(gate);
+    backdate(gate, 3_000);
+    console.warn = (...args) => { lines.push(args.join(' ')); };
+    let ran = false;
+    // 第一轮清残留闸并放弃接管，第二轮才真进闸删锁 —— 预算要够这两轮。
+    await withFileLock(lock, () => { ran = true; }, { budgetMs: 2000 });
+    assert.equal(ran, true, '残留闸必须自愈，否则崩溃过的锁永远接管不了');
+    assert.ok(lines.join('\n').includes(`pid=${deadPid}`), `接管日志要说明持有人已死：${lines.join('\n')}`);
+    assert.equal(fs.existsSync(gate), false, '闸用完要收掉');
+    assert.equal(fs.existsSync(lock), false, '锁用完要删掉');
+  } finally {
+    console.warn = warn;
+    cleanup(dir);
+  }
+});
+
+// #444：闸被占 → 这一轮就不许接管（更不能进临界区）。两个等锁方同时判死时，第二个必须当轮退出等 20ms，
+// 而不是跟着删 —— 「跟着删」正是双写者的来源。
+test('②i 接管闸被别人占着（另一个等锁方正在接管）→ 当轮不接管、不乱删，等一轮再看', async () => {
+  const dir = makeDir();
+  const lock = join(dir, 'busy.lock');
+  const gate = `${lock}.takeover`;
+  const warn = console.warn;
+  const lines = [];
+  const dead = spawn(process.execPath, ['-e', 'process.exit(0)'], { stdio: 'ignore' });
+  const deadPid = dead.pid;
+  await new Promise((resolve) => dead.on('exit', resolve));
+  try {
+    mkdirSync(lock);
+    writeFileSync(join(lock, 'owner.json'), JSON.stringify({ pid: deadPid, at: new Date().toISOString(), token: 'crashed' }));
+    mkdirSync(gate);   // 闸刚被另一个接管方拿到，mtime 还新 → 不是残留，谁也不许清
+    console.warn = (...args) => { lines.push(args.join(' ')); };
+    await assert.rejects(
+      () => withFileLock(lock, () => 'never', { budgetMs: 300 }),
+      (error) => {
+        assert.equal(error.code, 'LOCK_TIMEOUT', `闸被占时不许接管：${error.code}`);
+        return true;
+      },
+    );
+    assert.equal(fs.existsSync(lock), true, '闸被别人占着时一把锁都不许删');
+    assert.equal(lines.filter((line) => line.includes('已不存在')).length, 0, '没进闸就不许打「接管」');
+  } finally {
+    console.warn = warn;
+    cleanup(dir);
+  }
+});
+
 test('②b 残留目录锁没超龄 → 等到预算用尽报 LOCK_TIMEOUT，不抢别人的锁', async () => {
   const dir = makeDir();
   const lock = join(dir, 'x.lock');
@@ -275,28 +338,28 @@ test('②b 残留目录锁没超龄 → 等到预算用尽报 LOCK_TIMEOUT，不
   } finally { cleanup(dir); }
 });
 
-test('②c 锁超龄但搬不走（句柄占用 / ACL 只读）→ 预算内抛 LOCK_TIMEOUT，不许空转、不许刷日志', async () => {
+test('②c 锁超龄但删不掉（句柄占用 / ACL 只读）→ 预算内抛 LOCK_TIMEOUT，不许空转、不许刷日志', async () => {
   const dir = makeDir();
   const lock = join(dir, 'stuck.lock');
-  // #444：接管改成 rename 搬走，这里就要卡在 rename 上 —— 桩打 rmSync 的话新实现根本不经过它，用例会假绿。
-  const realRename = fs.renameSync;
+  // #444：接管走「进闸 → 删锁目录」，卡住的正是那次 rmSync（接管闸只包住这一步）。
+  const realRm = fs.rmSync;
   const warn = console.warn;
   const lines = [];
   try {
     mkdirSync(lock);
     writeFileSync(join(lock, 'owner.json'), JSON.stringify({ pid: liveHolder.pid, at: new Date().toISOString() }));
     backdate(lock, 61_000);
-    // Windows 上别人还持着锁目录里的句柄时 rename 报 EPERM/EBUSY；ACL 只读同理。
-    fs.renameSync = (from, to, ...rest) => {
-      if (String(from) === lock) { const e = new Error('EPERM: operation not permitted, rename'); e.code = 'EPERM'; throw e; }
-      return realRename(from, to, ...rest);
+    // Windows 上别人还持着锁目录里的句柄时 rmSync 报 EPERM/EBUSY；ACL 只读同理。
+    fs.rmSync = (p, ...rest) => {
+      if (String(p) === lock) { const e = new Error('EPERM: operation not permitted, rmdir'); e.code = 'EPERM'; throw e; }
+      return realRm(p, ...rest);
     };
     console.warn = (...args) => { lines.push(args.join(' ')); };
     const started = Date.now();
     await assert.rejects(
       () => withFileLock(lock, () => 'never', { budgetMs: 300 }),
       (error) => {
-        assert.equal(error.code, 'LOCK_TIMEOUT', `搬不走必须被截止兜住，不许无限 RETRY：${error.code}`);
+        assert.equal(error.code, 'LOCK_TIMEOUT', `删不掉必须被截止兜住，不许无限 RETRY：${error.code}`);
         assert.equal(error.lockPath, lock);
         return true;
       },
@@ -305,9 +368,10 @@ test('②c 锁超龄但搬不走（句柄占用 / ACL 只读）→ 预算内抛 
     assert.ok(elapsed >= 280, `预算是下限（实际 ${elapsed}ms）`);
     assert.ok(elapsed < 2000, `必须在预算内放弃（实际 ${elapsed}ms）`);
     assert.equal(lines.filter((line) => line.includes('stale')).length, 0, '没清掉就不许打「已接管」');
-    assert.equal(fs.existsSync(lock), true, '搬不走的锁仍在盘上');
+    assert.equal(fs.existsSync(lock), true, '删不掉的锁仍在盘上');
+    assert.equal(fs.existsSync(`${lock}.takeover`), false, '接管闸用完要收掉（否则后续接管永远进不去）');
   } finally {
-    fs.renameSync = realRename;
+    fs.rmSync = realRm;
     console.warn = warn;
     cleanup(dir);
   }
