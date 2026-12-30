@@ -552,3 +552,44 @@ test('#440 ④ 续跑（同一条会话追加）也拼通告；reviewer/auditor 
     clearMarks();
   }
 });
+
+// #449 补的两条：闸「判不了」的两条路必须关死。少跑成一条 git 就当「工作区干净 / 没有自有提交」，
+// 正是 #433 要挡的静默复用（副本留在缺前置的旧树上）。红证：把 reuseBaseCheck 里这两处
+// `code !== 0` 的守卫删掉（当成干净/零提交继续往下走）→ 下面两条都会变 ok:true 并在缺前置的副本上重置/派单。
+test('#449 ⑪ 判不出副本里有几个自有提交（rev-list 跑不动）→ 拒 BASE_STALE_UNVERIFIED，副本不动', async () => {
+  const dir = await makeRepo('449-revlist');
+  const issue = { id: '44901', title: 't', folders: ['lib'], dependsOn: ['1'] };
+  const { wt } = await seedWoke(dir, issue);
+  const headSha = await git(wt, 'rev-parse HEAD');
+  const failing = (cmd, opts) => (String(cmd).includes('rev-list --count')
+    ? Promise.resolve({ code: 128, stdout: '', stderr: 'fatal: 造出来的 rev-list 失败' })
+    : runCommand(cmd, opts));
+
+  const seen = [];
+  const res = await dispatch(dir, issue, { seen, run: failing });
+  assert.equal(res.ok, false, `判不了自有提交数却放行了：${JSON.stringify(res)}`);
+  assert.equal(res.code, 'BASE_STALE_UNVERIFIED', res.reason);
+  assert.match(res.reason, /rev-list/, `回执要点名是哪一步判不了：${res.reason}`);
+  assert.equal(seen.length, 0, '拒派就不许起会话');
+  assert.equal(await git(wt, 'rev-parse HEAD'), headSha, '判不了不许挪 HEAD');
+  assert.ok(!existsSync(join(wt, 'dep.txt')), '判不了不许顺手 reset（那等于赌副本是干净的）');
+});
+
+test('#449 ⑫ 判不出副本工作区干不干净（git status 跑不动）→ 拒 BASE_STALE_UNVERIFIED，不重置', async () => {
+  const dir = await makeRepo('449-status');
+  const issue = { id: '44902', title: 't', folders: ['lib'], dependsOn: ['1'] };
+  const { wt } = await seedWoke(dir, issue);
+  const headSha = await git(wt, 'rev-parse HEAD');
+  const failing = (cmd, opts) => (String(cmd).includes('status --porcelain')
+    ? Promise.resolve({ code: 128, stdout: '', stderr: 'fatal: 造出来的 status 失败' })
+    : runCommand(cmd, opts));
+
+  const seen = [];
+  const res = await dispatch(dir, issue, { seen, run: failing });
+  assert.equal(res.ok, false, `判不了工作区却放行了：${JSON.stringify(res)}`);
+  assert.equal(res.code, 'BASE_STALE_UNVERIFIED', res.reason);
+  assert.match(res.reason, /工作区是否干净/, `回执要说清判不了的是什么：${res.reason}`);
+  assert.equal(seen.length, 0, '拒派就不许起会话');
+  assert.equal(await git(wt, 'rev-parse HEAD'), headSha, '判不了不许挪 HEAD');
+  assert.ok(!existsSync(join(wt, 'dep.txt')), '判不了不许顺手 reset');
+});
