@@ -236,6 +236,52 @@
   现存两种错法都违反这条：把人工中止记成 `FAILED`（借义，读模型报 `FAILED_BORROWED`）、自造 `CANCELLED` 第九状态（#256 已撤，两端都不再产出）。
 - 写点、判据与存量回填的细节见 §1 的「终态与关单理由（#256）」；本节只立一条规矩：**两种东西别混**。
 
+### 依赖边（#431）：谁在等谁，写给机器看
+
+台账里没有「我在等 #427」这条边，`#427` 合进主干后等它的单就只能靠人想起 —— 这就是本小节的由来。
+依赖边是一个普通字段，不是第九个状态：
+
+- **`dependsOn: string[]`**（去 `#`、去空、去重）：这单在等哪几单。它在现成的 `PARKED` 里等 ——
+  **不新增 `BLOCKED` 状态**：`blocked` 在本仓是 `closedReason` 与 triage 档位的词，造状态会打坏 GitHub 标签同步（§4）。
+- **`waitingOn: { state, why, at }`**：唤醒闸写的字段，`state` 只有 `blocked`（前置死路，`why` 非空）与
+  `woken`（已放开）两种，只用于显示与复盘，**不参与判定**。
+- **`wokeAt` / `wokeFor`**：被唤醒的时刻与「凭哪一批提交」的指纹（`sha256(sorted 'id@mergeCommit')`）。
+  前置被重开又合一次时指纹会变，看得出是第几次唤醒；它也是「同一批前置只唤醒一次」的幂等凭据。
+
+两种 `PARKED` 的边必须分开看（共用一个状态，出边完全不同）：
+
+| 谁放它出来 | 子语义 | 机器判据 |
+| --- | --- | --- |
+| 依赖唤醒闸 | 等前置 | `dependsOn` 非空，且 `reviewTriage.parkedReason` 为空 |
+| 主 Agent 人工 | 审校分诊搁置（#326） | `reviewTriage.parkedReason` 非空 —— 依赖闸永远不碰它 |
+
+唤醒闸（`lib/concerto-depends-wake.js` 的 `computeWake`）每个 tick 判一次，**六条全中才唤醒**，
+任一条不满足就不叫（宁可不叫，不可乱叫）：
+
+| # | 条件 | 不满足时 |
+| --- | --- | --- |
+| ① | 自身 `PARKED`、`dependsOn` 非空、不是分诊搁置 | 不动（`none`） |
+| ② | 每个前置 `status==='DONE'`、`closedReason` 不是 `abandoned`/`superseded`、`mergeCommit` 非空 | 等（`wait`）或死路（`block`） |
+| ③ | 每个前置的 `mergeCommit` 是**目标分支的祖先**（`git merge-base --is-ancestor`） | 不唤醒（`wait`）；命令失败按**判不了** fail-closed |
+| ④ | 同一依赖集只唤醒一次（`wokeFor` 指纹 + 迁移本身幂等） | 不再唤醒 |
+| ⑤ | 前置 `FAILED` / `DONE+abandoned` / 不存在 / 没有 `mergeCommit` | 不唤醒，写 `waitingOn.state='blocked'` + `why` |
+| ⑥ | 每 tick 最多唤醒 2 单（`DEPENDS_MAX_PER_TICK`）；block 只在原因变了才落盘 | 留到下一 tick |
+
+- **`mergeCommit` 是唯一字段名**（`lib/concerto-dispatch-land.js`、`lib/remote-sync.js`、`lib/concerto-outcome.js` 都写它）。
+  写成 `mergeSha` 的那版等于台账里 100% 找不到提交号、依赖单永远不唤醒 —— `test/depends-wake.test.mjs` 留了一条反证。
+- **对哪条 ref 判祖先，分模式**（基线口径同 §7 的 PR 模式）：非 prMode 合并落在本地，判本地 `HEAD`；
+  prMode 合并发生在 GitHub 侧、本地 HEAD 常年落后，必须轻量 `git fetch origin <default>` 后对 `origin/<default>` 判，
+  否则**系统性漏唤**（同 #424）。抓不到远端就回落 `HEAD` 并在回执里说明（宁可漏一次，不打断轮询）。
+- **写入边界**：成环在 `applyIssuePatch` 的锁内判（`DEPENDS_CYCLE`，含自引用），`upsertIssue` / 远端回写都绕不过；
+  自动回 `READY` 只走 store 内部的 `applyDependsWake`（锁内 CAS：状态、依赖集指纹、`wokeFor` 复核），
+  **不清 `reviewRounds`**（那是人工重开口径，不是机器放行），也不经过 `submit`/`dispatch` 的写守卫 ——
+  备单遇到 `PARKED`/`TRIAGING` 直接 `REOPEN_APPROVAL_REQUIRED`，也不在过时基座上先建副本。
+- **谁调唤醒闸**：`settleIssue`（本地合并结算）、`applyRemoteActions`（远端把单写成 `DONE`）、
+  `set status=DONE/FAILED`、watch 的 `tick`。四处各包一层 `try/catch`：唤醒异常绝不打断合并结算与轮询。
+
+用起来只有两步：备单时给 `dependsOn: ['#427']`（`submit`/`dispatch`/`set` 都收这个字段），然后就不用管 ——
+前置合进主干的那一轮，`live.json` 的「等你」里会出现「前置已合，等你派单」。
+
 ## 7. 合并：单人 vs 协作是两种模式，不是并存
 
 **一个副本只有一个写者（#164 / #182）**：**派单与换绑**的唯一领取点是 `claimWriter`，`code_op set childId=<新会话>`
