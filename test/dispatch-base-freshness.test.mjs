@@ -16,6 +16,12 @@
  *      台账怎么写都动不了它；
  *   ⑥ 前置的提交连最新基座里都没有（远端重开 / 主干改写历史）→ 拒派 `BASE_STALE_DEP`，不白把副本挪到另一棵缺前置的树。
  *
+ * #435 补的两条（闸装了一半的缺口）：
+ *   ⑦ **会话续跑也过闸**：`plan.mode==='reuse'` 时副本完好就不建 workspace，于是 `reuseBaseCheck` 一次都不跑，
+ *      新指令照样投在缺前置的旧树上。闸必须落在「谁把 cwd 交给会话」那一层，不是只在 `ensureWorktree` 里；
+ *   ⑧ 基座记录的 `deps` 只累积没有出口：前置已经进了基座历史（`merge-base --is-ancestor` 为真）就该把那笔边清掉，
+ *      否则该单每次派单都永久 `BASE_STALE_DEP`。判据只认 git 实体，不认台账状态。
+ *
  * 反证：把 `reuseBaseCheck` 开头改成 `return { ok:true }` → ① 必须红（副本缺前置文件）；
  * 把「有本单提交就不删」改成无条件重置 → ② 必须红（提交不见了）；
  * 把 `readWorktreeBase` 短路成 `return null`（判据只认台账）→ ⑤ 必须红（静默复用旧副本）。
@@ -29,9 +35,10 @@ import { join } from 'node:path';
 
 import { runCommand } from '../lib/runner.js';
 import { dispatchIssue, prepareIssue } from '../lib/concerto-dispatch.js';
-import { ensureWorktree, gitSpawnCountNow, resetGitSpawnCount } from '../lib/concerto-worktree.js';
+import { ensureWorktree, gitSpawnCountNow, readWorktreeBase, resetGitSpawnCount } from '../lib/concerto-worktree.js';
 import { runDependsWake } from '../lib/concerto-depends-wake.js';
 import { loadIssues, upsertIssue } from '../lib/concerto-store.js';
+import { clearMarks, markChild } from '../lib/session-roles.js';
 
 process.env.CONCERTO_GIT_SPAWN_TRACE = '1';
 
@@ -54,22 +61,33 @@ async function makeRepo(label) {
   return dir;
 }
 
-function fakeExec() {
+function fakeExec(liveness = 'dead') {
+  const calls = { send: 0, start: 0, sent: [] };
   return {
+    calls,
     kind: 'fake', adapter: 'fake', caps: { sandbox: true },
     list: async () => [],
     isLive: () => false,
-    liveness: async () => ({ state: 'dead' }),
-    start: async (spec) => ({ childId: spec.childId }),
-    send: async () => {},
+    liveness: async () => liveness,
+    start: async (spec) => { calls.start += 1; return { childId: spec.childId }; },
+    send: async (msg) => { calls.send += 1; calls.sent.push(String(msg?.text ?? '')); },
   };
 }
 
-function dispatch(dir, issue) {
+function dispatch(dir, issue, executor = fakeExec()) {
   return dispatchIssue({
-    dir, issue, prompt: '接着干', parent: { id: 'p-1' }, executor: fakeExec(), runCommand,
+    dir, issue, prompt: '接着干', parent: { id: 'p-1' }, executor, runCommand,
     trackConcertoChild: () => {},
   });
+}
+
+/** 台账 + 身份标记都摆成「这单已经派过一个活着的实现者」⇒ 下一单走 `plan.mode==='reuse'`（会话续跑）。 */
+async function seedReuse(dir, id, childId) {
+  const prepared = await prepareIssue({ dir, issue: { id, title: 't', folders: ['lib'] }, runCommand });
+  assert.equal(prepared.ok, true, JSON.stringify(prepared));
+  markChild(childId, { role: 'worker', parentId: 'p-1', label: `issue:${id}`, issue: id, repo: dir });
+  await upsertIssue(dir, { id, title: 't', folders: ['lib'], status: 'RUNNING', childId, role: 'worker', worktree: prepared.worktree });
+  return prepared.worktree;
 }
 
 /** 前置单在主干上落地：写一个新文件并提交，返回那一笔提交。 */
@@ -226,5 +244,58 @@ test('#433 ⑥ 前置的提交连最新基座里都没有（远端重开 / 改�
   assert.equal(made.ok, false, '重置也补不齐前置时不许放行');
   assert.equal(made.code, 'BASE_STALE_DEP', made.reason);
   assert.match(made.reason, /重置也补不齐/, `回执要说清重置为什么没用：${made.reason}`);
+  // 补不齐的边必须留在基座记录里（#435 ⑧ 的反面）：清掉它等于下次派单再不拦。
+  assert.deepEqual(readWorktreeBase(wt).deps.map((dep) => dep.id), ['1'], '没进基座的边不许 prune');
   assert.equal(await git(wt, 'rev-parse HEAD'), baseSha, '不许白挪副本');
+});
+
+test('#435 ⑦ 会话续跑（mode=reuse）同样过基座闸：前置不在旧副本里 → 拒派，一个字都不投', async () => {
+  const dir = await makeRepo('reuse-stale');
+  const id = '43507';
+  const childId = 'cs-435-live-1';
+  try {
+    const wt = await seedReuse(dir, id, childId);
+    // 副本里放着本单自己的提交：闸只能拒，不能悄悄重置（重置会丢活，② 已单独覆盖那条路）。
+    writeFileSync(join(wt, 'mine.txt'), 'MINE\n');
+    await git(wt, 'add -A');
+    await git(wt, '-c user.name=t -c user.email=t@t commit -q -m "my own work"');
+    // 前置在副本建好之后才落地主干 —— 续跑时副本这一棵树里没有它。
+    const depSha = await landDep(dir);
+    await upsertIssue(dir, { id: '1', title: 'dep', status: 'DONE', mergeCommit: depSha });
+    await upsertIssue(dir, { id, dependsOn: ['1'] });
+
+    const executor = fakeExec('alive');
+    const res = await dispatch(dir, { id, title: 't', folders: ['lib'] }, executor);
+    assert.equal(res.ok, false, `续跑绕过了基座闸，指令投到了缺前置的旧副本：${JSON.stringify(res)}`);
+    assert.match(String(res.code ?? ''), /^BASE_STALE_/, `拒派也只许是 BASE_STALE_*：${JSON.stringify(res)}`);
+    assert.equal(executor.calls.send, 0, '闸拦下时一个字都不许投给子会话');
+    assert.ok(existsSync(join(wt, 'mine.txt')), '拒绝时不许动副本里的活');
+  } finally {
+    clearMarks();
+  }
+});
+
+test('#435 ⑧ 前置已进基座历史 → 记录里的那条 deps 边被清掉，不再永久要求那笔提交', async () => {
+  const dir = await makeRepo('prune');
+  const issue = { id: '43508', title: 't', folders: ['lib'], dependsOn: ['1'] };
+  const prepared = await prepareIssue({ dir, issue, runCommand });
+  assert.equal(prepared.ok, true, JSON.stringify(prepared));
+  const wt = prepared.worktree;
+  const depSha = await landDep(dir);
+  await upsertIssue(dir, { id: '1', title: 'dep', status: 'DONE', mergeCommit: depSha });
+  assert.deepEqual((await runDependsWake(dir)).woken, ['43508']);
+  assert.deepEqual(readWorktreeBase(wt).deps.map((dep) => dep.id), ['1'], '唤醒那一刻要把前置记进基座记录');
+
+  // 通关一次：探针已证明那笔提交就在副本 HEAD 里（必要时先把副本重置到含它的树）→ 该边已落到树上，记录里不该再拖着它。
+  const made = await ensureWorktree(dir, '43508', runCommand, { reuseIfExists: true });
+  assert.equal(made.ok, true, JSON.stringify(made));
+  assert.deepEqual(readWorktreeBase(wt).deps, [], '已在基座历史里的边必须 prune 掉（否则每次派单都永久 BASE_STALE_DEP）');
+
+  // 台账把前置忘干净（改状态作废 wokeDeps + 抹 mergeCommit）之后，闸也不会再拿一笔已进过基座的提交拦人。
+  await upsertIssue(dir, { id: '1', mergeCommit: undefined });
+  await upsertIssue(dir, { id: '43508', status: 'FAILED' });
+  await upsertIssue(dir, { id: '43508', status: 'READY' });
+  const again = await ensureWorktree(dir, '43508', runCommand, { reuseIfExists: true });
+  assert.equal(again.ok, true, `已落过树的边不该再拦：${JSON.stringify(again)}`);
+  assert.ok(existsSync(join(wt, 'dep.txt')), '副本里前置的文件必须在');
 });

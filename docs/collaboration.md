@@ -312,8 +312,11 @@
 `dependsOn` 一清，派单就复用那份旧基座的副本，子会话站在前置合并**之前**的树上开工，
 把前置已经实现过的东西再实现一遍（重实现比重合冲突难查得多：合并不冲突，只是白干）。
 
-判据落在**复用那个判断点**（`lib/concerto-worktree.js` 的 `ensureWorktree` 复用分支 → `reuseBaseCheck`），
-不是落在唤醒处：它覆盖所有路径（唤醒后派单、人工 `set READY` 后派单、前置被人工补合后派单），
+判据本身在 `lib/concerto-worktree.js` 的 `reuseBaseCheck`，**过闸的点在把副本 cwd 交给子会话的那一层**，
+不是落在唤醒处：新建副本走 `ensureWorktree`（`makeWorkspace`），会话续跑（`plan.mode==='reuse'`，副本完好
+就不建 workspace）走 `lib/concerto-dispatch-send.js` 的 `sendExisting` —— 两处都调同一份 `reuseBaseCheck`
+（#435 之前只在 `ensureWorktree` 里过，续跑一次都不判，新指令照样投在缺前置的旧树上）。
+它覆盖所有路径（唤醒后派单、人工 `set READY` 后派单、前置被人工补合后派单、续跑追加指令），
 store 只写台账、不做 IO。复用前对每个前置 `mergeCommit` 跑 `git merge-base --is-ancestor <sha> HEAD`。
 
 **判据的事实存在副本自己身上，不靠台账的存活状态**：唤醒那一笔就把 `dependsOn` 清成 `[]`，
@@ -322,11 +325,15 @@ store 只写台账、不做 IO。复用前对每个前置 `mergeCommit` 跑 `git
 `undefined` → `set status=…` → 派单 `ok` 且副本里没有前置那个文件）。所以唤醒与建副本时把
 `{ baseSha, deps: [{ id, mergeCommit }] }` 写进副本 gitdir 的 `concerto-base.json`
 （`readWorktreeBase` / `writeWorktreeBase`；不进版本库、不脏工作区、`git reset --hard` 也擦不掉），
-判据读「基座记录 ∪ 台账索引」，判过一遍还会把结果写回记录。台账怎么写都动不了它，闸不会因为
+判据读「基座记录 ∪ 台账索引」，判过一遍还会把结果写回记录。这条记录**有删除出口**：判据已用
+`merge-base --is-ancestor` 证明某条边的提交就在副本历史上，就把它从 `deps` 里落掉（`writeWorktreeBase`
+的 `resolved`）—— 只累积不删的话，前置被远端重开、旧 `mergeCommit` 永不回主干时，这单每次派单都永久
+`BASE_STALE_DEP`，出口只剩 `cancel removeCopy=true`（丢副本）。删的判据只认 git 实体，不认台账状态
+（台账说「前置已合」不等于提交真在这棵树上）。台账怎么写都动不了它，闸不会因为
 有人改了状态就失明。提交号优先取台账里最具体的那份（`wokeDeps.mergeCommit` 是唤醒那一刻的落地形态，
 回读前置行拿到的是当前值，远端重开时会没掉）。
 
-五种终态：
+七种终态：
 
 | 现场 | 动作 | 派单回执 |
 | --- | --- | --- |
@@ -335,9 +342,14 @@ store 只写台账、不做 IO。复用前对每个前置 `mergeCommit` 跑 `git
 | 缺前置，但副本里有本单自己的提交 | **不删**（会丢工作），拒派 `BASE_STALE_DEP` | 点名缺哪个前置的哪个 `mergeCommit`，给两条人工出口 |
 | 缺前置，且最新基座里也没有那几笔（前置被远端重开 / 主干改写历史） | 拒派 `BASE_STALE_DEP`（重置也补不齐，不白把副本挪到另一棵缺前置的树） | 说清「重置也补不齐」+ 三条人工出口 |
 | `mergeCommit` 缺失 / 台账读不出 / git 判不了 | 拒派 `BASE_STALE_UNVERIFIED`（判不了不放行） | 点名缺的字段 |
+| 缺前置，副本里还有**未提交**改动（重置会丢那些改动） | 拒派 `WORKTREE_DIRTY`（`reuseBaseCheck` 里重置前的那一步） | 给 `git status` / `stash` / `checkout --` 三条命令 |
+| 副本重置到最新基座时 git 自己失败（锁文件、磁盘、对象缺失） | 拒派 `WORKTREE_FAILED`（同函数里 `git reset --hard` 那一步） | 带 git 的 stderr 尾部 |
 
 - 副本里有本单提交时的人工出口：先 `git -C <副本> merge <主干 sha>` 解掉冲突，再 `code_op set id=N status=READY` 重派；
   或者确认不要那些活，`code_op cancel id=N removeCopy=true` 后重派。
+- `WORKTREE_DIRTY`（副本缺前置且脏，最常见的人工现场）的出口：先 `git -C <副本> status` 看清楚改了哪些文件；
+  要留着就 `git -C <副本> stash` → 重派（那一刻闸发现工作区干净，自动把副本重置到含前置的基座）→
+  `git -C <副本> stash pop`；确认不要了就 `git -C <副本> checkout -- .` 再重派。
 - **重置前先问「最新基座自己含不含那几笔」**：不含就拒派而不是重置（那只会把副本挪到另一棵同样缺前置的树，
   回执照旧说「已对齐」）。这种情形通常意味着前置被远端重开、主干改写过历史 —— 台账里的 `mergeCommit`
   已经不能代表主干现状，得人看一眼。
