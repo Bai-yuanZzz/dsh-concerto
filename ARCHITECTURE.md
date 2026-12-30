@@ -93,6 +93,8 @@
 | **记忆** memory.md / agents/ / regions/ | `.Concerto/sessions/<sid>/` | **按会话隔离**（A 的经验不自动灌进 B） |
 | **工作区记忆** workspace.md | `.Concerto/memory/` | 跨会话共享（唯一共享的一层） |
 
+台账写入的并发前提：所有写都走 `lib/concerto-store.js` 的 `mutateLedger` —— 在目录锁 `.Concerto/issues.json.lock` 内**重读**-改-写，逐实体文件原子落盘（`#163` 一实体一文件，没有整表回写）。「两个真进程同写不丢更新」不是靠读代码判断的：`test/ledger-concurrency.test.mjs` 用两个真 node 进程各写 50 次验证（① 不同实体两条都留全、② 同一实体计数器恰好 100），并把 `revision` 精确对账到「起点 + 写入次数」。
+
 ## 四层记忆
 
 | 层 | 文件 | 谁写 | 谁读（注入时机） |
