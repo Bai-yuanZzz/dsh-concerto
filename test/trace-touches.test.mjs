@@ -13,6 +13,7 @@ import { landMerge, settleAlreadyMerged } from '../lib/concerto-dispatch.js';
 import { getIssue, upsertIssue } from '../lib/concerto-store.js';
 import { runCommand } from '../lib/runner.js';
 import { touchesOf, touchesOfMerge, touchesWarning } from '../lib/trace-touches.js';
+import { buildMergeTool } from '../lib/tools-merge.js';
 
 const GIT_ENV = {
   ...process.env,
@@ -277,4 +278,111 @@ test('touchesWarning：老单无留痕不判违规，只有刚合并又漏写才
   assert.equal(touchesWarning(null), null);
   assert.equal(touchesOf({ id: '6' }), null, '老单读 touches 不抛');
   assert.equal(touchesOf({ touches: [] }), null, '数组是脏数据，按没有处理');
+});
+
+/** #457①：闸证据只留前 50 条（`concerto-gates-merge.js` 的 `slice(0, 50)`），真实条数在 `filesTotal`。 */
+test('testsTruncated：filesTotal > tests.length 才是截断，缺总数不算（#457）', (t) => {
+  const { dir } = setupRepo(t);
+  const fifty = Array.from({ length: 50 }, (_, i) => `test/t${String(i).padStart(2, '0')}.test.mjs`);
+  const base = { dir, files: ['lib/fs-lock.js'], sha: 'c'.repeat(40) };
+  const cut = touchesOfMerge({ ...base, tests: fifty, filesTotal: 51 });
+  assert.equal(cut.tests.length, 50);
+  assert.equal(cut.testsKnown, true);
+  assert.equal(cut.testsTruncated, true, '真实 51 条只记下 50 条 → 必须说截断了');
+  assert.equal(touchesOfMerge({ ...base, tests: fifty, filesTotal: 50 }).testsTruncated, false, '正好 50 条不截断');
+  // 老闸证据没有 filesTotal：判不出来 —— 不许读成「截断了」（猜出来的截断比不记更坏）。
+  assert.equal(touchesOfMerge({ ...base, tests: fifty }).testsTruncated, false, '缺总数 = 判不出来，不是截断');
+  assert.equal(touchesOfMerge({ ...base, tests: null, filesTotal: 51 }).testsTruncated, false, '不知道 tests 时谈不上截断');
+});
+
+test('landMerge：闸证据的 filesTotal 传到 touches.testsTruncated（#457）', async (t) => {
+  const { dir } = setupRepo(t);
+  const sha = mergeOneChange(dir);
+  const fifty = Array.from({ length: 50 }, (_, i) => `test/t${String(i).padStart(2, '0')}.test.mjs`);
+  await upsertIssue(dir, {
+    id: '457a', title: '截断', status: 'REVIEW',
+    gate: { test: { mode: 'impact', reason: 'impact', files: fifty, filesTotal: 51 } },
+  });
+  const res = await landMerge({ dir, issue: { id: '457a' }, id: '457a', runCommand, mergeCommit: sha });
+  assert.equal(res.ok, true, JSON.stringify(res));
+  const touches = touchesOf(await getIssue(dir, '457a'));
+  assert.equal(touches.tests.length, 50, '记下来的是闸给的前 50 条');
+  assert.equal(touches.testsTruncated, true, '只留 50 条时必须标截断，否则回执听着像全量 50 个');
+});
+
+/** #457④：`prev` 的唯一规则 —— 换了 commit 才压一跳，同 commit 重放逐字段不变。 */
+test('mergeTouches 的 prev：换 commit 压一跳，同 commit 重放不压也不刷新 at（#457）', async (t) => {
+  const { dir } = setupRepo(t);
+  const sha1 = mergeOneChange(dir);
+  await upsertIssue(dir, { id: '457b', title: 'prev', status: 'REVIEW' });
+  assert.equal((await landMerge({ dir, issue: { id: '457b' }, id: '457b', runCommand, mergeCommit: sha1 })).ok, true);
+  const one = touchesOf(await getIssue(dir, '457b'));
+  assert.equal(one.prev, undefined, '第一次合并没有 prev');
+
+  const sha2 = mergeFileChange(dir, { branch: 'issue-457b-2', file: 'fs-lock.js', body: `${LOCK_V2}// again\n` });
+  assert.equal((await landMerge({ dir, issue: { id: '457b' }, id: '457b', runCommand, mergeCommit: sha2 })).ok, true);
+  const two = touchesOf(await getIssue(dir, '457b'));
+  assert.equal(two.commit, sha2);
+  assert.deepEqual(two.prev, { commit: sha1, at: one.at }, 'prev 只一跳：上一笔的 commit 与时间');
+
+  assert.equal((await landMerge({ dir, issue: { id: '457b' }, id: '457b', runCommand, mergeCommit: sha2 })).ok, true);
+  assert.deepEqual(touchesOf(await getIssue(dir, '457b')), two, '同 commit 重放：逐字段相等（不压 prev、at 不刷新）');
+});
+
+/** 只让结算那一笔（写 `status:DONE`）失败：前一笔 mergeCommit 照常落地。 */
+function failSettleWriteOnce(id) {
+  const realWrite = fs.writeFileSync;
+  fs.writeFileSync = (file, data, ...rest) => {
+    if (new RegExp(`[\\\\/]issues[\\\\/]${id}\\.json\\.`).test(String(file)) && /"status"\s*:\s*"DONE"/.test(String(data))) {
+      const e = new Error('ENOSPC: no space left on device, write');
+      e.code = 'ENOSPC';
+      throw e;
+    }
+    return realWrite(file, data, ...rest);
+  };
+  return () => { fs.writeFileSync = realWrite; };
+}
+
+/** #457③：重试链双失败时，台账里上一次真合并的留痕还在 —— 回执不许说「留痕未写」。 */
+test('重试链文案：台账里还有上一次真合并的留痕 → 回执说「沿用」，不说「未写」（#457）', async (t) => {
+  const { dir } = setupRepo(t);
+  mergeFileChange(dir, { branch: 'issue-500', file: 'a.js', body: 'export const a = 1;\n' });
+  const otherHead = mergeFileChange(dir, { branch: 'issue-600', file: 'b.js', body: 'export const b = 2;\n' });
+  // 上一次真合并留下的那一笔（台账是浅合并、不清旧字段，所以它还在盘上）。
+  const kept = { schema: 'touches@1', at: '2026-01-01T00:00:00.000Z', commit: 'f'.repeat(40), modules: ['lib/fs-lock.js'], tests: [], testsKnown: true, testsTruncated: false };
+  await upsertIssue(dir, { id: '457c', title: '已合·重试', status: 'REVIEW', touches: kept });
+
+  const restore = failSettleWriteOnce('457c');
+  let first;
+  try {
+    first = await settleAlreadyMerged({ dir, issue: { id: '457c' }, id: '457c', runCommand, res: { ancestry: { sha: otherHead } } });
+  } finally {
+    restore();
+  }
+  assert.equal(first.ledgerFailed, true, `第一笔该成功、第二笔该失败：${JSON.stringify(first)}`);
+  assert.match(String(first.note), /沿用上一次真合并的留痕（本次未重算：not-own-merge-commit）/, `文案要认台账里还在的留痕：${first.note}`);
+  assert.doesNotMatch(String(first.note), /留痕未写/, '留痕还在盘上，说「未写」是反话');
+  // 「沿用」不是嘴上说：盘上那份确实没被抹掉，也没被换成别人的模块。
+  assert.deepEqual(touchesOf(await getIssue(dir, '457c')), kept);
+});
+
+/** #457①：`TOUCHES_MISSING` 接进 `code_merge action=status` 回执 —— 只提醒，不改合并判定。 */
+test('code_merge status：缺留痕回 warnings（不拒），记账过 / 有留痕的单不报（#457）', async (t) => {
+  const { dir } = setupRepo(t);
+  const tool = buildMergeTool({ workDir: () => dir, runCommand });
+  await upsertIssue(dir, { id: '457d', title: '老单', status: 'DONE', mergeCommit: 'a'.repeat(40) });
+  const st = await tool.execute({ id: '457d', action: 'status' }, { agent: null });
+  assert.equal(st.warnings?.[0]?.code, 'TOUCHES_MISSING', `缺留痕要能读到：${JSON.stringify(st)}`);
+  assert.equal(st.warnings[0].id, '457d');
+  assert.ok(st.warnings[0].hint, '警告要带人话');
+  assert.match(String(st.report), /TOUCHES_MISSING/, '结构化字段之外，报告里也要看得见');
+  // 只提醒：DONE+mergeCommit 的既有结论一个字不动（老单一律按「无留痕」读，不判违规）。
+  assert.match(String(st.report), /已合并/);
+
+  await upsertIssue(dir, { id: '457e', title: '记账过', status: 'DONE', mergeCommit: 'b'.repeat(40), touchesWriteFailedAt: '2026-01-01T00:00:00Z' });
+  const st2 = await tool.execute({ id: '457e', action: 'status' }, { agent: null });
+  assert.equal(st2.warnings, undefined, '已记 touchesWriteFailedAt 不算漏写');
+
+  await upsertIssue(dir, { id: '457f', title: '有留痕', status: 'DONE', mergeCommit: 'c'.repeat(40), touches: { schema: 'touches@1', commit: 'c'.repeat(40) } });
+  assert.equal((await tool.execute({ id: '457f', action: 'status' }, { agent: null })).warnings, undefined, '有 touches 的单不报');
 });
