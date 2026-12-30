@@ -83,12 +83,16 @@
  *
  * #449 补的三条：闸「判不了」的三条路必须关死。少跑成一条 git 就当「工作区干净 / 没有自有提交 /
  * 主干就在手边」，正是 #433 要挡的静默复用（副本留在缺前置的旧树上）。
- *   ⑲ 判不出副本里有几个自有提交（`rev-list --count` 跑不动）→ 拒 `BASE_STALE_UNVERIFIED`，副本不动；
- *   ⑳ 判不出副本工作区干不干净（`status --porcelain` 跑不动）→ 同上；
- *   ㉑ 取不到主干 tip（`decideBranchBase` 的 `rev-parse HEAD` 取空）→ 同上。
- * 守的是哪条路要说清：⑯ 守 `baseDriftCheck` 自己的 rev-list 出口（`lib/concerto-worktree.js:830`）；
- * ⑲⑳㉑ 打的是 `reuseBaseCheck` 的**依赖边**路径（`lib/concerto-worktree.js:992` / `:1011` / `:1027`），
- * 一次都不进 `baseDriftCheck` —— 两条路径各有守门，谁也不能顶替谁。
+ * 第 4 轮审校实测：旧 ⑲⑳㉑ 全带 `dependsOn:['1']` + `seedWoke`，**依赖边先拒**，一次都不进
+ * `baseDriftCheck` —— 把那函数开头插 `return { ok:true, worktreeBaseSha: … }`，⑲⑳㉑ 照样绿。
+ * 现在按路径分工，谁也不顶替谁：
+ *   ⑲ 无依赖边（真穿 `baseDriftCheck`）+ 主干前进 + 副本干净，判不出主干 tip
+ *      （`decideBranchBase` 的 `rev-parse HEAD` 取空）→ 拒 `BASE_STALE_UNVERIFIED`，副本不动
+ *      （`lib/concerto-worktree.js:833-836` 那个出口）；
+ *   ⑳ 同一夹具，`git -C <副本> status --porcelain` 非 0 → 拒，不重置（`:868-871`）；
+ *   ㉑ 带依赖边：它测的是 `reuseBaseCheck` **依赖边**路径上的 tip 守卫（`:1037`），不是 `baseDriftCheck`。
+ * 红证：把 `baseDriftCheck` 首行改成 `return { ok:true, worktreeBaseSha: String(base ?? '').trim() }`
+ * 后 ⑲⑳ 必须变红，撤回后变绿。
  *
  * 措辞只有一份（`lib/concerto-worktree.js` 的 `catchUpBaseText`）：投递通告与两处 `WORKTREE_DIRTY`
  * 回执共用，不再各写一份 —— 同一句话在三处漂移就是三颗同款雷。
@@ -824,33 +828,42 @@ test('#445 ⑱ 审校派单不判基座新鲜度：rev-list 判不了也照旧�
   assert.match(String(rv.reason ?? ''), /simulated commit failure/, '拒因要带上真实那件事的 git 报错');
 });
 
-// #449 补的三条：闸「判不了」的三条路必须关死。少跑成一条 git 就当「工作区干净 / 没有自有提交 /
-// 主干就在手边」，正是 #433 要挡的静默复用（副本留在缺前置的旧树上）。红证：把 reuseBaseCheck 里
-// 对应的 `code !== 0` / `!tip.sha` 守卫拆掉（当成干净/零提交/有 tip 继续往下走）→ 对应用例变 ok:true 并在缺前置的副本上重置/派单。
-test('#449 ⑲ 判不出副本里有几个自有提交（rev-list 跑不动）→ 拒 BASE_STALE_UNVERIFIED，副本不动', async () => {
-  const dir = await makeRepo('449-revlist');
-  const issue = { id: '44901', title: 't', folders: ['lib'], dependsOn: ['1'] };
-  const { wt } = await seedWoke(dir, issue);
+// ⑲⑳ 走**无依赖边**那条路：`reuseBaseCheck` 里 `deps.list` 为空 → 直落 `baseDriftCheck`。夹具三件套
+// 缺一不可 —— 无 `dependsOn`（否则依赖边先拒，一次都进不去）、主干前进（否则 `behind===0` 早退）、
+// 副本干净（否则先撞 WORKTREE_DIRTY）。红证：把 `baseDriftCheck` 首行改成
+// `return { ok:true, worktreeBaseSha: String(base ?? '').trim() }` → 这两条必须变红。
+test('#449 ⑲ 判不出主干 tip（rev-parse HEAD 取空，走 baseDriftCheck）→ 拒 BASE_STALE_UNVERIFIED，副本不动', async () => {
+  const dir = await makeRepo('449-tip-drift');
+  const issue = { id: '44901', title: 't', folders: ['lib'] };
+  const prepared = await prepareIssue({ dir, issue, runCommand });
+  assert.equal(prepared.ok, true, JSON.stringify(prepared));
+  const wt = prepared.worktree;
   const headSha = await git(wt, 'rev-parse HEAD');
-  const failing = (cmd, opts) => (String(cmd).includes('rev-list --count')
-    ? Promise.resolve({ code: 128, stdout: '', stderr: 'fatal: 造出来的 rev-list 失败' })
+  await landDep(dir, 'main-ahead.txt');
+  // `decideBranchBase` 非 prMode 那条探的是主工作树 HEAD（`git rev-parse HEAD`，cwd=dir，不带 -C）。
+  const failing = (cmd, opts) => (String(cmd).trim() === 'git rev-parse HEAD'
+    ? Promise.resolve({ code: 128, stdout: '', stderr: 'fatal: 造出来的 rev-parse 失败' })
     : runCommand(cmd, opts));
 
   const seen = [];
   const res = await dispatch(dir, issue, { seen, run: failing });
-  assert.equal(res.ok, false, `判不了自有提交数却放行了：${JSON.stringify(res)}`);
+  assert.equal(res.ok, false, `取不到主干 tip 却放行了：${JSON.stringify(res)}`);
   assert.equal(res.code, 'BASE_STALE_UNVERIFIED', res.reason);
-  assert.match(res.reason, /rev-list/, `回执要点名是哪一步判不了：${res.reason}`);
-  assert.equal(seen.length, 0, '拒派就不许起会话');
+  // 断的是 `baseDriftCheck` 自己那句（`:835`），不是 rev-list 那句：换个夹具就换了个出口，回执也得对得上。
+  assert.match(res.reason, /取不到主干最新提交/, `回执要点名是哪一步判不了：${res.reason}`);
+  assert.equal(seen.length, 0, '判不了就不许起会话');
   assert.equal(await git(wt, 'rev-parse HEAD'), headSha, '判不了不许挪 HEAD');
-  assert.ok(!existsSync(join(wt, 'dep.txt')), '判不了不许顺手 reset（那等于赌副本是干净的）');
+  assert.ok(!existsSync(join(wt, 'main-ahead.txt')), '判不了不许顺手 reset（那等于赌副本跟得上主干）');
 });
 
-test('#449 ⑳ 判不出副本工作区干不干净（git status 跑不动）→ 拒 BASE_STALE_UNVERIFIED，不重置', async () => {
-  const dir = await makeRepo('449-status');
-  const issue = { id: '44902', title: 't', folders: ['lib'], dependsOn: ['1'] };
-  const { wt } = await seedWoke(dir, issue);
+test('#449 ⑳ 判不出副本工作区干不干净（status 跑不动，走 baseDriftCheck）→ 拒 BASE_STALE_UNVERIFIED，不重置', async () => {
+  const dir = await makeRepo('449-status-drift');
+  const issue = { id: '44902', title: 't', folders: ['lib'] };
+  const prepared = await prepareIssue({ dir, issue, runCommand });
+  assert.equal(prepared.ok, true, JSON.stringify(prepared));
+  const wt = prepared.worktree;
   const headSha = await git(wt, 'rev-parse HEAD');
+  await landDep(dir, 'main-ahead.txt');
   const failing = (cmd, opts) => (String(cmd).includes('status --porcelain')
     ? Promise.resolve({ code: 128, stdout: '', stderr: 'fatal: 造出来的 status 失败' })
     : runCommand(cmd, opts));
@@ -862,12 +875,13 @@ test('#449 ⑳ 判不出副本工作区干不干净（git status 跑不动）→
   assert.match(res.reason, /工作区是否干净/, `回执要说清判不了的是什么：${res.reason}`);
   assert.equal(seen.length, 0, '拒派就不许起会话');
   assert.equal(await git(wt, 'rev-parse HEAD'), headSha, '判不了不许挪 HEAD');
-  assert.ok(!existsSync(join(wt, 'dep.txt')), '判不了不许顺手 reset');
+  assert.ok(!existsSync(join(wt, 'main-ahead.txt')), '判不了不许顺手 reset');
 });
 
-// ⑲⑳ 关的是「副本这一侧的 git 跑不动」；这条关的是「主干那一侧取不到」——`decideBranchBase` 返回空 sha。
-// 少了它，`reset --hard ""` 之前就没有任何人拦：判据取不到目标还照着重置，等于把副本挪到一棵不存在的树。
-test('#449 ㉑ 取不到主干 tip（rev-parse HEAD 取空）→ 拒 BASE_STALE_UNVERIFIED，不重置', async () => {
+// ㉑ 测的是**依赖边**那条路（`reuseBaseCheck` 自己的 tip 守卫 `lib/concerto-worktree.js:1037`），
+// 不是 `baseDriftCheck`——⑲⑳ 已经各自钉住 `baseDriftCheck` 的 tip / status 两个出口，别再把这条读成那两处的覆盖。
+// 少了它，依赖边路径上 `reset --hard ""` 之前没有任何人拦：判据取不到目标还照着重置，等于把副本挪到一棵不存在的树。
+test('#449 ㉑ 依赖边路径取不到主干 tip（rev-parse HEAD 取空）→ 拒 BASE_STALE_UNVERIFIED，不重置', async () => {
   const dir = await makeRepo('449-tip');
   const issue = { id: '44903', title: 't', folders: ['lib'], dependsOn: ['1'] };
   const { wt } = await seedWoke(dir, issue);
