@@ -286,7 +286,8 @@
   而 `PARKED→READY` 的状态迁移会把 `wokeAt`/`wokeFor`/`waitingOn` 当过期标记清掉 ——
   下一 tick 重新判「边满足」再唤醒，**每 tick 空转**（`test/depends-wake.test.mjs` 有一条契约用例钉住
   「唤醒后 dispatch 不得回到 PARKED」）。清边之后判据仍只需看「有没有边」，派单路径不必再跑 git 判祖先。
-  副作用是「它曾经等谁」只留在 `wokeFor` 的指纹里（`sha256(sorted 'id@mergeCommit')`），要看历史去查报告。
+  副作用是 `dependsOn` 读不出「它曾经等谁」，所以唤醒那一笔同时落下 **`wokeDeps: [{ id, mergeCommit }]`**
+  （#433：指纹只够判幂等，派单时要按 id + 提交号判基座，「凭哪批提交」读不出提交号的指纹帮不上忙）。
 - **谁调唤醒闸**：`settleIssue`（本地合并结算）、`applyRemoteActions`（远端把单写成 `DONE`）、
   `set status=DONE/FAILED`、watch 的 `tick`。四处各包一层 `try/catch`：唤醒异常绝不打断合并结算与轮询。
   **时延口径**：`code_merge` 走 `settleIssue` 的那次唤醒是**同步**的（合完当场放开 waiter）；
@@ -304,6 +305,33 @@
 **注意 `set dependsOn=[]` 不等于放行**：在 `PARKED` 上直接改这个字段**不会**自动变 `READY`，要人工
 `code_op set id=N status=READY`。这是刻意的 —— 放行只由唤醒闸（机器，判过前置已落地）或人决定，
 不由「改一个字段」决定，否则 `set` 就成了绕开冻结态闸的侧门（`REOPEN_APPROVAL_REQUIRED`）。
+
+### 唤醒后副本基座（#433）：状态说可以开工，代码也得对得上
+
+依赖单在**备单**那一刻就把副本建出来了（备单要占工位），而唤醒只改状态、不动副本 ——
+`dependsOn` 一清，派单就复用那份旧基座的副本，子会话站在前置合并**之前**的树上开工，
+把前置已经实现过的东西再实现一遍（重实现比重合冲突难查得多：合并不冲突，只是白干）。
+
+判据落在**复用那个判断点**（`lib/concerto-worktree.js` 的 `ensureWorktree` 复用分支 → `reuseBaseCheck`），
+不是落在唤醒处：它覆盖所有路径（唤醒后派单、人工 `set READY` 后派单、前置被人工补合后派单），
+store 只写台账、不做 IO。复用前对每个前置 `mergeCommit` 跑 `git merge-base --is-ancestor <sha> HEAD`，四种终态：
+
+| 现场 | 动作 | 派单回执 |
+| --- | --- | --- |
+| 基座含全部前置提交 | 照旧复用（绝大多数情况；无依赖边的单一次 git 都不多跑） | `（副本基座 <sha>）` |
+| 缺前置，且副本里没有本单自己的提交 | `git reset --hard <最新主干>` —— 等价于「按最新主干重建」，但保留分支与 reflog | `（基座落后前置 #N，已把副本重置到 <sha>）` |
+| 缺前置，但副本里有本单自己的提交 | **不删**（会丢工作），拒派 `BASE_STALE_DEP` | 点名缺哪个前置的哪个 `mergeCommit`，给两条人工出口 |
+| `mergeCommit` 缺失 / 台账读不出 / git 判不了 | 拒派 `BASE_STALE_UNVERIFIED`（判不了不放行） | 点名缺的字段 |
+
+- 副本里有本单提交时的人工出口：先 `git -C <副本> merge <主干 sha>` 解掉冲突，再 `code_op set id=N status=READY` 重派；
+  或者确认不要那些活，`code_op cancel id=N removeCopy=true` 后重派。
+- **不给副本自动 `merge origin/main`**：那等于给子会话埋一次隐形 rebase，冲突会出现在它没预期的时刻。
+  重置只在「副本里一行自己的活都没有」时发生（`git rev-list --count <worktreeBaseSha>..HEAD` 为 0），所以重置不丢东西。
+- **重置而不是 `git worktree remove --force` 重建**：重建要重跑一遍分支/路径校验，`branch -D` 那类清理会抹掉现场（#241）；
+  重置只在原地改 HEAD，分支名、worktree 登记、reflog 全留着。
+- **`PARKED` 的单不判**：备单只备工位，真正开工是唤醒后的派单；这时判了也只会把每次备单变成一次多余的重置。
+- 顺带把 `worktreeBaseSha` 接上读取方（#424 起它只被写、没人读）：派单/备单回执每次报基座 sha，
+  「这个副本是哪一刻的树」在回执里看得见，不必再去 `git log` 推断。
 
 ## 7. 合并：单人 vs 协作是两种模式，不是并存
 
