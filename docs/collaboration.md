@@ -342,14 +342,17 @@ store 只写台账、不做 IO。复用前对每个前置 `mergeCommit` 跑 `git
 | 缺前置，但副本里有本单自己的提交 | **不删**（会丢工作），拒派 `BASE_STALE_DEP` | 点名缺哪个前置的哪个 `mergeCommit`，给两条人工出口 |
 | 缺前置，且最新基座里也没有那几笔（前置被远端重开 / 主干改写历史） | 拒派 `BASE_STALE_DEP`（重置也补不齐，不白把副本挪到另一棵缺前置的树） | 说清「重置也补不齐」+ 三条人工出口 |
 | `mergeCommit` 缺失 / 台账读不出 / git 判不了 | 拒派 `BASE_STALE_UNVERIFIED`（判不了不放行） | 点名缺的字段 |
-| 缺前置，副本里还有**未提交**改动（重置会丢那些改动） | 拒派 `WORKTREE_DIRTY`（`reuseBaseCheck` 里重置前的那一步） | 给 `git status` / `stash` / `checkout --` 三条命令 |
+| 缺前置，副本里还有**未提交**改动（重置会丢那些改动） | 拒派 `WORKTREE_DIRTY`（`reuseBaseCheck` 里重置前的那一步） | 给 `git status` / `stash -u` / `checkout --` 三条命令 |
 | 副本重置到最新基座时 git 自己失败（锁文件、磁盘、对象缺失） | 拒派 `WORKTREE_FAILED`（同函数里 `git reset --hard` 那一步） | 带 git 的 stderr 尾部 |
 
 - 副本里有本单提交时的人工出口：先 `git -C <副本> merge <主干 sha>` 解掉冲突，再 `code_op set id=N status=READY` 重派；
   或者确认不要那些活，`code_op cancel id=N removeCopy=true` 后重派。
 - `WORKTREE_DIRTY`（副本缺前置且脏，最常见的人工现场）的出口：先 `git -C <副本> status` 看清楚改了哪些文件；
-  要留着就 `git -C <副本> stash` → 重派（那一刻闸发现工作区干净，自动把副本重置到含前置的基座）→
+  要留着就 `git -C <副本> stash -u` → 重派（那一刻闸发现工作区干净，自动把副本重置到含前置的基座）→
   `git -C <副本> stash pop`；确认不要了就 `git -C <副本> checkout -- .` 再重派。
+  **为什么必须带 `-u`**：默认 `git stash` 不收**未跟踪**文件，而副本里最常见的脏法正是新建未跟踪文件（写了一半的新文件）
+  —— 不带 `-u` 收完工作区照样脏，重派仍判 `WORKTREE_DIRTY`，白跑一轮（#445 实测）。闸侧自己补的那次 stash 同口径
+  （`git stash -u`），所以手动 stash/pop 也按 `-u` 做，两边才对齐。
 - **重置前先问「最新基座自己含不含那几笔」**：不含就拒派而不是重置（那只会把副本挪到另一棵同样缺前置的树，
   回执照旧说「已对齐」）。这种情形通常意味着前置被远端重开、主干改写过历史 —— 台账里的 `mergeCommit`
   已经不能代表主干现状，得人看一眼。
