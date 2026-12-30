@@ -312,8 +312,11 @@
 `dependsOn` 一清，派单就复用那份旧基座的副本，子会话站在前置合并**之前**的树上开工，
 把前置已经实现过的东西再实现一遍（重实现比重合冲突难查得多：合并不冲突，只是白干）。
 
-判据落在**复用那个判断点**（`lib/concerto-worktree.js` 的 `ensureWorktree` 复用分支 → `reuseBaseCheck`），
-不是落在唤醒处：它覆盖所有路径（唤醒后派单、人工 `set READY` 后派单、前置被人工补合后派单），
+判据本身在 `lib/concerto-worktree.js` 的 `reuseBaseCheck`，**过闸的点在把副本 cwd 交给子会话的那一层**，
+不是落在唤醒处：新建副本走 `ensureWorktree`（`makeWorkspace`），会话续跑（`plan.mode==='reuse'`，副本完好
+就不建 workspace）走 `lib/concerto-dispatch-send.js` 的 `sendExisting` —— 两处都调同一份 `reuseBaseCheck`
+（#435 之前只在 `ensureWorktree` 里过，续跑一次都不判，新指令照样投在缺前置的旧树上）。
+它覆盖所有路径（唤醒后派单、人工 `set READY` 后派单、前置被人工补合后派单、续跑追加指令），
 store 只写台账、不做 IO。复用前对每个前置 `mergeCommit` 跑 `git merge-base --is-ancestor <sha> HEAD`。
 
 **判据的事实存在副本自己身上，不靠台账的存活状态**：唤醒那一笔就把 `dependsOn` 清成 `[]`，
@@ -322,11 +325,15 @@ store 只写台账、不做 IO。复用前对每个前置 `mergeCommit` 跑 `git
 `undefined` → `set status=…` → 派单 `ok` 且副本里没有前置那个文件）。所以唤醒与建副本时把
 `{ baseSha, deps: [{ id, mergeCommit }] }` 写进副本 gitdir 的 `concerto-base.json`
 （`readWorktreeBase` / `writeWorktreeBase`；不进版本库、不脏工作区、`git reset --hard` 也擦不掉），
-判据读「基座记录 ∪ 台账索引」，判过一遍还会把结果写回记录。台账怎么写都动不了它，闸不会因为
+判据读「基座记录 ∪ 台账索引」，判过一遍还会把结果写回记录。这条记录**有删除出口**：判据已用
+`merge-base --is-ancestor` 证明某条边的提交就在副本历史上，就把它从 `deps` 里落掉（`writeWorktreeBase`
+的 `resolved`）—— 只累积不删的话，前置被远端重开、旧 `mergeCommit` 永不回主干时，这单每次派单都永久
+`BASE_STALE_DEP`，出口只剩 `cancel removeCopy=true`（丢副本）。删的判据只认 git 实体，不认台账状态
+（台账说「前置已合」不等于提交真在这棵树上）。台账怎么写都动不了它，闸不会因为
 有人改了状态就失明。提交号优先取台账里最具体的那份（`wokeDeps.mergeCommit` 是唤醒那一刻的落地形态，
 回读前置行拿到的是当前值，远端重开时会没掉）。
 
-五种终态：
+七种终态：
 
 | 现场 | 动作 | 派单回执 |
 | --- | --- | --- |
@@ -335,9 +342,14 @@ store 只写台账、不做 IO。复用前对每个前置 `mergeCommit` 跑 `git
 | 缺前置，但副本里有本单自己的提交 | **不删**（会丢工作），拒派 `BASE_STALE_DEP` | 点名缺哪个前置的哪个 `mergeCommit`，给两条人工出口 |
 | 缺前置，且最新基座里也没有那几笔（前置被远端重开 / 主干改写历史） | 拒派 `BASE_STALE_DEP`（重置也补不齐，不白把副本挪到另一棵缺前置的树） | 说清「重置也补不齐」+ 三条人工出口 |
 | `mergeCommit` 缺失 / 台账读不出 / git 判不了 | 拒派 `BASE_STALE_UNVERIFIED`（判不了不放行） | 点名缺的字段 |
+| 缺前置，副本里还有**未提交**改动（重置会丢那些改动） | 拒派 `WORKTREE_DIRTY`（`reuseBaseCheck` 里重置前的那一步） | 给 `git status` / `stash` / `checkout --` 三条命令 |
+| 副本重置到最新基座时 git 自己失败（锁文件、磁盘、对象缺失） | 拒派 `WORKTREE_FAILED`（同函数里 `git reset --hard` 那一步） | 带 git 的 stderr 尾部 |
 
 - 副本里有本单提交时的人工出口：先 `git -C <副本> merge <主干 sha>` 解掉冲突，再 `code_op set id=N status=READY` 重派；
   或者确认不要那些活，`code_op cancel id=N removeCopy=true` 后重派。
+- `WORKTREE_DIRTY`（副本缺前置且脏，最常见的人工现场）的出口：先 `git -C <副本> status` 看清楚改了哪些文件；
+  要留着就 `git -C <副本> stash` → 重派（那一刻闸发现工作区干净，自动把副本重置到含前置的基座）→
+  `git -C <副本> stash pop`；确认不要了就 `git -C <副本> checkout -- .` 再重派。
 - **重置前先问「最新基座自己含不含那几笔」**：不含就拒派而不是重置（那只会把副本挪到另一棵同样缺前置的树，
   回执照旧说「已对齐」）。这种情形通常意味着前置被远端重开、主干改写过历史 —— 台账里的 `mergeCommit`
   已经不能代表主干现状，得人看一眼。
@@ -661,7 +673,8 @@ dispatch 每轮审校都新建会话，所以「FAIL → 返工 → 重派审校
 
 - 报告里**写了** `VERDICT:` 就是审校者给出的真结论：会话最后是正常收尾还是异常结束都不改这件事（`resolveReviewerOutcome` 先 `parseVerdict(report)`，再看 `stopReason`）。只有「没有结论可读」时 `stopReason` 才参与定因：`session-failed`（会话没跑完，且报告里没有 VERDICT）/ `verdict-missing`（正常收尾但没写那行）/ `verdict-unparsed`（写了行但解析不出 PASS|FAIL）。这三种都是**没审**，一律**不写** `review.verdict`（`audit.verdict` 同理）。#198 的反面教材：审校会话起不来也写了 `verdict:"FAIL"`，于是合并闸和回执都在说「审校未通过」，而其实没人审过。
 - 正常收尾的判定：`stopReasonText` 把 `completed`、`end_turn` 与「宿主没给 stopReason」都当正常（#200 收口：以前 `end_turn` 掉进 default 被当成异常，于是「没写 VERDICT」被误标成「会话崩了」）。
-- 没拿到结论时落的是另一套字段：`reviewGaps[]`（审计是 `auditGaps[]`）追加一条 `{kind, reason, at, stopReason?, sessionId?}`，`reason` 取 `session-failed` / `verdict-missing` / `verdict-unparsed`；同时写 `reviewNote`（人话，进面板）与一条 `progress`。台账状态不动 —— 它没被审过，就别装成审完了。
+- 没拿到结论时落的是另一套字段：`reviewGaps[]`（审计是 `auditGaps[]`）追加一条 `{kind, reason, at, stopReason?, sessionId?, sha?, textPath?, tail?}`，`reason` 取 `session-failed` / `verdict-missing` / `verdict-unparsed`；同时写 `reviewNote`（人话，进面板）与一条 `progress`。台账状态不动 —— 它没被审过，就别装成审完了。
+- **没拿到结论时最终文本不许蒸发（#437）**：结算先把它整份写进 `runtime/reviews/<单号>-<审校会话>.md`（`saveSettlementText`，落盘失败只记日志、不挡结算），再把 `sha`（`review.startedAtSha`，审的是哪棵树）、`textPath`（留档路径）、`tail`（末尾 8 行）塞进那条 gap —— 那 8 行通常就写着「完整报告与 VERDICT 在我的最终答复里」，正是要人一眼看到的东西。合并闸的 `REVIEW_REQUIRED` 回执据此区分三种情形（没派过审校 / 派过但没结论 / 结论非法）并附上路径与尾部；结论只认审校会话写出的 `VERDICT:` 行，**不**从对话历史里翻别人的字来猜。
 - 合并闸看到「没有 verdict 但有 gap」时说**「审校未完成，重派审校」**，不能说「审校未通过 / FAIL」；`code_merge action=status` 的回执同口径。有 gap 不等于被判负，不需要先改代码。
 - 为什么不复用 `reviewUnverified`：那个字段已经是「报告里引用了仓库中不存在的 commit」的 sha 字符串数组（面板与台账视图直接 `join`/展开渲染），混进对象会让它们显示 `[object Object]`，严重时面板按数组展开该字段直接 TypeError（`web/src/App.jsx:1002`）。两件事两个字段：结算时结论没落账另记 `reviewWriteFailed{at,reason,text}`（#187；`text` 与报告同为 8000 字截断上限）。
 
@@ -797,3 +810,36 @@ node scripts/migrate-issues-to-github.mjs --work <仓库根> --json             
 - **查询**：`code_op op=jobs`（只读，参数 `issueId?`/`role?`/`status?`/`limit?` 默认 20），一行一个 job：`<jobId> <issue> <role> <executor> <status> <verdict> <耗时> <artifacts 数>`；没有记录返回「无」。
 - **已知上限**（`ponytail:` 注释在 `lib/concerto-jobs.js` 的 `findJobId`）：结算端按 `(issueId, role)` 找回自己的 job，取该单该角色最新一份还在 `running` 的。同单同角色真并发两个 job 时会归到最新那份；要精确就在 `markChild` 里存一个 `jobId` 字段、改查登记。
 - 本轮**不做**：argv 脱敏、job 的清理/轮转（`runtime/` 已有既有清理路径，将来一起做）、以及派单判定逻辑的任何改动（只在通过之后多写一个文件）。
+
+## 16. 注意力通道（#436）
+
+框架的默认姿态是「等人开口才动」：单子跑挂、审校判负、待合并区积起来了，只要没人先说话，这些事就一直躺在台账里。注意力通道是那一声 —— 事件由**发生方**在落账那一刻自己记下来，由**轮询**喊出去，喊不出去就靠**注入**兜底。
+
+落盘（一处在主工作区，副本里的事件也归到主仓，与信箱同一口径）：
+
+- `.Concerto/attention/events.jsonl`：一行一条 `{id, at, kind, subject, severity, reason}`，只追加。
+- `.Concerto/attention/acks.jsonl`：一行一条 `{id, state:'delivered'|'silent', at}`，标记「已喊过 / 已静默」。
+- 读侧只认 24 小时内的事件（文件不轮转，见 `lib/concerto-attention.js` 的 `ponytail:` 说明）。
+
+id 就是去重规则：`<kind>:<subject>:<10 分钟窗口>:<reason 摘要>`。
+
+- 同一 subject 同一状态在窗口内反复 raise → id 相同 → 只留一行，也只喊一次（喊过就进 acks，同一 id 不再进 pending）。
+- 状态变了（reason 变了）→ id 变了 → 这是新事实，允许再喊一声。所以「喊过且状态没变不喊第二次」与「状态变了要报」是同一个机制的两半。
+
+五类固定枚举，不做通用事件总线：
+
+| kind | 默认 severity | 抛点 | 状态 |
+| --- | --- | --- | --- |
+| `issue-failed` | high | `lib/concerto-dispatch-land.js` 的 `settleIssue`（`finalStatus === 'FAILED'`） | 已接 |
+| `review-failed` | high | `lib/concerto-review-record.js` 的 `recordReview`（`verdict === 'FAIL'`）—— 单个抛点覆盖 settle 与 set 两条路 | 已接 |
+| `merge-queue-nonempty` | low | `lib/tools-merge.js` 的 `action=pending` 非空分支 | 已接 |
+| `ci-failed` | low | 拿不到 CI 结论 | 留空，不接 |
+| `gate-unverified` | low | 判据闸判不了时 | 枚举留位，暂不接 |
+
+三个动作（都不新开进程、不新写投递通道）：
+
+- **喊**：`lib/watcher-poll.js` 的 tick 尾部（与 #431 的依赖唤醒同一位置）。**一个 tick 最多喊一次**：有 high 就只喊 high（立刻），没 high 才轮到低频摘要（10 分钟一次，与静默窗口同一个常量）。投递复用轮询器现成的 `deliver`（失败按 tickMs 退避，不做重试风暴，失败的**不 markDelivered**）。
+- **兜底**：`lib/preset.js` 的动态注入段。`attentionSectionText` 非空才出现，所以「没 pending 时整段不存在」；任意一次会话起来都会重报一次，直到投递成功或该事件被静默。
+- **静默**：没有对应的 op（`markSilent` 只是库函数，操作者调不到）。可执行的两条出路：在 `.Concerto/attention/acks.jsonl` 追加一行 `{"id":"<events.jsonl 里那条 id>","state":"silent"}`，或什么都不做 —— 读侧只认 24 小时内的事件，过期后自然不再进 pending。
+
+失败语义（这一层自己不能成为新的失败点）：`raiseAttention` 永不抛，抛点在结算/审校/合并的收尾里，挡住正事比漏报更糟；读坏了当空（坏行跳过、不删文件）。测试见 `test/attention.test.mjs`。
