@@ -1,6 +1,6 @@
 # 原子写盘点：哪些写点走原语、哪些是搬家
 
-一句话：**活文件被原地改写，一律走 `lib/fs-lock.js`；裸 `rename` 只保留在「搬家/留档」**——那里没有「把新内容换进活文件」这回事。**行号基准**：按本单提交 `c0a8289` 取（2026-12-25 #352 改 `lib/fs-lock.js`/`lib/concerto-store.js`/`lib/concerto-dispatch-land.js`/`lib/tools-merge.js`/`lib/index.js` 后逐处重核；行号跨 commit 会漂，核现状按符号名重 grep）。
+一句话：**活文件被原地改写，一律走 `lib/fs-lock.js`；裸 `rename` 只保留在「搬家/留档」**——那里没有「把新内容换进活文件」这回事。**行号基准**：行号按 main `86ac3b7` 取（2026-12-25 #352 改 `lib/fs-lock.js`/`lib/concerto-store.js`/`lib/concerto-dispatch-land.js`/`lib/tools-merge.js`/`lib/index.js` 后逐处重核；行号跨 commit 会漂，核现状按符号名重 grep。`86ac3b7` 是 #352 在主干上的 squash 提交，上面这五个文件与逐处重核时是同一棵树）。**banner 只锚主干提交**：本仓 main 走 squash 合并，锚在分支提交上（此前的 `c0a8289`）一合并就是悬空 sha —— 那笔不在主干历史里，`doc-line-ref-basis` 拿它问 `merge-base --is-ancestor` 必然失败，本篇改一个字就判 FAIL；换基准要换主干上那棵与引用同源的提交。
 
 ## 原语
 
