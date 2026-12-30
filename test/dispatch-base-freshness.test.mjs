@@ -46,17 +46,54 @@
  * #441 补的一条：`set childId` 这条人工入口同样会复用副本、同样会 `reset --hard` —— 但通告以前只到
  * `ensureWorktree` 的返回值就断了，回执正文一个字都没说（#438 只关了派单那条路）。这里钉的是
  * **回执文本**里那句通告（只断言返回对象字段不算，那正是 #440 漏掉的地方）。
+ *
+ * #445 补的三条：`deps` 边干净 ≠ 基座新鲜。单子自己等了一次人工合并（#443）之后主干前进，
+ * 但没有任何依赖边可查 —— 复用路径照样把旧树当新树用（`git rev-parse` 停在上一笔 main）。
+ *   ⑪ 主干前进 + 副本干净 + 无本单提交 → 重置到新基座，正文通告点名「从哪到哪」；
+ *   ⑫ 主干前进 + 副本里有本单自己的提交 → **不重置**（#435 口径），正文里明说没重建；
+ *   ⑬ 主干前进 + 副本有未提交改动 → 拒派 `WORKTREE_DIRTY`，改动仍在、HEAD 未动。
+ * 红证（旧实现 = 没有 `baseDriftCheck`，实测）：`git checkout origin/main -- lib/concerto-worktree.js
+ * lib/concerto-dispatch-send.js` 后跑本文件 → ⑪⑫⑬ 三条全红，原文
+ * 「副本仍停在旧基座 e79015a045（主干已到 456db40817）」。反证：把 `baseDriftCheck` 开头改成
+ * `return { ok:true }` → 同样三条红（⑬ 甚至放行起会话）。判据掉一条，这三条一起响。
+ *
+ * ⑪⑫ 的红证（#445 审校中危 1）：只断 `/没有重建/` 是**零覆盖** —— `baseNote` 的正文本身就含这四个字，
+ * 把 `baseShiftNotice` 的分支条件改坏（`shift === 'kept'` → `'keptXX'`）它照样 pass。所以这里改断
+ * `baseShift` 这个**结构**字段的值 + 抬头字面量「副本基座没有重建」，并反向断「不许出现『基座移动了』」。
+ *
+ * #445 复审补的三条（通告里的「怎么办」以前是假话，而那段通告是直接投给写者当指令用的）：
+ *   ⑭ `kept`（副本里有本单自己的提交）时通告**不许**承诺「commit 后重派会自动重置」—— 重置分支只在
+ *      **副本零提交**时可达，`git commit` 一笔就让 `own ≥ 1`，照做永远不生效；
+ *   ⑮ 通告给的那条出口真能跑：脏工作区拒派 `WORKTREE_DIRTY` → `git stash` → 重派 → 结局 `moved`、
+ *      副本 HEAD 到新主干、`stash pop` 后手头改动回得来（把「照做有效」写进机器判据）；
+ *   ⑯ `baseDriftCheck` 的 `BASE_STALE_UNVERIFIED`（`git rev-list` 判不了落后没落后）以前零覆盖 → 拒派、不起会话。
+ * 反证：把 `catchUpBaseText` 的措辞改回「commit 后重派，那时会自动把副本重置到最新基座」→ ⑭ 必红。
+ *
+ * #445 复查第二轮（审校中危）：通告里那条「怎么跟上主干」的命令，目标改成**判据实际用的那一笔提交**
+ * （`baseDriftCheck` 算出的 tip，沿 `baseShift` 以 `baseTip` 透到投递层），不写死 `origin/main` ——
+ * 非 prMode 下判据取的是本地 HEAD（实测本仓 `main` 落后 `origin/main` 2 笔），无远端的仓里那条命令干脆
+ * `merge: origin/main - not something we can merge`。⑭ 因此改断「正文里出现的就是那个 tip sha」并反向断
+ * `origin/`；⑰ 照正文里那条 merge 命令真跑一次（exit 0、主干新文件进副本、本单文件还在）——
+ * merge 出口此前全仓从未被执行过。红证：把目标改回 `origin/main`，⑭⑰ 双红。
+ *
+ * #445 回归（CI shard 3）：这条闸只该管**写者**。审校/审计派单复用同一份副本，审的就是实现者那棵树，
+ * 基座由 `refreshReviewBase` 另管；闸跑到那条路上时，fail-closed 抢在 `commitWorktreePending` 前面早退，
+ * 把 `WORKTREE_COMMIT_FAILED` 顶成 `BASE_STALE_UNVERIFIED`（`test/review-object.test.mjs` ③）。
+ *   ⑱ 审校派单 + `rev-list` 判不了 → 拒因仍是 `WORKTREE_COMMIT_FAILED`（⑯ 保证写者侧的 fail-closed 没放宽）。
+ *
+ * 措辞只有一份（`lib/concerto-worktree.js` 的 `catchUpBaseText`）：投递通告与两处 `WORKTREE_DIRTY`
+ * 回执共用，不再各写一份 —— 同一句话在三处漂移就是三颗同款雷。
  */
 import './helpers/coordinate-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { runCommand } from '../lib/runner.js';
 import { dispatchIssue, prepareIssue } from '../lib/concerto-dispatch.js';
-import { ensureWorktree, gitSpawnCountNow, readWorktreeBase, resetGitSpawnCount, writeWorktreeBase } from '../lib/concerto-worktree.js';
+import { ensureWorktree, readWorktreeBase, writeWorktreeBase } from '../lib/concerto-worktree.js';
 import { runDependsWake } from '../lib/concerto-depends-wake.js';
 import { loadIssues, upsertIssue } from '../lib/concerto-store.js';
 import { clearMarks, markChild } from '../lib/session-roles.js';
@@ -65,6 +102,8 @@ import { bindExisting } from '../lib/concerto-dispatch-bind.js';
 import { buildBouncePrompt } from '../lib/concerto-review-bounce.js';
 import { baseShiftNoticeForNewSession } from '../lib/concerto-dispatch-send.js';
 import { setAction } from '../lib/tools-concerto-set.js';
+// #445：回执那一行就是 `copyBaseText(result)` 拼的，直接断言它，别只断字段。
+import { copyBaseText } from '../lib/tools-concerto-dispatch.js';
 
 process.env.CONCERTO_GIT_SPAWN_TRACE = '1';
 
@@ -115,6 +154,7 @@ function dispatch(dir, issue, arg = {}) {
   return dispatchIssue({
     dir, issue, prompt: '接着干', parent: { id: 'p-1' }, executor: ex, runCommand: run,
     trackConcertoChild: () => {},
+    ...(arg.role ? { role: arg.role } : {}),
   });
 }
 
@@ -230,14 +270,18 @@ test('#433 ④ 无依赖边的单行为不变：复用同一副本、不重建�
   try {
     const first = await prepareIssue({ dir, issue, runCommand });
     assert.equal(first.ok, true, JSON.stringify(first));
-    resetGitSpawnCount();
-    const again = await ensureWorktree(dir, '43304', runCommand, { reuseIfExists: true });
+    // `gitSpawnCountNow` 只统计 lib 内部几个记忆化辅助函数发出的 git，ensureWorktree 自己那几条它数不到
+    // （一直是 0，这条断言以前等于什么都没断言）。这里在 runCommand 出口处数，才是复用这条路真跑了几条。
+    let gitCalls = 0;
+    const counting = async (cmd, opts) => { gitCalls += 1; return runCommand(cmd, opts); };
+    const again = await ensureWorktree(dir, '43304', counting, { reuseIfExists: true });
     assert.equal(again.ok, true, JSON.stringify(again));
     assert.equal(again.worktree, first.worktree, '必须是同一份副本（不重建）');
     assert.equal(again.branchCreated, undefined, '无依赖单不该出现「分支新建」');
-    // 复用分支原有的两次盘上探针（is-inside-work-tree + 当前分支）就是全部：判据没加 git 调用。
-    const spawns = gitSpawnCountNow();
-    assert.ok(spawns <= 2, `无依赖单的复用不该多跑 git 子进程（本次 ${spawns} 次）`);
+    // 复用这条路的 git 调用是**固定常数**，与依赖条数无关：两次盘上探针（is-inside-work-tree + 当前分支）
+    // + `#445` 的基座新鲜度两问（主干 rev-parse HEAD + rev-list --left-right --count）= 4 次。
+    // 门控在这里：只要它开始随依赖条数增长（回到「每条前置各问几遍」那种写法）就会超。
+    assert.ok(gitCalls <= 4, `复用一次最多 4 个 git 子进程（探针 2 + 基座新鲜度 2），本次 ${gitCalls} 次`);
   } finally {
     // 同上
   }
@@ -553,10 +597,10 @@ test('#440 ④ 续跑（同一条会话追加）也拼通告；reviewer/auditor 
   }
 });
 
-// #449 补的两条：闸「判不了」的两条路必须关死。少跑成一条 git 就当「工作区干净 / 没有自有提交」，
-// 正是 #433 要挡的静默复用（副本留在缺前置的旧树上）。红证：把 reuseBaseCheck 里这两处
-// `code !== 0` 的守卫删掉（当成干净/零提交继续往下走）→ 下面两条都会变 ok:true 并在缺前置的副本上重置/派单。
-test('#449 ⑪ 判不出副本里有几个自有提交（rev-list 跑不动）→ 拒 BASE_STALE_UNVERIFIED，副本不动', async () => {
+// #449 补的三条：闸「判不了」的三条路必须关死。少跑成一条 git 就当「工作区干净 / 没有自有提交 /
+// 主干就在手边」，正是 #433 要挡的静默复用（副本留在缺前置的旧树上）。红证：把 reuseBaseCheck 里
+// 对应的 `code !== 0` / `!tip.sha` 守卫拆掉（当成干净/零提交/有 tip 继续往下走）→ 对应用例变 ok:true 并在缺前置的副本上重置/派单。
+test('#449 ⑲ 判不出副本里有几个自有提交（rev-list 跑不动）→ 拒 BASE_STALE_UNVERIFIED，副本不动', async () => {
   const dir = await makeRepo('449-revlist');
   const issue = { id: '44901', title: 't', folders: ['lib'], dependsOn: ['1'] };
   const { wt } = await seedWoke(dir, issue);
@@ -575,7 +619,7 @@ test('#449 ⑪ 判不出副本里有几个自有提交（rev-list 跑不动）�
   assert.ok(!existsSync(join(wt, 'dep.txt')), '判不了不许顺手 reset（那等于赌副本是干净的）');
 });
 
-test('#449 ⑫ 判不出副本工作区干不干净（git status 跑不动）→ 拒 BASE_STALE_UNVERIFIED，不重置', async () => {
+test('#449 ⑳ 判不出副本工作区干不干净（git status 跑不动）→ 拒 BASE_STALE_UNVERIFIED，不重置', async () => {
   const dir = await makeRepo('449-status');
   const issue = { id: '44902', title: 't', folders: ['lib'], dependsOn: ['1'] };
   const { wt } = await seedWoke(dir, issue);
@@ -589,6 +633,28 @@ test('#449 ⑫ 判不出副本工作区干不干净（git status 跑不动）→
   assert.equal(res.ok, false, `判不了工作区却放行了：${JSON.stringify(res)}`);
   assert.equal(res.code, 'BASE_STALE_UNVERIFIED', res.reason);
   assert.match(res.reason, /工作区是否干净/, `回执要说清判不了的是什么：${res.reason}`);
+  assert.equal(seen.length, 0, '拒派就不许起会话');
+  assert.equal(await git(wt, 'rev-parse HEAD'), headSha, '判不了不许挪 HEAD');
+  assert.ok(!existsSync(join(wt, 'dep.txt')), '判不了不许顺手 reset');
+});
+
+// ⑲⑳ 关的是「副本这一侧的 git 跑不动」；这条关的是「主干那一侧取不到」——`decideBranchBase` 返回空 sha。
+// 少了它，`reset --hard ""` 之前就没有任何人拦：判据取不到目标还照着重置，等于把副本挪到一棵不存在的树。
+test('#449 ㉑ 取不到主干 tip（rev-parse HEAD 取空）→ 拒 BASE_STALE_UNVERIFIED，不重置', async () => {
+  const dir = await makeRepo('449-tip');
+  const issue = { id: '44903', title: 't', folders: ['lib'], dependsOn: ['1'] };
+  const { wt } = await seedWoke(dir, issue);
+  const headSha = await git(wt, 'rev-parse HEAD');
+  // `decideBranchBase` 非 prMode 那条探的是主工作树 HEAD（`git rev-parse HEAD`，cwd=dir，不带 -C）。
+  const failing = (cmd, opts) => (String(cmd).trim() === 'git rev-parse HEAD'
+    ? Promise.resolve({ code: 128, stdout: '', stderr: 'fatal: 造出来的 rev-parse 失败' })
+    : runCommand(cmd, opts));
+
+  const seen = [];
+  const res = await dispatch(dir, issue, { seen, run: failing });
+  assert.equal(res.ok, false, `取不到主干 tip 却放行了：${JSON.stringify(res)}`);
+  assert.equal(res.code, 'BASE_STALE_UNVERIFIED', res.reason);
+  assert.match(res.reason, /取不到最新基座|rev-parse/, `回执要点名是哪一步判不了：${res.reason}`);
   assert.equal(seen.length, 0, '拒派就不许起会话');
   assert.equal(await git(wt, 'rev-parse HEAD'), headSha, '判不了不许挪 HEAD');
   assert.ok(!existsSync(join(wt, 'dep.txt')), '判不了不许顺手 reset');
