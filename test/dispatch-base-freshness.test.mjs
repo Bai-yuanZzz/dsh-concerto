@@ -52,7 +52,10 @@
  *   ⑪ 主干前进 + 副本干净 + 无本单提交 → 重置到新基座，正文通告点名「从哪到哪」；
  *   ⑫ 主干前进 + 副本里有本单自己的提交 → **不重置**（#435 口径），正文里明说没重建；
  *   ⑬ 主干前进 + 副本有未提交改动 → 拒派 `WORKTREE_DIRTY`，改动仍在、HEAD 未动。
- * 反证：把 `baseDriftCheck` 开头改成 `return { ok:true }` → ⑪ 必须红（HEAD 停在旧基座）。
+ * 红证（旧实现 = 没有 `baseDriftCheck`，实测）：`git checkout origin/main -- lib/concerto-worktree.js
+ * lib/concerto-dispatch-send.js` 后跑本文件 → ⑪⑫⑬ 三条全红，原文
+ * 「副本仍停在旧基座 e79015a045（主干已到 456db40817）」。反证：把 `baseDriftCheck` 开头改成
+ * `return { ok:true }` → 同样三条红（⑬ 甚至放行起会话）。判据掉一条，这三条一起响。
  */
 import './helpers/coordinate-home.mjs';
 import test from 'node:test';
@@ -72,6 +75,8 @@ import { bindExisting } from '../lib/concerto-dispatch-bind.js';
 import { buildBouncePrompt } from '../lib/concerto-review-bounce.js';
 import { baseShiftNoticeForNewSession } from '../lib/concerto-dispatch-send.js';
 import { setAction } from '../lib/tools-concerto-set.js';
+// #445：回执那一行就是 `copyBaseText(result)` 拼的，直接断言它，别只断字段。
+import { copyBaseText } from '../lib/tools-concerto-dispatch.js';
 
 process.env.CONCERTO_GIT_SPAWN_TRACE = '1';
 
@@ -584,6 +589,10 @@ test('#445 ⑪ main 前进后复用副本：干净且无本单提交 → 重置�
   assert.ok(existsSync(join(wt, 'main-ahead.txt')), '主干上的新文件必须出现在副本里');
   // 回执与正文都要说：回执是 `baseNote`/`worktreeBaseSha`，正文是那句「环境通告」（#438 的拼接点）。
   assert.match(String(res.baseNote ?? ''), /重置/, `回执应说明基座被重置：${JSON.stringify(res.baseNote)}`);
+  assert.equal(res.worktreeBaseSha, newHead, '回执要说出重建到了哪一笔，不是只让人去 git 里猜');
+  // 回执正文那一行是 `copyBaseText(result)` 拼的：字段有了但没进回执等于没说。
+  assert.ok(copyBaseText(res).includes(`重置到 ${newHead.slice(0, 10)}`),
+    `复用回执必须点明重建到哪一笔：${copyBaseText(res)}`);
   const prompt = seen.join('\n');
   assert.match(prompt, /环境通告/, `投给写者的正文必须带基座移动通告：${prompt}`);
   assert.ok(prompt.includes(oldHead.slice(0, 10)) && prompt.includes(newHead.slice(0, 10)),
@@ -608,6 +617,9 @@ test('#445 ⑫ main 前进但副本里有本单自己的提交 → 不重置，�
   assert.equal(await git(wt, 'rev-parse HEAD'), ownSha, '本单的提交必须原样还在（不许自动重置）');
   assert.ok(existsSync(join(wt, 'mine.txt')), '本单的文件必须原样还在');
   assert.ok(!existsSync(join(wt, 'main-ahead.txt')), '没重建就不该混进主干的新文件');
+  // 回执同样不许沉默：写者拿到「工作树 …」一句会以为自己在最新主干上。
+  assert.match(String(res.baseNote ?? ''), /没有重建/, `回执应明说没重建：${JSON.stringify(res.baseNote)}`);
+  assert.match(copyBaseText(res), /没有重建/, `回执正文必须带这句：${copyBaseText(res)}`);
   const prompt = seen.join('\n');
   assert.match(prompt, /没有重建/, `没换树就必须明说「没有重建」（否则写者以为自己在最新主干上）：${prompt}`);
   assert.ok(prompt.includes(newHead.slice(0, 10)), `通告要点名主干已经到哪一笔：${prompt}`);
