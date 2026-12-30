@@ -35,6 +35,10 @@
  *   ⑨ 重置本身失败 → 拒派 `WORKTREE_FAILED`，副本一动不动、也不起会话。
  * 反证：把 startNew 里拼 `baseShiftNotice(made.baseNote)` 那段短路掉 → ⑦ 必须红。
  * 把重置分支的 `resolved` 改回 `deps.list.map((dep) => dep.id)` 整批 → ⑨（#435 那条）必须红（边被删，记录变空）。
+ *
+ * #441 补的一条：`set childId` 这条人工入口同样会复用副本、同样会 `reset --hard` —— 但通告以前只到
+ * `ensureWorktree` 的返回值就断了，回执正文一个字都没说（#438 只关了派单那条路）。这里钉的是
+ * **回执文本**里那句通告（只断言返回对象字段不算，那正是 #440 漏掉的地方）。
  */
 import './helpers/coordinate-home.mjs';
 import test from 'node:test';
@@ -49,6 +53,7 @@ import { ensureWorktree, gitSpawnCountNow, readWorktreeBase, resetGitSpawnCount 
 import { runDependsWake } from '../lib/concerto-depends-wake.js';
 import { loadIssues, upsertIssue } from '../lib/concerto-store.js';
 import { clearMarks, markChild } from '../lib/session-roles.js';
+import { setAction } from '../lib/tools-concerto-set.js';
 
 process.env.CONCERTO_GIT_SPAWN_TRACE = '1';
 
@@ -424,4 +429,38 @@ test('#435 ⑨ 重置只 prune 探针证过的边：在旧 HEAD 里、新基座�
   // 红证：把 `resolved` 改回 `deps.list.map(...)` 整批 prune → 这里变成 []（闸的凭据被删，下次派单再不拦）。
   assert.deepEqual(readWorktreeBase(wt).deps, [{ id: '1', mergeCommit: dep1Sha }],
     '没在新基座里验过的边不许 prune');
+});
+
+test('#441 ⑩ set 登记写者时基座被重置 → 回执正文带通告，没移动过就不带', async () => {
+  const dir = await makeRepo('set-notice');
+  const id = '44110';
+  const issue = { id, title: 't', folders: ['lib'], dependsOn: ['1'] };
+  const { wt, depSha } = await seedWoke(dir, issue);
+  const deps = {
+    runCommand,
+    resolveIssueDir: (d) => d,
+    trackConcertoChild: () => {},
+    executorFor: () => ({ liveness: async () => 'alive' }),
+  };
+  try {
+    // #191 的口径：set 不替外部会话造登记 —— 夹具按「派单已经起过这个会话」先登记。
+    const childId = 'cs-441-base-1';
+    markChild(childId, { role: 'worker', parentId: 'p-1', label: `issue:${id}`, issue: id, repo: dir });
+    const res = await setAction({ deps, args: { id, childId }, exec: { agent: { id: 'lead' } }, dir });
+    assert.equal(res.ok, undefined, JSON.stringify(res));
+    // 断言的是**回执正文**（人看得见的位置）：只断言返回对象字段就是 #440 漏掉的那一步。
+    assert.match(String(res.report ?? ''), /重置/, `set 回执正文必须说明基座被重置：${res.report}`);
+    assert.ok(String(res.report ?? '').includes(depSha.slice(0, 10)), `通告要点名重置到哪个基座：${res.report}`);
+    assert.ok(existsSync(join(wt, 'dep.txt')), 'set 复用副本时基座真被重置到含前置的树');
+
+    // 反面：没移动过基座的登记一个字都不许带（通告不是常驻噪音）。
+    const prepared = await prepareIssue({ dir, issue: { id: '44111', title: 't2', folders: ['lib'] }, runCommand });
+    assert.equal(prepared.ok, true, JSON.stringify(prepared));
+    markChild('cs-441-plain-2', { role: 'worker', parentId: 'p-1', label: 'issue:44111', issue: '44111', repo: dir });
+    const plain = await setAction({ deps, args: { id: '44111', childId: 'cs-441-plain-2' }, exec: { agent: { id: 'lead' } }, dir });
+    assert.equal(plain.ok, undefined, JSON.stringify(plain));
+    assert.doesNotMatch(String(plain.report ?? ''), /重置/, `没重置过就不许出现通告：${plain.report}`);
+  } finally {
+    clearMarks();
+  }
 });
