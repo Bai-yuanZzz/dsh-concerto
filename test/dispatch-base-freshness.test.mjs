@@ -26,13 +26,20 @@
  *
  * 反证：把 `reuseBaseCheck` 开头改成 `return { ok:true }` → ① 必须红（副本缺前置文件）；
  * 把「有本单提交就不删」改成无条件重置 → ② 必须红（提交不见了）；
- * 把 `readWorktreeBase` 短路成 `return null`（判据只认台账）→ ⑤ 必须红（静默复用旧副本）；
- * 把重置分支的 `resolved` 改回 `deps.list.map((dep) => dep.id)` 整批 → ⑨ 必须红（边被删，记录变空）。
+ * 把 `readWorktreeBase` 短路成 `return null`（判据只认台账）→ ⑤ 必须红（静默复用旧副本）。
+ *
+ * #438 补的三条（同一批终态此前全仓无断言）：
+ *   ⑦ 静默换树要告诉写者：真 `reset --hard` 过之后，投给会话的正文里带「基座移动」通告（点名新基座、
+ *      点明「不是新任务」）；没移动过的派单一个字都不许带（通告不是常驻噪音）；
+ *   ⑧ 副本缺前置 + 工作区有未提交文件（只 add 不 commit）→ 拒派 `WORKTREE_DIRTY`，那个文件内容仍在、HEAD 未动；
+ *   ⑨ 重置本身失败 → 拒派 `WORKTREE_FAILED`，副本一动不动、也不起会话。
+ * 反证：把 startNew 里拼 `baseShiftNotice(made.baseNote)` 那段短路掉 → ⑦ 必须红。
+ * 把重置分支的 `resolved` 改回 `deps.list.map((dep) => dep.id)` 整批 → ⑨（#435 那条）必须红（边被删，记录变空）。
  */
 import './helpers/coordinate-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -77,9 +84,20 @@ function fakeExec(liveness = 'dead') {
   };
 }
 
-function dispatch(dir, issue, executor = fakeExec()) {
+/** 派单；`seen` 收「投给会话的正文」、`run` 可换成挑命令失败的 runCommand（⑨ 用），也接受直接传 executor（#435 的用例这么调）。 */
+function dispatch(dir, issue, arg = {}) {
+  const isExecutor = typeof arg?.send === 'function';
+  const seen = isExecutor ? [] : (arg.seen ?? []);
+  const run = isExecutor ? runCommand : (arg.run ?? runCommand);
+  const ex = {
+    ...(isExecutor ? arg : fakeExec()),
+    start: async (spec) => {
+      seen.push(String(spec.prompt ?? ''));
+      return { childId: spec.childId };
+    },
+  };
   return dispatchIssue({
-    dir, issue, prompt: '接着干', parent: { id: 'p-1' }, executor, runCommand,
+    dir, issue, prompt: '接着干', parent: { id: 'p-1' }, executor: ex, runCommand: run,
     trackConcertoChild: () => {},
   });
 }
@@ -99,6 +117,17 @@ async function landDep(dir, file = 'dep.txt') {
   await git(dir, 'add -A');
   await git(dir, '-c user.name=t -c user.email=t@t commit -q -m "dep lands"');
   return git(dir, 'rev-parse HEAD');
+}
+
+/** 备单建出副本（PARKED）→ 前置落地 → 唤醒：此后派单走的就是「复用已有副本」那条分支。 */
+async function seedWoke(dir, issue, depFile = 'dep.txt') {
+  const prepared = await prepareIssue({ dir, issue, runCommand });
+  assert.equal(prepared.ok, true, JSON.stringify(prepared));
+  assert.equal(prepared.status, 'PARKED', '带依赖边的备单必须落 PARKED');
+  const depSha = await landDep(dir, depFile);
+  await upsertIssue(dir, { id: '1', title: 'dep', status: 'DONE', mergeCommit: depSha });
+  assert.deepEqual((await runDependsWake(dir)).woken, [String(issue.id)], '唤醒闸应放行本单');
+  return { wt: prepared.worktree, depSha };
 }
 
 test('#433 ① 唤醒后派单：副本基座含前置提交（前置新文件在副本里）', async () => {
@@ -252,6 +281,68 @@ test('#433 ⑥ 前置的提交连最新基座里都没有（远端重开 / 改�
   assert.equal(await git(wt, 'rev-parse HEAD'), baseSha, '不许白挪副本');
 });
 
+test('#438 ⑦ 静默换树要告诉写者：正文带基座移动通告，没移动过就不带', async () => {
+  const dir = await makeRepo('notice');
+  const issue = { id: '43807', title: 't', folders: ['lib'], dependsOn: ['1'] };
+  const { depSha } = await seedWoke(dir, issue);
+
+  const seen = [];
+  const res = await dispatch(dir, issue, { seen });
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.equal(seen.length, 1, '派单要起一个会话');
+  const prompt = seen[0];
+  // 静默换树 = 写者下一轮照着记忆里的行号去改一个已经变了的文件：通告必须进正文，不能只进回执。
+  assert.match(prompt, /环境通告/, `投给写者的正文必须带基座移动通告：${prompt}`);
+  assert.ok(prompt.includes(depSha.slice(0, 10)), `通告要点名移动到哪个基座（${depSha.slice(0, 10)}）：${prompt}`);
+  assert.match(prompt, /不是新任务/, `通告必须点明它不是新指令：${prompt}`);
+  assert.match(prompt, /上一轮读到的文件可能已经变了/, `通告要写清「文件可能已变，以当前工作区为准」：${prompt}`);
+  assert.ok(prompt.indexOf('接着干') < prompt.indexOf('环境通告'), '通告排在 outgoing 之后（先说这单要干什么）');
+
+  // 反证的另一半：没移动过基座的派单不许带通告，否则写者每次都以为环境变了。
+  const seenPlain = [];
+  const plain = await dispatch(dir, { id: '43808', title: 't2', folders: ['lib'] }, { seen: seenPlain });
+  assert.equal(plain.ok, true, JSON.stringify(plain));
+  assert.doesNotMatch(seenPlain.join('\n'), /环境通告/, '没重置过就不许出现通告');
+});
+
+test('#438 ⑧ 副本缺前置 + 工作区有未提交文件 → 拒派 WORKTREE_DIRTY，文件仍在、HEAD 未动', async () => {
+  const dir = await makeRepo('dirty');
+  const issue = { id: '43809', title: 't', folders: ['lib'], dependsOn: ['1'] };
+  const { wt } = await seedWoke(dir, issue);
+  const headSha = await git(wt, 'rev-parse HEAD');
+  // 「只 add 不 commit」：工作区非空，但 `rev-list --count <基座>..HEAD` 仍是 0 —— 精确落在「有脏文件」这条终态上，
+  // 不会先被「有本单自己的提交」那条判据吃掉。
+  writeFileSync(join(wt, 'wip.txt'), 'WIP 未提交\n');
+  await git(wt, 'add wip.txt');
+
+  const res = await dispatch(dir, issue);
+  assert.equal(res.ok, false, JSON.stringify(res));
+  assert.equal(res.code, 'WORKTREE_DIRTY', res.reason);
+  // 不能只断言拒派码：拒派时不许顺手清掉人的未提交改动，也不许挪 HEAD。
+  assert.equal(readFileSync(join(wt, 'wip.txt'), 'utf8'), 'WIP 未提交\n', '拒派不许动那个未提交的文件');
+  assert.equal(await git(wt, 'rev-parse HEAD'), headSha, '拒派不许挪 HEAD');
+  assert.ok(!existsSync(join(wt, 'dep.txt')), '脏的时候不许顺手 reset（那等于把人的改动清了）');
+});
+
+test('#438 ⑨ 重置到最新基座失败 → 拒派 WORKTREE_FAILED，副本一动不动、不起会话', async () => {
+  const dir = await makeRepo('resetfail');
+  const issue = { id: '43810', title: 't', folders: ['lib'], dependsOn: ['1'] };
+  const { wt } = await seedWoke(dir, issue);
+  const headSha = await git(wt, 'rev-parse HEAD');
+  // 只让「重置到最新基座」那条 git 命令失败，其余 git 照常：造出「基线判对了、话也说对了，只是重置本身没成功」这个终态。
+  const failing = (cmd, opts) => (String(cmd).includes('reset --hard')
+    ? Promise.resolve({ code: 128, stdout: '', stderr: 'fatal: 造出来的重置失败' })
+    : runCommand(cmd, opts));
+
+  const seen = [];
+  const res = await dispatch(dir, issue, { seen, run: failing });
+  assert.equal(res.ok, false, JSON.stringify(res));
+  assert.equal(res.code, 'WORKTREE_FAILED', res.reason);
+  assert.match(res.reason, /重置/, `回执要说清是重置那一步失败：${res.reason}`);
+  assert.equal(seen.length, 0, '拒派就不许起会话');
+  assert.equal(await git(wt, 'rev-parse HEAD'), headSha, '重置失败不许留下半个现场');
+  assert.ok(!existsSync(join(wt, 'dep.txt')), '失败时副本仍是旧基座（没被挪到半路）');
+});
 test('#435 ⑦ 会话续跑（mode=reuse）同样过基座闸：前置不在旧副本里 → 拒派，一个字都不投', async () => {
   const dir = await makeRepo('reuse-stale');
   const id = '43507';
