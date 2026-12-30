@@ -818,7 +818,7 @@ id 就是去重规则：`<kind>:<subject>:<10 分钟窗口>:<reason 摘要>`。
 三个动作（都不新开进程、不新写投递通道）：
 
 - **喊**：`lib/watcher-poll.js` 的 tick 尾部（与 #431 的依赖唤醒同一位置）。**一个 tick 最多喊一次**：有 high 就只喊 high（立刻），没 high 才轮到低频摘要（10 分钟一次，与静默窗口同一个常量）。投递复用轮询器现成的 `deliver`（失败按 tickMs 退避，不做重试风暴，失败的**不 markDelivered**）。
-- **兜底**：`lib/preset.js` 的动态注入段。`attentionSectionText` 非空才出现，所以「没 pending 时整段不存在」；任意一次会话起来都会重报一次，直到投递成功或被 `markSilent`。
-- **静默**：`markSilent(ids)` —— 人工处置完不想再被念的时候用。
+- **兜底**：`lib/preset.js` 的动态注入段。`attentionSectionText` 非空才出现，所以「没 pending 时整段不存在」；任意一次会话起来都会重报一次，直到投递成功或该事件被静默。
+- **静默**：没有对应的 op（`markSilent` 只是库函数，操作者调不到）。可执行的两条出路：在 `.Concerto/attention/acks.jsonl` 追加一行 `{"id":"<events.jsonl 里那条 id>","state":"silent"}`，或什么都不做 —— 读侧只认 24 小时内的事件，过期后自然不再进 pending。
 
 失败语义（这一层自己不能成为新的失败点）：`raiseAttention` 永不抛，抛点在结算/审校/合并的收尾里，挡住正事比漏报更糟；读坏了当空（坏行跳过、不删文件）。测试见 `test/attention.test.mjs`。

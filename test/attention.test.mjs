@@ -1,14 +1,19 @@
 import './helpers/coordinate-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createPoller } from '../lib/watcher-poll.js';
 import {
-  ATTENTION_WINDOW_MS, attentionSectionText, pendingAttention, raiseAttention,
+  ATTENTION_WINDOW_MS, attentionEventsPath, attentionSectionText, pendingAttention, raiseAttention,
 } from '../lib/concerto-attention.js';
 import { makePresetHarness } from './helpers/preset-harness.mjs';
+import { runCommand } from '../lib/runner.js';
+import { upsertIssue } from '../lib/concerto-store.js';
+import { settleIssue } from '../lib/concerto-dispatch-land.js';
+import { recordReview, stampReviewStart } from '../lib/concerto-review-record.js';
+import { buildMergeTool } from '../lib/tools-merge.js';
 
 // #436 注意力通道：不起真定时器，用 createPoller 的依赖注入把 tick 抓出来手动跑。
 const PARENT = { id: 'sid-436' };
@@ -155,6 +160,107 @@ test('⑤ 注入兜底：有 pending 时注入段出现，没 pending 时不出�
     const text = await harness.injectText({ id: 'sid-inject-b', cwd: root });
     assert.match(text, /注意力：1 条事件没喊出去/, '注入段必须报条数');
     assert.match(text, /issue-failed #42/, '注入段必须能指出是哪一单');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 三个抛点各一条「真跑那条路径 → events.jsonl 真多一行」的证据。
+// 反证：把对应 raiseAttention 注释掉，这几条必红（id 也对不上任何东西）。
+// ---------------------------------------------------------------------------
+
+/** 读 events.jsonl 原文（不经 pendingAttention 过滤）：断言「文件里真多了一行」。 */
+function eventsOf(root) {
+  const file = attentionEventsPath(root);
+  if (!existsSync(file)) return [];
+  return readFileSync(file, 'utf8')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+}
+
+/** 一个真 git 仓库（recordReview 要有副本 HEAD 才能绑结论）。 */
+async function gitRepo(tag) {
+  const dir = mkdtempSync(join(tmpdir(), `cs-attention-${tag}-`));
+  const git = (args) => {
+    assert(Array.isArray(args), 'git 只接 argv 数组');
+    return runCommand(['git', '-C', dir, ...args], { cwd: dir, timeoutMs: 60000 });
+  };
+  // gate: safe dir 是本函数 mkdtempSync 现建的临时目录
+  const init = await runCommand(['git', 'init', '-q', '-b', 'main', dir], { cwd: tmpdir(), timeoutMs: 60000 });
+  assert.equal(init.code, 0, `git 不可用：${init.stderr}`);
+  writeFileSync(join(dir, '.gitignore'), '.Concerto/\n');
+  writeFileSync(join(dir, 'README.md'), 'BASE\n');
+  await git(['add', '-A']);
+  const commit = await git(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'base']);
+  assert.equal(commit.code, 0, `base commit 失败：${commit.stderr}`);
+  return dir;
+}
+
+test('⑥ settleIssue 落 FAILED → events.jsonl 真多一行 issue-failed', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cs-attention-settle-'));
+  try {
+    await upsertIssue(dir, { id: '436f', status: 'RUNNING', title: '跑挂' });
+    const before = eventsOf(dir).length;
+    await settleIssue(dir, '436f', { ok: false, error: '测试没跑过' });
+    const rows = eventsOf(dir);
+    assert.equal(rows.length, before + 1, '结算成 FAILED 必须追加一行注意力事件');
+    assert.equal(rows.at(-1).kind, 'issue-failed');
+    assert.equal(rows.at(-1).subject, '#436f');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('⑦ recordReview 判 FAIL → events.jsonl 真多一行 review-failed', async () => {
+  const dir = await gitRepo('review');
+  try {
+    await upsertIssue(dir, { id: '436r', status: 'REVIEW', title: '审校', worktree: dir });
+    const stamped = await stampReviewStart(dir, '436r');
+    assert.equal(stamped.ok, true, JSON.stringify(stamped));
+    const before = eventsOf(dir).length;
+    const rec = await recordReview(dir, '436r', { verdict: 'FAIL', by: 'rv-436', byRole: 'reviewer', note: '没过' });
+    assert.equal(rec.ok, true, JSON.stringify(rec));
+    const rows = eventsOf(dir);
+    assert.equal(rows.length, before + 1, '审校判负必须追加一行注意力事件');
+    assert.equal(rows.at(-1).kind, 'review-failed');
+    assert.equal(rows.at(-1).subject, '#436r');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('⑧ code_merge action=pending 且清单非空 → events.jsonl 真多一行 merge-queue-nonempty', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cs-attention-merge-'));
+  try {
+    mkdirSync(join(dir, '.Concerto'), { recursive: true });
+    await upsertIssue(dir, { id: '436m', status: 'REVIEW', title: '待合', worktree: join(dir, 'wt') });
+    const before = eventsOf(dir).length;
+    const tool = buildMergeTool({ workDir: () => dir, runCommand });
+    const res = await tool.execute({ action: 'pending' }, { agent: null });
+    assert.match(String(res.report), /待合并区/);
+    const rows = eventsOf(dir);
+    assert.equal(rows.length, before + 1, '待合并区非空必须追加一行注意力事件');
+    assert.equal(rows.at(-1).kind, 'merge-queue-nonempty');
+    assert.equal(rows.at(-1).subject, 'merge-queue');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('⑨ id 由截断后的 reason 派生：第 200 字之后不同的两条 reason 只喊一次', () => {
+  const root = mkdtempSync(join(tmpdir(), 'cs-attention-clip-'));
+  try {
+    mkdirSync(join(root, '.Concerto'), { recursive: true });
+    const head = 'a'.repeat(200); // clip 的分界就在这里
+    const a = raise(root, 'issue-failed', '#436c', `${head}TAIL-ONE`);
+    const b = raise(root, 'issue-failed', '#436c', `${head}TAIL-TWO`);
+    assert.equal(a.reason, b.reason, '截断后落盘文本相同');
+    assert.equal(a.id, b.id, 'id 必须同源：否则同一段文本被当成两条事件喊两次');
+    assert.equal(b.dup, true);
+    assert.equal(eventsOf(root).length, 1);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
