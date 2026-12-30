@@ -154,6 +154,8 @@ test('子目录模块进 files[]：指向它的相对 import 是边，不是 mis
     'a.js': "import './adapters/index.js';\n",
     'adapters/index.js': "import './x.js';\n",
     'adapters/x.js': 'export const x = 1;\n',
+    // 构建产物不是模块：`from"./gone"` 这种打包残留不许变成幻影边/假 missing
+    'web-dist/bundle.js': 'var a=from"./gone.js";\n',
   });
   const g = buildImportGraph(dir);
   assert.deepEqual(g.files, ['lib/a.js', 'lib/adapters/index.js', 'lib/adapters/x.js']);
