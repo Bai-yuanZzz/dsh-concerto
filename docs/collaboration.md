@@ -268,7 +268,7 @@
 | ② | 每个前置 `status==='DONE'`、`closedReason` 不是 `abandoned`/`superseded`、`mergeCommit` 非空 | 等（`wait`）或死路（`block`） |
 | ③ | 每个前置的 `mergeCommit` 是**目标分支的祖先**（`git merge-base --is-ancestor`） | 不唤醒（`wait`）；命令失败按**判不了** fail-closed |
 | ④ | 同一依赖集只唤醒一次（`wokeFor` 指纹 + 迁移本身幂等） | 不再唤醒 |
-| ⑤ | 前置 `FAILED` / `DONE+abandoned` / 不存在 / 没有 `mergeCommit` | 不唤醒，写 `waitingOn.state='blocked'` + `why` |
+| ⑤ | 前置 `FAILED` / `DONE+abandoned` / 不存在 / 没有 `mergeCommit` | 不唤醒，写 `waitingOn.state='blocked'` + `why`（`blockedKind` 区分「前置失败」与「前置数据不全」，live 用两种措辞） |
 | ⑥ | 每 tick 最多唤醒 2 单（`DEPENDS_MAX_PER_TICK`）；block 只在原因变了才落盘 | 留到下一 tick |
 
 - **`mergeCommit` 是唯一字段名**（`lib/concerto-dispatch-land.js`、`lib/remote-sync.js`、`lib/concerto-outcome.js` 都写它）。
@@ -280,18 +280,30 @@
   自动回 `READY` 只走 store 内部的 `applyDependsWake`（`lib/concerto-store.js` 的锁内 CAS：还是 `PARKED`、
   依赖集非空且与锁外算的 `depsFingerprint` 一致、不是分诊搁置），**不清 `reviewRounds`**（那是人工重开口径，
   不是机器放行），也不经过 `submit`/`dispatch` 的写守卫 —— 备单遇到 `PARKED`/`TRIAGING` 直接
-  `REOPEN_APPROVAL_REQUIRED`，也不在过时基座上先建副本。`wokeFor` 只是写下来的留痕（这次凭哪批提交唤醒），
-  幂等来自「唤醒之后状态已经不是 `PARKED`」这一跳，不是靠指纹复核。
+  `REOPEN_APPROVAL_REQUIRED`，也不在过时基座上先建副本。
+- **唤醒即清边**：唤醒那一笔把 `dependsOn` 写成 `[]`，「凭哪批提交唤醒」留在 `wokeAt` / `wokeFor`。
+  这不是整洁癖，是必须的：`dependsOn` 非空时 `dispatch` 按备单处理、`prepareIssue` 又按「有边」写回 `PARKED`，
+  而 `PARKED→READY` 的状态迁移会把 `wokeAt`/`wokeFor`/`waitingOn` 当过期标记清掉 ——
+  下一 tick 重新判「边满足」再唤醒，**每 tick 空转**（`test/depends-wake.test.mjs` 有一条契约用例钉住
+  「唤醒后 dispatch 不得回到 PARKED」）。清边之后判据仍只需看「有没有边」，派单路径不必再跑 git 判祖先。
+  副作用是「它曾经等谁」只留在 `wokeFor` 的指纹里（`sha256(sorted 'id@mergeCommit')`），要看历史去查报告。
 - **谁调唤醒闸**：`settleIssue`（本地合并结算）、`applyRemoteActions`（远端把单写成 `DONE`）、
   `set status=DONE/FAILED`、watch 的 `tick`。四处各包一层 `try/catch`：唤醒异常绝不打断合并结算与轮询。
+  **时延口径**：`code_merge` 走 `settleIssue` 的那次唤醒是**同步**的（合完当场放开 waiter）；
+  其余情形靠 watch（或 GitHub）轮询的 tick 推进，而 `lib/watcher-poll.js` 只在 `watch||gh` 启用时才建 tick ——
+  两个监听都关着就没有后台 tick，唤醒要等下一次合并结算 / `set` / 手动跑一轮。
 
 用起来只有两步：
 
 1. 备单时给 `dependsOn: ['#427']`（`submit` / `set` 都收这个字段；带依赖边的 `dispatch` 同样收，但不起会话，
-   只把工位备好）。
+   只把工位备好 —— 一边备单一边起会话等于依赖边不存在）。
 2. 什么都不用做 —— 台账里它停在 `PARKED` 等前置（`live` 显示「等前置 #427」）；前置合进主干后**最迟一个 tick**
-   自己变 `READY`，`live` 的「等你」里出现「前置已合，等你派单」，这时再派单。备单路径不同步跑 git 判祖先，
-   祖先判定统一推给 tick。
+   自动唤醒：台账变 `READY` 并**把 `dependsOn` 清空**（`live` 的「等你」里出现「前置已合，等你派单」），
+   这时 `dispatch` 正常起会话。备单路径不同步跑 git 判祖先，祖先判定统一推给 tick。
+
+**注意 `set dependsOn=[]` 不等于放行**：在 `PARKED` 上直接改这个字段**不会**自动变 `READY`，要人工
+`code_op set id=N status=READY`。这是刻意的 —— 放行只由唤醒闸（机器，判过前置已落地）或人决定，
+不由「改一个字段」决定，否则 `set` 就成了绕开冻结态闸的侧门（`REOPEN_APPROVAL_REQUIRED`）。
 
 ## 7. 合并：单人 vs 协作是两种模式，不是并存
 

@@ -166,6 +166,7 @@ test('#431 deriveLive：两种 PARKED 语义分开说，唤醒后的 READY 进�
   const view = deriveLive('/x', ledgerOf(
     { id: '11', status: 'PARKED', dependsOn: ['1', '2'] },
     { id: '12', status: 'PARKED', dependsOn: ['1'], waitingOn: { state: 'blocked', why: '#1 已中止' } },
+    { id: '16', status: 'PARKED', dependsOn: ['9'], waitingOn: { state: 'blocked', why: '前置 #9 不在台账里', blockedKind: 'incomplete' } },
     { id: '13', status: 'PARKED', reviewTriage: { parkedReason: '审校重试耗尽' } },
     { id: '14', status: 'READY', wokeAt: 'T', wokeFor: 'x' },
     { id: '15', status: 'READY', title: '普通新单' },
@@ -173,6 +174,8 @@ test('#431 deriveLive：两种 PARKED 语义分开说，唤醒后的 READY 进�
   const why = (id) => view.awaitingMe.find((row) => row.id === id)?.why;
   assert.equal(why('11'), '等前置 #1 #2');
   assert.equal(why('12'), '前置失败：#1 已中止');
+  // 前置不在册 / DONE 没 mergeCommit 是台账脏了，不是「有人失败了」—— 措辞必须分开，否则人被指向不存在的失败单。
+  assert.equal(why('16'), '前置数据不全：前置 #9 不在台账里');
   assert.equal(why('13'), '已搁置（等恢复条件）');
   assert.equal(why('14'), '前置已合，等你派单');
   assert.deepEqual(view.open.map((row) => row.id), ['15'], '唤醒后的 READY 不混进待开工');
@@ -197,8 +200,11 @@ test('#431 真 git：前置合进主干 → 唤醒成 READY，返工计数不清
   assert.equal(after.reviewRounds, 2, 'PARKED→READY 的人工重开口径不该清返工历史');
   assert.equal(after.waitingOn.state, 'woken');
   assert.match(after.wokeFor, /^[0-9a-f]{64}$/);
-  // 依赖边留在原地：事后还要能看出它凭谁被唤醒。
-  assert.deepEqual(after.dependsOn, ['1']);
+  // #431 复审：唤醒即清边 —— 边留着，dispatch 会被压回 PARKED、唤醒标记被状态迁移清掉，每 tick 空转。
+  // 「凭谁被唤醒」这个事实由 wokeFor 留着（sha256(id@mergeCommit)），不靠边本身。
+  assert.deepEqual(after.dependsOn, [], '唤醒后这条边必须消失，否则 dispatch 会把单压回 PARKED 无限空转');
+  assert.equal(after.wokeFor, wokeForOf({ dependsOn: ['1'] }, { issues: [{ id: '1', mergeCommit: sha }] }),
+    '留痕靠 wokeFor：清边之后仍要能核对「凭哪个提交被唤醒」');
 });
 
 test('#431 真 git：双 tick 幂等 —— 第二次不再唤醒，台账不再变', async () => {
@@ -444,4 +450,65 @@ test('#431 复审：带依赖边的 dispatch 不起会话（只备单停 PARKED�
   assert.match(res.report, /PARKED/);
   assert.match(res.report, /#1/);
   assert.equal((await rowOf(dir, '8')).status, 'PARKED');
+});
+
+// ---------------------------------------------------------------------------
+// 复审第三轮（#431）：唤醒即清边 —— 契约测试，钉住那条死锁
+// ---------------------------------------------------------------------------
+
+test('#431 契约：前置已合的单被唤醒后，dispatch 不得再把它压回 PARKED（否则每 tick 空转）', async () => {
+  const dir = newRepo();
+  const { runCommand } = await import('../lib/runner.js');
+  const { dispatchSubmitAction } = await import('../lib/tools-concerto-dispatch.js');
+  const sha = commit(dir, 'land #1');
+  await seed(dir, [
+    { id: '1', status: 'DONE', mergeCommit: sha },
+    { id: '2', title: '等前置', status: 'PARKED', dependsOn: ['1'], folders: ['lib'],
+      body: '## 怎么做\n1. 先读 lib/x.js。' },
+  ]);
+  assert.deepEqual((await runDependsWake(dir)).woken, ['2']);
+  assert.equal((await rowOf(dir, '2')).status, 'READY');
+
+  const res = await dispatchSubmitAction({
+    action: 'dispatch',
+    dir,
+    exec: { agent: { name: 't' } },
+    args: { id: '2' },
+    deps: {
+      runCommand,
+      resolveIssueDir: () => dir,
+      makeSemanticRoute: async () => null,
+      ensureConcerto: async () => {},
+      buildIssuePrompt: () => 'TASK',
+      rulesForRole: () => '',
+      makeMemoryFor: () => () => '',
+      // 拿不到执行器 → 派单在「起会话」这一步失败。这正是本用例要的对照：
+      // 失败点必须是派单失败，绝不能是「依赖边非空」那条备单分支。
+      executorFor: () => null,
+      trackConcertoChild: () => {},
+    },
+  });
+  assert.equal(res.ok, false, '没有执行器就不该假装派成了');
+  assert.match(res.report, /没有可用执行器/, '走到的是派单失败，不是「依赖边非空 → 只备单」那条分支');
+  assert.doesNotMatch(res.report, /本次没有起会话/);
+  const after = await rowOf(dir, '2');
+  assert.equal(after.status, 'READY', 'dispatch 不许把它改回 PARKED：改回去 = 唤醒标记被清 = 下一 tick 再唤醒');
+  assert.equal(after.childId, undefined, '没派成就不许留 childId');
+  assert.ok(String(after.wokeAt ?? '').trim(), '唤醒留痕不许被这次失败的派单抹掉');
+  // 再跑一轮唤醒：它已经是 READY，不该再被「唤醒」一次（空转的定义）。
+  assert.deepEqual((await runDependsWake(dir)).woken, [], '唤醒后不该再空转唤醒同一单');
+});
+
+test('#431 契约：远端把前置置 DONE + mergeCommit → 同一轮唤醒 waiter，并清掉依赖边', async () => {
+  const dir = newRepo();
+  const sha = commit(dir, 'land #1');
+  await seed(dir, [{ id: '1', status: 'REVIEW' }, { id: '2', status: 'PARKED', dependsOn: ['1'] }]);
+  const out = await applyRemoteActions(dir, [{
+    type: 'setStatus', id: '1', status: 'DONE', remoteMerged: true, mergeCommit: sha,
+  }]);
+  assert.deepEqual(out.applied, ['setStatus'], `远端写回执：${JSON.stringify(out)}`);
+  const waiter = await rowOf(dir, '2');
+  assert.equal(waiter.status, 'READY', '同一轮就得放开，不是等下一 tick 兜底');
+  assert.deepEqual(waiter.dependsOn, [], '唤醒即清边：远端这条路也走同一个写口');
+  assert.match(waiter.wokeFor, /^[0-9a-f]{64}$/);
 });
