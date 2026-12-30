@@ -35,6 +35,17 @@
  *   ⑨ 重置本身失败 → 拒派 `WORKTREE_FAILED`，副本一动不动、也不起会话。
  * 反证：把 startNew 里拼 `baseShiftNotice(made.baseNote)` 那段短路掉 → ⑦ 必须红。
  * 把重置分支的 `resolved` 改回 `deps.list.map((dep) => dep.id)` 整批 → ⑨（#435 那条）必须红（边被删，记录变空）。
+ *
+ * #440 补的四条（同一个病根：同一件事有两个入口，只修了其中一个）：
+ *   ① 通告里的「从哪」取**重置前实测的 HEAD**，不取基座记录里那棵树（记录可能过期，副本可能被挪过）；
+ *   ② `bindExisting`（手动登记写者那条路）同样会静默换树 —— 它没有投递通道，至少要让回执带 `baseNote`；
+ *   ③ 打回任务书不再外泄 `<副本>` 占位符（有真路径就写路径，没有就给通用命令）；
+ *   ④ 续跑（`sendExisting`）也拼通告；reviewer/auditor 的新会话不拼（它们没有「上一轮」）。
+ * 反证：① `fromSha` 换回 `deps.base`；② 删掉 bindExisting 回执里那行；③ 还原 `wt || '<副本>'`；
+ *   ④ 删掉 `baseShiftNoticeForNewSession` 的角色判断、或去掉 sendExisting 的拼接。
+ * #441 补的一条：`set childId` 这条人工入口同样会复用副本、同样会 `reset --hard` —— 但通告以前只到
+ * `ensureWorktree` 的返回值就断了，回执正文一个字都没说（#438 只关了派单那条路）。这里钉的是
+ * **回执文本**里那句通告（只断言返回对象字段不算，那正是 #440 漏掉的地方）。
  */
 import './helpers/coordinate-home.mjs';
 import test from 'node:test';
@@ -45,10 +56,15 @@ import { join } from 'node:path';
 
 import { runCommand } from '../lib/runner.js';
 import { dispatchIssue, prepareIssue } from '../lib/concerto-dispatch.js';
-import { ensureWorktree, gitSpawnCountNow, readWorktreeBase, resetGitSpawnCount } from '../lib/concerto-worktree.js';
+import { ensureWorktree, gitSpawnCountNow, readWorktreeBase, resetGitSpawnCount, writeWorktreeBase } from '../lib/concerto-worktree.js';
 import { runDependsWake } from '../lib/concerto-depends-wake.js';
 import { loadIssues, upsertIssue } from '../lib/concerto-store.js';
 import { clearMarks, markChild } from '../lib/session-roles.js';
+// #440/#441：同一病根的入口 —— 手动登记写者（bindExisting / set）换树都不许沉默。
+import { bindExisting } from '../lib/concerto-dispatch-bind.js';
+import { buildBouncePrompt } from '../lib/concerto-review-bounce.js';
+import { baseShiftNoticeForNewSession } from '../lib/concerto-dispatch-send.js';
+import { setAction } from '../lib/tools-concerto-set.js';
 
 process.env.CONCERTO_GIT_SPAWN_TRACE = '1';
 
@@ -424,4 +440,115 @@ test('#435 ⑨ 重置只 prune 探针证过的边：在旧 HEAD 里、新基座�
   // 红证：把 `resolved` 改回 `deps.list.map(...)` 整批 prune → 这里变成 []（闸的凭据被删，下次派单再不拦）。
   assert.deepEqual(readWorktreeBase(wt).deps, [{ id: '1', mergeCommit: dep1Sha }],
     '没在新基座里验过的边不许 prune');
+});
+
+test('#441 ⑩ set 登记写者时基座被重置 → 回执正文带通告，没移动过就不带', async () => {
+  const dir = await makeRepo('set-notice');
+  const id = '44110';
+  const issue = { id, title: 't', folders: ['lib'], dependsOn: ['1'] };
+  const { wt, depSha } = await seedWoke(dir, issue);
+  const deps = {
+    runCommand,
+    resolveIssueDir: (d) => d,
+    trackConcertoChild: () => {},
+    executorFor: () => ({ liveness: async () => 'alive' }),
+  };
+  try {
+    // #191 的口径：set 不替外部会话造登记 —— 夹具按「派单已经起过这个会话」先登记。
+    const childId = 'cs-441-base-1';
+    markChild(childId, { role: 'worker', parentId: 'p-1', label: `issue:${id}`, issue: id, repo: dir });
+    const res = await setAction({ deps, args: { id, childId }, exec: { agent: { id: 'lead' } }, dir });
+    assert.equal(res.ok, undefined, JSON.stringify(res));
+    // 断言的是**回执正文**（人看得见的位置）：只断言返回对象字段就是 #440 漏掉的那一步。
+    assert.match(String(res.report ?? ''), /重置/, `set 回执正文必须说明基座被重置：${res.report}`);
+    assert.ok(String(res.report ?? '').includes(depSha.slice(0, 10)), `通告要点名重置到哪个基座：${res.report}`);
+    assert.ok(existsSync(join(wt, 'dep.txt')), 'set 复用副本时基座真被重置到含前置的树');
+
+    // 反面：没移动过基座的登记一个字都不许带（通告不是常驻噪音）。
+    const prepared = await prepareIssue({ dir, issue: { id: '44111', title: 't2', folders: ['lib'] }, runCommand });
+    assert.equal(prepared.ok, true, JSON.stringify(prepared));
+    markChild('cs-441-plain-2', { role: 'worker', parentId: 'p-1', label: 'issue:44111', issue: '44111', repo: dir });
+    const plain = await setAction({ deps, args: { id: '44111', childId: 'cs-441-plain-2' }, exec: { agent: { id: 'lead' } }, dir });
+    assert.equal(plain.ok, undefined, JSON.stringify(plain));
+    assert.doesNotMatch(String(plain.report ?? ''), /重置/, `没重置过就不许出现通告：${plain.report}`);
+  } finally {
+    clearMarks();
+  }
+});
+
+test('#440 ① 通告的「从哪」是重置前实测的 HEAD，不是基座记录里那棵树', async () => {
+  const dir = await makeRepo('from-head');
+  const issue = { id: '44001', title: 't', folders: ['lib'], dependsOn: ['1'] };
+  const { wt, depSha } = await seedWoke(dir, issue);
+  const realHead = await git(wt, 'rev-parse HEAD');
+  assert.notEqual(realHead, depSha, '副本此刻站在前置之前的那棵树上');
+  // 让记录说谎：记成前置那笔。副本实际还在 c0 上 —— 记录只说「上次记的是哪笔」，不保证副本没被挪过。
+  writeWorktreeBase(wt, { baseSha: depSha, deps: [{ id: '1', mergeCommit: depSha }] });
+
+  const seen = [];
+  const res = await dispatch(dir, issue, { seen });
+  assert.equal(res.ok, true, JSON.stringify(res));
+  const prompt = String(seen[0] ?? '');
+  assert.ok(prompt.includes(`从 ${realHead.slice(0, 10)} 重置到 ${depSha.slice(0, 10)}`),
+    `通告里的「从哪」必须是这次实际用的那笔提交（${realHead.slice(0, 10)}）：${prompt}`);
+  // 红证：`fromSha` 改回 `deps.base` → 变成「从 c1 重置到 c1」，本条红。
+});
+
+test('#440 ② bindExisting（手动登记写者那条路）换了树，回执必须带 baseNote', async () => {
+  const dir = await makeRepo('bind-note');
+  const issue = { id: '44002', title: 't', folders: ['lib'], dependsOn: ['1'] };
+  const { wt, depSha } = await seedWoke(dir, issue);
+  try {
+    const res = await bindExisting({
+      repoDir: dir, repoIdentity: dir, issueId: '44002', sessionId: 'cs-440-bind-1', runCommand,
+    });
+    assert.equal(res.ok, true, JSON.stringify(res));
+    // 这条路不投任何正文（bind 只登记身份 + 写台账），换树这层信息只能靠回执带出去。
+    // 红证：删掉 bindExisting 回执里 `...(made.baseNote ? { baseNote } : {})` 那一行 → 这里 undefined。
+    assert.match(String(res.baseNote ?? ''), /基座落后前置 #1/, JSON.stringify(res));
+    assert.equal(await git(wt, 'rev-parse HEAD'), depSha, '这条路上确实换过树（不是空通告）');
+  } finally {
+    clearMarks();
+  }
+});
+
+test('#440 ③ 打回任务书不再外泄 `<副本>` 占位符字面量', () => {
+  const noWt = buildBouncePrompt({ kind: 'review', issueId: '7', report: '没通过' });
+  assert.ok(!noWt.includes('<副本>'), `没有副本路径时不许写占位符出去：${noWt}`);
+  assert.match(noWt, /git status --porcelain/, '没有路径也要给出可跑的命令');
+  const withWt = buildBouncePrompt({ kind: 'review', issueId: '7', worktree: 'D:/wt/issue-7', report: '没通过' });
+  assert.ok(withWt.includes('-C "D:/wt/issue-7" status --porcelain'), `有真路径就该写真路径：${withWt}`);
+  assert.ok(!withWt.includes('<副本>'));
+  // 红证：还原成 `"${wt || '<副本>'}"` → 第一条断言红。
+});
+
+test('#440 ④ 续跑（同一条会话追加）也拼通告；reviewer/auditor 的新会话不拼', async () => {
+  // 纯函数这一侧：只有「有过上一轮」的会话才该收到通告，只读元角色的新会话没有上一轮。
+  assert.equal(baseShiftNoticeForNewSession('reviewer', '基座落后前置 #1'), '');
+  assert.equal(baseShiftNoticeForNewSession('auditor', '基座落后前置 #1'), '');
+  assert.match(baseShiftNoticeForNewSession('worker', '基座落后前置 #1'), /环境通告/);
+  assert.equal(baseShiftNoticeForNewSession('worker', ''), '', '没移动过基座就不许出现通告');
+
+  const dir = await makeRepo('reuse-notice');
+  const id = '44003';
+  const childId = 'cs-440-reuse-1';
+  try {
+    const wt = await seedReuse(dir, id, childId);
+    // 前置在副本建好之后才落地主干：续跑时副本这一棵树里没有它 → 需要换树。
+    const depSha = await landDep(dir);
+    await upsertIssue(dir, { id: '1', title: 'dep', status: 'DONE', mergeCommit: depSha });
+    await upsertIssue(dir, { id, dependsOn: ['1'] });
+
+    const executor = fakeExec('alive');
+    const res = await dispatch(dir, { id, title: 't', folders: ['lib'] }, executor);
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.equal(executor.calls.send, 1, '续跑是往同一条会话追加一条消息');
+    const sent = executor.calls.sent.join('\n');
+    // 红证：把 sendExisting 里 `baseShiftNotice(baseNote)` 那段去掉 → 这里一个字都没有（正是 #438 漏的那条路）。
+    assert.match(sent, /环境通告/, `续跑换过树也必须说：${sent}`);
+    assert.ok(sent.includes(depSha.slice(0, 10)), `通告要点名新基座：${sent}`);
+    assert.equal(await git(wt, 'rev-parse HEAD'), depSha);
+  } finally {
+    clearMarks();
+  }
 });

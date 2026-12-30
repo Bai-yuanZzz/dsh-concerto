@@ -20,7 +20,7 @@ import { runCommand } from '../lib/runner.js';
 import { prepareIssue, mergeWorkspace } from '../lib/concerto-dispatch.js';
 import { getIssue, upsertIssue } from '../lib/concerto-store.js';
 import { clearMarks, markChild } from '../lib/session-roles.js';
-import { createChildEnd } from '../lib/index-child-end.js';
+import { createChildEnd, outgoingVerdictText } from '../lib/index-child-end.js';
 import { reviewTextDir } from '../lib/concerto-review-record.js';
 
 async function git(cwd, args) {
@@ -189,6 +189,166 @@ test('#437 审校写出了 VERDICT: PASS：不落盘、不喊人（注意力通�
 // ---------------------------------------------------------------------------
 // ③ 合并闸回执：三种情形不许混成一句话
 // ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// ④ #439：四个来源场景
+//   ① 结算文本有 VERDICT      → 用它，来源 settlement-text
+//   ② 结算文本没有、消息正文有 → 用它，来源 session-message（报告走 message 通道的现场）
+//   ③ 两边都有但相反          → 一个都不写，落 gap 说明冲突 + 喊人（二选一就是把 FAIL 洗成 PASS）
+//   ④ 两边都没有              → 仍是 #437 原路径（落盘 + gap + 喊人）
+// ---------------------------------------------------------------------------
+/** 建一张 REVIEW 单 + reviewer 登记，返回 { dir, sha, handleChildEnd, raised }。 */
+async function reviewFixture(issueId, reviewerId) {
+  const dir = await makeRepo();
+  const prepared = await prepareIssue({ dir, issue: { id: issueId, title: 't', folders: ['src'] }, runCommand });
+  assert.equal(prepared.ok, true, JSON.stringify(prepared));
+  const sha = (await git(prepared.worktree, 'rev-parse HEAD')).trim();
+  await upsertIssue(dir, {
+    id: issueId,
+    title: 't',
+    status: 'REVIEW',
+    worktree: prepared.worktree,
+    review: { startedAtSha: sha, startedAt: new Date().toISOString() },
+  });
+  clearMarks();
+  markChild(reviewerId, { role: 'reviewer', label: `issue:${issueId}`, issue: issueId, repo: dir });
+  const raised = [];
+  const handleChildEnd = createChildEnd({
+    ctx: { get: () => undefined, logger: { info() {}, debug() {}, warn() {} } },
+    config: { autoMerge: false },
+    CONCERTO_CHILDREN: new Map([[reviewerId, { dir, issueIds: [issueId] }]]),
+    trackConcertoChild: () => {},
+    executorFor: () => ({
+      adapter: 'fake', caps: {}, start: async () => ({ childId: 'nope' }), send: async () => {},
+      list: async () => [], isLive: () => false,
+    }),
+    makeMemoryFor: () => (async () => ''),
+    autoMergeAfterPass: async () => {},
+    raiseAttention: (payload) => { raised.push(payload); return { ok: true, event: { id: 'a1' } }; },
+  }).handleChildEnd;
+  return { dir, sha, handleChildEnd, raised };
+}
+
+test('#439 ① 结算文本里有 VERDICT：用它，来源记 settlement-text', async () => {
+  const issueId = '43901';
+  const REVIEWER = 'cs-439-settle';
+  const { dir, handleChildEnd, raised } = await reviewFixture(issueId, REVIEWER);
+  try {
+    const report = ['审过了，副本干净。', 'TEST-COVERAGE: executed=2/2', 'VERDICT: PASS'].join('\n');
+    handleChildEnd({ childId: REVIEWER, lastAssistantMessage: report, stopReason: 'end_turn' });
+
+    let row;
+    assert.equal(await waitFor(async () => {
+      row = await getIssue(dir, issueId);
+      return String(row?.review?.verdict ?? '') !== '';
+    }), true, `应回写 review.verdict，实际：${JSON.stringify(row?.review)}`);
+
+    assert.equal(row.review.verdict, 'PASS');
+    assert.equal(row.review.verdictSource, 'settlement-text', '结算文本给的结论要标清来源');
+    assert.equal(raised.length, 0, '有结论的一轮不喊人');
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test('#439 ② 结算文本只有一句「已发给你」、VERDICT 在消息正文里：从消息通道取结论', async () => {
+  const issueId = '43902';
+  const REVIEWER = 'cs-439-message';
+  const { dir, handleChildEnd, raised } = await reviewFixture(issueId, REVIEWER);
+  try {
+    // 现场：审校把完整报告 send_message 给主管，收尾只回一句「报告已发给你」。
+    const settlement = '报告已通过消息发给你了。';
+    const sessionText = ['审完了，两处细节没问题。', 'TEST-COVERAGE: executed=2/2', 'VERDICT: PASS'].join('\n');
+    handleChildEnd({ childId: REVIEWER, lastAssistantMessage: settlement, stopReason: 'end_turn', sessionText });
+
+    let row;
+    assert.equal(await waitFor(async () => {
+      row = await getIssue(dir, issueId);
+      return String(row?.review?.verdict ?? '') !== '';
+    }), true, `消息正文里的结论应被采纳，实际：${JSON.stringify(row?.review)} gaps=${JSON.stringify(row?.reviewGaps)}`);
+
+    assert.equal(row.review.verdict, 'PASS');
+    assert.equal(row.review.verdictSource, 'session-message', '必须标成消息通道来源，别冒充结算文本');
+    assert.equal(raised.length, 0, '捡到真结论就不喊人');
+    const copy = join(reviewTextDir(), `${issueId}-${REVIEWER}-message.md`);
+    assert.ok(existsSync(copy), `消息正文要留一份带出处的副本：${copy}`);
+    assert.match(readFileSync(copy, 'utf8'), /VERDICT: PASS/u, '副本里要能看见那条结论');
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test('#439 ③ 结算文本说 PASS、消息正文说 FAIL：两边都不采信，落冲突 gap 并喊人', async () => {
+  const issueId = '43903';
+  const REVIEWER = 'cs-439-conflict';
+  const { dir, sha, handleChildEnd, raised } = await reviewFixture(issueId, REVIEWER);
+  try {
+    handleChildEnd({
+      childId: REVIEWER, lastAssistantMessage: ['审过了。', 'VERDICT: PASS'].join('\n'), stopReason: 'end_turn',
+      sessionText: ['复审补一句。', 'VERDICT: FAIL'].join('\n'),
+    });
+
+    let row;
+    assert.equal(await waitFor(async () => {
+      row = await getIssue(dir, issueId);
+      return Array.isArray(row?.reviewGaps) && row.reviewGaps.length > 0
+        && String(row.reviewGaps[0].textPath ?? '') !== '' && raised.length > 0;
+    }), true, `应落冲突 gap 并喊人，实际 gaps=${JSON.stringify(row?.reviewGaps)} raised=${raised.length}`);
+
+    assert.equal(row.review?.verdict, undefined, '冲突时不写 verdict —— 挑一个就是把 FAIL 洗成 PASS');
+    const gap = row.reviewGaps[0];
+    assert.equal(gap.reason, 'verdict-conflict');
+    assert.equal(gap.sha, sha, 'gap 要记审的是哪棵树');
+    assert.match(String(gap.note), /审校结论冲突/u, `要写清是冲突：${gap.note}`);
+    assert.match(String(gap.note), /-message\.md/u, '要指到消息正文那份留档');
+    assert.ok(existsSync(gap.textPath), `结算文本仍要留档：${gap.textPath}`);
+    assert.ok(existsSync(join(reviewTextDir(), `${issueId}-${REVIEWER}-message.md`)), '消息正文也要留档，两份摆在人面前');
+    assert.equal(raised[0].subject, `review:#${issueId}`);
+    assert.match(String(raised[0].reason), /冲突/u, `喊人要说清冲突：${raised[0].reason}`);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test('#439 ④ 结算文本和消息正文都没有 VERDICT：走 #437 原路径（落盘 + gap + 喊人）', async () => {
+  const issueId = '43904';
+  const REVIEWER = 'cs-439-neither';
+  const { dir, handleChildEnd, raised } = await reviewFixture(issueId, REVIEWER);
+  try {
+    handleChildEnd({
+      childId: REVIEWER, lastAssistantMessage: SUMMARY_WITHOUT_VERDICT, stopReason: 'end_turn',
+      sessionText: '报告见上，没有结论行。', // 有消息也不算数：没有 `VERDICT:` 就不许编一个出来
+    });
+
+    let row;
+    assert.equal(await waitFor(async () => {
+      row = await getIssue(dir, issueId);
+      return Array.isArray(row?.reviewGaps) && row.reviewGaps.length > 0
+        && Boolean(row.reviewGaps[0].textPath) && raised.length > 0;
+    }), true, `应落 gap 并喊人，实际 gaps=${JSON.stringify(row?.reviewGaps)} raised=${raised.length}`);
+
+    assert.equal(row.review?.verdict, undefined, '没结论就不写 verdict');
+    assert.equal(row.reviewGaps[0].reason, 'verdict-missing', '仍是「没写那行」，不是冲突');
+    assert.ok(existsSync(row.reviewGaps[0].textPath), '最终文本照常落盘');
+    assert.equal(raised.length, 1, '喊一次人');
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test('#439 ⑤ 写文件不是发送：`write` 的 content 里带 VERDICT 一律不收（否则能凭空造 PASS）', () => {
+  // 审校实测的反证：白名单里的 `content` 与 `write` 的参数撞名，抄一段任务书的模板就成了一条结论 ——
+  // 结算文本没结论时它会变成 verdict，冲突保护还不触发。
+  const writeCall = (args) => ({ type: 'tool/call', data: { name: 'write', arguments: JSON.stringify(args) } });
+  const borrowed = '任务书要求：\n最后一行只写\nVERDICT: PASS';
+  assert.equal(outgoingVerdictText(writeCall({ file_path: 'notes.md', content: borrowed })), '',
+    '带 file_path 的写盘参数是落盘，不是往外发');
+  assert.equal(outgoingVerdictText(writeCall({ path: 'notes.md', content: borrowed })), '',
+    'path 形态同样忽略');
+  // 反向对照：真正的发送通道（没有文件路径）照旧收 —— 别把 #439 的主路径一起关掉。
+  assert.equal(outgoingVerdictText({ type: 'tool/call', data: { name: 'send_message', arguments: JSON.stringify({ message: borrowed }) } }),
+    borrowed, '发送通道不受影响');
+});
+
 test('#437 合并回执：派过审校但没给结论 —— 说清它跑过、把留档路径与尾部摆出来', async () => {
   const dir = await makeRepo();
   const issueId = '43703';
