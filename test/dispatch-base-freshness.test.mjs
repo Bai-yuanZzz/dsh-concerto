@@ -303,7 +303,7 @@ test('#438 ⑨ 重置到最新基座失败 → 拒派 WORKTREE_FAILED，副本�
   const issue = { id: '43810', title: 't', folders: ['lib'], dependsOn: ['1'] };
   const { wt } = await seedWoke(dir, issue);
   const headSha = await git(wt, 'rev-parse HEAD');
-  // 只让 `git reset --hard` 失败，其余 git 照常：造出「基线判对了、话也说对了，只是重置本身没成功」这个终态。
+  // 只让「重置到最新基座」那条 git 命令失败，其余 git 照常：造出「基线判对了、话也说对了，只是重置本身没成功」这个终态。
   const failing = (cmd, opts) => (String(cmd).includes('reset --hard')
     ? Promise.resolve({ code: 128, stdout: '', stderr: 'fatal: 造出来的重置失败' })
     : runCommand(cmd, opts));
