@@ -1,5 +1,7 @@
 # 台账写链（`.Concerto/issues/`，一实体一文件）
 
+> 行号按本单提交 `28493fa66e0eae543c7b856f93966c176315e434` 取（本文引用的 `lib/fs-lock.js` 行号以该提交的树为准，含 #446 重算后的值）。
+
 实现见 `lib/concerto-store.js`；合并闸的闸码写入见 `lib/concerto-gates-merge.js` 的 `recordGate`。
 
 ## 文件形态（#163 起一实体一文件）
@@ -27,7 +29,8 @@
 - 顺序：读回按 `createdAt` 升序、相同按 id 自然序（数字段按数值比）。这是 #163 唯一的可见行为变更
   （旧布局是插入顺序）。
 - `.Concerto/issues.json.lock/`（#152 新增，**#157 起是目录**）：目录本身在盘上 = 有人持锁；目录里 `owner.json`
-  记 `{pid, at, token}`（只用于超时回执与「这把锁还是不是我的」）。**锁名不变**（迁移不改锁路径）。进版本库前请当它不存在。
+  记 `{pid, host, at, token}`（`host` 由 #444 补，`lib/fs-lock.js:265`；用于超时回执、「这把锁还是不是我的」与判活）。
+  **锁名不变**（迁移不改锁路径）。进版本库前请当它不存在。
 - `<实体文件>.recovery-<ts>`（或 `issues/_meta.json.recovery-<ts>`）：原子写复核失败时的待写内容（#149），补写后删——
   内容是**那一个文件**的原文（#163 之前是整表 wrapper）。
 
@@ -61,13 +64,23 @@ revision+1 → 每条改动条目原子写一个实体文件 → 删除只删本
   「有没有人持锁」根本判不出来，那才是 #149/#151/#152/#155/#156 五轮补丁的根因，不是文案没写对。
 - 除 `EEXIST` 之外的一切建锁失败（`EROFS`/`ENOSPC`/`EACCES`/父目录不可读）都是真写故障：**不进重试循环**，
   毫秒级抛 `LEDGER_WRITE_FAILED`（`reason` 带原始 errno 与锁路径）。
-- 拿到锁后写不进 `owner.json` → 立刻自己删掉这把空锁再报错（否则后续写入要空等 60s 超龄，见 #151）。
+- 拿到锁后写不进 `owner.json` → 立刻自己删掉这把空锁再报错（否则后续写入要空等 60s 超龄，见 #151）。这次自删收的是
+  自己刚建的空锁，**不是接管路径**，因此不吃 `.takeover` 闸（`lib/fs-lock.js:266-270` 的 catch 里直接 `rmSync`）。
 - 等锁预算 **2000ms** 单值（原 50×20ms 与 200ms 两套已合并），`DSH_LOCK_BUDGET_MS` 可覆盖；用尽抛
   `LEDGER_LOCK_TIMEOUT`（带 `lockPath` 与持有者 pid）。2000ms 而不是更短，是因为 `writeAtomic` 复核失败会退避
   100ms 再重试一次，持锁方一次写入就能占住 200ms 量级。
-- 超龄接管**只看锁自身的 mtime**（60s）：持锁进程崩了、锁留在盘上，别人按 mtime 接管并留一行 `console.warn`。
-  空锁（目录刚建、`owner.json` 还没写进）的 mtime 就是创建时刻 → 年龄≈0 → 不会被当成 stale；按「缺 `at` 即 stale」
-  判会让两个同时起跑的进程互抢锁、各写一版（`.Concerto/memory/rules.json` 有这条）。
+- 超龄接管**不再只看锁自身的 mtime**（`STALE_MS`=60s 仍是兜底判据），现行为两层：
+  - `#443` 起先判持有人是否还活着：`pid` 能证明已不存在（只认 `ESRCH`）就立刻接管，不必等满 60s；`EPERM`
+    与 pid 复用一律当活着（`lib/fs-lock.js:132-145`）——抢活人的锁等于互斥当场破。
+  - `#444` 起先比 `host`（`lib/fs-lock.js:136`）：`owner.json.host` 与 `os.hostname()` 对不上就退回 mtime。别机活人的
+    pid 在本机查必然 `ESRCH`，只看 pid 会把别机的活锁判死；老锁没有 `host` 字段按本机处理（与升级前一致）。
+  - 接管动作受 `.takeover` 闸独占（`<lockPath>.takeover` 目录，`lib/fs-lock.js:167-181`）：闸内按判死那次的 `stat`
+    复核对象身份（inode + 出生时间，`:217`），同一个对象才 `rmSync` 删锁（`:218`）。`rename` 只用于**清闸残留**（`:177`），
+    不是接管手段。闸残留按 `GATE_STALE_MS`=2000（`:93`）自愈，**清完当轮不接管**。
+  - 空锁（目录刚建、`owner.json` 还没写进）的 mtime 就是创建时刻 → 年龄≈0 → 不会被当成 stale；按「缺 `at` 即 stale」
+    判会让两个同时起跑的进程互抢锁、各写一版（`.Concerto/memory/rules.json` 有这条）。
+- **已声明的测试盲区**：跨机共享盘上的判活/接管**未实测**（覆盖只有单机近似；`host` 比对证明了「不误删别机活锁」这条时序，
+  但没在真两机共享目录上跑过）。别把这节读成「已支持跨机强互斥」——真要跨机，得上 OS 级文件锁或带心跳的租约。
 - 升级兼容：升级前留下的普通文件 `issues.json.lock` 仍能认 —— 文件 mtime 超龄就清掉再抢，没超龄就照旧等；
   不会因为路径上是文件而永久卡死，也不会立刻抢掉别人还没写完的旧锁。
 - 覆盖依据（都在 `test/` 里跑）：`ledger-mutate` ⑥（mkdir 报 EACCES → 毫秒级 `LEDGER_WRITE_FAILED`）、⑦（ENOSPC
