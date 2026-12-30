@@ -1,0 +1,242 @@
+import './helpers/coordinate-home.mjs';
+/**
+ * #437：审校跑了却没解析到 `VERDICT:` —— 结论不许静默蒸发。
+ *
+ * 现场是 #435：审校会话正常收尾，最终答复写的是「报告在正文里，完整报告与 VERDICT 在我的最终答复里」，
+ * 结算解析不到 `VERDICT:` 行 → 以前台账什么也不落，报告随会话一起消失，`code_merge` 只回一句
+ * 「没有审校结论」，主管既看不出它跑过、也不知道它说了什么，只能重派。
+ *
+ * 三条判据（都是结构化的，不看字面运气）：
+ *   ① 最终文本落盘（`runtime/reviews/<单号>-<会话>.md`），gap 带 `sha` / `textPath` / `tail`；
+ *   ② 有真结论的那一轮不落盘、不喊人（别把噪声塞进注意力通道）；
+ *   ③ 合并闸回执区分「没派过审校」与「派了没给结论」，后者把路径与尾部摆出来。
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync, rmSync, readFileSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { runCommand } from '../lib/runner.js';
+import { prepareIssue, mergeWorkspace } from '../lib/concerto-dispatch.js';
+import { getIssue, upsertIssue } from '../lib/concerto-store.js';
+import { clearMarks, markChild } from '../lib/session-roles.js';
+import { createChildEnd } from '../lib/index-child-end.js';
+import { reviewTextDir } from '../lib/concerto-review-record.js';
+
+async function git(cwd, args) {
+  // gate: safe cwd 是 mkdtempSync 现建的临时目录，args 全是本文件硬编码串，不接用户输入
+  const r = await runCommand(`git -C "${cwd}" ${args}`, { cwd, timeoutMs: 60000 });
+  assert.equal(r.code, 0, `git ${args} 失败：${r.stderr || r.stdout}`);
+  return r.stdout ?? '';
+}
+
+async function makeRepo() {
+  const dir = mkdtempSync(join(tmpdir(), 'cs-review-verdict-gap-'));
+  // gate: safe dir 由上一行 mkdtempSync 现建，其余是写死字面量
+  const init = await runCommand(`git init -q -b main "${dir}"`, { cwd: tmpdir(), timeoutMs: 60000 });
+  assert.equal(init.code, 0, `git 不可用：${init.stderr}`);
+  writeFileSync(join(dir, '.gitignore'), '.Concerto/\n');
+  writeFileSync(join(dir, 'README.md'), 'BASE\n');
+  await git(dir, 'add -A');
+  await git(dir, '-c user.name=t -c user.email=t@t commit -q -m base');
+  return dir;
+}
+
+function cleanup(dir) {
+  clearMarks();
+  try { rmSync(dir, { recursive: true, force: true }); } catch { /* Windows 占用清不掉不影响断言 */ }
+}
+
+async function waitFor(pred, ms = 8000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    if (await pred()) return true;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  return false;
+}
+
+/** 起一个 reviewer 结算（注入 raiseAttention 探针，其余照真实路径走）。 */
+function reviewerEnd({ dir, issueId, childId, raiseAttention }) {
+  const CONCERTO_CHILDREN = new Map([[childId, { dir, issueIds: [issueId] }]]);
+  const { handleChildEnd } = createChildEnd({
+    ctx: { get: () => undefined, logger: { info() {}, debug() {}, warn() {} } },
+    config: { autoMerge: false },
+    CONCERTO_CHILDREN,
+    trackConcertoChild: () => {},
+    executorFor: () => ({
+      adapter: 'fake',
+      caps: {},
+      start: async () => ({ childId: 'nope' }),
+      send: async () => {},
+      list: async () => [],
+      isLive: () => false,
+    }),
+    makeMemoryFor: () => (async () => ''),
+    autoMergeAfterPass: async () => {},
+    raiseAttention,
+  });
+  return handleChildEnd;
+}
+
+// 435 的现场：正文说报告在别处，最后一行不是 VERDICT。
+const SUMMARY_WITHOUT_VERDICT = [
+  '审校做完了，副本干净，两处细节没问题。',
+  '完整报告与 VERDICT 在我的最终答复里。',
+].join('\n');
+
+// ---------------------------------------------------------------------------
+// ① 没结论：落盘 + gap 证据 + 喊人
+// ---------------------------------------------------------------------------
+test('#437 审校没写出 VERDICT：最终文本落盘，gap 带 path/tail/sha，并向注意力通道喊一次', async () => {
+  const dir = await makeRepo();
+  const issueId = '43701';
+  const REVIEWER = 'cs-437-noverdict';
+  try {
+    const prepared = await prepareIssue({ dir, issue: { id: issueId, title: 't', folders: ['src'] }, runCommand });
+    assert.equal(prepared.ok, true, JSON.stringify(prepared));
+    const sha = (await git(prepared.worktree, 'rev-parse HEAD')).trim();
+    await upsertIssue(dir, {
+      id: issueId,
+      title: 't',
+      status: 'REVIEW',
+      worktree: prepared.worktree,
+      review: { startedAtSha: sha, startedAt: new Date().toISOString() },
+    });
+
+    clearMarks();
+    markChild(REVIEWER, { role: 'reviewer', label: `issue:${issueId}`, issue: issueId, repo: dir });
+
+    const raised = [];
+    const handleChildEnd = reviewerEnd({
+      dir, issueId, childId: REVIEWER,
+      raiseAttention: (payload) => { raised.push(payload); return { ok: true, event: { id: 'a1' } }; },
+    });
+    handleChildEnd({ childId: REVIEWER, lastAssistantMessage: SUMMARY_WITHOUT_VERDICT, stopReason: 'end_turn' });
+
+    let row;
+    // 喊人排在落账之后，所以条件里带上它 —— 只等 gap 会在 push 之前就断言。
+    assert.equal(await waitFor(async () => {
+      row = await getIssue(dir, issueId);
+      return Array.isArray(row?.reviewGaps) && row.reviewGaps.length > 0
+        && Boolean(row.reviewGaps[0].textPath) && raised.length > 0;
+    }), true, `应落下带 textPath 的 gap 并喊一次人，实际 gap=${JSON.stringify(row?.reviewGaps)} raised=${raised.length}`);
+
+    const gap = row.reviewGaps[0];
+    assert.equal(gap.reason, 'verdict-missing', '正常收尾没写那行 —— 这是 verdict-missing，不是会话崩了');
+    assert.equal(gap.sha, sha, 'gap 要记审的是哪棵树（review.startedAtSha）');
+    assert.ok(existsSync(gap.textPath), `落盘文件应存在：${gap.textPath}`);
+    assert.equal(readFileSync(gap.textPath, 'utf8').trimEnd(), SUMMARY_WITHOUT_VERDICT, '落盘的必须是原文，不是摘要');
+    assert.ok(String(gap.textPath).endsWith(join('reviews', `${issueId}-${REVIEWER}.md`)), `路径要能指回是哪一轮审校：${gap.textPath}`);
+    assert.match(String(gap.tail), /VERDICT 在我的最终答复里/u, `尾部要给到那几句：${gap.tail}`);
+    assert.equal(row.review?.verdict, undefined, '没结论就不许写 verdict —— 结论只能来自 VERDICT 行');
+
+    assert.equal(raised.length, 1, '要恰好喊一次（重派是靠人看回执，不靠刷屏）');
+    assert.equal(raised[0].kind, 'gate-unverified', '「闸判不了，要人看」，不是 review-failed（那不是判负）');
+    assert.equal(raised[0].subject, `review:#${issueId}`);
+    assert.match(String(raised[0].reason), /不是判负/, `喊人的理由要说清不是判负：${raised[0].reason}`);
+    assert.match(String(raised[0].reason), /VERDICT 在我的最终答复里/u, '喊人时也带上尾部，省一次翻文件');
+  } finally {
+    cleanup(dir);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// ② 有真结论：不落盘、不喊人
+// ---------------------------------------------------------------------------
+test('#437 审校写出了 VERDICT: PASS：不落盘、不喊人（注意力通道别被正常轮次污染）', async () => {
+  const dir = await makeRepo();
+  const issueId = '43702';
+  const REVIEWER = 'cs-437-pass';
+  try {
+    const prepared = await prepareIssue({ dir, issue: { id: issueId, title: 't', folders: ['src'] }, runCommand });
+    assert.equal(prepared.ok, true, JSON.stringify(prepared));
+    const sha = (await git(prepared.worktree, 'rev-parse HEAD')).trim();
+    await upsertIssue(dir, {
+      id: issueId,
+      title: 't',
+      status: 'REVIEW',
+      worktree: prepared.worktree,
+      review: { startedAtSha: sha, startedAt: new Date().toISOString() },
+    });
+
+    clearMarks();
+    markChild(REVIEWER, { role: 'reviewer', label: `issue:${issueId}`, issue: issueId, repo: dir });
+
+    const raised = [];
+    const handleChildEnd = reviewerEnd({
+      dir, issueId, childId: REVIEWER,
+      raiseAttention: (payload) => { raised.push(payload); return { ok: true }; },
+    });
+    const report = ['审过了，副本干净。', 'TEST-COVERAGE: executed=2/2', 'VERDICT: PASS'].join('\n');
+    handleChildEnd({ childId: REVIEWER, lastAssistantMessage: report, stopReason: 'end_turn' });
+
+    let row;
+    assert.equal(await waitFor(async () => {
+      row = await getIssue(dir, issueId);
+      return String(row?.review?.verdict ?? '') !== '';
+    }), true, `应回写 review.verdict，实际：${JSON.stringify(row)}`);
+
+    assert.equal(row.review.verdict, 'PASS');
+    assert.equal(raised.length, 0, '有结论的一轮不喊人');
+    const archive = join(reviewTextDir(), `${issueId}-${REVIEWER}.md`);
+    assert.equal(existsSync(archive), false, `有结论就没必要留档：${archive}`);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// ③ 合并闸回执：三种情形不许混成一句话
+// ---------------------------------------------------------------------------
+test('#437 合并回执：派过审校但没给结论 —— 说清它跑过、把留档路径与尾部摆出来', async () => {
+  const dir = await makeRepo();
+  const issueId = '43703';
+  try {
+    const prepared = await prepareIssue({ dir, issue: { id: issueId, title: 't', folders: ['src'] }, runCommand });
+    assert.equal(prepared.ok, true, JSON.stringify(prepared));
+    await upsertIssue(dir, {
+      id: issueId,
+      title: 't',
+      status: 'REVIEW',
+      worktree: prepared.worktree,
+      reviewerChildId: 'cs-437-merge',
+      review: { startedAtSha: 'deadbee', startedAt: new Date().toISOString() },
+    });
+
+    const { recordReviewGap } = await import('../lib/concerto-dispatch.js');
+    const textPath = join(reviewTextDir(), `${issueId}-cs-437-merge.md`);
+    const rec = await recordReviewGap(dir, issueId, {
+      reason: 'verdict-missing',
+      sessionId: 'cs-437-merge',
+      note: '审校未完成（verdict-missing）：没给出结论',
+      sha: 'deadbee',
+      textPath,
+      tail: '完整报告与 VERDICT 在我的最终答复里。',
+    });
+    assert.equal(rec.ok, true, JSON.stringify(rec));
+
+    const row = await getIssue(dir, issueId);
+    const res = await mergeWorkspace({ issue: row, dir, runCommand });
+    assert.equal(res.ok, false);
+    assert.equal(res.code, 'REVIEW_REQUIRED');
+    assert.match(res.reason, /审校未完成/, `口径仍是「未完成」：${res.reason}`);
+    assert.match(res.reason, /没有 `VERDICT:` 行/, '要说清它缺的是那行结论，不是别的东西');
+    assert.match(res.reason, /cs-437-merge/, '要能指回那一次会话');
+    assert.match(res.reason, /deadbee/, '要报出审的是哪棵树');
+    assert.match(res.reason, new RegExp(textPath.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')), '回执要给出留档路径');
+    assert.match(res.reason, /VERDICT 在我的最终答复里/u, '回执要带上尾部 —— 那句话正是要人一眼看到的证据');
+    assert.doesNotMatch(res.reason, /审校结论是 FAIL/, '没人给出过 FAIL，不许这么说');
+
+    // 删掉 gap（模拟「派过审校但连 gap 都没落」）：仍不许退回「没派过审校」。
+    await upsertIssue(dir, { id: issueId, reviewGaps: [] });
+    const bare = await getIssue(dir, issueId);
+    const res2 = await mergeWorkspace({ issue: bare, dir, runCommand });
+    assert.equal(res2.code, 'REVIEW_REQUIRED');
+    assert.match(res2.reason, /派过审校/, `起点在就只能说「跑过」：${res2.reason}`);
+    assert.doesNotMatch(res2.reason, /账本里没有审校结论/, '派过就说派过，别把现场抹成「没跑」');
+    assert.match(res2.reason, /cs-437-merge/, '仍要指回那一次会话');
+  } finally {
+    cleanup(dir);
+  }
+});

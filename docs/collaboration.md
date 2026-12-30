@@ -653,7 +653,8 @@ dispatch 每轮审校都新建会话，所以「FAIL → 返工 → 重派审校
 
 - 报告里**写了** `VERDICT:` 就是审校者给出的真结论：会话最后是正常收尾还是异常结束都不改这件事（`resolveReviewerOutcome` 先 `parseVerdict(report)`，再看 `stopReason`）。只有「没有结论可读」时 `stopReason` 才参与定因：`session-failed`（会话没跑完，且报告里没有 VERDICT）/ `verdict-missing`（正常收尾但没写那行）/ `verdict-unparsed`（写了行但解析不出 PASS|FAIL）。这三种都是**没审**，一律**不写** `review.verdict`（`audit.verdict` 同理）。#198 的反面教材：审校会话起不来也写了 `verdict:"FAIL"`，于是合并闸和回执都在说「审校未通过」，而其实没人审过。
 - 正常收尾的判定：`stopReasonText` 把 `completed`、`end_turn` 与「宿主没给 stopReason」都当正常（#200 收口：以前 `end_turn` 掉进 default 被当成异常，于是「没写 VERDICT」被误标成「会话崩了」）。
-- 没拿到结论时落的是另一套字段：`reviewGaps[]`（审计是 `auditGaps[]`）追加一条 `{kind, reason, at, stopReason?, sessionId?}`，`reason` 取 `session-failed` / `verdict-missing` / `verdict-unparsed`；同时写 `reviewNote`（人话，进面板）与一条 `progress`。台账状态不动 —— 它没被审过，就别装成审完了。
+- 没拿到结论时落的是另一套字段：`reviewGaps[]`（审计是 `auditGaps[]`）追加一条 `{kind, reason, at, stopReason?, sessionId?, sha?, textPath?, tail?}`，`reason` 取 `session-failed` / `verdict-missing` / `verdict-unparsed`；同时写 `reviewNote`（人话，进面板）与一条 `progress`。台账状态不动 —— 它没被审过，就别装成审完了。
+- **没拿到结论时最终文本不许蒸发（#437）**：结算先把它整份写进 `runtime/reviews/<单号>-<审校会话>.md`（`saveSettlementText`，落盘失败只记日志、不挡结算），再把 `sha`（`review.startedAtSha`，审的是哪棵树）、`textPath`（留档路径）、`tail`（末尾 8 行）塞进那条 gap —— 那 8 行通常就写着「完整报告与 VERDICT 在我的最终答复里」，正是要人一眼看到的东西。合并闸的 `REVIEW_REQUIRED` 回执据此区分三种情形（没派过审校 / 派过但没结论 / 结论非法）并附上路径与尾部；结论只认审校会话写出的 `VERDICT:` 行，**不**从对话历史里翻别人的字来猜。
 - 合并闸看到「没有 verdict 但有 gap」时说**「审校未完成，重派审校」**，不能说「审校未通过 / FAIL」；`code_merge action=status` 的回执同口径。有 gap 不等于被判负，不需要先改代码。
 - 为什么不复用 `reviewUnverified`：那个字段已经是「报告里引用了仓库中不存在的 commit」的 sha 字符串数组（面板与台账视图直接 `join`/展开渲染），混进对象会让它们显示 `[object Object]`，严重时面板按数组展开该字段直接 TypeError（`web/src/App.jsx:1002`）。两件事两个字段：结算时结论没落账另记 `reviewWriteFailed{at,reason,text}`（#187；`text` 与报告同为 8000 字截断上限）。
 
