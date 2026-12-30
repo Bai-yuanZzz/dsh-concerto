@@ -21,10 +21,13 @@
  *      新指令照样投在缺前置的旧树上。闸必须落在「谁把 cwd 交给会话」那一层，不是只在 `ensureWorktree` 里；
  *   ⑧ 基座记录的 `deps` 只累积没有出口：前置已经进了基座历史（`merge-base --is-ancestor` 为真）就该把那笔边清掉，
  *      否则该单每次派单都永久 `BASE_STALE_DEP`。判据只认 git 实体，不认台账状态。
+ *   ⑨ **prune 的 id 集合 ≡ 本次探针实际证过的集合**：主干被 reset / 改写时，「在旧 HEAD 里、新基座里没有」的边
+ *      不许被整批带走 —— 那条边是台账被改状态后闸唯一的凭据，删掉无痕。
  *
  * 反证：把 `reuseBaseCheck` 开头改成 `return { ok:true }` → ① 必须红（副本缺前置文件）；
  * 把「有本单提交就不删」改成无条件重置 → ② 必须红（提交不见了）；
- * 把 `readWorktreeBase` 短路成 `return null`（判据只认台账）→ ⑤ 必须红（静默复用旧副本）。
+ * 把 `readWorktreeBase` 短路成 `return null`（判据只认台账）→ ⑤ 必须红（静默复用旧副本）；
+ * 把重置分支的 `resolved` 改回 `deps.list.map((dep) => dep.id)` 整批 → ⑨ 必须红（边被删，记录变空）。
  */
 import './helpers/coordinate-home.mjs';
 import test from 'node:test';
@@ -298,4 +301,36 @@ test('#435 ⑧ 前置已进基座历史 → 记录里的那条 deps 边被清掉
   const again = await ensureWorktree(dir, '43508', runCommand, { reuseIfExists: true });
   assert.equal(again.ok, true, `已落过树的边不该再拦：${JSON.stringify(again)}`);
   assert.ok(existsSync(join(wt, 'dep.txt')), '副本里前置的文件必须在');
+});
+
+test('#435 ⑨ 重置只 prune 探针证过的边：在旧 HEAD 里、新基座里没有的边必须留下', async () => {
+  const dir = await makeRepo('keep-edge');
+  const c0 = await git(dir, 'rev-parse HEAD');
+  // 前置 #1 在副本建好**之前**就合进主干 —— 副本 HEAD 含它，探针在 HEAD 上验得过。
+  await landDep(dir, 'dep1.txt');
+  const dep1Sha = await git(dir, 'rev-parse HEAD');
+  await upsertIssue(dir, { id: '1', title: 'dep', status: 'DONE', mergeCommit: dep1Sha });
+  const prepared = await prepareIssue({ dir, issue: { id: '43509', title: 't', folders: ['lib'], dependsOn: ['1'] }, runCommand });
+  assert.equal(prepared.ok, true, JSON.stringify(prepared));
+  const wt = prepared.worktree;
+  assert.deepEqual((await runDependsWake(dir)).woken, ['43509']);
+  assert.deepEqual(readWorktreeBase(wt).deps.map((dep) => dep.id), ['1'], '唤醒那一刻把前置记进基座记录');
+  assert.equal(await git(wt, 'rev-parse HEAD'), dep1Sha, '副本此刻含前置 #1（它在旧 HEAD 里）');
+
+  // 主干被改写：#1 那笔不在新基座上了（从 c0 重做另一笔工作），台账再给本单追加一条前置边 #2。
+  await git(dir, `reset --hard ${c0}`);
+  await landDep(dir, 'dep2.txt');
+  const tipSha = await git(dir, 'rev-parse HEAD');
+  await upsertIssue(dir, { id: '2', title: 'dep', status: 'DONE', mergeCommit: tipSha });
+  await upsertIssue(dir, { id: '43509', dependsOn: ['2'] });
+
+  // 走到「有本单自己的提交就不重置」之外的那条路：缺 #2、副本干净、无本单提交 → 重置到最新基座。
+  const made = await ensureWorktree(dir, '43509', runCommand, { reuseIfExists: true });
+  assert.equal(made.ok, true, JSON.stringify(made));
+  assert.equal(await git(wt, 'rev-parse HEAD'), tipSha, '副本应重置到最新基座');
+  assert.ok(existsSync(join(wt, 'dep2.txt')), '前置 #2 的文件必须在');
+  // 判据：探针只在 tip 里证过 #2；#1 的提交既离开旧 HEAD 了、也不在新基座里 → 这条边必须留在基座记录里。
+  // 红证：把 `resolved` 改回 `deps.list.map(...)` 整批 prune → 这里变成 []（闸的凭据被删，下次派单再不拦）。
+  assert.deepEqual(readWorktreeBase(wt).deps, [{ id: '1', mergeCommit: dep1Sha }],
+    '没在新基座里验过的边不许 prune');
 });
