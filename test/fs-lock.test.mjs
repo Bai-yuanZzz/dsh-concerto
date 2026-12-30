@@ -2,6 +2,7 @@
 // 这里钉的是原语自己的契约：
 // ① 真并发：两个进程各 N 次读-改-写，最终值必须正好 2N（互斥真的互斥）；
 // ② 崩溃恢复：残留目录锁 mtime 超过 staleMs → 接管；没超龄 → 等，不抢；
+// ②e 持有人已死（pid 可证明不存在）→ 不等超龄，立刻按无主锁接管（#443）；
 // ③ 升级兼容：旧版 `openSync('wx')` 留下的普通文件锁 → 超龄才清，未超龄只等；
 // ④ 空锁（目录刚建、owner.json 还没写）按 mtime 判 ≠ stale（.Concerto/memory/rules.json 那条）；
 // ⑤ writeFileAtomic 的读回校验真能发现「rename 回来了但盘上是空的」；
@@ -10,7 +11,7 @@
 // ⑩⑪ writeFileAtomicAsync 的共享冲突重试：撞两次能救回来；一直不散则预算用尽后照抛、带 cause（#199）。
 // ⑫⑬⑭ 建锁目录的 mkdir 撞共享冲突（#352 CI：windows-latest 上第一次 mkdir 就 EPERM）：小预算重试能救回来、
 //   耗尽后原样抛 EPERM（不翻译成 LOCK_TIMEOUT）且有界、EEXIST 仍立刻走竞争路径不被重试吞掉。
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync, mkdirSync } from 'node:fs';
@@ -27,6 +28,12 @@ const LOCK_URL = pathToFileURL(join(ROOT, 'lib', 'fs-lock.js')).href;
 const makeDir = (prefix = 'cs-fslock-') => mkdtempSync(join(tmpdir(), prefix));
 const cleanup = (dir) => { try { rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }); } catch { /* Windows 偶发占用 */ } };
 const backdate = (path, ms) => { const t = new Date(Date.now() - ms); utimesSync(path, t, t); };
+
+// #443：接管判据里多了一条「持有人 pid 可证明不存在」。写 `pid: 4242` 这类假 pid 的夹具，
+// 以前只是在扮演「有人持锁」，现在会被判成「持有人已死」→ 走到接管那条路上。
+// 要表达「有人还活着在持锁」，就得真的是个活进程。
+const liveHolder = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+after(() => liveHolder.kill('SIGKILL'));
 
 function runChild(script) {
   return new Promise((resolve, reject) => {
@@ -68,7 +75,7 @@ test('② 崩溃恢复：残留目录锁超龄 → 接管并留一行日志', as
   const lines = [];
   try {
     mkdirSync(lock);
-    writeFileSync(join(lock, 'owner.json'), JSON.stringify({ pid: 999999, at: new Date().toISOString() }));
+    writeFileSync(join(lock, 'owner.json'), JSON.stringify({ pid: liveHolder.pid, at: new Date().toISOString() }));
     backdate(lock, 61_000);
     console.warn = (...args) => { lines.push(args.join(' ')); };
     let ran = false;
@@ -82,19 +89,47 @@ test('② 崩溃恢复：残留目录锁超龄 → 接管并留一行日志', as
   }
 });
 
+// #443：崩在临界区里的持锁进程 —— 锁目录留着、mtime 还新，但 owner.json 里的 pid 已经不在了。
+// 旧实现只按 mtime 判，下一个写者要白等满 staleMs（60s）；现在必须立刻接管。
+test('②e 持有人已死（pid 不存在）→ 不等超龄，立刻接管并留日志', async () => {
+  const dir = makeDir();
+  const lock = join(dir, 'dead.lock');
+  const warn = console.warn;
+  const lines = [];
+  const dead = spawn(process.execPath, ['-e', 'process.exit(0)'], { stdio: 'ignore' });
+  const deadPid = dead.pid;
+  await new Promise((resolve) => dead.on('exit', resolve));
+  try {
+    mkdirSync(lock);
+    writeFileSync(join(lock, 'owner.json'), JSON.stringify({ pid: deadPid, at: new Date().toISOString(), token: 'crashed' }));
+    console.warn = (...args) => { lines.push(args.join(' ')); };
+    const started = Date.now();
+    let ran = false;
+    await withFileLock(lock, () => { ran = true; }, { budgetMs: 300 });
+    assert.equal(ran, true, '持有人已死的锁必须能接管');
+    assert.ok(Date.now() - started < 250, `不许等满超龄阈值（实际 ${Date.now() - started}ms）`);
+    const logged = lines.join('\n');
+    assert.ok(logged.includes(`pid=${deadPid}`) && logged.includes('已不存在'), `日志要说明是按「持有人已死」接管的：${logged}`);
+    assert.equal(fs.existsSync(lock), false, '锁用完要删掉');
+  } finally {
+    console.warn = warn;
+    cleanup(dir);
+  }
+});
+
 test('②b 残留目录锁没超龄 → 等到预算用尽报 LOCK_TIMEOUT，不抢别人的锁', async () => {
   const dir = makeDir();
   const lock = join(dir, 'x.lock');
   try {
     mkdirSync(lock);
-    writeFileSync(join(lock, 'owner.json'), JSON.stringify({ pid: 4242, at: new Date().toISOString() }));
+    writeFileSync(join(lock, 'owner.json'), JSON.stringify({ pid: liveHolder.pid, at: new Date().toISOString() }));
     const started = Date.now();
     await assert.rejects(
       () => withFileLock(lock, () => 'never', { budgetMs: 200 }),
       (error) => {
         assert.equal(error.code, 'LOCK_TIMEOUT');
         assert.equal(error.lockPath, lock);
-        assert.match(String(error.message), /pid=4242/u, '超时回执要带持有者 pid');
+        assert.ok(String(error.message).includes(`pid=${liveHolder.pid}`), `超时回执要带持有者 pid：${error.message}`);
         return true;
       },
     );
@@ -111,7 +146,7 @@ test('②c 锁超龄但删不掉（句柄占用 / ACL 只读）→ 预算内抛 
   const lines = [];
   try {
     mkdirSync(lock);
-    writeFileSync(join(lock, 'owner.json'), JSON.stringify({ pid: 7777, at: new Date().toISOString() }));
+    writeFileSync(join(lock, 'owner.json'), JSON.stringify({ pid: liveHolder.pid, at: new Date().toISOString() }));
     backdate(lock, 61_000);
     // Windows 上别人还持着锁目录里的句柄时 rmSync 报 EPERM/EBUSY；ACL 只读同理。
     fs.rmSync = (p, ...rest) => {
