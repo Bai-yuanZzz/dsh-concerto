@@ -78,10 +78,10 @@ test('超预算 → 出现「另有 N 个」，整节不超过 15 行', () => {
   const scope = ['lib/seed.js', ...Array.from({ length: 20 }, (_, i) => `lib/m${i}.js`)];
   const prompt = buildIssuePrompt({ id: '4', title: 't', write_scope: scope }, dir);
   assert.match(prompt, /另有 \d+ 个/);
-  const block = prompt.split('\n');
-  const start = block.findIndex((l) => l === IMPACT);
+  const lines = prompt.split('\n');
+  const start = lines.findIndex((l) => l === IMPACT);
   assert.ok(start >= 0);
-  const end = block.findIndex((l, i) => i > start && /^[^-#]/.test(l) && !l.startsWith('- '));
-  const section = block.slice(start, end > start ? end : start + 15 + 1);
-  assert.ok(section.length <= 15, `一节最多 15 行，实际 ${section.length}`);
+  let size = 2; // 小标题 + 边界句
+  while (lines[start + size]?.startsWith('- ')) size += 1;
+  assert.ok(size <= 15, `一节最多 15 行，实际 ${size}`);
 });
