@@ -190,6 +190,15 @@ test('--scenario / --effort 非法值：退出 2 并列出允许值（真进程�
   assert.match(effort.stderr, /--effort 只接受 none\|low\|medium\|high\|xhigh\|max，收到：ultra/);
 });
 
+test('禁传旗标从参数位漏进来：退出 2 且不吐栈帧（真进程）', () => {
+  // `--model --resume`：`--model` 把 `--resume` 当自己的值吃掉，禁传断言到 buildArgv 末尾才看见。
+  // 以前这次调用落在 try/catch 之外 → 未捕获异常 + exit 1，与退出码表「1 = agy 自身失败、2 = 用法错」相反。
+  const run = spawnSync(process.execPath, [SCRIPT, '--repo', ROOT, '--prompt', 'x', '--model', '--resume'], { encoding: 'utf8' });
+  assert.equal(run.status, 2, `应是用法错退出 2，实际 ${run.status}：${run.stderr}`);
+  assert.match(run.stderr, /禁传旗标：--resume/);
+  assert.doesNotMatch(run.stderr, /^\s+at .*\.mjs:/m, 'stderr 不该出现栈帧');
+});
+
 test('evidence 路径不存在：整条链路仍退出 0，stderr 留一行警告（真进程 + 真 git 兜底）', () => {
   // 假 agy：忽略 argv，只把一份「证据指向不存在路径」的顾问输出吐到 stdout。
   const advice = { ...SAMPLE, evidence: [{ path: 'lib/definitely-not-here.js', quote: 'x' }] };

@@ -359,13 +359,21 @@ export function main(argv) {
   const prompt = buildPrompt({
     scenario: args.scenario, issue: args.issue, tags: args.tags, body,
   });
-  const agyArgv = buildArgv({
-    prompt,
-    timeoutSec: args.timeoutSec,
-    model: args.model,
-    effort: args.effort,
-    sandbox: args.sandbox,
-  });
+  // 禁传旗标从参数位漏进来（`--model --resume` 把 `--resume` 当值吃掉）属用法错，不是 agy 自身失败：
+  // 这里不接住就成了未捕获异常 → 栈帧 + exit 1，把退出码表的口径反过来（#425 审校低危）。
+  let agyArgv;
+  try {
+    agyArgv = buildArgv({
+      prompt,
+      timeoutSec: args.timeoutSec,
+      model: args.model,
+      effort: args.effort,
+      sandbox: args.sandbox,
+    });
+  } catch (error) {
+    console.error(String(error.message));
+    return 2;
+  }
 
   let before;
   try {
