@@ -69,6 +69,13 @@
  *   ⑯ `baseDriftCheck` 的 `BASE_STALE_UNVERIFIED`（`git rev-list` 判不了落后没落后）以前零覆盖 → 拒派、不起会话。
  * 反证：把 `catchUpBaseText` 的措辞改回「commit 后重派，那时会自动把副本重置到最新基座」→ ⑭ 必红。
  *
+ * #445 复查第二轮（审校中危）：通告里那条「怎么跟上主干」的命令，目标改成**判据实际用的那一笔提交**
+ * （`baseDriftCheck` 算出的 tip，沿 `baseShift` 以 `baseTip` 透到投递层），不写死 `origin/main` ——
+ * 非 prMode 下判据取的是本地 HEAD（实测本仓 `main` 落后 `origin/main` 2 笔），无远端的仓里那条命令干脆
+ * `merge: origin/main - not something we can merge`。⑭ 因此改断「正文里出现的就是那个 tip sha」并反向断
+ * `origin/`；⑰ 照正文里那条 merge 命令真跑一次（exit 0、主干新文件进副本、本单文件还在）——
+ * merge 出口此前全仓从未被执行过。红证：把目标改回 `origin/main`，⑭⑰ 双红。
+ *
  * 措辞只有一份（`lib/concerto-worktree.js` 的 `catchUpBaseText`）：投递通告与两处 `WORKTREE_DIRTY`
  * 回执共用，不再各写一份 —— 同一句话在三处漂移就是三颗同款雷。
  */
@@ -679,7 +686,7 @@ test('#445 ⑭ 有本单提交时通告不许承诺「commit 后重派会自动�
   writeFileSync(join(wt, 'mine.txt'), 'MINE\n');
   await git(wt, 'add -A');
   await git(wt, '-c user.name=t -c user.email=t@t commit -q -m "my own work"');
-  await landDep(dir, 'main-ahead.txt');
+  const newHead = await landDep(dir, 'main-ahead.txt');
 
   const seen = [];
   const res = await dispatch(dir, issue, { seen });
@@ -692,8 +699,39 @@ test('#445 ⑭ 有本单提交时通告不许承诺「commit 后重派会自动�
   assert.doesNotMatch(prompt, /commit[^。\n]*重置/, `不许承诺 commit 会带来重置（own≥1 永远不重置）：${prompt}`);
   assert.doesNotMatch(prompt, /commit[^。\n]*重派/, `不许再把「commit 后重派」当出口：${prompt}`);
   // 正向：两条真能动的出口必须在，否则写者只能抱着旧树硬改。
-  assert.match(prompt, /merge origin\/main/, `要给一条真能跑的路：${prompt}`);
+  // 且那条 merge 的目标必须是**判据实际用的那一笔**（`decideBranchBase` 算出的 tip）：写死 `origin/main`
+  // 在非 prMode 下与判据不同源（本地 main 可落后 origin/main），在没有远端的仓里干脆 `not something we can merge`。
+  assert.ok(prompt.includes(`merge ${newHead}`), `merge 的目标必须是判据用的那一笔 ${newHead.slice(0, 10)}：${prompt}`);
+  assert.doesNotMatch(prompt, /origin\//, `不许把远端/分支名写死进命令（判据取的是本地 HEAD）：${prompt}`);
   assert.match(prompt, /stash/, `要给 stash 那条真出口：${prompt}`);
+});
+
+test('#445 ⑰ 通告给的 merge 那条出口也真能跑：照正文里的命令执行 → 主干文件进副本', async () => {
+  const dir = await makeRepo('merge-catchup');
+  const issue = { id: '44517', title: 't', folders: ['lib'] };
+  const prepared = await prepareIssue({ dir, issue, runCommand });
+  assert.equal(prepared.ok, true, JSON.stringify(prepared));
+  const wt = prepared.worktree;
+  writeFileSync(join(wt, 'mine.txt'), 'MINE\n');
+  await git(wt, 'add -A');
+  await git(wt, '-c user.name=t -c user.email=t@t commit -q -m "my own work"');
+  await landDep(dir, 'main-ahead.txt');
+  // merge 要造提交，用例侧先给仓库配好身份（真实环境里有没有身份不是这条判据要看的东西）。
+  await git(wt, 'config user.name t');
+  await git(wt, 'config user.email t@t');
+
+  const seen = [];
+  const res = await dispatch(dir, issue, { seen });
+  assert.equal(res.baseShift, 'kept', JSON.stringify(res));
+  // 命令从**投给写者的正文**里取：断言的是「照通告做真能成」，不是「代码里有个函数返回了这句话」。
+  // 投给会话的正文里不带 `-C "<副本>"`（写者的 cwd 就是副本），所以这里在自己的 cwd 里执行它。
+  // gate: safe 正文是本用例 mkdtempSync 现建仓库下派单拼出的文本；取出的只有命令前缀与 40 位 sha
+  const line = /git (?:-C "[^"]+" )?merge ([0-9a-f]{40})/.exec(seen.join('\n'));
+  assert.ok(line, `正文里必须有一条能粘的 merge 命令：${seen.join('\n')}`);
+  const r = await runCommand(line[0], { cwd: wt, timeoutMs: 60000 });
+  assert.equal(r.code, 0, `照通告执行必须成功（${line[0]}）：${r.stderr || r.stdout}`);
+  assert.ok(existsSync(join(wt, 'main-ahead.txt')), 'merge 之后主干的新文件必须进副本');
+  assert.ok(existsSync(join(wt, 'mine.txt')), '本单自己的文件必须还在（通告说的是「不丢自己的提交」）');
 });
 
 test('#445 ⑮ 通告给的那条出口真能跑：stash 后重派 → moved，HEAD 到新主干，改动回得来', async () => {
