@@ -400,3 +400,64 @@ test('#437 合并回执：派过审校但没给结论 —— 说清它跑过、�
     cleanup(dir);
   }
 });
+
+test('#447 ① 结论写在同一行的句末（`…已发给 lead。**VERDICT: PASS**`）：照样落账，不许判成没结论', async () => {
+  const issueId = '44701';
+  const REVIEWER = 'cs-447-inline';
+  const { dir, handleChildEnd, raised } = await reviewFixture(issueId, REVIEWER);
+  try {
+    // 现场原样（`cs-435-my9o3f9c-2u`，结算时间与 gap 同一毫秒）：最终答复 485 字，
+    // 第一行是 `#435 审校完成，报告已发给 lead。**VERDICT: PASS**` —— 行首锚定把它判成「没结论」。
+    const settlement = [
+      '#435 审校完成，报告已发给 lead。**VERDICT: PASS**',
+      '',
+      '- 闸只装了一半的洞已证实',
+      'TEST-COVERAGE: executed=3/3',
+    ].join('\n');
+    handleChildEnd({ childId: REVIEWER, lastAssistantMessage: settlement, stopReason: 'end_turn' });
+
+    let row;
+    assert.equal(await waitFor(async () => {
+      row = await getIssue(dir, issueId);
+      return String(row?.review?.verdict ?? '') !== '';
+    }), true, `句末结论也要落账，实际：${JSON.stringify(row?.review)} gaps=${JSON.stringify(row?.reviewGaps)}`);
+
+    assert.equal(row.review.verdict, 'PASS');
+    assert.equal(row.review.verdictSource, 'settlement-text', '来自结算文本，别标成消息通道');
+    assert.equal(raised.length, 0, '有真结论就不喊人');
+    // #447 观测：结算到底递了什么，落一份原件（形状 + 两份文本）。
+    const observation = join(reviewTextDir(), `${issueId}-${REVIEWER}-observation.md`);
+    assert.ok(existsSync(observation), `结算观测要落盘：${observation}`);
+    assert.match(readFileSync(observation, 'utf8'), /"reportLen": \d+/u, '观测里要有结算文本长度');
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test('#447 ② 句中的 VERDICT 字样（格式模板 / 引用旧结论）依旧不采信：不写 verdict、走 gap', async () => {
+  const issueId = '44702';
+  const REVIEWER = 'cs-447-quote';
+  const { dir, handleChildEnd, raised } = await reviewFixture(issueId, REVIEWER);
+  try {
+    // 放宽到句末边界不等于「全文里出现过就算」：模板语法与转述都要继续判成没结论，
+    // 否则一段抄来的任务书就能凭空造出一个 PASS。
+    const settlement = [
+      '格式：VERDICT: PASS|FAIL（最后一行只写这个）',
+      '',
+      '正文引用旧结论 VERDICT: PASS 那行不算数。',
+    ].join('\n');
+    handleChildEnd({ childId: REVIEWER, lastAssistantMessage: settlement, stopReason: 'end_turn' });
+
+    let row;
+    assert.equal(await waitFor(async () => {
+      row = await getIssue(dir, issueId);
+      return Array.isArray(row?.reviewGaps) && row.reviewGaps.length > 0 && raised.length > 0;
+    }), true, `应落 gap 并喊人，实际 gaps=${JSON.stringify(row?.reviewGaps)} raised=${raised.length}`);
+
+    assert.equal(row.review?.verdict, undefined, '句中的字样不许变成结论');
+    assert.equal(row.reviewGaps[0].reason, 'verdict-missing');
+    assert.equal(raised.length, 1, '喊一次人');
+  } finally {
+    cleanup(dir);
+  }
+});
