@@ -243,8 +243,12 @@
 
 - **`dependsOn: string[]`**（去 `#`、去空、去重）：这单在等哪几单。它在现成的 `PARKED` 里等 ——
   **不新增 `BLOCKED` 状态**：`blocked` 在本仓是 `closedReason` 与 triage 档位的词，造状态会打坏 GitHub 标签同步（§4）。
-- **`waitingOn: { state, why, at }`**：唤醒闸写的字段，`state` 只有 `blocked`（前置死路，`why` 非空）与
-  `woken`（已放开）两种，只用于显示与复盘，**不参与判定**。
+  备单（`submit`，以及带 `dependsOn` 的 `dispatch`）给了它就落 `PARKED` 而不是 `READY`；带依赖边的 `dispatch`
+  不起会话，只把工位备好（起了就等于这单跑在没合的前置之上，依赖边形同虚设）。
+- **`waitingOn: { state, why, at }`**：闸写的**派生**字段，`state` 三种 —— `waiting`（备单落 `PARKED` 时写上，
+  等前置中）、`blocked`（前置死路，`why` 非空）、`woken`（已放开）。只用于显示与复盘，**不参与判定**。
+  **它不是调用方入参**：`dependsOn` 进 `OPS` 参数表，`waitingOn` 故意不进 —— 开放给它等于允许调用方伪造
+  「前置失败」的 `why`，而那句话只有唤醒闸能据实写。
 - **`wokeAt` / `wokeFor`**：被唤醒的时刻与「凭哪一批提交」的指纹（`sha256(sorted 'id@mergeCommit')`）。
   前置被重开又合一次时指纹会变，看得出是第几次唤醒；它也是「同一批前置只唤醒一次」的幂等凭据。
 
@@ -273,14 +277,21 @@
   prMode 合并发生在 GitHub 侧、本地 HEAD 常年落后，必须轻量 `git fetch origin <default>` 后对 `origin/<default>` 判，
   否则**系统性漏唤**（同 #424）。抓不到远端就回落 `HEAD` 并在回执里说明（宁可漏一次，不打断轮询）。
 - **写入边界**：成环在 `applyIssuePatch` 的锁内判（`DEPENDS_CYCLE`，含自引用），`upsertIssue` / 远端回写都绕不过；
-  自动回 `READY` 只走 store 内部的 `applyDependsWake`（锁内 CAS：状态、依赖集指纹、`wokeFor` 复核），
-  **不清 `reviewRounds`**（那是人工重开口径，不是机器放行），也不经过 `submit`/`dispatch` 的写守卫 ——
-  备单遇到 `PARKED`/`TRIAGING` 直接 `REOPEN_APPROVAL_REQUIRED`，也不在过时基座上先建副本。
+  自动回 `READY` 只走 store 内部的 `applyDependsWake`（`lib/concerto-store.js` 的锁内 CAS：还是 `PARKED`、
+  依赖集非空且与锁外算的 `depsFingerprint` 一致、不是分诊搁置），**不清 `reviewRounds`**（那是人工重开口径，
+  不是机器放行），也不经过 `submit`/`dispatch` 的写守卫 —— 备单遇到 `PARKED`/`TRIAGING` 直接
+  `REOPEN_APPROVAL_REQUIRED`，也不在过时基座上先建副本。`wokeFor` 只是写下来的留痕（这次凭哪批提交唤醒），
+  幂等来自「唤醒之后状态已经不是 `PARKED`」这一跳，不是靠指纹复核。
 - **谁调唤醒闸**：`settleIssue`（本地合并结算）、`applyRemoteActions`（远端把单写成 `DONE`）、
   `set status=DONE/FAILED`、watch 的 `tick`。四处各包一层 `try/catch`：唤醒异常绝不打断合并结算与轮询。
 
-用起来只有两步：备单时给 `dependsOn: ['#427']`（`submit`/`dispatch`/`set` 都收这个字段），然后就不用管 ——
-前置合进主干的那一轮，`live.json` 的「等你」里会出现「前置已合，等你派单」。
+用起来只有两步：
+
+1. 备单时给 `dependsOn: ['#427']`（`submit` / `set` 都收这个字段；带依赖边的 `dispatch` 同样收，但不起会话，
+   只把工位备好）。
+2. 什么都不用做 —— 台账里它停在 `PARKED` 等前置（`live` 显示「等前置 #427」）；前置合进主干后**最迟一个 tick**
+   自己变 `READY`，`live` 的「等你」里出现「前置已合，等你派单」，这时再派单。备单路径不同步跑 git 判祖先，
+   祖先判定统一推给 tick。
 
 ## 7. 合并：单人 vs 协作是两种模式，不是并存
 

@@ -367,3 +367,81 @@ test('#431 审校：状态真的变了就抹掉唤醒标记（重开的单不许
   const view = deriveLive(dir, { issues: [reopened] }, new Date('2026-01-01T00:00:00Z'));
   assert.deepEqual(view.open.map((row) => row.id), ['2'], '重开的单要回到「待开工」');
 });
+
+// ---------------------------------------------------------------------------
+// 复审第二轮（#431）：依赖边不能默认失效 —— 备单就得把单停进 PARKED
+// ---------------------------------------------------------------------------
+
+test('#431 复审：备单带 dependsOn → 台账 PARKED + waitingOn.state=waiting，前置落地后下一 tick 变 READY', async () => {
+  const dir = newRepo();
+  const { prepareIssue } = await import('../lib/concerto-dispatch-bind.js');
+  const { runCommand } = await import('../lib/runner.js');
+  await seed(dir, [{ id: '1', status: 'READY' }]);
+  const made = await prepareIssue({
+    dir, runCommand,
+    issue: { id: '2', title: '等前置', folders: ['lib'], dependsOn: ['#1'], body: '## 怎么做\n1. 先读 lib/x.js。' },
+  });
+  assert.equal(made.ok, true, `备单被拒：${JSON.stringify(made)}`);
+  assert.equal(made.status, 'PARKED');
+  // 红证：改前这里写的是 READY（`computeWake` 只处理 PARKED），前置再怎么合都唤不醒。
+  const parkedRow = await rowOf(dir, '2');
+  assert.equal(parkedRow.status, 'PARKED', '备单带依赖边必须落 PARKED，否则唤醒闸永远看不见它');
+  assert.equal(parkedRow.waitingOn?.state, 'waiting');
+  assert.deepEqual(parkedRow.dependsOn, ['1']);
+  // 前置还没合：这一 tick 什么都不做（别在「等」和「唤醒」之间出错）。
+  assert.deepEqual((await runDependsWake(dir)).woken, []);
+  // 前置合进主干 → 同一套闸把它放回 READY（这就是「备单给一条边、然后什么都不用做」）。
+  const sha = commit(dir, 'land #1');
+  await upsertIssue(dir, { id: '1', status: 'DONE', mergeCommit: sha });
+  assert.deepEqual((await runDependsWake(dir)).woken, ['2']);
+  const wokenRow = await rowOf(dir, '2');
+  assert.equal(wokenRow.status, 'READY');
+  assert.ok(String(wokenRow.wokeAt ?? '').trim(), '唤醒要留时刻，live 据此显示「前置已合，等你派单」');
+});
+
+test('#431 复审：不带依赖边的备单照旧落 READY（行为不变）', async () => {
+  const dir = newRepo();
+  const { prepareIssue } = await import('../lib/concerto-dispatch-bind.js');
+  const { runCommand } = await import('../lib/runner.js');
+  const made = await prepareIssue({
+    dir, runCommand,
+    issue: { id: '7', title: '普通单', folders: ['lib'], body: '## 怎么做\n1. 先读 lib/x.js。' },
+  });
+  assert.equal(made.ok, true, `备单被拒：${JSON.stringify(made)}`);
+  const row = await rowOf(dir, '7');
+  assert.equal(row.status, 'READY');
+  assert.equal(row.waitingOn, undefined);
+});
+
+test('#431 复审：带依赖边的 dispatch 不起会话（只备单停 PARKED），回执说清台账状态', async () => {
+  const dir = newRepo();
+  const { runCommand } = await import('../lib/runner.js');
+  const { dispatchSubmitAction } = await import('../lib/tools-concerto-dispatch.js');
+  await seed(dir, [{ id: '1', status: 'READY' }]);
+  // executorFor 会被备单拿去判活（串行闸），所以这里不给副作用断言，只钉「没有会话被建出来」。
+  const res = await dispatchSubmitAction({
+    action: 'dispatch',
+    dir,
+    exec: { agent: { name: 't' } },
+    args: {
+      id: '8', title: '带依赖边的派单', folders: ['lib'], dependsOn: ['#1'],
+      body: '## 怎么做\n1. 先读 lib/x.js。',
+    },
+    deps: {
+      runCommand,
+      resolveIssueDir: () => dir,
+      makeSemanticRoute: async () => null,
+      ensureConcerto: async () => {},
+      buildIssuePrompt: () => 'TASK',
+      rulesForRole: () => '',
+      makeMemoryFor: () => () => '',
+      executorFor: () => null,
+      trackConcertoChild: () => {},
+    },
+  });
+  assert.equal(res.childId, undefined, '依赖边非空时不许起会话：起了就等于这单跑在没合的前置之上');
+  assert.match(res.report, /本次没有起会话/);
+  assert.match(res.report, /PARKED/);
+  assert.match(res.report, /#1/);
+  assert.equal((await rowOf(dir, '8')).status, 'PARKED');
+});
