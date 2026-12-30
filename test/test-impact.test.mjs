@@ -308,3 +308,26 @@ test('端到端⑤：改核心模块带出超过 30% 套件 → TEST_UNVERIFIED 
     cleanup(repo);
   }
 });
+
+test('端到端⑥（#455）：合并树里没有 lib/ → 退回模块名口径并如实标 impactDegraded（不静默退回）', async () => {
+  // 没有 lib/ 的仓库：`buildImportGraph` 回 available:false → 闭包不可用，只能按 #361 口径选测。
+  const files = {
+    'package.json': JSON.stringify({ name: 'x', scripts: { test: 'node --test test/' } }),
+    'src/alpha.js': 'export const a = 1;\n',
+    'test/alpha.test.mjs': OK_TEST,
+  };
+  const { repo, wt, issue, gate } = await makeRepo('nograph', files);
+  try {
+    writeFileSync(join(wt, 'src/alpha.js'), 'export const a = 2;\n');
+    await commitCopy(wt);
+    const calls = [];
+    const res = await mergeWorkspace({ issue, dir: repo, runCommand: gate(calls) });
+    assert.equal(res.ok, true, `按模块名口径仍能选测合并：${JSON.stringify(res)}`);
+    assert.ok((res.note ?? '').includes('反向闭包不可用'), `回执必须说清降级了：${res.note ?? ''}`);
+    const row = await getIssue(repo, '69');
+    assert.equal(row?.gate?.test?.impactDegraded, 'no-graph', `gate.test 要落这个字段：${JSON.stringify(row?.gate?.test)}`);
+    assert.deepEqual(row.gate.test.files, ['test/alpha.test.mjs']);
+  } finally {
+    cleanup(repo);
+  }
+});
