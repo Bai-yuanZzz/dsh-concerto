@@ -19,6 +19,7 @@ import { getIssue, upsertIssue } from '../lib/concerto-store.js';
 import { runCommand as rc } from '../lib/runner.js';
 import { MERGE_TEST_TIMEOUT_DEFAULT_MS, mergeTestTimeoutMs } from '../lib/concerto-gates-merge.js';
 import { buildStateTool } from '../lib/tools-basic.js';
+import { touchesOf } from '../lib/trace-touches.js';
 
 /** #93：判据闸是一次性子进程（现读盘上引擎）。假闸只该替身 npm，不该替身「跑判据」——
  *  这里让 CLI 命令照走真 runner，断言仍测合并语义。 */
@@ -1381,5 +1382,83 @@ test('测试闸㉕：非 prMode + 审校部分覆盖 → 仍 REVIEW_PARTIAL 拒�
     assert.ok(String(res.reason ?? '').includes('24/27'), `回执要点名覆盖数：${res.reason ?? ''}`);
   } finally {
     cleanup(repo);
+  }
+});
+
+/** #457②：选测闸证据 `files` 只留前 50 条，`filesTotal` 同笔记真实条数 ——
+ *  没有它，51 个受影响测试在台账和 touches 里都长得像「正好 50 个，没截断」。 */
+test('测试闸㉖：51 个受影响测试 → gate.filesTotal=51、files 长 50、touches.testsTruncated=true', async () => {
+  const repo = mkdtempSync(join(tmpdir(), 'cs-testgate-trunc-'));
+  const base = repo.split(/[\\/]/).pop();
+  const g = async (cmd) => {
+    const r = await rc(['git', '-C', repo, ...cmd], { timeoutMs: 60000 });
+    if (r.code !== 0) throw new Error(`git ${cmd.join(' ')} => code ${r.code} stderr ${r.stderr}`);
+    return r;
+  };
+  const wts = [];
+  try {
+    await g(['init', '-q', '-b', 'main']);
+    mkdirSync(join(repo, 'lib'), { recursive: true });
+    mkdirSync(join(repo, 'test'), { recursive: true });
+    // 名字匹配口径（#361）：`lib/m51.js` ↔ `test/m51-*.test.mjs`。120 个 noise 只当分母 ——
+    // 选测面超过全量 30% 会被判 too-broad（转 TEST_UNVERIFIED），那就测不到证据字段了。
+    for (const [name, n] of [['m51', 51], ['m50', 50]]) {
+      writeFileSync(join(repo, 'lib', `${name}.js`), 'export const v = 1;\n');
+      for (let i = 0; i < n; i += 1) writeFileSync(join(repo, 'test', `${name}-${String(i).padStart(2, '0')}.test.mjs`), "import test from 'node:test';\n");
+    }
+    for (let i = 0; i < 120; i += 1) writeFileSync(join(repo, 'test', `noise-${String(i).padStart(3, '0')}.test.mjs`), "import test from 'node:test';\n");
+    await g(['add', '-A']);
+    await g(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'base']);
+
+    /** 副本改一个 lib 模块 → 真合并 → 走 landMerge（code_merge 的落地段）。 */
+    const mergeIt = async (id, file) => {
+      const wt = join(repo, '..', `${base}-${id}`);
+      wts.push(wt);
+      await g(['worktree', 'add', '-q', '-b', `issue-${id}`, wt]);
+      writeFileSync(join(wt, 'lib', file), 'export const v = 2;\n');
+      await commitCopy(wt);
+      const issue = {
+        id, worktree: wt, write_scope: ['**'],
+        review: { verdict: 'PASS', by: 'reviewer-1', at: new Date().toISOString() },
+      };
+      const calls = [];
+      // 只劫持选测命令（`node --test …`），git 与判据子进程照走真 runner。
+      const runCommand = async (command, opts) => {
+        if (isConstraintCli(command)) return rc(command, opts);
+        if ((Array.isArray(command) ? command.join(' ') : String(command)).includes('--test')) {
+          calls.push({ command, opts });
+          return { code: 0, timedOut: false, stdout: 'ok\n', stderr: '' };
+        }
+        return rc(command, opts);
+      };
+      const res = await mergeWorkspace({ issue, dir: repo, runCommand });
+      return { res, issue, calls, runCommand };
+    };
+
+    // ① 51 个受影响测试：证据留前 50 条 + filesTotal 记 51。
+    const one = await mergeIt('451x', 'm51.js');
+    assert.equal(one.res.ok, true, `应合并成功：${JSON.stringify(one.res)}`);
+    assert.equal(one.calls.length, 1, '51 个候选没到 too-broad，选测命令该跑一次');
+    const row = await getIssue(repo, '451x');
+    assert.equal(row?.gate?.test?.filesTotal, 51, `真实条数要落账：${JSON.stringify(row?.gate?.test)}`);
+    assert.equal(row?.gate?.test?.files?.length, 50, 'files 仍是前 50 条（既有行为一字节不改）');
+    const landed = await landMerge({ dir: repo, issue: one.issue, id: '451x', runCommand: rc, mergeCommit: row.gate.test.mergeHead });
+    assert.equal(landed.ok, true, JSON.stringify(landed));
+    const cut = touchesOf(await getIssue(repo, '451x'));
+    assert.equal(cut?.tests.length, 50);
+    assert.equal(cut?.testsTruncated, true, '只留 50 条 → touches 必须标截断，否则 51 个听着像 50 个');
+
+    // ② 正好 50 个受影响测试：不截断。
+    const two = await mergeIt('450x', 'm50.js');
+    assert.equal(two.res.ok, true, JSON.stringify(two.res));
+    const row2 = await getIssue(repo, '450x');
+    assert.equal(row2?.gate?.test?.filesTotal, 50, `真实条数照记：${JSON.stringify(row2?.gate?.test)}`);
+    assert.equal(row2?.gate?.test?.files?.length, 50);
+    const landed2 = await landMerge({ dir: repo, issue: two.issue, id: '450x', runCommand: rc, mergeCommit: row2.gate.test.mergeHead });
+    assert.equal(landed2.ok, true, JSON.stringify(landed2));
+    assert.equal(touchesOf(await getIssue(repo, '450x'))?.testsTruncated, false, '正好 50 个不算截断');
+  } finally {
+    for (const wt of wts) rmSync(wt, { recursive: true, force: true });
+    rmSync(repo, { recursive: true, force: true });
   }
 });

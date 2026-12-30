@@ -15,6 +15,8 @@ import { remoteWriteback } from '../lib/watcher.js';
 import { applyRemoteActions, remoteWritebackLogPath } from '../lib/watcher-remote.js';
 import { reconcile } from '../lib/remote-sync.js';
 import { readFile } from 'node:fs/promises';
+import { writeFile } from 'node:fs/promises';
+import { touchesOfMerge } from '../lib/trace-touches.js';
 
 async function gitRoot() {
   const dir = await mkdtemp(join(tmpdir(), 'issue97-writeback-'));
@@ -323,5 +325,110 @@ test('#317 审校：带 expected 的 setStatus 落账不带控制字段（merged
     const labeledRow = await getIssue(dir, '2');
     assert.equal(labeledRow.status, 'READY');
     noControl(labeledRow, 'fromLabel');
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+// #458：PR 模式（远端 merged 事件 → 转 DONE）不经过 landMerge，所以 #456 的 touches 对主用路径
+// 0 覆盖（实测 150 个 DONE 单 0 个有留痕），TOUCHES_MISSING 还会把它们全量误报。这里用真 git 仓的
+// 真合并 sha 验收：留痕必须与 mergeCommit 同一笔 upsert。
+async function mergedRepo() {
+  const dir = await gitRoot();
+  const git = (...args) => execFileSync('git', args, { cwd: dir }).toString().trim();
+  const put = async (rel, text) => {
+    await mkdir(join(dir, ...rel.split('/').slice(0, -1)), { recursive: true });
+    await writeFile(join(dir, rel), text, 'utf8');
+  };
+  await put('lib/a.js', 'export const a = 1;\n');
+  git('add', '.');
+  git('commit', '-qm', 'base');
+  const base = git('rev-parse', '--abbrev-ref', 'HEAD');
+  git('checkout', '-qb', 'topic');
+  await put('lib/topic.js', "import { a } from './a.js';\nexport const topic = a;\n");
+  git('add', '.');
+  git('commit', '-qm', 'topic');
+  git('checkout', '-q', base);
+  git('merge', '--no-ff', '-qm', 'merge topic', 'topic');
+  return { dir, sha: git('rev-parse', 'HEAD') };
+}
+
+const mergedAction = (id, sha) => ({ type: 'setStatus', id, status: 'DONE', remoteMerged: true, mergeCommit: sha });
+
+/** 包一层 upsertIssue：记下每次写的 patch（同一个 id 写了几笔就是几笔）。 */
+function spyingStore(calls, extra = {}) {
+  return {
+    getIssue,
+    upsertIssue: async (dir, patch, opts) => {
+      calls.push({ id: String(patch.id), patch });
+      return upsertIssue(dir, patch, opts);
+    },
+    ...extra,
+  };
+}
+
+test('#458-1 PR 模式转 DONE：touches 与 mergeCommit 同一笔 upsert，不留中间态', async () => {
+  const { dir, sha } = await mergedRepo();
+  try {
+    await upsertIssue(dir, { id: '20', title: 'x', status: 'REVIEW', executionStatus: 'REVIEW', prNumber: '7', prAttempt: 1 });
+    const calls = [];
+    const out = await applyRemoteActions(dir, [mergedAction('20', sha)], spyingStore(calls));
+    assert.deepEqual(out.applied, ['setStatus'], JSON.stringify(out));
+    assert.deepEqual(out.warnings, [], `算得出留痕就不该告警：${JSON.stringify(out.warnings)}`);
+    assert.equal(calls.filter((c) => c.id === '20').length, 1,
+      `DONE 与 touches 必须同一笔：第二笔写就是「已 DONE、无留痕」的中间态 —— ${JSON.stringify(calls.map((c) => Object.keys(c.patch)))}`);
+    const written = calls[0].patch;
+    assert.equal(written.mergeCommit, sha, '同一笔里要带 mergeCommit');
+    assert.ok(written.touches, `同一笔里还要有 touches：${JSON.stringify(written)}`);
+    assert.equal(written.touches.schema, 'touches@1');
+    assert.equal(written.touches.commit, sha);
+    assert.deepEqual(written.touches.modules, ['lib/topic.js'], 'modules 只收这次 diff 里 lib/ 下的路径');
+    assert.equal(written.touches.by.via, 'remote', 'PR 模式与本机合并（code_merge）在 by 上要分得开');
+
+    const row = await getIssue(dir, '20');
+    assert.equal(row.status, 'DONE');
+    assert.equal(row.touches.commit, sha);
+    assert.equal(row.touchesWriteFailedAt, undefined, '算得出来就不该记失败');
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('#458-2 算不出留痕：照写 DONE，但记下原因并告警（不许无声）', async () => {
+  const { dir, sha } = await mergedRepo();
+  try {
+    await upsertIssue(dir, { id: '21', title: 'x', status: 'REVIEW', executionStatus: 'REVIEW', prNumber: '7', prAttempt: 1 });
+    const calls = [];
+    const out = await applyRemoteActions(dir, [mergedAction('21', sha)], spyingStore(calls, {
+      touchesOfMerge: () => { throw new Error('graph 建不起来'); },
+    }));
+    assert.deepEqual(out.applied, ['setStatus'], `留痕算不出来不能挡住 DONE：${JSON.stringify(out)}`);
+    const written = calls[0].patch;
+    assert.equal(written.status, 'DONE');
+    assert.equal(written.touches, undefined, '算不出来就整棵不写 —— 假留痕比没有更坏');
+    assert.ok(written.touchesWriteFailedAt, '要记下缺留痕的时间，否则 touchesWarning 把它当漏写');
+    assert.equal(written.touchesWriteFailedReason, 'trace-error');
+    assert.deepEqual(out.warnings.map((w) => [w.type, w.id, w.reason]), [['touches-missing', '21', 'trace-error: graph 建不起来']],
+      JSON.stringify(out.warnings));
+    const row = await getIssue(dir, '21');
+    assert.equal(row.status, 'DONE');
+    assert.equal(row.touches, undefined);
+    assert.ok(row.touchesWriteFailedAt);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('#458-3 重放同一个 merged 事件：touches.commit 不变，不重算', async () => {
+  const { dir, sha } = await mergedRepo();
+  try {
+    await upsertIssue(dir, { id: '22', title: 'x', status: 'REVIEW', executionStatus: 'REVIEW', prNumber: '7', prAttempt: 1 });
+    let computed = 0;
+    const calls = [];
+    const store = spyingStore(calls, {
+      touchesOfMerge: (opts) => { computed += 1; return touchesOfMerge(opts); },
+    });
+    await applyRemoteActions(dir, [mergedAction('22', sha)], store);
+    const first = (await getIssue(dir, '22')).touches;
+    assert.equal(computed, 1);
+    await applyRemoteActions(dir, [mergedAction('22', sha)], store);
+    const second = (await getIssue(dir, '22')).touches;
+    assert.equal(computed, 1, '同一个 sha 重放不重算');
+    assert.deepEqual(second, first, 'touches 一个字都不变（at 也不刷新）');
+    assert.equal(calls[1].patch.touches, undefined, '第二笔根本不带 touches 字段');
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
