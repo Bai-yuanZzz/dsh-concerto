@@ -332,6 +332,11 @@ test('#431 审校：`set` 收 dependsOn 真落盘（归一 / 显式清空 / 归�
   const refused = await set({ id: '2', dependsOn: ['  '] });
   assert.equal(refused.code, 'DEPENDS_ON_EMPTY', '给了内容却归一成空 = 静默清空，必须拒');
   assert.deepEqual((await rowOf(dir, '2')).dependsOn, [], '拒了就不许动盘上的值');
+  // store 锁内的成环检测对 set 同样生效：拒了就回执「没落盘」，不许盖成「已更新」。
+  await set({ id: '2', dependsOn: ['1'] });
+  const cyclic = await set({ id: '1', dependsOn: ['2'] });
+  assert.equal(cyclic.code, 'DEPENDS_CYCLE', '成环必须当场报出来');
+  assert.equal((await rowOf(dir, '1')).dependsOn, undefined, '被拒的成环边不许落盘');
 });
 
 test('#431 审校：远端把前置写成 DONE → 等它的单在**同一轮**唤醒（sawDone 读行本身）', async () => {
