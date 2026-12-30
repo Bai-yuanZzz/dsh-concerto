@@ -4,11 +4,11 @@ import './helpers/coordinate-home.mjs'; // #405：必须第一个 import，把�
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { landMerge } from '../lib/concerto-dispatch.js';
+import { landMerge, settleAlreadyMerged } from '../lib/concerto-dispatch.js';
 import { getIssue, upsertIssue } from '../lib/concerto-store.js';
 import { runCommand } from '../lib/runner.js';
 import { touchesOf, touchesOfMerge, touchesWarning } from '../lib/trace-touches.js';
@@ -50,6 +50,17 @@ function mergeOneChange(dir) {
   git(dir, ['commit', '-qam', '改 fs-lock']);
   git(dir, ['checkout', '-q', 'main']);
   git(dir, ['merge', '-q', '--no-ff', 'issue-1', '-m', 'merge issue-1']);
+  return git(dir, ['rev-parse', 'HEAD']);
+}
+
+/** 真合并一个只改 `lib/<file>` 的分支（--no-ff），返回那个 merge commit。 */
+function mergeFileChange(dir, { branch, file, body }) {
+  git(dir, ['checkout', '-q', '-b', branch, 'main']);
+  writeFileSync(join(dir, 'lib', file), body);
+  git(dir, ['add', '-A']); // 新文件：`commit -a` 只覆盖已跟踪的
+  git(dir, ['commit', '-qm', `改 ${file}`]);
+  git(dir, ['checkout', '-q', 'main']);
+  git(dir, ['merge', '-q', '--no-ff', branch, '-m', `merge ${branch}`]);
   return git(dir, ['rev-parse', 'HEAD']);
 }
 
@@ -129,6 +140,51 @@ test('台账写失败：回执 merged+ledgerWritten:false 带原码，副本保�
   assert.equal(res.ok, false);
   assert.ok(touchesWarning({ id: '456c', status: 'DONE', mergeCommit: sha }) === 'TOUCHES_MISSING', '台账确实没写进去');
   git(wt, ['rev-parse', 'HEAD']); // 副本还在（拆掉后这里会抛）
+});
+
+test('ALREADY_MERGED：ancestry 回填的主干 HEAD 是别人的合并，不许算成留痕', async (t) => {
+  const { dir } = setupRepo(t);
+  mergeFileChange(dir, { branch: 'issue-100', file: 'a.js', body: 'export const a = 1;\n' });
+  // 后合的一单：主干 HEAD 现在指向**它**的合并提交，diff 里只有 lib/b.js
+  const otherHead = mergeFileChange(dir, { branch: 'issue-200', file: 'b.js', body: 'export const b = 2;\n' });
+  await upsertIssue(dir, { id: '456d', title: '已合', status: 'REVIEW' });
+
+  const res = await settleAlreadyMerged({
+    dir, issue: { id: '456d' }, id: '456d', runCommand,
+    res: { ancestry: { sha: otherHead, branch: 'issue-456d' } },
+  });
+  assert.equal(res.ok, true, JSON.stringify(res));
+
+  const after = await getIssue(dir, '456d');
+  assert.equal(after.status, 'DONE');
+  assert.equal(after.mergeCommit, otherHead, 'mergeCommit 沿用既有语义（主干 HEAD），本单不改它');
+  assert.equal(touchesOf(after), null, '认不出是本单自己的合并提交 → 不写留痕（否则 modules 记成别人的 lib/b.js）');
+  assert.ok(after.touchesWriteFailedAt, '缺留痕要记账，否则 TOUCHES_MISSING 会把这张单当漏写');
+  assert.equal(after.touchesWriteFailedReason, 'not-own-merge-commit');
+
+  // 判据是**来源**不是 sha：同一个 sha 以显式 mergeCommit 身份回来时照常算留痕。
+  await upsertIssue(dir, { id: '456e', title: '已合·显式证据', status: 'REVIEW' });
+  const res2 = await settleAlreadyMerged({ dir, issue: { id: '456e' }, id: '456e', runCommand, res: { mergeCommit: otherHead } });
+  assert.equal(res2.ok, true, JSON.stringify(res2));
+  const explicit = touchesOf(await getIssue(dir, '456e'));
+  assert.deepEqual(explicit.modules, ['lib/b.js'], '显式证据下 diff 就是那一笔真合并');
+  assert.equal(explicit.commit, otherHead);
+  // 图可用且确实没人引用 → [] 但 importersKnown:true（与「不知道」区分开）
+  assert.deepEqual(explicit.importers, []);
+  assert.equal(explicit.importersKnown, true);
+});
+
+test('importersKnown：图不可用时 importers:[] 是「不知道」，不是「没人引用」', (t) => {
+  const { dir } = setupRepo(t);
+  const touches = touchesOfMerge({ dir, files: ['lib/x.js'], sha: 'b'.repeat(40) });
+  assert.equal(touches.graph.files, 2, '图可用，x.js 只是不在图里');
+  assert.equal(touches.importersKnown, false, '种子不在图里 = 不知道，不是没人引用');
+  renameSync(join(dir, 'lib'), join(dir, 'lib-moved'));
+  const blind = touchesOfMerge({ dir, files: ['lib/x.js'], sha: 'b'.repeat(40) });
+  assert.deepEqual(blind.importers, []);
+  assert.equal(blind.importersKnown, false, '图建不出来（available:false）同样是不知道');
+  assert.equal(blind.graph.files, 0);
+  assert.equal(blind.graph.edgeHash, 'e3b0c442', '空图的指纹照记，不编假边');
 });
 
 test('touchesWarning：老单无留痕不判违规，只有刚合并又漏写才 WARN', () => {
