@@ -444,6 +444,8 @@ test('#447 ② 句中的 VERDICT 字样（格式模板 / 引用旧结论）依�
   try {
     // 放宽到句末边界不等于「全文里出现过就算」：模板语法与转述都要继续判成没结论，
     // 否则一段抄来的任务书就能凭空造出一个 PASS。
+    // #449：句中引用旧结论 = 写了 VERDICT 标记但解析不出（`verdict-unparsed`），不是「压根没写」——
+    // 两个 reason 都指向「重派一次审校」，但措辞精度只能由解析侧那一份判据决定。
     const settlement = [
       '格式：VERDICT: PASS|FAIL（最后一行只写这个）',
       '',
@@ -458,7 +460,7 @@ test('#447 ② 句中的 VERDICT 字样（格式模板 / 引用旧结论）依�
     }), true, `应落 gap 并喊人，实际 gaps=${JSON.stringify(row?.reviewGaps)} raised=${raised.length}`);
 
     assert.equal(row.review?.verdict, undefined, '句中的字样不许变成结论');
-    assert.equal(row.reviewGaps[0].reason, 'verdict-missing');
+    assert.equal(row.reviewGaps[0].reason, 'verdict-unparsed');
     assert.equal(raised.length, 1, '喊一次人');
   } finally {
     cleanup(dir);

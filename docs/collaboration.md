@@ -376,6 +376,10 @@ store 只写台账、不做 IO。复用前对每个前置 `mergeCommit` 跑 `git
   通告的拼法只留一份（`baseShiftNoticeForNewSession`，`startNew` 与 `sendExisting` 共用），
   续跑（`sendExisting`）**也**拼 —— 那才是现实中最常见的「上一轮读过的文件」场景；reviewer/auditor 是新开的
   只读会话、没有上一轮，对它们不拼（省下的是噪音，不是信息）。
+- **`submit` / `set childId` 也过这道闸**（#449）：备单（`prepareIssue` → `ensureWorktree(reuseIfExists: true)`，`lib/concerto-dispatch-bind.js:406`）
+  与手动登记写者（`bindExisting`，`lib/concerto-dispatch-bind.js:248`）复用副本时调的是同一个 `reuseBaseCheck`，
+  所以「副本缺前置、主干又往前走了一笔」的现场会**当场**以 `WORKTREE_DIRTY` / `BASE_STALE_*` 拒，不等到派单那一刻 ——
+  别把它当派单故障去查会话。出口一样：先把副本存干净（`git -C <副本> stash -u`，或把活提交掉）再备单/登记。
 - **通告里的「从哪」是重置前实测的 HEAD**，不是基座记录里那棵树：记录只说「上次记的是哪笔」，
   副本可能被别的东西挪过（`reset` 过、切过分支）。回执写「从 X 重置到 Y」时 X 必须是这次实际离开的那棵，
   否则写者照着一个它从没站过的位置去理解「变了多少」。

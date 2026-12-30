@@ -167,6 +167,23 @@ test('#200 审校会话崩了：台账不写 review.verdict，只落 reviewGaps 
 });
 
 // ---------------------------------------------------------------------------
+// ④ #449：「写错了」与「没写」的分界线只有解析侧一份
+// ---------------------------------------------------------------------------
+test('#449 gap.reason：行中的 VERDICT 也算「写了」，记 verdict-unparsed 而不是 verdict-missing', () => {
+  // 报告把结论收在一句里、或值写错 —— parseVerdict 采信不了，但这明显是「写了没解析出」，不是「压根没写」。
+  // 红证：把 bounce 换回自己那份行首锚定正则（`^[ \t>*`#_-]*VERDICT`）→ 头一条报告变 verdict-missing，这里红。
+  // 值一律取「任何版本的 parser 都认不出」的写法（不写 PASS/FAIL/通过），这样 #447 放宽采信边界后这几条仍然解析不出。
+  for (const report of ['问题：无\n结论：VERDICT: 我还没看完', '> VERDICT: ???', '看完了。`VERDICT: PASSED`']) {
+    const res = resolveReviewerOutcome({ stopReason: 'end_turn', report });
+    assert.equal(res.verdict, null, `解析不出来就不许给结论：${report}`);
+    assert.equal(res.gap.reason, 'verdict-unparsed', `报告里有 VERDICT 字样就该说「解析不出」：${report}`);
+    assert.match(res.note, /解析不出/, `措辞也要跟着 reason 走：${res.note}`);
+  }
+  // 反向：通篇没有 VERDICT 字样的才是「没写」。
+  assert.equal(resolveReviewerOutcome({ report: '看过了，没意见。' }).gap.reason, 'verdict-missing');
+});
+
+// ---------------------------------------------------------------------------
 // ③ 合并闸与回执：说「审校未完成」，不说「审校未通过」
 // ---------------------------------------------------------------------------
 test('#200 合并闸：只有 reviewGaps 时拒合并的理由是「审校未完成，重派审校」', async () => {

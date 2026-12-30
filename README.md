@@ -50,7 +50,7 @@
 `code_merge` 真合（`action: "merge"`）前依次过：
 
 - **漂移检查**：主工作树有未提交改动 → 拒 `USER_DRIFT`（`allowDrift=true` 显式覆盖，先备份）；副本工作树有未提交改动 → 拒 `DIRTY_COPY`。冲突不落地，副本留现场，解完 `rebased=true` 重试。
-- **审校闸**：账本没有 `issue.review.verdict === "PASS"` → 拒 `REVIEW_REQUIRED`。审校由主 Agent `code_op { op: "dispatch", id: N, role: "reviewer" }` 派（插件自己写任务书，报告最后一行行首写 `VERDICT: PASS|FAIL`，结算自动回写）。审校/审计会话拿一份可写草稿副本（`workspace-write`，从被审 commit 检出当 cwd），真 worktree 由任务书约束只读、草稿里的改动不会被合并；草稿建不成才退化为只读真副本（`read-only`）。`skipReview=true` 留痕跳过。
+- **审校闸**：账本没有 `issue.review.verdict === "PASS"` → 拒 `REVIEW_REQUIRED`。审校由主 Agent `code_op { op: "dispatch", id: N, role: "reviewer" }` 派（插件自己写任务书，报告里写 `VERDICT: PASS|FAIL`：独占一行、或收在一句句末都认，结论后面别再接说明——`VERDICT: PASS（无阻断）` 这种接话会被当成没结论，按欠审校拒合并；结算自动回写）。审校/审计会话拿一份可写草稿副本（`workspace-write`，从被审 commit 检出当 cwd），真 worktree 由任务书约束只读、草稿里的改动不会被合并；草稿建不成才退化为只读真副本（`read-only`）。`skipReview=true` 留痕跳过。
 - **审计票（可选）**：`dispatch id=N role="auditor"` 起审计会话（草稿副本规则同上）；`audit.verdict === "FAIL"` 拒 `AUDIT_FAILED`。审计票默认没有不影响合并，但 `skipAudit=true` 只跳判据闸，不绕过审计 FAIL。
 - **判据闸**：按 `issue.write_scope` 现跑 diff；FAIL 拒 `CONSTRAINT_FAILED`，UNKNOWN 拒 `CONSTRAINT_UNVERIFIED`；`skipAudit=true` 可留痕跳过。
 - **测试闸**：在合并树上跑 `npm test`（`merge --no-commit` 之后、commit 之前）；FAIL 拒 `TEST_FAILED`，跑不动/超时拒 `TEST_UNVERIFIED`，合并目标和副本都没有 test 脚本才跳过；`skipTest=true` 留痕跳过；`prMode` 且主仓有 CI 工作流时本地全量让位给 CI（`TEST_DELEGATED_TO_CI`，闸交给 PR 检查与分支保护，不是取消闸）。
