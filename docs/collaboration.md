@@ -871,3 +871,23 @@ id 就是去重规则：`<kind>:<subject>:<10 分钟窗口>:<reason 摘要>`。
 - 幂等：同一 commit 重放逐字段相等（`at` 不刷新）；换了 commit 才覆盖，旧的一笔压进 `prev`。不建 history 数组 —— 没有消费方。
 - 台账写失败走既有的 `LEDGER_WRITE_FAILED`：合并已落地，回执给 `merged:true, ledgerWritten:false`，副本保留不拆，进度那笔是 best-effort（写失败不盖掉失败码）。
 - 迁移兼容 `TOUCHES_MISSING`（**只提醒，不拒合并**）：老单没有这个字段，只有「已 DONE + 有 mergeCommit + `touches` 缺 + 没记 `touchesWriteFailedAt`」才算漏写。判据闸不回 FAIL —— 老单一律按「无留痕」读，不许因为历史数据把合并判违规。
+
+## 18. 任务书里的影响面提示（#459）
+
+派单/备单任务书（`lib/watcher-prompt.js` 的 `buildIssuePrompt`）在「涉及文件夹」之后可能多出一节：
+
+```markdown
+### 影响面（提示，不是闸）
+这是提示，不是闸：漏改不会被这里拦住，真闸在合并测试闸。
+- `lib/x.js` ← `lib/a.js`、`lib/b.js`
+```
+
+口径与边界：
+
+- **算什么**：只对 `issue.write_scope` 里**静态直写**的 `lib/**/*.js` 求**直接** importer（`lib/module-graph.js` 的 `importersOf`，现算读盘、不落盘、不改图的构建）。含 `*` 的 glob（`lib/**`、`lib/*.js` 这类派生写域）**跳过**：展开成全仓既算不准也写不下。
+- **可缺省**：写域里没有 `lib/*.js`、或那一节拼出来是空 → 整节不出现。它**不是**「无影响面」的宣告，只是没有可说的。
+- **可截断**：整节最多 15 行、每文件最多列 5 个 importer、总字数 ≤ 600，超出写 `另有 N 个`。三个数是模型阅读预算（这一节是提示，不许挤掉正文），写死在模块里，不做配置项。
+- **降级静默**：图建不出来、`importersOf` 抛异常、文件不在图里（`known:false`）→ **不写这一节**，只 `logger.warn` 一行，派单照旧成功。提示不能成为派单的新失败点；把「不知道」写成「没人依赖」正是 G3 那类假绿。
+- **不是闸**：不进任何判据、不进 `ok`/`code`、不拦合并。真闸是合并侧的选测/测试闸（§7、#455）。
+
+测试见 `test/dispatch-prompt-impact.test.mjs`（真 git 仓夹具，含「图抛异常仍派单」与截断的反证）。
