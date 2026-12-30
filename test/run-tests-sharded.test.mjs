@@ -323,8 +323,8 @@ test('预估余量：估值可信时 < 20% 才 warn', () => {
  * 实际耗时 > 1.1 × 地板推算值 → 分片被自己的上限砍掉 → `assert.equal(tight.code, 0)` 红（PR #130 / CI `shard (2)`）。
  * 现在上限按**同一次实测**算：先宽档跑同一 fixture，从自证行读本次真实耗时 D，再 `tight = ceil(D × 1.1)`
  * （加一格解析容差）跑第二遍；同一机器、同一时刻、同一份 fixture，跨运行方差项消失。
- * 紧档最多跑 TIGHT_ATTEMPTS 次：被上限砍掉、或跑太快没触发告警，都算「没拿到证据」再跑一次，
- * 三次都拿不到才红，且每次的实测耗时都印进失败信息。
+ * 上限还**每次重试都按上一次的实测重算**（静态一次测量追不上跑动中变化的负载），最多 3 次重试：
+ * 被上限砍掉、或跑太快没触发告警，都算「没拿到证据」再来一次，全耗尽才红，失败信息带每次实测值。
  * 睡眠取 `SLEEP_MULTIPLE × 地板` 并且不低于 MIN_SLEEP_MS：它现在只负责让墙钟远大于绝对抖动（±100ms 级）
  * 与打印格（0.1s），好让「第二次比第一次快/慢多少」落进 `0.88D – 1.1D` 这条带子里。
  */
@@ -334,7 +334,7 @@ const LIMIT_SAFETY = 1.1;      // 紧上限 / 实测耗时 D：只保证不被�
 const ROOMY_MULTIPLE = 4;      // 宽上限 = ROOMY_MULTIPLE × (地板 + 睡眠) → 余量 75%，用来钉「充足时不误报」
 const PARSE_FLOOR_MS = 50;     // 自证行只印到 0.1s，回读不到地板时按 50ms 兜底（见用例内推导）
 const PARSE_TICK_MS = 100;     // 自证行耗时是 `toFixed(1)`（0.1s 一格，最多印小 50ms），回读比对整格容差
-const TIGHT_ATTEMPTS = 3;      // 紧档重试：共享 runner 上单次运行的耗时方差可以吃掉这条带子
+const TIGHT_ATTEMPTS = 4;      // 紧档最多 3 次重试（含首次共 4 次）：负载在跑的过程中变化时靠重试收敛
 
 /*
  * 回读自证行的**耗时**（`scripts/run-tests-sharded.mjs` 用 `toFixed(1)` 印）与睡眠时长比对，必须带量化容差。
@@ -394,27 +394,32 @@ test('实测余量：充足时不误报、不足时必报，且判据不吃本�
     assert.ok(measuredMs && measuredMs >= sleepMs,
       `宽档自证行读不到实测耗时（${measuredMs}ms）或比睡眠 ${sleepMs}ms 还短：${wide.out}`);
 
-    // 方向一：余量不足 —— 上限只比**刚才那次实测耗时** D 高 10%，吃掉 90% 就必须报。
-    // 三次机会（#442）：跨运行方差还在，单次可能被上限砍掉（这次比 D 慢），或跑太快（余量回到 20% 以上）；
-    // 两种都算「没拿到证据」再跑一次，三次都拿不到才红，失败信息带每次的实测耗时。
-    const tightLimitMs = Math.ceil(measuredMs * LIMIT_SAFETY) + PARSE_TICK_MS;
+    /*
+     * 方向一：余量不足 —— 上限只比**实测耗时**高 10%，吃掉 90% 就必须报。
+     * 上限不只从宽档那一次来，而是**每次重试都按上一次的实测重算**（#442）：负载可能在跑的过程中变化
+     * （CI 上别的 job 起来/退掉），一次静态测量追不上渐变 —— 第二次比第一次慢 20% 就足以把分片砍掉。
+     * 被砍（code≠0）时上限偏小、跑太快没告警（余量 ≥20%）时上限偏大，两种都恰好由上一次的实测值
+     * 收敛到「余量 ≈ 9%」；重试用尽还拿不到就红，失败信息带每次的上限、实测耗时与告警百分比。
+     */
+    let tightLimitMs = Math.ceil(measuredMs * LIMIT_SAFETY) + PARSE_TICK_MS;
     const attempts = [];
     let tight = null;
     let hit = null;
     for (let attempt = 1; attempt <= TIGHT_ATTEMPTS; attempt += 1) {
       const run = runScript(dir, [], { CONCERTO_TEST_SHARDS: '1', CONCERTO_TEST_SHARD_TIMEOUT_MS: String(tightLimitMs) });
       const warned = /\[shard\] 余量仅 (-?[\d.]+)%（shard 1\/1 耗时 ([\d.]+)s \/ limit ([\d.]+)s \/ 实测）/.exec(run.out);
-      attempts.push(`第 ${attempt} 次：code=${run.code}，耗时 ${shardUsedMs(run.out)}ms，`
+      const usedMs = shardUsedMs(run.out);
+      attempts.push(`第 ${attempt} 次：limit ${tightLimitMs}ms，code=${run.code}，耗时 ${usedMs}ms，`
         + `告警 ${warned ? `${warned[1]}%` : '无'}`);
+      tight = run;
       // 只认「按实测算的 20% 线」这一条路：被砍（code≠0 / 余量 ≤0）与没报（余量 ≥20%）都不算证据。
       if (run.code === 0 && warned && Number(warned[1]) > 0 && Number(warned[1]) < 20
         && assertSleptEnough(warned[2], sleepMs)) {
-        tight = run; hit = warned; break;
+        hit = warned; break;
       }
-      tight = run;
+      if (usedMs) tightLimitMs = Math.ceil(usedMs * LIMIT_SAFETY) + PARSE_TICK_MS;
     }
-    assert.ok(hit, `紧档上限 ${tightLimitMs}ms（= 实测 ${measuredMs}ms × ${LIMIT_SAFETY} + ${PARSE_TICK_MS}ms）`
-      + ` 跑了 ${TIGHT_ATTEMPTS} 次都没拿到「按实测 20% 线」的告警（${attempts.join('；')}）：${tight.out}`);
+    assert.ok(hit, `紧档跑了 ${TIGHT_ATTEMPTS} 次都没拿到「按实测 20% 线」的告警（${attempts.join('；')}）：${tight.out}`);
   } finally {
     rmSync(floor, { recursive: true, force: true });
     rmSync(dir, { recursive: true, force: true });
