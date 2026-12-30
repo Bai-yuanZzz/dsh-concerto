@@ -115,7 +115,7 @@
 ---
 
 ## G. trace：留痕与依赖协作（主引擎 ↔ 功能模块）
-用户 2026-12-30 提出：「主引擎改动功能模块时，受影响方在写的时候就知道，而不是合并后才发现」——这是**依赖关系式协作**，不是新分析器。现状：任务树 `tree-846eb4bf13269492` 已有 `trace` 组四条 task，但文档里一条都没有，也没有任何方案；设计会话把这份文档当输入清单，缺本节等于这条线永远不会被设计。
+用户 2026-12-30 提出（主管转述）：主引擎改了什么功能模块，写的时候就能知道，现在还没有方案，只挂在任务树上——这是**依赖关系式协作**，不是新分析器。现状：任务树 `tree-846eb4bf13269492` 已有 `trace` 组四条 task，但文档里一条都没有，也没有任何方案；设计会话把这份文档当输入清单，缺本节等于这条线永远不会被设计。
 
 ### G1. trace-graph —— 反向导入图：改谁会影响谁（可重建 + 条目指纹）
 - **提出时的问题**：改一个 lib 模块的人只看得到单点 diff，「谁 import 了我」只能靠临时 grep 猜；影响面要等合并后有人踩到才暴露。
@@ -147,16 +147,16 @@
 
 ---
 
-## F. 文档写着设计但**不该再做**（列出来避免设计会话重复设计）
-- `docs/agent-bus.md`：已明确搁置（被 `code_letter` 取代）。
-- `docs/pr-monitor-architecture.md`：开头已写「已被取代（`#317`）」，Forge 接线已落地。
-- `docs/memory-architecture.md` §6.0：信使记忆锚点、`memory.mode: own|hosted` 均搁置。
-- `docs/ADR` 目录：**待建**（小事，归到 C1 的文档债里一起处理即可）。
-
----
-
 ## 建议依赖顺序（设计会话据此排期，可改）
 `A1 capability`（并 B3）→ `A2 writer` → `A3 reverse` → `A4 hostops`
 旁线（可与 A 并行、写域不撞）：`B1 watermark` → `B2 rotate`、`C1 charter`、`E1 交接信道`、`C4 live-proof`
 `D1 daemon-http` 独立（需要装独立 codex CLI，可在任何时候开）
 `G1 graph` → `G3 tests` → `G4 edges`（`G2 dispatch` 提示可随时插，不阻塞；trace 组与 A 组并行不撞）
+
+---
+
+## F. 文档写着设计但**不该再做**（列出来避免设计会话重复设计）
+- `docs/agent-bus.md`：已明确搁置（被 `code_letter` 取代）。
+- `docs/pr-monitor-architecture.md`：开头已写「已被取代（`#317`）」，Forge 接线已落地。
+- `docs/memory-architecture.md` §6.0：信使记忆锚点、`memory.mode: own|hosted` 均搁置。
+- `docs/ADR` 目录：**待建**（小事，归到 C1 的文档债里一起处理即可）。
