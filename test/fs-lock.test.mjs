@@ -3,6 +3,10 @@
 // ① 真并发：两个进程各 N 次读-改-写，最终值必须正好 2N（互斥真的互斥）；
 // ② 崩溃恢复：残留目录锁 mtime 超过 staleMs → 接管；没超龄 → 等，不抢；
 // ②e 持有人已死（pid 可证明不存在）→ 不等超龄，立刻按无主锁接管（#443）；
+// ②f 别机持有人的锁（owner.json 的 host 不是本机）→ 判不出死活，只按 mtime 超龄，不许立刻接管（#444）；
+// ②g K 个等锁方同时接管「持有人被 SIGKILL」的锁 → 计数不丢、临界区不重叠（#444：接管本身曾是竞态的）；
+// ②h 接管闸残留（接管方崩在闸内）→ 超龄自愈，死锁照样能被接管（#444：闸也要有 mtime 兜底）；
+// ②i 闸被别人占着（另一个等锁方正在接管）→ 当轮不接管、不乱删，等一轮再看（#444：跟着删就是双写者）；
 // ③ 升级兼容：旧版 `openSync('wx')` 留下的普通文件锁 → 超龄才清，未超龄只等；
 // ④ 空锁（目录刚建、owner.json 还没写）按 mtime 判 ≠ stale（.Concerto/memory/rules.json 那条）；
 // ⑤ writeFileAtomic 的读回校验真能发现「rename 回来了但盘上是空的」；
@@ -35,9 +39,12 @@ const backdate = (path, ms) => { const t = new Date(Date.now() - ms); utimesSync
 const liveHolder = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
 after(() => liveHolder.kill('SIGKILL'));
 
-function runChild(script) {
+function runChild(script, env) {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, ['--input-type=module', '-e', script], { stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, ['--input-type=module', '-e', script], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: env ? { ...process.env, ...env } : process.env,
+    });
     let stderr = '';
     child.stderr.on('data', (chunk) => { stderr += chunk; });
     child.on('error', reject);
@@ -117,6 +124,199 @@ test('②e 持有人已死（pid 不存在）→ 不等超龄，立刻接管并�
   }
 });
 
+// #444：`owner.json` 补了 host 维度。台账/锁若落在跨机共享盘，别机活人的 pid 在本机必然 ESRCH ——
+// 只按 pid 判就会把别机的**活锁**判死接管。host 对不上时本机拿不到判据，退回 mtime（与没有这条判据前同口径）。
+test('②f 别机持有人的锁（host 不是本机）→ 不按「持有人已死」接管，只等 mtime 超龄', async () => {
+  const dir = makeDir();
+  const lock = join(dir, 'remote.lock');
+  const warn = console.warn;
+  const lines = [];
+  const dead = spawn(process.execPath, ['-e', 'process.exit(0)'], { stdio: 'ignore' });
+  const deadPid = dead.pid;
+  await new Promise((resolve) => dead.on('exit', resolve));
+  try {
+    mkdirSync(lock);
+    writeFileSync(join(lock, 'owner.json'), JSON.stringify({ pid: deadPid, at: new Date().toISOString(), token: 'remote', host: 'not-this-host' }));
+    console.warn = (...args) => { lines.push(args.join(' ')); };
+    await assert.rejects(
+      () => withFileLock(lock, () => 'never', { budgetMs: 300 }),
+      (error) => {
+        assert.equal(error.code, 'LOCK_TIMEOUT', `别机的锁不许被抢：${error.code}`);
+        return true;
+      },
+    );
+    assert.equal(fs.existsSync(lock), true, '别机持有的锁仍在盘上');
+    assert.equal(lines.filter((line) => line.includes('已不存在')).length, 0, 'host 不同就不许说「持有人已死」');
+  } finally {
+    console.warn = warn;
+    cleanup(dir);
+  }
+});
+
+// #444（#443 审校遗留 1）：接管本身是竞态的。旧实现的 `stat → 判死 → rmSync` 之间没有「拿到锁的一方再复核」，
+// 两个等锁方同时判死就各删一次 —— 后删者删掉的是前者**刚建好的新锁**，于是两个写者同时进临界区。
+// 现场：持锁子进程在临界区里被 SIGKILL（锁留在盘上、mtime 还新、pid 已不存在），K 个等锁方被屏障同时放行，
+// 各自进临界区把同一个计数 +1，并在临界区里留 `in=<pid>` 旁路标记：谁看到别人的标记就记一行。
+// 这条交错有多容易撞上取决于调度：8 个进程同一微秒起来、又都跑在空核上时，「判死」到「动手」之间没有人被打断，
+// 于是撞不上（实测 20 核机器上空跑 3 次全绿）。操作系统本来就会按时间片（Windows 默认 15.6ms）在这段窗口里
+// 打断进程，夹具不赌它什么时候排 —— 指定一个等锁方在**它自己动手的那一步**按住 30ms，把「读到 pid 已死 → 动手」
+// 这一步的错位固定下来：它动手时，那把锁已经是别人刚建好的新锁。两条动手路径都拦：`rmSync(锁目录)`
+// （直接删，也是接管闸内那一次）与 `renameSync(锁目录, …)`（曾试过的「先搬走再删」方案）。
+const TAKEOVER_WAITERS = 8;
+const TAKEOVER_DELAY_MS = 30;
+
+test('②g 持有人被 SIGKILL 后 8 个等锁方同时接管：计数不丢、临界区不重叠', async (t) => {
+  const dir = makeDir('cs-444-takeover-');
+  const lock = join(dir, 'ledger.lock');
+  const counter = join(dir, 'counter.txt');
+  const marker = join(dir, 'in-critical');
+  const overlaps = join(dir, 'overlaps.txt');
+  const go = join(dir, 'go');
+  const tick = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  try {
+    writeFileSync(counter, '0');
+    // 1) 持锁子进程：拿到锁就永不让出，等被 SIGKILL —— 这正是「写者崩在临界区里」的现场。
+    const holder = spawn(process.execPath, ['--input-type=module', '-e', `
+      import { withFileLock } from ${JSON.stringify(LOCK_URL)};
+      await withFileLock(${JSON.stringify(lock)}, async () => {
+        process.stdout.write('held\\n');
+        await new Promise(() => {});
+      }, { budgetMs: 20000 });
+    `], { stdio: ['ignore', 'pipe', 'ignore'] });
+    await new Promise((resolve, reject) => {
+      let out = '';
+      const timer = setTimeout(() => reject(new Error(`持锁子进程 10s 内没拿到锁：${out}`)), 10_000);
+      holder.stdout.on('data', (chunk) => {
+        out += chunk;
+        if (out.includes('held')) { clearTimeout(timer); resolve(); }
+      });
+      holder.on('error', (error) => { clearTimeout(timer); reject(error); });
+      holder.on('exit', () => { clearTimeout(timer); reject(new Error(`持锁子进程提前退出：${out}`)); });
+    });
+    const gone = new Promise((resolve) => holder.on('exit', resolve));
+    holder.kill('SIGKILL');
+    await gone;
+    assert.ok(fs.existsSync(lock), '崩掉的持锁进程把锁留在盘上（要接管的就是这一把）');
+
+    // 2) K 个等锁方：先各自站到起跑线上，再由测试放行 —— 一起冲同一把「持有人已死」的锁。
+    const script = `
+      import fs from 'node:fs';
+      import { withFileLock } from ${JSON.stringify(LOCK_URL)};
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      fs.writeFileSync(${JSON.stringify(dir)} + '/ready.' + process.pid, '');
+      // 自旋等放行，不用 await sleep(1)：睡 1ms 会把 8 个进程的起跑点摊开成毫秒级，
+      // 先跑的那个够把整个接管流程走完 —— 测出来就成了串行（竞态被起跑误差掩盖）。
+      while (!fs.existsSync(${JSON.stringify(go)})) { /* spin */ }
+      // 撑窗口要拦**两条动手路径**（旧实现的 rmSync、rename 方案的 renameSync）：只拦一条的话，
+      // 换实现后延迟根本不生效，夹具就退化成「没测到那条交错」。两处都只拦「对锁目录本身动手」。
+      const lockTarget = ${JSON.stringify(lock)};
+      const holdMs = Number(process.env.DELAY_TAKEOVER_MS || 0);
+      if (holdMs > 0) {
+        const hold = () => { const until = Date.now() + holdMs; while (Date.now() < until) { /* 判完死、还没动手时被调度打断 */ } };
+        const rm = fs.rmSync;
+        fs.rmSync = (p, ...rest) => { if (String(p) === lockTarget) hold(); return rm(p, ...rest); };
+        const rename = fs.renameSync;
+        fs.renameSync = (from, to, ...rest) => { if (String(from) === lockTarget) hold(); return rename(from, to, ...rest); };
+      }
+      const mine = process.pid + ':' + Date.now();
+      await withFileLock(${JSON.stringify(lock)}, async () => {
+        // 旁路标记：进临界区先看有没有别人的标记 —— 看见了就是「两个写者同时在临界区」。
+        if (fs.existsSync(${JSON.stringify(marker)})) {
+          fs.appendFileSync(${JSON.stringify(overlaps)},
+            'overlap ' + fs.readFileSync(${JSON.stringify(marker)}, 'utf8') + ' -> ' + mine + '\\n');
+        }
+        fs.writeFileSync(${JSON.stringify(marker)}, mine);
+        const value = Number(fs.readFileSync(${JSON.stringify(counter)}, 'utf8'));
+        await sleep(60);        // 临界区留够宽度：重叠不靠「刚好撞上」，靠宽度
+        fs.writeFileSync(${JSON.stringify(counter)}, String(value + 1));
+        if (fs.readFileSync(${JSON.stringify(marker)}, 'utf8') === mine) fs.unlinkSync(${JSON.stringify(marker)});
+        else fs.appendFileSync(${JSON.stringify(overlaps)}, 'stolen ' + mine + '\\n');
+      }, { budgetMs: 30000 });
+    `;
+    const kids = [];
+    for (let i = 0; i < TAKEOVER_WAITERS; i += 1) {
+      kids.push(runChild(script, i === 0 ? { DELAY_TAKEOVER_MS: String(TAKEOVER_DELAY_MS) } : undefined));
+    }
+    // 站齐再放行：不等齐的话「同时」只是口号，测出来的是串行。
+    for (let waited = 0; ; waited += 1) {
+      const ready = readdirSync(dir).filter((name) => name.startsWith('ready.')).length;
+      if (ready >= TAKEOVER_WAITERS) break;
+      if (waited > 2000) throw new Error(`等锁方没站齐（${ready}/${TAKEOVER_WAITERS}）：${readdirSync(dir).join(',')}`);
+      await tick(5);
+    }
+    writeFileSync(go, '1');
+    await Promise.all(kids);
+
+    const seen = fs.existsSync(overlaps) ? readFileSync(overlaps, 'utf8') : '';
+    const total = Number(readFileSync(counter, 'utf8'));
+    t.diagnostic(`接管后计数 ${total}/${TAKEOVER_WAITERS}，重叠标记 ${seen.split('\n').filter(Boolean).length} 条`);
+    assert.equal(seen, '', `临界区重叠了（= 两个写者同时持锁）：\n${seen}`);
+    assert.equal(total, TAKEOVER_WAITERS, '丢更新 = 互斥破了');
+    assert.equal(fs.existsSync(lock), false, '用完要清掉');
+  } finally { cleanup(dir); }
+});
+
+// #444：接管闸自己也可能被「崩在闸内」的接管方留在盘上（闸内只有一次 stat + 一次 rm，正常毫秒级）。
+// 残留闸过了 `GATE_STALE_MS`(2000) 必须自愈 —— 否则「死锁 + 残留闸」= 谁都进不去，等于把锁永久焊死。
+test('②h 接管闸残留（接管方崩在闸内）→ 超龄自愈，死锁照样能接管', async () => {
+  const dir = makeDir();
+  const lock = join(dir, 'orphan.lock');
+  const gate = `${lock}.takeover`;
+  const warn = console.warn;
+  const lines = [];
+  const dead = spawn(process.execPath, ['-e', 'process.exit(0)'], { stdio: 'ignore' });
+  const deadPid = dead.pid;
+  await new Promise((resolve) => dead.on('exit', resolve));
+  try {
+    mkdirSync(lock);
+    writeFileSync(join(lock, 'owner.json'), JSON.stringify({ pid: deadPid, at: new Date().toISOString(), token: 'crashed' }));
+    mkdirSync(gate);
+    backdate(gate, 3_000);
+    console.warn = (...args) => { lines.push(args.join(' ')); };
+    let ran = false;
+    // 第一轮清残留闸并放弃接管，第二轮才真进闸删锁 —— 预算要够这两轮。
+    await withFileLock(lock, () => { ran = true; }, { budgetMs: 2000 });
+    assert.equal(ran, true, '残留闸必须自愈，否则崩溃过的锁永远接管不了');
+    assert.ok(lines.join('\n').includes(`pid=${deadPid}`), `接管日志要说明持有人已死：${lines.join('\n')}`);
+    assert.equal(fs.existsSync(gate), false, '闸用完要收掉');
+    assert.equal(fs.existsSync(lock), false, '锁用完要删掉');
+  } finally {
+    console.warn = warn;
+    cleanup(dir);
+  }
+});
+
+// #444：闸被占 → 这一轮就不许接管（更不能进临界区）。两个等锁方同时判死时，第二个必须当轮退出等 20ms，
+// 而不是跟着删 —— 「跟着删」正是双写者的来源。
+test('②i 接管闸被别人占着（另一个等锁方正在接管）→ 当轮不接管、不乱删，等一轮再看', async () => {
+  const dir = makeDir();
+  const lock = join(dir, 'busy.lock');
+  const gate = `${lock}.takeover`;
+  const warn = console.warn;
+  const lines = [];
+  const dead = spawn(process.execPath, ['-e', 'process.exit(0)'], { stdio: 'ignore' });
+  const deadPid = dead.pid;
+  await new Promise((resolve) => dead.on('exit', resolve));
+  try {
+    mkdirSync(lock);
+    writeFileSync(join(lock, 'owner.json'), JSON.stringify({ pid: deadPid, at: new Date().toISOString(), token: 'crashed' }));
+    mkdirSync(gate);   // 闸刚被另一个接管方拿到，mtime 还新 → 不是残留，谁也不许清
+    console.warn = (...args) => { lines.push(args.join(' ')); };
+    await assert.rejects(
+      () => withFileLock(lock, () => 'never', { budgetMs: 300 }),
+      (error) => {
+        assert.equal(error.code, 'LOCK_TIMEOUT', `闸被占时不许接管：${error.code}`);
+        return true;
+      },
+    );
+    assert.equal(fs.existsSync(lock), true, '闸被别人占着时一把锁都不许删');
+    assert.equal(lines.filter((line) => line.includes('已不存在')).length, 0, '没进闸就不许打「接管」');
+  } finally {
+    console.warn = warn;
+    cleanup(dir);
+  }
+});
+
 test('②b 残留目录锁没超龄 → 等到预算用尽报 LOCK_TIMEOUT，不抢别人的锁', async () => {
   const dir = makeDir();
   const lock = join(dir, 'x.lock');
@@ -141,6 +341,7 @@ test('②b 残留目录锁没超龄 → 等到预算用尽报 LOCK_TIMEOUT，不
 test('②c 锁超龄但删不掉（句柄占用 / ACL 只读）→ 预算内抛 LOCK_TIMEOUT，不许空转、不许刷日志', async () => {
   const dir = makeDir();
   const lock = join(dir, 'stuck.lock');
+  // #444：接管走「进闸 → 删锁目录」，卡住的正是那次 rmSync（接管闸只包住这一步）。
   const realRm = fs.rmSync;
   const warn = console.warn;
   const lines = [];
@@ -168,6 +369,7 @@ test('②c 锁超龄但删不掉（句柄占用 / ACL 只读）→ 预算内抛 
     assert.ok(elapsed < 2000, `必须在预算内放弃（实际 ${elapsed}ms）`);
     assert.equal(lines.filter((line) => line.includes('stale')).length, 0, '没清掉就不许打「已接管」');
     assert.equal(fs.existsSync(lock), true, '删不掉的锁仍在盘上');
+    assert.equal(fs.existsSync(`${lock}.takeover`), false, '接管闸用完要收掉（否则后续接管永远进不去）');
   } finally {
     fs.rmSync = realRm;
     console.warn = warn;
