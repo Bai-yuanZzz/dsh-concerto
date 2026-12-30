@@ -46,6 +46,13 @@
  * #441 补的一条：`set childId` 这条人工入口同样会复用副本、同样会 `reset --hard` —— 但通告以前只到
  * `ensureWorktree` 的返回值就断了，回执正文一个字都没说（#438 只关了派单那条路）。这里钉的是
  * **回执文本**里那句通告（只断言返回对象字段不算，那正是 #440 漏掉的地方）。
+ *
+ * #445 补的三条：`deps` 边干净 ≠ 基座新鲜。单子自己等了一次人工合并（#443）之后主干前进，
+ * 但没有任何依赖边可查 —— 复用路径照样把旧树当新树用（`git rev-parse` 停在上一笔 main）。
+ *   ⑪ 主干前进 + 副本干净 + 无本单提交 → 重置到新基座，正文通告点名「从哪到哪」；
+ *   ⑫ 主干前进 + 副本里有本单自己的提交 → **不重置**（#435 口径），正文里明说没重建；
+ *   ⑬ 主干前进 + 副本有未提交改动 → 拒派 `WORKTREE_DIRTY`，改动仍在、HEAD 未动。
+ * 反证：把 `baseDriftCheck` 开头改成 `return { ok:true }` → ⑪ 必须红（HEAD 停在旧基座）。
  */
 import './helpers/coordinate-home.mjs';
 import test from 'node:test';
@@ -56,7 +63,7 @@ import { join } from 'node:path';
 
 import { runCommand } from '../lib/runner.js';
 import { dispatchIssue, prepareIssue } from '../lib/concerto-dispatch.js';
-import { ensureWorktree, gitSpawnCountNow, readWorktreeBase, resetGitSpawnCount, writeWorktreeBase } from '../lib/concerto-worktree.js';
+import { ensureWorktree, readWorktreeBase, writeWorktreeBase } from '../lib/concerto-worktree.js';
 import { runDependsWake } from '../lib/concerto-depends-wake.js';
 import { loadIssues, upsertIssue } from '../lib/concerto-store.js';
 import { clearMarks, markChild } from '../lib/session-roles.js';
@@ -230,14 +237,18 @@ test('#433 ④ 无依赖边的单行为不变：复用同一副本、不重建�
   try {
     const first = await prepareIssue({ dir, issue, runCommand });
     assert.equal(first.ok, true, JSON.stringify(first));
-    resetGitSpawnCount();
-    const again = await ensureWorktree(dir, '43304', runCommand, { reuseIfExists: true });
+    // `gitSpawnCountNow` 只统计 lib 内部几个记忆化辅助函数发出的 git，ensureWorktree 自己那几条它数不到
+    // （一直是 0，这条断言以前等于什么都没断言）。这里在 runCommand 出口处数，才是复用这条路真跑了几条。
+    let gitCalls = 0;
+    const counting = async (cmd, opts) => { gitCalls += 1; return runCommand(cmd, opts); };
+    const again = await ensureWorktree(dir, '43304', counting, { reuseIfExists: true });
     assert.equal(again.ok, true, JSON.stringify(again));
     assert.equal(again.worktree, first.worktree, '必须是同一份副本（不重建）');
     assert.equal(again.branchCreated, undefined, '无依赖单不该出现「分支新建」');
-    // 复用分支原有的两次盘上探针（is-inside-work-tree + 当前分支）就是全部：判据没加 git 调用。
-    const spawns = gitSpawnCountNow();
-    assert.ok(spawns <= 2, `无依赖单的复用不该多跑 git 子进程（本次 ${spawns} 次）`);
+    // 复用这条路的 git 调用是**固定常数**，与依赖条数无关：两次盘上探针（is-inside-work-tree + 当前分支）
+    // + `#445` 的基座新鲜度两问（主干 rev-parse HEAD + rev-list --left-right --count）= 4 次。
+    // 门控在这里：只要它开始随依赖条数增长（回到「每条前置各问几遍」那种写法）就会超。
+    assert.ok(gitCalls <= 4, `复用一次最多 4 个 git 子进程（探针 2 + 基座新鲜度 2），本次 ${gitCalls} 次`);
   } finally {
     // 同上
   }
@@ -551,4 +562,74 @@ test('#440 ④ 续跑（同一条会话追加）也拼通告；reviewer/auditor 
   } finally {
     clearMarks();
   }
+});
+
+test('#445 ⑪ main 前进后复用副本：干净且无本单提交 → 重置到新基座，正文带通告', async () => {
+  const dir = await makeRepo('main-ahead');
+  const issue = { id: '44511', title: 't', folders: ['lib'] };
+  const prepared = await prepareIssue({ dir, issue, runCommand });
+  assert.equal(prepared.ok, true, JSON.stringify(prepared));
+  const wt = prepared.worktree;
+  const oldHead = await git(wt, 'rev-parse HEAD');
+  // 单子自己等了一次人工合并（#443）：主干前进了一笔，而本单**没有任何依赖边** ——
+  // 旧闸只比 dependsOn 边的 mergeCommit，这条现实里最常见的漂移它一点都看不见。
+  const newHead = await landDep(dir, 'main-ahead.txt');
+
+  const seen = [];
+  const res = await dispatch(dir, issue, { seen });
+  assert.equal(res.ok, true, JSON.stringify(res));
+  const nowHead = await git(wt, 'rev-parse HEAD');
+  assert.notEqual(nowHead, oldHead, `副本仍停在旧基座 ${oldHead.slice(0, 10)}（主干已到 ${newHead.slice(0, 10)}）`);
+  assert.equal(nowHead, newHead, '复用副本必须重置到主干最新提交');
+  assert.ok(existsSync(join(wt, 'main-ahead.txt')), '主干上的新文件必须出现在副本里');
+  // 回执与正文都要说：回执是 `baseNote`/`worktreeBaseSha`，正文是那句「环境通告」（#438 的拼接点）。
+  assert.match(String(res.baseNote ?? ''), /重置/, `回执应说明基座被重置：${JSON.stringify(res.baseNote)}`);
+  const prompt = seen.join('\n');
+  assert.match(prompt, /环境通告/, `投给写者的正文必须带基座移动通告：${prompt}`);
+  assert.ok(prompt.includes(oldHead.slice(0, 10)) && prompt.includes(newHead.slice(0, 10)),
+    `通告要点名「从哪到哪」（${oldHead.slice(0, 10)} → ${newHead.slice(0, 10)}）：${prompt}`);
+});
+
+test('#445 ⑫ main 前进但副本里有本单自己的提交 → 不重置，正文里明说没重建', async () => {
+  const dir = await makeRepo('main-ahead-own');
+  const issue = { id: '44512', title: 't', folders: ['lib'] };
+  const prepared = await prepareIssue({ dir, issue, runCommand });
+  assert.equal(prepared.ok, true, JSON.stringify(prepared));
+  const wt = prepared.worktree;
+  writeFileSync(join(wt, 'mine.txt'), 'MINE\n');
+  await git(wt, 'add -A');
+  await git(wt, '-c user.name=t -c user.email=t@t commit -q -m "my own work"');
+  const ownSha = await git(wt, 'rev-parse HEAD');
+  const newHead = await landDep(dir, 'main-ahead.txt');
+
+  const seen = [];
+  const res = await dispatch(dir, issue, { seen });
+  assert.equal(res.ok, true, `自己有提交时不该拒派（#435：不替人重置，但也别拦着它接着干）：${JSON.stringify(res)}`);
+  assert.equal(await git(wt, 'rev-parse HEAD'), ownSha, '本单的提交必须原样还在（不许自动重置）');
+  assert.ok(existsSync(join(wt, 'mine.txt')), '本单的文件必须原样还在');
+  assert.ok(!existsSync(join(wt, 'main-ahead.txt')), '没重建就不该混进主干的新文件');
+  const prompt = seen.join('\n');
+  assert.match(prompt, /没有重建/, `没换树就必须明说「没有重建」（否则写者以为自己在最新主干上）：${prompt}`);
+  assert.ok(prompt.includes(newHead.slice(0, 10)), `通告要点名主干已经到哪一笔：${prompt}`);
+});
+
+test('#445 ⑬ main 前进 + 副本有未提交改动 → 拒派 WORKTREE_DIRTY，改动仍在、HEAD 未动', async () => {
+  const dir = await makeRepo('main-ahead-dirty');
+  const issue = { id: '44513', title: 't', folders: ['lib'] };
+  const prepared = await prepareIssue({ dir, issue, runCommand });
+  assert.equal(prepared.ok, true, JSON.stringify(prepared));
+  const wt = prepared.worktree;
+  const headSha = await git(wt, 'rev-parse HEAD');
+  writeFileSync(join(wt, 'wip.txt'), 'WIP 未提交\n');
+  const newHead = await landDep(dir, 'main-ahead.txt');
+
+  const seen = [];
+  const res = await dispatch(dir, issue, { seen });
+  assert.equal(res.ok, false, `带脏文件时不许静默挪树：${JSON.stringify(res)}`);
+  assert.equal(res.code, 'WORKTREE_DIRTY', res.reason);
+  assert.equal(seen.length, 0, '拒派就不许起会话');
+  assert.equal(readFileSync(join(wt, 'wip.txt'), 'utf8'), 'WIP 未提交\n', '拒派不许动那个未提交的文件');
+  assert.equal(await git(wt, 'rev-parse HEAD'), headSha, '拒派不许挪 HEAD');
+  assert.ok(!existsSync(join(wt, 'main-ahead.txt')), '拒派不许顺手 reset');
+  assert.match(String(res.reason ?? ''), new RegExp(newHead.slice(0, 8)), '回执要点名主干已经到哪一笔');
 });
