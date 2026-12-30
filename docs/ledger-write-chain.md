@@ -1,6 +1,6 @@
 # 台账写链（`.Concerto/issues/`，一实体一文件）
 
-> 行号按本单提交 `28493fa66e0eae543c7b856f93966c176315e434` 取（本文引用的 `lib/fs-lock.js` 行号以该提交的树为准，含 #446 重算后的值）。
+> 行号按 main `25f6cfe51c83a0ee8edb2fa7541d7953ff65c7a9` 取（本文引用的 `lib/fs-lock.js` 行号以该提交的树为准，含 #446 重算后的值；`lib/fs-lock.js` 从 #446 的 `28493fa` 到该主干提交未再改动，sha 锚主干是因为本仓 main 走 squash 合并 —— 锚分支提交合并后就是悬空 sha，`doc-line-ref-basis` 会持续 FAIL）。
 
 实现见 `lib/concerto-store.js`；合并闸的闸码写入见 `lib/concerto-gates-merge.js` 的 `recordGate`。
 
@@ -69,7 +69,8 @@ revision+1 → 每条改动条目原子写一个实体文件 → 删除只删本
 - 等锁预算 **2000ms** 单值（原 50×20ms 与 200ms 两套已合并），`DSH_LOCK_BUDGET_MS` 可覆盖；用尽抛
   `LEDGER_LOCK_TIMEOUT`（带 `lockPath` 与持有者 pid）。2000ms 而不是更短，是因为 `writeAtomic` 复核失败会退避
   100ms 再重试一次，持锁方一次写入就能占住 200ms 量级。
-- 超龄接管**不再只看锁自身的 mtime**（`STALE_MS`=60s 仍是兜底判据），现行为两层：
+- 超龄接管**不再只看锁自身的 mtime**（`STALE_MS`=60s 仍是兜底判据），现行为四步：前两条判「这把锁是不是死了」
+  （`pid` 判活 → `host` 比对），第三条是**接管动作**（`.takeover` 闸内复核后删锁），第四条兜空锁（年龄≈0 不算 stale）：
   - `#443` 起先判持有人是否还活着：`pid` 能证明已不存在（只认 `ESRCH`）就立刻接管，不必等满 60s；`EPERM`
     与 pid 复用一律当活着（`lib/fs-lock.js:132-145`）——抢活人的锁等于互斥当场破。
   - `#444` 起先比 `host`（`lib/fs-lock.js:136`）：`owner.json.host` 与 `os.hostname()` 对不上就退回 mtime。别机活人的
