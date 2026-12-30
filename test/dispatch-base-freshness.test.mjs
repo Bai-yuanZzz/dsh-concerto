@@ -5,14 +5,20 @@
  * `dispatch` 复用同一份副本（`reuseIfExists:true`）→ 子会话站在前置合并**之前**的代码上开工。
  * 状态说「前置已合、可以开工」，代码给的却是前置之前的树，于是把前置已实现过的东西再实现一遍。
  *
- * 四条（判据在 `lib/concerto-worktree.js` 的 `reuseBaseCheck`）：
+ * 六条（判据在 `lib/concerto-worktree.js` 的 `reuseBaseCheck`）：
  *   ① 备单建副本 → 前置合入主干（带一个新文件）→ 唤醒 → 派单 → 副本 HEAD 含前置提交、前置文件在副本里；
  *   ② 副本里有本单自己的提交 → 拒派 `BASE_STALE_DEP`，且那个提交**仍在**（不删人家的活）；
  *   ③ 前置 DONE 但台账没有 `mergeCommit` → 拒派 `BASE_STALE_UNVERIFIED`，回执点名字段；
- *   ④ 无依赖边的单完全不受影响：同一副本复用、不重建、git 子进程数不多跑。
+ *   ④ 无依赖边的单完全不受影响：同一副本复用、不重建、git 子进程数不多跑；
+ *   ⑤ **台账被清成「无依赖」也改不了判据**（审校中危，红证就是它）：唤醒 → 前置 `mergeCommit` 被抹 →
+ *      改一次状态把 `wokeDeps` 作废 → 再派单，闸仍判得住（拒派，或把副本重置到含前置的树），
+ *      绝不静默复用缺前置的旧副本 —— 事实存在副本自己的基座记录（`<gitdir>/concerto-base.json`）里，
+ *      台账怎么写都动不了它；
+ *   ⑥ 前置的提交连最新基座里都没有（远端重开 / 主干改写历史）→ 拒派 `BASE_STALE_DEP`，不白把副本挪到另一棵缺前置的树。
  *
  * 反证：把 `reuseBaseCheck` 开头改成 `return { ok:true }` → ① 必须红（副本缺前置文件）；
- * 把「有本单提交就不删」改成无条件重置 → ② 必须红（提交不见了）。
+ * 把「有本单提交就不删」改成无条件重置 → ② 必须红（提交不见了）；
+ * 把 `readWorktreeBase` 短路成 `return null`（判据只认台账）→ ⑤ 必须红（静默复用旧副本）。
  */
 import './helpers/coordinate-home.mjs';
 import test from 'node:test';
@@ -25,7 +31,7 @@ import { runCommand } from '../lib/runner.js';
 import { dispatchIssue, prepareIssue } from '../lib/concerto-dispatch.js';
 import { ensureWorktree, gitSpawnCountNow, resetGitSpawnCount } from '../lib/concerto-worktree.js';
 import { runDependsWake } from '../lib/concerto-depends-wake.js';
-import { upsertIssue } from '../lib/concerto-store.js';
+import { loadIssues, upsertIssue } from '../lib/concerto-store.js';
 
 process.env.CONCERTO_GIT_SPAWN_TRACE = '1';
 
@@ -93,6 +99,7 @@ test('#433 ① 唤醒后派单：副本基座含前置提交（前置新文件�
     const res = await dispatch(dir, issue);
     assert.equal(res.ok, true, JSON.stringify(res));
     // 判据：副本 HEAD 含前置提交，且前置那个文件真的在副本里。
+    // gate: safe res.worktree 是本用例 mkdtempSync 现建仓库下的副本，depSha 来自 git rev-parse 输出，双引号包裹
     const anc = await runCommand(`git -C "${res.worktree}" merge-base --is-ancestor "${depSha}" HEAD`, { cwd: dir, timeoutMs: 60000 });
     assert.equal(anc.code, 0, `副本 HEAD 必须含前置提交 ${depSha}（回执：${res.baseNote ?? '无'}）`);
     assert.ok(existsSync(join(res.worktree, 'dep.txt')), '前置那个新文件必须出现在副本里');
@@ -168,4 +175,56 @@ test('#433 ④ 无依赖边的单行为不变：复用同一副本、不重建�
   } finally {
     // 同上
   }
+});
+
+test('#433 ⑤ 台账被清成「无依赖」也改不了判据：wokeDeps 作废 + 前置 mergeCommit 被抹 → 仍判得住', async () => {
+  const dir = await makeRepo('wipe');
+  const issue = { id: '43305', title: 't', folders: ['lib'], dependsOn: ['1'] };
+  const prepared = await prepareIssue({ dir, issue, runCommand });
+  assert.equal(prepared.ok, true, JSON.stringify(prepared));
+  const wt = prepared.worktree;
+  // 前置合进主干 → 唤醒：唤醒那一刻把「凭 #1 的哪个提交」写进副本自己的基座记录。
+  const depSha = await landDep(dir);
+  await upsertIssue(dir, { id: '1', title: 'dep', status: 'DONE', mergeCommit: depSha });
+  assert.deepEqual((await runDependsWake(dir)).woken, ['43305']);
+  // 审校实测的那条路：前置被远端重开 → 行上的 `mergeCommit` 抹成 undefined；本单再改一次状态 → `wokeDeps` 作废。
+  await upsertIssue(dir, { id: '1', mergeCommit: undefined });
+  await upsertIssue(dir, { id: '43305', status: 'FAILED' });
+  await upsertIssue(dir, { id: '43305', status: 'READY' });
+  const rows = (await loadIssues(dir)).issues;
+  const mine = rows.find((row) => String(row.id) === '43305');
+  assert.equal(mine.wokeDeps, undefined, '状态一变 wokeDeps 就作废（台账既定口径，本用例不打算改它）');
+  assert.ok(!Array.isArray(mine.dependsOn) || mine.dependsOn.length === 0, '唤醒即清边');
+  assert.equal(rows.find((row) => String(row.id) === '1').mergeCommit, undefined, '前置行也被抹成 undefined');
+
+  const res = await dispatch(dir, { ...issue, dependsOn: [] });
+  // 两条合法出路：拒派，或把副本重置到含前置的树。**唯一不许的是静默复用旧副本**。
+  if (res.ok) {
+    assert.ok(existsSync(join(res.worktree, 'dep.txt')), `静默复用了旧基座（回执：${JSON.stringify(res)}）`);
+    assert.match(String(res.baseNote ?? ''), /重置/, `重置时要说明基座：${JSON.stringify(res.baseNote)}`);
+  } else {
+    assert.match(String(res.code ?? ''), /^BASE_STALE_/, `拒派也只许是 BASE_STALE_*：${JSON.stringify(res)}`);
+  }
+  assert.equal(await git(wt, 'rev-parse --abbrev-ref HEAD'), 'issue-43305', '不许换分支、不许换路径');
+});
+
+test('#433 ⑥ 前置的提交连最新基座里都没有（远端重开 / 改写历史）→ 拒派 BASE_STALE_DEP', async () => {
+  const dir = await makeRepo('gone');
+  const issue = { id: '43306', title: 't', folders: ['lib'], dependsOn: ['1'] };
+  const prepared = await prepareIssue({ dir, issue, runCommand });
+  assert.equal(prepared.ok, true, JSON.stringify(prepared));
+  const wt = prepared.worktree;
+  const baseSha = await git(dir, 'rev-parse HEAD');
+  const depSha = await landDep(dir);
+  await upsertIssue(dir, { id: '1', title: 'dep', status: 'DONE', mergeCommit: depSha });
+  assert.deepEqual((await runDependsWake(dir)).woken, ['43306']);
+  // 主干退回前置之前 = 「那笔工作已经不在主干上了」，台账里的 mergeCommit 也抹掉。
+  await git(dir, `reset --hard ${baseSha}`);
+  await upsertIssue(dir, { id: '1', mergeCommit: undefined });
+
+  const made = await ensureWorktree(dir, '43306', runCommand, { reuseIfExists: true });
+  assert.equal(made.ok, false, '重置也补不齐前置时不许放行');
+  assert.equal(made.code, 'BASE_STALE_DEP', made.reason);
+  assert.match(made.reason, /重置也补不齐/, `回执要说清重置为什么没用：${made.reason}`);
+  assert.equal(await git(wt, 'rev-parse HEAD'), baseSha, '不许白挪副本');
 });

@@ -314,17 +314,33 @@
 
 判据落在**复用那个判断点**（`lib/concerto-worktree.js` 的 `ensureWorktree` 复用分支 → `reuseBaseCheck`），
 不是落在唤醒处：它覆盖所有路径（唤醒后派单、人工 `set READY` 后派单、前置被人工补合后派单），
-store 只写台账、不做 IO。复用前对每个前置 `mergeCommit` 跑 `git merge-base --is-ancestor <sha> HEAD`，四种终态：
+store 只写台账、不做 IO。复用前对每个前置 `mergeCommit` 跑 `git merge-base --is-ancestor <sha> HEAD`。
+
+**判据的事实存在副本自己身上，不靠台账的存活状态**：唤醒那一笔就把 `dependsOn` 清成 `[]`，
+而 `wokeDeps` 随下一次状态迁移作废 —— 也就是说「改一次状态」过去能把判据的输入整个抹掉，
+闸于是整块跳过、缺前置的旧副本被静默复用（审校实测：唤醒 → 前置 `mergeCommit` 被远端重开抹成
+`undefined` → `set status=…` → 派单 `ok` 且副本里没有前置那个文件）。所以唤醒与建副本时把
+`{ baseSha, deps: [{ id, mergeCommit }] }` 写进副本 gitdir 的 `concerto-base.json`
+（`readWorktreeBase` / `writeWorktreeBase`；不进版本库、不脏工作区、`git reset --hard` 也擦不掉），
+判据读「基座记录 ∪ 台账索引」，判过一遍还会把结果写回记录。台账怎么写都动不了它，闸不会因为
+有人改了状态就失明。提交号优先取台账里最具体的那份（`wokeDeps.mergeCommit` 是唤醒那一刻的落地形态，
+回读前置行拿到的是当前值，远端重开时会没掉）。
+
+五种终态：
 
 | 现场 | 动作 | 派单回执 |
 | --- | --- | --- |
 | 基座含全部前置提交 | 照旧复用（绝大多数情况；无依赖边的单一次 git 都不多跑） | `（副本基座 <sha>）` |
 | 缺前置，且副本里没有本单自己的提交 | `git reset --hard <最新主干>` —— 等价于「按最新主干重建」，但保留分支与 reflog | `（基座落后前置 #N，已把副本重置到 <sha>）` |
 | 缺前置，但副本里有本单自己的提交 | **不删**（会丢工作），拒派 `BASE_STALE_DEP` | 点名缺哪个前置的哪个 `mergeCommit`，给两条人工出口 |
+| 缺前置，且最新基座里也没有那几笔（前置被远端重开 / 主干改写历史） | 拒派 `BASE_STALE_DEP`（重置也补不齐，不白把副本挪到另一棵缺前置的树） | 说清「重置也补不齐」+ 三条人工出口 |
 | `mergeCommit` 缺失 / 台账读不出 / git 判不了 | 拒派 `BASE_STALE_UNVERIFIED`（判不了不放行） | 点名缺的字段 |
 
 - 副本里有本单提交时的人工出口：先 `git -C <副本> merge <主干 sha>` 解掉冲突，再 `code_op set id=N status=READY` 重派；
   或者确认不要那些活，`code_op cancel id=N removeCopy=true` 后重派。
+- **重置前先问「最新基座自己含不含那几笔」**：不含就拒派而不是重置（那只会把副本挪到另一棵同样缺前置的树，
+  回执照旧说「已对齐」）。这种情形通常意味着前置被远端重开、主干改写过历史 —— 台账里的 `mergeCommit`
+  已经不能代表主干现状，得人看一眼。
 - **不给副本自动 `merge origin/main`**：那等于给子会话埋一次隐形 rebase，冲突会出现在它没预期的时刻。
   重置只在「副本里一行自己的活都没有」时发生（`git rev-list --count <worktreeBaseSha>..HEAD` 为 0），所以重置不丢东西。
 - **重置而不是 `git worktree remove --force` 重建**：重建要重跑一遍分支/路径校验，`branch -D` 那类清理会抹掉现场（#241）；
