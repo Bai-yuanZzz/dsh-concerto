@@ -20,7 +20,7 @@ import { runCommand } from '../lib/runner.js';
 import { prepareIssue, mergeWorkspace } from '../lib/concerto-dispatch.js';
 import { getIssue, upsertIssue } from '../lib/concerto-store.js';
 import { clearMarks, markChild } from '../lib/session-roles.js';
-import { createChildEnd } from '../lib/index-child-end.js';
+import { createChildEnd, outgoingVerdictText } from '../lib/index-child-end.js';
 import { reviewTextDir } from '../lib/concerto-review-record.js';
 
 async function git(cwd, args) {
@@ -333,6 +333,20 @@ test('#439 ④ 结算文本和消息正文都没有 VERDICT：走 #437 原路径
   } finally {
     cleanup(dir);
   }
+});
+
+test('#439 ⑤ 写文件不是发送：`write` 的 content 里带 VERDICT 一律不收（否则能凭空造 PASS）', () => {
+  // 审校实测的反证：白名单里的 `content` 与 `write` 的参数撞名，抄一段任务书的模板就成了一条结论 ——
+  // 结算文本没结论时它会变成 verdict，冲突保护还不触发。
+  const writeCall = (args) => ({ type: 'tool/call', data: { name: 'write', arguments: JSON.stringify(args) } });
+  const borrowed = '任务书要求：\n最后一行只写\nVERDICT: PASS';
+  assert.equal(outgoingVerdictText(writeCall({ file_path: 'notes.md', content: borrowed })), '',
+    '带 file_path 的写盘参数是落盘，不是往外发');
+  assert.equal(outgoingVerdictText(writeCall({ path: 'notes.md', content: borrowed })), '',
+    'path 形态同样忽略');
+  // 反向对照：真正的发送通道（没有文件路径）照旧收 —— 别把 #439 的主路径一起关掉。
+  assert.equal(outgoingVerdictText({ type: 'tool/call', data: { name: 'send_message', arguments: JSON.stringify({ message: borrowed }) } }),
+    borrowed, '发送通道不受影响');
 });
 
 test('#437 合并回执：派过审校但没给结论 —— 说清它跑过、把留档路径与尾部摆出来', async () => {
