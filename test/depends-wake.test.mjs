@@ -20,6 +20,8 @@ import {
 } from '../lib/concerto-depends-wake.js';
 import { upsertIssue, loadIssues, savePrMode, normalizeDependsOn } from '../lib/concerto-store.js';
 import { deriveLive } from '../lib/concerto-live.js';
+import { setAction } from '../lib/tools-concerto-set.js';
+import { applyRemoteActions } from '../lib/watcher-remote.js';
 
 const cleanups = [];
 process.on('exit', () => {
@@ -311,4 +313,52 @@ test('#431 字段名反证：台账写 mergeSha（不是 mergeCommit）→ 永�
   const after = await rowOf(dir, '2');
   assert.equal(after.status, 'PARKED');
   assert.match(after.waitingOn.why, /mergeCommit/);
+});
+
+// ---------------------------------------------------------------------------
+// 审校四条（#431 复审：接线没接上的那两处最致命）
+// ---------------------------------------------------------------------------
+
+test('#431 审校：`set` 收 dependsOn 真落盘（归一 / 显式清空 / 归一成空拒写）', async () => {
+  const dir = newRepo();
+  const sha = commit(dir, 'land #1');
+  await seed(dir, [{ id: '1', status: 'DONE', mergeCommit: sha }, { id: '2', status: 'PARKED' }]);
+  const set = (args) => setAction({ deps: {}, args, exec: { agent: { name: 't' } }, dir });
+  // 红证：改前回执「已更新」而台账 `dependsOn` 是 undefined，补的边一条都没落地。
+  await set({ id: '2', dependsOn: ['#1', ' 1 ', ''] });
+  assert.deepEqual((await rowOf(dir, '2')).dependsOn, ['1'], '`ops` 参数表承诺了 set 收 dependsOn，台账就必须有');
+  await set({ id: '2', dependsOn: [] });
+  assert.deepEqual((await rowOf(dir, '2')).dependsOn, [], '显式 [] 才是清空');
+  const refused = await set({ id: '2', dependsOn: ['  '] });
+  assert.equal(refused.code, 'DEPENDS_ON_EMPTY', '给了内容却归一成空 = 静默清空，必须拒');
+  assert.deepEqual((await rowOf(dir, '2')).dependsOn, [], '拒了就不许动盘上的值');
+});
+
+test('#431 审校：远端把前置写成 DONE → 等它的单在**同一轮**唤醒（sawDone 读行本身）', async () => {
+  const dir = newRepo();
+  const sha = commit(dir, 'land #1');
+  await seed(dir, [{ id: '1', status: 'REVIEW' }, { id: '2', status: 'PARKED', dependsOn: ['1'] }]);
+  const out = await applyRemoteActions(dir, [{
+    type: 'setStatus', id: '1', status: 'DONE', remoteMerged: true, mergeCommit: sha,
+  }]);
+  assert.deepEqual(out.applied, ['setStatus']);
+  assert.equal((await rowOf(dir, '2')).status, 'READY', '同一轮就该放开，不是等下一 tick 兜底');
+});
+
+test('#431 审校：状态真的变了就抹掉唤醒标记（重开的单不许永远显示「前置已合，等你派单」）', async () => {
+  const dir = newRepo();
+  const sha = commit(dir, 'land #1');
+  await seed(dir, [{ id: '1', status: 'DONE', mergeCommit: sha }, { id: '2', status: 'PARKED', dependsOn: ['1'] }]);
+  assert.deepEqual((await runDependsWake(dir)).woken, ['2']);
+  const woken = await rowOf(dir, '2');
+  assert.ok(woken.wokeAt && woken.waitingOn, '前置：唤醒自己那一笔要写标记');
+  await upsertIssue(dir, { id: '2', status: 'RUNNING' });
+  await upsertIssue(dir, { id: '2', status: 'FAILED' });
+  await upsertIssue(dir, { id: '2', status: 'READY' }, { reopen: true });
+  const reopened = await rowOf(dir, '2');
+  assert.equal(reopened.status, 'READY');
+  assert.equal(reopened.wokeAt, undefined, 'wokeAt 只写不清 → 看板永久「前置已合，等你派单」');
+  assert.equal(reopened.waitingOn, undefined);
+  const view = deriveLive(dir, { issues: [reopened] }, new Date('2026-01-01T00:00:00Z'));
+  assert.deepEqual(view.open.map((row) => row.id), ['2'], '重开的单要回到「待开工」');
 });
