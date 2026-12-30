@@ -11,17 +11,20 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { buildImportGraph, importersOf, fingerprintOf } from '../lib/module-graph.js';
-import { deriveProtectedCore } from '../lib/concerto-core-guard.js';
+import { deriveProtectedCore, readLibSources } from '../lib/concerto-core-guard.js';
 
-/** 造夹具：`{ 'a.js': 源码 }` → 临时仓库根（含 `lib/`）。 */
+/** 造夹具：`{ 'a.js': 源码, 'adapters/x.js': 源码 }` → 临时仓库根（含 `lib/`，子目录自动建）。 */
 function fixture(files) {
   const dir = mkdtempSync(join(tmpdir(), 'module-graph-'));
   mkdirSync(join(dir, 'lib'), { recursive: true });
-  for (const [name, src] of Object.entries(files)) writeFileSync(join(dir, 'lib', name), src);
+  for (const [name, src] of Object.entries(files)) {
+    mkdirSync(join(dir, 'lib', dirname(name)), { recursive: true });
+    writeFileSync(join(dir, 'lib', name), src);
+  }
   return dir;
 }
 
@@ -47,7 +50,7 @@ test('链式 import：A 被 B 引用、B 被 C 引用 → direct 只含 B，clos
   assert.deepEqual(inv.closure, ['lib/b.js', 'lib/c.js']);
   assert.equal(inv.hitUnresolved, false);
   // 顶层文件没人引用它：direct / closure 都空，且仍是数组
-  assert.deepEqual(importersOf(g, 'lib/c.js'), { direct: [], closure: [], hitUnresolved: false });
+  assert.deepEqual(importersOf(g, 'lib/c.js'), { direct: [], closure: [], hitUnresolved: false, known: true });
 });
 
 test('入参数组：单个与数组同结果，数组内部去重', () => {
@@ -142,8 +145,68 @@ test('没有 lib/ 时返空集 + available:false，不抛', () => {
     { schema: g.schema, files: g.files, edges: g.edges, unresolved: g.unresolved, opaque: g.opaque, available: g.available },
     { schema: 'import-graph@1', files: [], edges: [], unresolved: [], opaque: [], available: false },
   );
-  assert.deepEqual(importersOf(g, 'lib/a.js'), { direct: [], closure: [], hitUnresolved: false });
+  assert.deepEqual(importersOf(g, 'lib/a.js'), { direct: [], closure: [], hitUnresolved: false, known: false });
   assert.equal(fingerprintOf(g).edges, 0);
+});
+
+test('子目录模块进 files[]：指向它的相对 import 是边，不是 missing', () => {
+  const dir = fixture({
+    'a.js': "import './adapters/index.js';\n",
+    'adapters/index.js': "import './x.js';\n",
+    'adapters/x.js': 'export const x = 1;\n',
+  });
+  const g = buildImportGraph(dir);
+  assert.deepEqual(g.files, ['lib/a.js', 'lib/adapters/index.js', 'lib/adapters/x.js']);
+  assert.deepEqual(g.edges, [
+    { from: 'lib/a.js', to: 'lib/adapters/index.js' },
+    { from: 'lib/adapters/index.js', to: 'lib/adapters/x.js' },
+  ]);
+  // 子目录里 4 条 adapters 边在 #453 全被记成 missing，这里不许再有
+  assert.deepEqual(g.unresolved, []);
+  // 子目录相对 import 以源文件目录为基址：`../a.js` 解析到顶层 a.js，不是 lib/a.js 被重复算
+  const back = fixture({ 'a.js': 'export {};\n', 'adapters/y.js': "import '../a.js';\n" });
+  assert.deepEqual(edgesOf(buildImportGraph(back), 'lib/adapters/y.js'), ['lib/a.js']);
+});
+
+test('对子目录模块求反向图 → direct 非空、known:true', () => {
+  const dir = fixture({
+    'a.js': "import './adapters/index.js';\n",
+    'adapters/index.js': "import './x.js';\n",
+    'adapters/x.js': 'export const x = 1;\n',
+  });
+  const inv = importersOf(buildImportGraph(dir), 'lib/adapters/x.js');
+  assert.deepEqual(inv.direct, ['lib/adapters/index.js']);
+  assert.deepEqual(inv.closure, ['lib/a.js', 'lib/adapters/index.js']);
+  assert.equal(inv.known, true);
+});
+
+test('known：「不在图里」与「在图里但没人引用」可区分', () => {
+  const g = buildImportGraph(fixture({ 'a.js': "import './b.js';\n", 'b.js': 'export {};\n' }));
+  // 存在但没人引用 → known:true + 空数组（真的是「没人引用」）
+  assert.deepEqual(importersOf(g, 'lib/a.js'), { direct: [], closure: [], hitUnresolved: false, known: true });
+  // 盘上不存在 → known:false，调用方不能把空数组当绿灯
+  assert.deepEqual(importersOf(g, 'lib/nope.js'), { direct: [], closure: [], hitUnresolved: false, known: false });
+  // 数组入参：任一种子不在图里就整体 known:false；空入参 = 没问，也是 false
+  assert.equal(importersOf(g, ['lib/b.js', 'lib/nope.js']).known, false);
+  assert.equal(importersOf(g, []).known, false);
+  assert.equal(importersOf(g, './lib/b.js').known, true);
+});
+
+test('readLibSources 默认（不递归）与旧口径逐字节一致，递归要显式开', () => {
+  const src = "import './adapters/x.js';\n";
+  const dir = fixture({ 'a.js': src, 'adapters/x.js': 'export const x = 1;\n' });
+  const flat = readLibSources(join(dir, 'lib'));
+  // 旧口径重写一遍（readdirSync 顶层 + /\\.js|mjs$/）：键集合必须完全相同
+  const legacy = readdirSync(join(dir, 'lib')).filter((n) => /\.(?:js|mjs)$/.test(n)).map((n) => `lib/${n}`).sort();
+  assert.deepEqual([...flat.keys()].sort(), legacy);
+  assert.deepEqual([...flat.keys()], ['lib/a.js']);
+  assert.equal(flat.get('lib/a.js'), src); // 内容也一字不差
+  // 递归显式开启才有子目录
+  const deep = readLibSources(join(dir, 'lib'), { recurse: true });
+  assert.deepEqual([...deep.keys()].sort(), ['lib/a.js', 'lib/adapters/x.js']);
+  assert.equal(deep.get('lib/adapters/x.js'), 'export const x = 1;\n');
+  // 同一夹具上：正向推导（默认口径）仍看不见子目录，反向图看得见 —— 两边的差异是显式的
+  assert.equal(deriveProtectedCore(dir).files.some((f) => f.startsWith('lib/adapters/')), false);
 });
 
 test('指纹：同图同 hash，加一条边就变', () => {
