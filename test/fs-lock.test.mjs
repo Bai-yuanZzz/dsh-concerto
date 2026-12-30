@@ -155,14 +155,15 @@ test('②f 别机持有人的锁（host 不是本机）→ 不按「持有人已
 // 两个等锁方同时判死就各删一次 —— 后删者删掉的是前者**刚建好的新锁**，于是两个写者同时进临界区。
 // 现场：持锁子进程在临界区里被 SIGKILL（锁留在盘上、mtime 还新、pid 已不存在），K 个等锁方被屏障同时放行，
 // 各自进临界区把同一个计数 +1，并在临界区里留 `in=<pid>` 旁路标记：谁看到别人的标记就记一行。
-// 这条交错有多容易撞上取决于调度：8 个进程同一微秒起来、又都跑在空核上时，「判死」到「删」之间没有人被打断，
+// 这条交错有多容易撞上取决于调度：8 个进程同一微秒起来、又都跑在空核上时，「判死」到「动手」之间没有人被打断，
 // 于是撞不上（实测 20 核机器上空跑 3 次全绿）。操作系统本来就会按时间片（Windows 默认 15.6ms）在这段窗口里
-// 打断进程，夹具不赌它什么时候排 —— 指定一个等锁方在**它自己的 `rmSync(锁目录)`** 上按住 30ms，
-// 把「读到 pid 已死 → 动手删」这一步的错位固定下来：它动手时，那把锁已经是别人刚建好的新锁。
+// 打断进程，夹具不赌它什么时候排 —— 指定一个等锁方在**它自己动手的那一步**（旧实现 `rmSync(锁目录)`、
+// 新实现 `renameSync(锁目录, .dead.*)`，两条都拦）按住 30ms，把「读到 pid 已死 → 动手」这一步的错位固定下来：
+// 它动手时，那把锁已经是别人刚建好的新锁。
 const TAKEOVER_WAITERS = 8;
 const TAKEOVER_DELAY_MS = 30;
 
-test('②g 持有人被 SIGKILL 后 8 个等锁方同时接管：计数不丢、临界区不重叠', async () => {
+test('②g 持有人被 SIGKILL 后 8 个等锁方同时接管：计数不丢、临界区不重叠', async (t) => {
   const dir = makeDir('cs-444-takeover-');
   const lock = join(dir, 'ledger.lock');
   const counter = join(dir, 'counter.txt');
@@ -245,8 +246,10 @@ test('②g 持有人被 SIGKILL 后 8 个等锁方同时接管：计数不丢、
     await Promise.all(kids);
 
     const seen = fs.existsSync(overlaps) ? readFileSync(overlaps, 'utf8') : '';
+    const total = Number(readFileSync(counter, 'utf8'));
+    t.diagnostic(`接管后计数 ${total}/${TAKEOVER_WAITERS}，重叠标记 ${seen.split('\n').filter(Boolean).length} 条`);
     assert.equal(seen, '', `临界区重叠了（= 两个写者同时持锁）：\n${seen}`);
-    assert.equal(Number(readFileSync(counter, 'utf8')), TAKEOVER_WAITERS, '丢更新 = 互斥破了');
+    assert.equal(total, TAKEOVER_WAITERS, '丢更新 = 互斥破了');
     assert.equal(fs.existsSync(lock), false, '用完要清掉');
   } finally { cleanup(dir); }
 });
@@ -272,27 +275,28 @@ test('②b 残留目录锁没超龄 → 等到预算用尽报 LOCK_TIMEOUT，不
   } finally { cleanup(dir); }
 });
 
-test('②c 锁超龄但删不掉（句柄占用 / ACL 只读）→ 预算内抛 LOCK_TIMEOUT，不许空转、不许刷日志', async () => {
+test('②c 锁超龄但搬不走（句柄占用 / ACL 只读）→ 预算内抛 LOCK_TIMEOUT，不许空转、不许刷日志', async () => {
   const dir = makeDir();
   const lock = join(dir, 'stuck.lock');
-  const realRm = fs.rmSync;
+  // #444：接管改成 rename 搬走，这里就要卡在 rename 上 —— 桩打 rmSync 的话新实现根本不经过它，用例会假绿。
+  const realRename = fs.renameSync;
   const warn = console.warn;
   const lines = [];
   try {
     mkdirSync(lock);
     writeFileSync(join(lock, 'owner.json'), JSON.stringify({ pid: liveHolder.pid, at: new Date().toISOString() }));
     backdate(lock, 61_000);
-    // Windows 上别人还持着锁目录里的句柄时 rmSync 报 EPERM/EBUSY；ACL 只读同理。
-    fs.rmSync = (p, ...rest) => {
-      if (String(p) === lock) { const e = new Error('EPERM: operation not permitted, rmdir'); e.code = 'EPERM'; throw e; }
-      return realRm(p, ...rest);
+    // Windows 上别人还持着锁目录里的句柄时 rename 报 EPERM/EBUSY；ACL 只读同理。
+    fs.renameSync = (from, to, ...rest) => {
+      if (String(from) === lock) { const e = new Error('EPERM: operation not permitted, rename'); e.code = 'EPERM'; throw e; }
+      return realRename(from, to, ...rest);
     };
     console.warn = (...args) => { lines.push(args.join(' ')); };
     const started = Date.now();
     await assert.rejects(
       () => withFileLock(lock, () => 'never', { budgetMs: 300 }),
       (error) => {
-        assert.equal(error.code, 'LOCK_TIMEOUT', `删不掉必须被截止兜住，不许无限 RETRY：${error.code}`);
+        assert.equal(error.code, 'LOCK_TIMEOUT', `搬不走必须被截止兜住，不许无限 RETRY：${error.code}`);
         assert.equal(error.lockPath, lock);
         return true;
       },
@@ -301,9 +305,9 @@ test('②c 锁超龄但删不掉（句柄占用 / ACL 只读）→ 预算内抛 
     assert.ok(elapsed >= 280, `预算是下限（实际 ${elapsed}ms）`);
     assert.ok(elapsed < 2000, `必须在预算内放弃（实际 ${elapsed}ms）`);
     assert.equal(lines.filter((line) => line.includes('stale')).length, 0, '没清掉就不许打「已接管」');
-    assert.equal(fs.existsSync(lock), true, '删不掉的锁仍在盘上');
+    assert.equal(fs.existsSync(lock), true, '搬不走的锁仍在盘上');
   } finally {
-    fs.rmSync = realRm;
+    fs.renameSync = realRename;
     console.warn = warn;
     cleanup(dir);
   }
