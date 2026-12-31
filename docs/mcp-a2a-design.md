@@ -341,7 +341,8 @@ CONCERTO_HUB_TOKEN=<token> node scripts/concerto-hub-codex-register.mjs \
 
 ## 九、无宿主降级面（MCP 侧）
 
-#420 把 `OPS` 全表挂上了 hub 的 `/mcp`：Codex 侧 `tools/list` 从 7 条变成 7 + `OPS` 全表（#467 起 35 条），调 `code_op` 那批 op 不再回
+#420 把 `OPS` 全表挂上了 hub 的 `/mcp`：Codex 侧 `tools/list` 从 7 条变成 7 + `OPS` 全表（条数以 `lib/ops.js`
+的 `OPS` 表为准，别写字面数），调 `code_op` 那批 op 不再回
 「未知工具」。OPS 面由 `createHeadlessRun(workspaceRoot)`（`lib/mcp.js`）承接 —— 与 stdio 面同一个 run，`args.work`
 相对 hub 的 workspace 根解析（同 stdio 面的 `resolve(root, String(args.work))` 口径）；`work` 落在未授权目录时回
 `WORKSPACE_NOT_ALLOWED`，`args` 不是对象时回 `INVALID_ARGUMENTS`。

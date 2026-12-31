@@ -1,7 +1,8 @@
 // test/capability-probe.test.mjs —— A1b（#467）六条能力 probe + capabilities op 的机器判据。
 //
-// 覆盖：六条 probe 各一例、三条红线各一例（fail-closed / 单条抛错不拖垮整轮 / 超时上界）、
-// 取码优先级一例、无宿主可用性一例。
+// 15 例，覆盖：六条 probe 各一（`gh`/`ghAuth` 用假 runner，不依赖本机装没装 gh —— 缺 gh 的机器上也要能跑）、
+// ghAuth 的预算内退化（在生产路径 `probeAll` 里就拿到「已退化」，不是只直调能走）、
+// 能力键空间（probe 名 → CAP_KEYS 映射闭合）、三条红线各一例、取码优先级一例、无宿主可用性一例。
 // 红线用例的写法是「对结论断言」而不是「对实现断言」：把某条 probe 改成恒 ok:true、
 // 或把取码换成 `missing[0]`，对应用例必须红（红证见报告）。
 import { test } from 'node:test';
@@ -9,7 +10,8 @@ import assert from 'node:assert/strict';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  PROBE_KINDS, probeAll, probeDrainer, probeGit, probeMcpSurface, probeSandbox,
+  CAP_KEYS, GH_AUTH_BUDGET_SHARES, PROBE_CAP_KEY, PROBE_KINDS, PROBE_TIMEOUT_MS,
+  probeAll, probeDrainer, probeGh, probeGhAuth, probeGit, probeMcpSurface, probeSandbox,
   pickCapabilityCode, opsCapabilityView,
 } from '../lib/capability-probe.js';
 import { capabilitiesOp } from '../lib/tools-op.js';
@@ -22,6 +24,31 @@ const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const FULL_HOST = {
   agents: { get: () => null },
   subagents: { startActivation: () => {}, listDescendants: async () => [], sendMessage: async () => {} },
+};
+
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+
+/**
+ * 假 runner（替掉真 spawn）：按「命令 参数」给剧本，顺便记下每次调用的超时预算。
+ * 剧本值是回执或 `(opts) => 回执`；没有剧本就抛错 —— 免得测试静默走到真进程。
+ */
+function fakeRunner(script) {
+  const calls = [];
+  const runner = async (cmd, args, opts = {}) => {
+    const key = [cmd, ...args].join(' ');
+    calls.push({ key, timeoutMs: opts.timeoutMs });
+    const answer = script[key] ?? script[cmd];
+    if (!answer) throw new Error(`假 runner 没剧本：${key}`);
+    return typeof answer === 'function' ? answer(opts) : answer;
+  };
+  runner.calls = calls;
+  return runner;
+}
+
+/** 所有探针都「能跑」的剧本（gh 那条按需换成别的）。 */
+const HEALTHY = {
+  'git rev-parse --git-dir': { code: 0, out: '.git\n' },
+  'gh --version': { code: 0, out: 'gh version 2.60.0 (2025-01-01)\ngithub.com\n' },
 };
 
 test('#467 git probe 真起进程：本仓里 rev-parse 拿得到 git-dir', async () => {
@@ -47,10 +74,112 @@ test('#467 git probe：不是仓（退出码非 0 且说 not a git repository）
   }
 });
 
-test('#467 drainer probe：入队/投递回执不算唤醒，只有 started 才算', () => {
+test('#467 gh probe：gh 不存在 → CAPS_MISSING 且 detail 说原因；gh 在 → ok:true', async () => {
+  // 假 runner 而不是真装 gh：没装 gh 的机器上这条也得能跑，而且「装了」那一支不能被本机偶然性回答。
+  const missing = await probeGh({
+    runner: fakeRunner({ 'gh --version': { code: null, out: '', error: new Error('spawn gh ENOENT') } }),
+  });
+  assert.equal(missing.kind, 'gh');
+  assert.equal(missing.ok, false);
+  assert.equal(missing.code, 'CAPS_MISSING');
+  assert.match(missing.detail, /ENOENT/);
+
+  const present = await probeGh({ runner: fakeRunner(HEALTHY) });
+  assert.equal(present.ok, true, `gh 在应当通过：${JSON.stringify(present)}`);
+  assert.match(present.detail, /gh version/);
+});
+
+test('#467 ghAuth probe：auth status 退出码 0 → ok:true（真问 gh，不读配置/环境变量）', async () => {
+  const probe = await probeGhAuth({
+    runner: fakeRunner({ 'gh auth status': { code: 0, out: 'Logged in to github.com account x (keyring)\n' } }),
+  });
+  assert.equal(probe.ok, true);
+  assert.match(probe.detail, /Logged in/);
+  assert.doesNotMatch(probe.detail, /退化/, '没超时就不该报退化');
+});
+
+test('#467 ghAuth probe：auth status 超时 → 退到 auth token 并标「已退化」；token 也没有 → CAPS_MISSING', async () => {
+  const degradedRunner = fakeRunner({
+    'gh auth status': ({ timeoutMs }) => sleep(timeoutMs).then(() => ({ code: null, out: '', timedOut: true })),
+    'gh auth token': { code: 0, out: 'gho_fake_token\n' },
+  });
+  const degraded = await probeGhAuth({ runner: degradedRunner, timeoutMs: 200 });
+  assert.equal(degraded.ok, true, `超时应当退化成功而不是判死：${JSON.stringify(degraded)}`);
+  assert.match(degraded.detail, /已退化/, 'detail 必须写明这是退化结论，不能被读成「能推」');
+  assert.match(degraded.detail, /未联网校验/);
+  assert.deepEqual(degradedRunner.calls.map((call) => call.key), ['gh auth status', 'gh auth token']);
+
+  const noToken = await probeGhAuth({
+    runner: fakeRunner({
+      'gh auth status': ({ timeoutMs }) => sleep(timeoutMs).then(() => ({ code: null, out: '', timedOut: true })),
+      'gh auth token': { code: 1, out: 'no oauth token found\n' },
+    }),
+    timeoutMs: 200,
+  });
+  assert.equal(noToken.ok, false);
+  assert.equal(noToken.code, 'CAPS_MISSING');
+  assert.match(noToken.detail, /auth token 拿不到凭据/);
+});
+
+test('#467 ghAuth 的退化必须走生产路径：probeAll 里就能拿到「已退化」，且份额之和 < 1', async () => {
+  const shares = GH_AUTH_BUDGET_SHARES.status + GH_AUTH_BUDGET_SHARES.token;
+  assert.ok(shares < 1, `两段预算之和必须 < 1（外层定时器先注册），实际 ${shares}`);
+
+  // 模拟本机真实形状：auth status 卡满自己那段预算才超时，token 立刻回。
+  // 份额碰到 1 时外层 withTimeout 先触发 → 这条会变成 CAPS_MISSING「probe 超时」（红证见报告）。
+  const runner = fakeRunner({
+    ...HEALTHY,
+    'gh auth status': ({ timeoutMs }) => sleep(timeoutMs).then(() => ({ code: null, out: '', timedOut: true })),
+    'gh auth token': { code: 0, out: 'gho_fake_token\n' },
+  });
+  const started = Date.now();
+  const probes = await probeAll({ host: FULL_HOST, cwd: REPO, runner });
+  const elapsed = Date.now() - started;
+
+  assert.equal(probes.ghAuth.ok, true, `生产路径上退化必须可达：${JSON.stringify(probes.ghAuth)}`);
+  assert.match(probes.ghAuth.detail, /已退化/);
+  assert.ok(elapsed < PROBE_TIMEOUT_MS, `退化必须在单条预算内完成，实际 ${elapsed}ms ≥ ${PROBE_TIMEOUT_MS}ms`);
+});
+
+test('#467 能力键空间：probe 名 → CAP_KEYS 映射闭合，NEEDS 用设计键真能匹配', () => {
+  // 每条 probe 都在映射表里（新增 probe 忘了登记 → 这里红）。
+  for (const kind of PROBE_KINDS) {
+    assert.ok(Object.hasOwn(PROBE_CAP_KEY, kind), `${kind} 没在 PROBE_CAP_KEY 里登记`);
+  }
+  // 映射到的键必须在 CAP_KEYS 取值域内（null = 这条探的不是能力键）。
+  for (const key of Object.values(PROBE_CAP_KEY)) {
+    if (key === null) continue;
+    assert.ok(CAP_KEYS.includes(key), `${key} 不在 CAP_KEYS 里 —— 键名空间被现造了`);
+  }
+
+  const allOk = Object.fromEntries(PROBE_KINDS.map((kind) => [kind, { kind, ok: true }]));
+  // NEEDS 用设计键（A1c 的写法）：sandbox 挂了要算 host.subagents 缺席 → HOST_DEPS_MISSING。
+  const sandboxDown = { ...allOk, sandbox: { kind: 'sandbox', ok: false, code: 'CAPS_MISSING', detail: '宿主缺方法' } };
+  const view = opsCapabilityView(sandboxDown, ['dispatch'], { dispatch: ['host.subagents', 'git.write'] });
+  assert.equal(view.dispatch.ok, false);
+  assert.equal(view.dispatch.code, 'HOST_DEPS_MISSING', 'host.* 缺席必须是 HOST_DEPS_MISSING');
+  assert.match(view.dispatch.reason, /host\.subagents/);
+  assert.doesNotMatch(view.dispatch.reason, /git\.write/, '齐备的 git.write 不该被点名');
+
+  // gh 两条探针共同供给 gh.cli：ghAuth 挂了 gh.cli 就是挂（CAPS_MISSING，不是宿主缺项）。
+  const authDown = { ...allOk, ghAuth: { kind: 'ghAuth', ok: false, code: 'CAPS_MISSING', detail: '没登录' } };
+  const ghView = opsCapabilityView(authDown, ['pr'], { pr: ['gh.cli'] });
+  assert.equal(ghView.pr.code, 'CAPS_MISSING');
+  assert.match(ghView.pr.reason, /gh\.cli/);
+
+  // declare-only 键（今天没人造 probe：host.concerto/host.cancel/host.watcher/host.github）缺席即 fail-closed。
+  const declareOnly = opsCapabilityView(allOk, ['submit'], { submit: ['host.concerto'] });
+  assert.equal(declareOnly.submit.code, 'HOST_DEPS_MISSING');
+
+  // 全齐时放行，别把映射做成一堵墙。
+  assert.deepEqual(opsCapabilityView(allOk, ['pr'], { pr: ['gh.cli', 'git.write'] }).pr, { ok: true });
+});
+
+test('#467 drainer probe：入队/投递回执不算唤醒，只有 started 才算；没注入要标「未实测」', () => {
   const none = probeDrainer({});
   assert.equal(none.ok, false);
   assert.equal(none.code, 'NO_DRAINER');
+  assert.match(none.detail, /未实测/, '唯一生产调用点不注入 sent —— 报告里必须写清这不是实测结果');
 
   const queued = probeDrainer({ sent: { delivered: 'queued', code: 'NO_DRAINER' } });
   assert.equal(queued.ok, false, '进队列 ≠ 有人消费，这条正是自述骗人的源头');
@@ -118,11 +247,14 @@ test('#467 红线②单条抛异常不许拖垮整轮：坏的宿主只让 sandb
 
 test('#467 取码优先级：HOST_DEPS_MISSING > CAPS_MISSING > NO_DRAINER，不是 missing[0]', () => {
   // 顺序陷阱：missing[0] 是 drainer，但真有宿主缺项 → 必须是 HOST_DEPS_MISSING。
-  assert.equal(pickCapabilityCode(['drainer', 'gh', 'sandbox']), 'HOST_DEPS_MISSING');
-  assert.equal(pickCapabilityCode(['git', 'mcpSurface']), 'HOST_DEPS_MISSING');
+  assert.equal(pickCapabilityCode(['drainer', 'gh.cli', 'host.subagents']), 'HOST_DEPS_MISSING');
+  // probe 名也照样归一（`sandbox` → `host.subagents`）：按 probe 名传的老调用点不许被判成本机缺项。
+  assert.equal(pickCapabilityCode(['drainer', 'sandbox']), 'HOST_DEPS_MISSING');
+  // 归不到任何能力键的探针（`mcpSurface`）不能被吞掉 → 保守记 CAPS_MISSING。
+  assert.equal(pickCapabilityCode(['git.write', 'mcpSurface']), 'CAPS_MISSING');
   // 只有本机能力缺 → CAPS_MISSING（drainer 不是本机能力缺，它有自己的码）。
-  assert.equal(pickCapabilityCode(['drainer', 'git']), 'CAPS_MISSING');
-  assert.equal(pickCapabilityCode(['gh']), 'CAPS_MISSING');
+  assert.equal(pickCapabilityCode(['drainer', 'git.write']), 'CAPS_MISSING');
+  assert.equal(pickCapabilityCode(['gh.cli']), 'CAPS_MISSING');
   // 只剩 drainer → NO_DRAINER。
   assert.equal(pickCapabilityCode(['drainer']), 'NO_DRAINER');
   assert.equal(pickCapabilityCode([{ kind: 'drainer' }]), 'NO_DRAINER');
@@ -138,13 +270,13 @@ test('#467 逐 op 结论：NEEDS 空表全放行；注入需求表时真求交�
   assert.deepEqual(view.capabilities, { ok: true });
   assert.deepEqual(Object.keys(NEEDS), [], 'A1a 的 NEEDS 仍是空表：本单不碰它的语义');
 
-  // 注入假需求表：证明求交/取码这条链真接上了，而不是恒定 ok。
+  // 注入假需求表：证明求交/取码这条链真接上了，而不是恒定 ok（需求键沿用设计口径 `CAP_KEYS`）。
   const missingProbes = { ...probes, sandbox: { kind: 'sandbox', ok: false, code: 'CAPS_MISSING', detail: '无宿主' } };
-  const hard = opsCapabilityView(missingProbes, ['dispatch'], { dispatch: ['sandbox', 'git'] });
+  const hard = opsCapabilityView(missingProbes, ['dispatch'], { dispatch: ['host.subagents', 'git.write'] });
   assert.equal(hard.dispatch.ok, false);
   assert.equal(hard.dispatch.code, 'HOST_DEPS_MISSING', '宿主缺项优先级最高');
-  assert.match(hard.dispatch.reason, /缺能力：sandbox/);
-  assert.doesNotMatch(hard.dispatch.reason, /git/, '齐备的 git 不该出现在缺席清单里');
+  assert.match(hard.dispatch.reason, /缺能力：host\.subagents/);
+  assert.doesNotMatch(hard.dispatch.reason, /git\.write/, '齐备的 git.write 不该出现在缺席清单里');
 });
 
 test('#467 无宿主也要能回：capabilities op 自身不含宿主需求', async () => {
