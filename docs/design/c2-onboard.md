@@ -45,7 +45,7 @@
 |---|---|---|---|---|
 | 1 | **仓库目录是哪个** | 会话 cwd（`sessionCwd()`，`lib/web-server-panel.js:64`）+ `code_op repos` 的授权清单 | 能推断出**唯一**一个已授权 git 仓 → 不问；0 个或多个 → 必须问 | `code_op authorize dir=<abs>` 补授权；`code_op unauthorize dir=<abs>` 撤 |
 | 2 | **要不要连 GitHub** | `git remote -v` 里有没有 `origin`；**当前会话**的 GitHub 源是否已开 —— `loadSessionGithub` 先读 `.Concerto/sessions/<rootSid>/github.json`，没有才回退工作区级 `.Concerto/github.json`，两边都要 `enabled` 与 `repo` 同时为真（面板读的是同一条链） | 有 origin **且** 被显式要求提 PR → 才建议开 prMode；只有 remote 不等于要 PR | `code_op set prMode=false`（不带 id）回本地合并；`/concerto-watch github off` 断开源 |
-| 3 | **token 存不存** | **当前会话**是否已存 PAT —— `loadSessionToken` 先读 `.Concerto/sessions/<rootSid>/github-token`，没有才回退工作区级 `.Concerto/github-token`，任一存在即面板上的 `hasToken`（`lib/watcher-session.js:39-41`；回退链 `lib/concerto-github-config.js:76-80`；面板 `lib/web-server-panel.js:122-123`；`README.md:79`） | 已存在 → 不问，只显示「已存」；不存在且第 2 问答「要连」 → 问一次 | `/concerto-watch token off` 清除；建 PR 的凭据在 gh 自己那里，不在这些 token 文件里（`README.md:86`） |
+| 3 | **token 存不存** | **当前会话**是否已存 PAT —— `loadSessionToken` 先读 `.Concerto/sessions/<rootSid>/github-token`，没有才回退工作区级 `.Concerto/github-token`，任一存在即面板上的 `hasToken`（`lib/watcher-session.js:39-41`；回退链 `lib/concerto-github-config.js:76-80`；面板 `lib/web-server-panel.js:122-124`，两个 loader 在 `:122-123`、`hasToken` 在 `:124`；`README.md:79`） | 已存在 → 不问，只显示「已存」；不存在且第 2 问答「要连」 → 问一次 | `/concerto-watch token off` 清除；建 PR 的凭据在 gh 自己那里，不在这些 token 文件里（`README.md:86`） |
 | 4 | **串行还是并行** | 台账 `_meta.json` 的 `queue` 字段（`lib/concerto-store.js:1142`，与 `prMode` 同笔写 `_meta.json` `:1140-1147`），默认 `false` | 默认并行分叉，不问；用户说「一次只做一件」时置 `queue=true` | `code_op set queue=false`（不带 id） |
 | 5 | **测试命令是什么** | `package.json` 的 `scripts.test` 是否存在（本仓是 `node scripts/self-check-constraints.mjs && …`） | 存在 → 不问，测试闸就用它；合并目标与副本都没有 test 脚本 → `TEST_SKIPPED`（`lib/concerto-gates-merge.js:1248`） | 改 `package.json` 的 `scripts.test`；或显式 `skipTest=true`（留痕） |
 
@@ -62,13 +62,13 @@
 | 字段 | 谁产生 | 落在哪（文件:行） | 缺席时页面显示什么 |
 |---|---|---|---|
 | 单号 `id` | 备单/派单的规范化入口 | 台账一实体一文件 `.Concerto/issues/<id>.json`（`lib/concerto-store.js:186,421`） | 不会缺席（行的主键） |
-| 角色 `role`（worker / reviewer / auditor） | 派单记账（`recordLedger`） | `lib/concerto-dispatch-send.js:554`；派生视图缺省按 `worker`（`lib/concerto-live.js:81`） | 显示 `worker` 并标「台账未写 role」——**不要**用「没有 reviewerChildId」反推角色 |
+| 角色 `role`（worker / reviewer / auditor） | 派单记账（`recordLedger`，入参 `role` 缺省归一成 `worker`：`lib/concerto-dispatch-send.js:559`） | 取值链按序三段：① 台账 `role` —— **只在非元角色写**（`:581`；reviewer/auditor 明写「不改 childId/role/status」，`:556-558`）；② `reviewerChildId` / `auditorChildId` —— 元角色的工位指针（选择在 `:233` 的 `metaField`，`auditorChildId` 另在 `:582` 写；锁内 CAS 唯一写口 `setReviewerSlot`，`lib/review-preconditions.js:162`）；③ `sessionLog[].role` 兜底（`:574`，三拨会话流水，最近 10 条）。派生视图只读 ①（`lib/concerto-live.js:81` `String(i.role ?? 'worker')`），对审校/审计会话会误显示 `worker`，不能当角色真源 | 显示 `worker` 并标「三个来源都没写 role」。反向不成立：**没有** `reviewerChildId` 不能反推 worker（老台账本来就没这字段），**有**它才是 reviewer 的证据 |
 | 状态 `status` | `set` / 派单 / 结算 / 合并转 DONE | 台账 `status`；页面口径回退：`web/src/App.jsx:42-46`（空/PENDING 且有 `childId` 算进行中，否则待派） | `PENDING` 且无 `childId` → 「待派」；两者都空 → 「待派」，不显示空格子 |
 | 基线 sha | 建副本时记 `worktreeBaseSha`；审校区间起点记 `review.startedAtSha` | `lib/concerto-dispatch-send.js:608`；`lib/concerto-dispatch-run.js:115` | 「未记录基线」；**且不得声称已审校**——隔阂判区间要 `startedAtSha`，没有它就等于没有可核的审校范围 |
 | 已跑时长 | 结算端写 `startedAt` / `endedAt` | `runtime/jobs/<jobId>.json`（`lib/concerto-jobs.js:30-42`（`FIELDS` / 结算端 `SETTLE_OWNED` 含 `exitCode`），路径 `:47-53`） | 没有 job 文件 → 退回台账 `updatedAt` 并明确标「台账时间，不是执行时长」 |
 | 最后一个进度行 | 子会话自己 `set progress=` | `issue.progress`，只追加、保留最近 20 条（`lib/ops.js:70`） | 空数组 → 「子会话没报进度」，不补默认文案 |
 | 退出码 `exitCode` | 结算端（CLI 执行器有值；in-process 恒 `null`） | `lib/concerto-jobs.js:195`；字段语义见 `docs/collaboration.md:815` | `null` → 显示「in-process 无退出码」，**绝不显示 0** |
-| 失败原因 | 结算写 `issue.error` / 关单理由 `closedReason` | `lib/concerto-outcome.js:28`（closedReason）；`:101` 把「FAILED 但 error 全空白」判为缺口 `FAILED_UNWRITTEN` | FAILED 且 `error` 为空 → 直接显示那个缺口名，这是台账自述的「没写原因」，不是页面的错 |
+| 失败原因 | 结算写 `issue.error` / 关单理由 `closedReason` | `lib/concerto-outcome.js:28`（closedReason）；`:55` 把「FAILED 但 error 全空白」判为缺口 `FAILED_UNWRITTEN`（`:100-101` 是 `demo()` 里的 assert，不是判定点） | FAILED 且 `error` 为空 → 直接显示那个缺口名，这是台账自述的「没写原因」，不是页面的错 |
 | 报告正文 | 子会话结算回写 | 台账 `report`；页面解析见 `web/src/App.jsx:1023-1038` | 无报告 → FAILED 时显示「失败：<error>」，其余显示「还没有报告」 |
 | 仓库 / 写域 / 标签 | 备单规范化 | 台账行 + 请求期注入的 `__dir` / `repoName`（`lib/web-server-panel.js:127`） | 仓库名缺 → 用目录 basename（`lib/web-server-panel.js:120`） |
 
@@ -78,9 +78,9 @@
 
 ## 4. 谁是真源
 
-**真源 = 台账**：`.Concerto/issues/<id>.json`（一实体一文件）+ `.Concerto/issues/_meta.json`（序/版本/`queue`/`prMode`），写口是 `saveIssues`（`lib/concerto-store.js:186-187`、`:1140-1147`），跨进程锁是 `.Concerto/issues.json.lock`（`lib/concerto-store.js:11`）。
+**真源 = 台账**：`.Concerto/issues/<id>.json`（一实体一文件）+ `.Concerto/issues/_meta.json`（序/版本/`queue`/`prMode`），写口是 `mutateLedger`（`lib/concerto-store.js:1090`：实体差集落盘 `:1126-1133`、`_meta.json` `:1140-1147`，都在它内部；`issuesDirPath` / `metaPath`（`:186-187`）只是两个路径助手，不是写口）。整表写口 `saveIssues` 已在 #160 删除（`changelog.d/160.md:3`），全仓 `rg -n saveIssues lib/` 只剩注释。跨进程锁是 `.Concerto/issues.json.lock`（`lib/concerto-store.js:11`）。
 
-**派生 = `live.json`**：它是台账的一份物化视图，自己就带 `cacheKind: 'derived-cache'` 标记（`lib/concerto-live.js:21-23`；落盘 `<repo>/.Concerto/memory/live.json`，`:29-31`），只回答三个问题——谁在飞 / 等我拍什么 / 谁挂了（同文件头注释）。它**只有一处刷新点**：台账唯一写口 `saveIssues` 末尾调 `writeLive`（`lib/concerto-store.js:1149-1158`），所以派单/结算/失败三处不必各挂一次。它还是**可丢的**：文件不存在时 `readLive` 从台账现算一份（`lib/concerto-live.js:178`）——缓存丢了不影响正确性，这本身就是「它是缓存」的证明。
+**派生 = `live.json`**：它是台账的一份物化视图，自己就带 `cacheKind: 'derived-cache'` 标记（`lib/concerto-live.js:21-23`；落盘 `<repo>/.Concerto/memory/live.json`，`:29-31`），只回答三个问题——谁在飞 / 等我拍什么 / 谁挂了（同文件头注释）。它**只有一处刷新点**：台账唯一写口 `mutateLedger` 末尾调 `writeLive`（`lib/concerto-store.js:1149-1158`），所以派单/结算/失败三处不必各挂一次。它还是**可丢的**：文件不存在时 `readLive` 从台账现算一份（`lib/concerto-live.js:178`）——缓存丢了不影响正确性，这本身就是「它是缓存」的证明。
 
 **页面读的是台账，不是 `live.json`**：`/concerto/api/state` 对每个仓库现调 `loadIssues` 并把行摊平下发（`lib/web-server-panel.js:121,127,130`）。也就是说今天不存在「面板拿派生视图当数据源」这条错路。
 
@@ -88,9 +88,9 @@
 
 允许页面写**操作**（合并/中止/建 PR/改设置），但这些写一律经 op 落到台账：面板动作处理器 `lib/web-server-actions.js` 里没有任何 `live.json` 写路径（该文件提到 `live` 的 3 处都是 `liveAgent`，不是文件：`lib/web-server-actions.js:3,34,55`）。理由三条，都是机制层：
 
-1. `live.json` 是 `saveIssues` 的**产物**。旁路写它 = 制造第二真源，派生值与台账立刻分叉；
+1. `live.json` 是 `mutateLedger` 的**产物**。旁路写它 = 制造第二真源，派生值与台账立刻分叉；
 2. 旁路写绕过 `issues.json.lock`（`lib/concerto-store.js:11`），与「台账单写口」直接冲突；
-3. 它是**可丢缓存**，写它没有任何收益——下次 `saveIssues` 会被完整覆盖。
+3. 它是**可丢缓存**，写它没有任何收益——下次 `mutateLedger` 会被完整覆盖。
 
 ### 一条可机器判的溯源判据
 
@@ -100,6 +100,7 @@
 - 台账行 = `loadIssues(dir)` 返回的那条记录（`lib/concerto-store.js:421`）；
 - 注入白名单只有两个键，且只在唯一一处行构造点 `aggregated.push(...own.map((i) => ({ ...i, __dir: d, repoName: name })))`（`lib/web-server-panel.js:127`）产生。
 - 判法（静态、不跑页面）：这个文件里对 `aggregated` 的行构造只允许 `{...台账行, __dir, repoName}` 这一种形态；新增字段要么先进台账，要么进白名单——两者都改得可审。
+- 角色字段加一条：`role` 必须能在页面上点出取值链的**哪一段**给了值 —— 台账 `role` → `reviewerChildId` / `auditorChildId`（有它就是元角色）→ `sessionLog[].role` 兜底（第 3 节）。只读台账 `role` 的实现在这里算 FAIL：台账对审校/审计会话根本不写该字段，读出来只会是 `worker`，与「区分 worker/reviewer/auditor」的目的相反。
 - 更强的运行时版：拿 `/concerto/api/state` 的响应键集合与同目录 `loadIssues` 的键集合求差，差集必须等于 `{__dir, repoName}`。
 
 **推论**：状态、角色、基线 sha、进度、退出码都不是页面自造的值。卡片上任何无法溯源到「台账字段」或「运行时事实（`runtime/jobs/<jobId>.json`、`git` 现场）」的字段，先视为设计缺陷而不是展示细节。
@@ -111,7 +112,7 @@
 - **不做账号体系、不做多租户、不做权限分级**：单人本机优先。已有的人工放行权（`approve` 与 `skip*`）**只认根会话**，不得因为「引导方便」下放给任何 adapter（这是既有硬约束，不是本文新加）。
 - **不做远程台账**：台账是本机文件，跨机同步不在本设计里。
 - **不改 op 对外语义**：引导只是把既有 op 按正确顺序串起来，不新增语义；新增只读检查可以，新增写路径不行。
-- **页面不写派生文件**：见第 4 节；页面写 = op → 台账 → `saveIssues` → `writeLive`。
+- **页面不写派生文件**：见第 4 节；页面写 = op → 台账 → `mutateLedger` → `writeLive`。
 - **不做前端框架选型、不做 IDE 插件**：面板仍是 `web/` + `npm run build:web`（`README.md:21`）。
 - **不把 `live.json` 升级成真源**，也不给它加锁：它是缓存，锁的是台账。
 - **不在本单实现任何一条**：本文只写设计，实现按第 6 节的子单派。
@@ -126,7 +127,7 @@
 |---|---|---|
 | 引导每步都有「命令 + 错误码」 | 扫本文第 1 节的步骤：每个步骤块必须有代码块命令，且至少提一个全大写错误码 | `node scripts/self-check-constraints.mjs`（新判据落地前先人工对照，见子单 S2） |
 | 卡片字段全部可溯源 | 判据 `page-field-traceable`：页面字段 ⊆ 台账字段 ∪ 注入白名单（第 4 节） | 静态版：`rg -n "aggregated.push" lib/web-server-panel.js` 只看这一处行构造点 |
-| 文档坐标不悬空 | 已有的 `@gate:doc-line-ref-basis` / `doc-line-ref-targets`：本篇写的每个 `path:line` 必须能在声明的那棵树里读到、且不越界 | `node scripts/self-check-constraints.mjs`；`node lib/constraint-cli.mjs --help` |
+| 文档坐标不悬空 | 已有的 `@gate:doc-line-ref-basis` / `doc-line-ref-targets`：本篇写的每个 `path:line` 必须能在声明的那棵树里读到、且不越界 | `node scripts/self-check-constraints.mjs`；`printf '{"dir":"<副本>","base":"main","head":"HEAD"}' \| node lib/constraint-cli.mjs` |
 | 派生视图可丢 | 删掉 `live.json`，`readLive` 仍从台账给出同样三类（在飞/等你/挂了） | `node lib/concerto-live.js`（文件自带 demo，含 deriveLive 断言） |
 
 ### 6.2 机器判不了的（写清理由，不假装能判）
