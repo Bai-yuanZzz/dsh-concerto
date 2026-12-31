@@ -294,11 +294,21 @@ test('C13：findDshSessionLog 单命中逐字符不变，复数版顺序与旧�
   }
 });
 
-test('H8：两处 sessionIdOf 对两种形状口径一致；回执含 sid', () => {
+test('H8：两处 sessionIdOf 对两种形状口径一致；回执含 sid', async () => {
   const a = { session: { header: { id: 'S1' } }, id: 'A1' };
   const b = { id: 'A1' };
   assert.equal(wsSessionIdOf(a), 'S1');
   assert.equal(roleSessionIdOf(a), 'S1');
   assert.equal(wsSessionIdOf(b), 'A1');
   assert.equal(roleSessionIdOf(b), 'A1');
+  const home = makeHome();
+  const ws = mkdtempSync(join(tmpdir(), 'watermark-ws-'));
+  try {
+    const { run, agent } = toolFor(ws);
+    const report = String((await run(agent)).report ?? '');
+    assert.ok(report.includes('会话 S1'), '回执带 sid: ' + report);
+  } finally {
+    home.restore();
+    rmSync(ws, { recursive: true, force: true });
+  }
 });

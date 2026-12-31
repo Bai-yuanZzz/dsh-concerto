@@ -1,6 +1,7 @@
 # B1. rotate-watermark —— 会话水位：失忆风险的代理指标
 
 > 来源：`D:\DSH\concerto-design\B1-rotate-watermark.md` 原样落库（#474 实现准绳）；文中行号为主干基线实读值。
+> 行号按 main `ffaa9ef` 取（与本文基线一致，文中 `path:line` 坐标均以该树为准）。
 
 > 依赖：无（可与 A 线并行，写域不撞）。基线：主干 20017b7 之后，本文所列行号均本会话实读。
 > 与 A1/A4 的关系：水位**不是 need**（见 §2.4），只借 A4 的 `unproven` 口径表达「读不到」，不新增错误码。
