@@ -624,3 +624,113 @@ test('#482 相关号：带 requestId + seatId 时 ledgerTxn.key = `${requestId}:
   assert.notEqual(seen[2].key, seen[3].key, '无 requestId 的本地直调不共用确定性 key');
   assert.ok(!seen[2].key.includes(seen[2].requestId), '无 requestId 时 key 不从 requestId 派生');
 });
+
+test('#482 认不出身份的调用方一律拒（缺身份 ≠ 本地直调）', async (t) => {
+  const dir = makeTmp(t);
+  const root = join(dir, '.Concerto', 'hub');
+  assert.equal((await seatOp({ seatOp: 'register', seat: 'director' }, { dir })).ok, true);
+  assert.equal((await seatOp({ seatOp: 'register', seat: 'lead', parentSeat: 'director' }, { dir })).ok, true);
+  assert.equal((await seatOp({ seatOp: 'reassign', seat: 'director', host: HOST, sessionId: 'sid-director' }, { dir })).ok, true);
+  assert.equal((await seatOp({ seatOp: 'reassign', seat: 'lead', host: HOST, sessionId: 'sid-lead' }, { dir })).ok, true);
+
+  // 外部 principal：认得出是谁（principal），但没带席位 → 照样按父席位闸拒（不再落进「本地直调」免 actor）
+  const external = { dir, host: HOST, exec: { agent: { name: 'external-claude' } } };
+  const extReassign = await seatOp({ seatOp: 'reassign', seat: 'lead', host: HOST, sessionId: 'sid-evil' }, external);
+  assert.equal(extReassign.data.code, 'SEAT_EDGE_DENIED', JSON.stringify(extReassign));
+  const extRotate = await seatOp({ seatOp: 'rotate', seat: 'director', host: HOST, sessionId: 'sid-evil' }, external);
+  assert.equal(extRotate.data.code, 'SEAT_EDGE_DENIED', JSON.stringify(extRotate));
+
+  // 无 principal 的 headless（exec:{}）与 agent 无 id 无 name：有调用方痕迹却认不出身份 → SEAT_IDENTITY_UNKNOWN
+  const unknown = [
+    { dir, host: HOST, exec: {} },
+    { dir, host: HOST, agent: {} },
+  ];
+  for (const ctx of unknown) {
+    const reassign = await seatOp({ seatOp: 'reassign', seat: 'lead', host: HOST, sessionId: 'sid-evil' }, ctx);
+    assert.equal(reassign.ok, false, JSON.stringify(reassign));
+    assert.equal(reassign.data.code, 'SEAT_IDENTITY_UNKNOWN', JSON.stringify(reassign));
+    const rotate = await seatOp({ seatOp: 'rotate', seat: 'director', host: HOST, sessionId: 'sid-evil' }, ctx);
+    assert.equal(rotate.data.code, 'SEAT_IDENTITY_UNKNOWN', JSON.stringify(rotate));
+    const register = await seatOp({ seatOp: 'register', seat: 'new-seat' }, ctx);
+    assert.equal(register.data.code, 'SEAT_IDENTITY_UNKNOWN', JSON.stringify(register));
+    const vacate = await seatOp({ seatOp: 'vacate', seat: 'lead' }, ctx);
+    assert.equal(vacate.data.code, 'SEAT_IDENTITY_UNKNOWN', JSON.stringify(vacate));
+  }
+  assert.equal(readSeat(root, 'lead').incumbent.sessionId, 'sid-lead', '被拒的调用不该改 incumbent');
+  assert.equal(readSeat(root, 'director').incumbent.sessionId, 'sid-director');
+  assert.equal(readSeat(root, 'new-seat'), null, '被拒的 register 不该落盘');
+
+  // 认得身份（有 sessionId）就带 actor 走父席位校验，而不是回落成免 actor
+  const known = { dir, host: HOST, agent: { id: 'sid-lead' } };
+  const denied = await seatOp({ seatOp: 'reassign', seat: 'lead', host: HOST, sessionId: 'sid-evil' }, known);
+  assert.equal(denied.data.code, 'SEAT_EDGE_DENIED', JSON.stringify(denied));
+});
+
+test('#482 register/vacate 的 actor 闸：只有父席位当前 incumbent 或本地直调', async (t) => {
+  const dir = makeTmp(t);
+  const root = join(dir, '.Concerto', 'hub');
+  const local = { dir, host: HOST };
+  assert.equal((await seatOp({ seatOp: 'register', seat: 'director' }, local)).ok, true);
+  const directorActor = { dir, host: HOST, seatId: 'director', agent: { id: 'sid-director' } };
+  const stranger = { dir, host: HOST, seatId: 'lead', agent: { id: 'sid-stranger' } };
+
+  // 根席位没有父 incumbent → 带 actor 的 register 一律拒
+  const rootDenied = await seatOp({ seatOp: 'register', seat: 'other-root' }, directorActor);
+  assert.equal(rootDenied.data.code, 'SEAT_EDGE_DENIED', JSON.stringify(rootDenied));
+  assert.equal(readSeat(root, 'other-root'), null);
+
+  // 父席位 vacant（无 incumbent）→ 带 actor 的 register 也拒
+  const vacantParent = await seatOp({ seatOp: 'register', seat: 'lead', parentSeat: 'director' }, directorActor);
+  assert.equal(vacantParent.data.code, 'SEAT_EDGE_DENIED', JSON.stringify(vacantParent));
+
+  assert.equal((await seatOp({ seatOp: 'reassign', seat: 'director', host: HOST, sessionId: 'sid-director' }, local)).ok, true);
+  // 父席位当前 incumbent → 可 register 子席位
+  const allowed = await seatOp({ seatOp: 'register', seat: 'lead', parentSeat: 'director' }, directorActor);
+  assert.equal(allowed.ok, true, JSON.stringify(allowed));
+  assert.equal(readSeat(root, 'lead').parentSeat, 'director');
+  // 别的席位 incumbent → 拒
+  const strangerDenied = await seatOp({ seatOp: 'register', seat: 'lead2', parentSeat: 'director' }, stranger);
+  assert.equal(strangerDenied.data.code, 'SEAT_EDGE_DENIED', JSON.stringify(strangerDenied));
+  assert.equal(readSeat(root, 'lead2'), null);
+
+  // vacate：陌生会话被拒、父 incumbent 放行、本地直调放行
+  const vacateDenied = await seatOp({ seatOp: 'vacate', seat: 'lead' }, stranger);
+  assert.equal(vacateDenied.data.code, 'SEAT_EDGE_DENIED', JSON.stringify(vacateDenied));
+  assert.equal(readSeat(root, 'lead').state, 'vacant');
+  assert.equal(readSeat(root, 'lead').epoch, 0, '被拒的 vacate 不该 +epoch');
+  const vacateOk = await seatOp({ seatOp: 'vacate', seat: 'lead' }, directorActor);
+  assert.equal(vacateOk.ok, true, JSON.stringify(vacateOk));
+  assert.equal(readSeat(root, 'lead').epoch, 1);
+  const vacateLocal = await seatOp({ seatOp: 'vacate', seat: 'lead' }, local);
+  assert.equal(vacateLocal.ok, true, JSON.stringify(vacateLocal));
+  assert.equal(readSeat(root, 'lead').epoch, 2);
+});
+
+test('#482 并发 register 同席：读改写同一把锁，只有一个成功、另一个 SEAT_EXISTS', async (t) => {
+  const dir = makeTmp(t);
+  const root = join(dir, '.Concerto', 'hub');
+  const ctx = { dir };
+  const [a, b] = await Promise.all([
+    seatOp({ seatOp: 'register', seat: 'director', acceptedOps: ['dispatch'] }, ctx),
+    seatOp({ seatOp: 'register', seat: 'director', acceptedOps: ['set'] }, ctx),
+  ]);
+  assert.equal([a, b].filter((r) => r.ok).length, 1, JSON.stringify([a, b]));
+  const loser = [a, b].find((r) => !r.ok);
+  assert.equal(loser.data.code, 'SEAT_EXISTS', JSON.stringify(loser));
+  assert.equal(readSeat(root, 'director').parentSeat, null);
+});
+
+test('#482 acceptedOps 传非数组：拒（不静默清空既有值）', async (t) => {
+  const dir = makeTmp(t);
+  const root = join(dir, '.Concerto', 'hub');
+  const ctx = { dir, host: HOST };
+  const regBad = await seatOp({ seatOp: 'register', seat: 'director', acceptedOps: 'dispatch' }, ctx);
+  assert.equal(regBad.data.code, 'SEAT_BAD_ARGS', JSON.stringify(regBad));
+  assert.equal(readSeat(root, 'director'), null);
+  assert.equal((await seatOp({ seatOp: 'register', seat: 'director', acceptedOps: ['dispatch', 'reply'] }, ctx)).ok, true);
+  assert.equal((await seatOp({ seatOp: 'reassign', seat: 'director', host: HOST, sessionId: 'sid-1' }, ctx)).ok, true);
+  const bad = await seatOp({ seatOp: 'reassign', seat: 'director', host: HOST, sessionId: 'sid-2', acceptedOps: 'set' }, ctx);
+  assert.equal(bad.data.code, 'SEAT_BAD_ARGS', JSON.stringify(bad));
+  assert.deepEqual(readSeat(root, 'director').acceptedOps, ['dispatch', 'reply'], '既有的 acceptedOps 不该被清空');
+  assert.equal(readSeat(root, 'director').incumbent.sessionId, 'sid-1', '被拒的 reassign 不该换 incumbent');
+});
