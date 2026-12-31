@@ -212,21 +212,35 @@ test('#467 mcpSurface probe：真跑一次 initialize，看回不回 capabilitie
   assert.match(probe.detail, /tools/);
 });
 
-test('#467 红线①fail-closed + 红线③超时上界：探不到就是 ok:false + 明确 code', async () => {
+test('#467 红线①fail-closed + 红线③超时上界：超时就是 ok:false + 明确 code，整轮按预算有界', async () => {
+  // 注入一个永不返回的 runner：不管机器多快，起进程那三条都必然撞上预算。
+  // （旧写法用真 spawn + 1ms 上界是在赌挂钟：CI 机器快时 git 已跑完返回 ok:true，PR #158 红在这。）
+  const hang = () => new Promise(() => {});
+  const budget = 50;
   const started = Date.now();
-  // 1ms 上界：起进程那几条必然来不及返回 —— 必须折成 ok:false + code，而不是「没报错就算过」。
-  const probes = await probeAll({ host: null, cwd: REPO, timeoutMs: 1 });
+  const probes = await probeAll({ host: null, cwd: REPO, runner: hang, timeoutMs: budget });
   const elapsed = Date.now() - started;
-  assert.ok(elapsed < 5000, `整轮必须有界，实际 ${elapsed}ms`);
+
+  // 整轮上界 = 注入的预算 + 事件循环余量（六条并行，不该退化成 ROUND_TIMEOUT_MS）。
+  assert.ok(elapsed < budget + 500, `整轮必须有界（预算 ${budget}ms），实际 ${elapsed}ms`);
   for (const kind of PROBE_KINDS) {
     assert.ok(probes[kind], `缺 ${kind} 的结果`);
-    if (probes[kind].ok !== false) continue; // 进程内那几条 1ms 也来得及，别把它判成超时
-    assert.ok(probes[kind].code, `${kind} 失败必须带 code`);
+    if (probes[kind].ok === false) {
+      assert.ok(probes[kind].code, `${kind} 失败必须带 code（fail-closed）`);
+    }
   }
-  // 起进程的三条必然来不及：超时按 fail-closed 记账，而不是「没报错就算过」。
+  // 起进程的三条：超时按 fail-closed 记账，而不是「没报错就算过」。
   for (const kind of ['git', 'gh', 'ghAuth']) {
     assert.equal(probes[kind].ok, false, `${kind} 超时必须是 false：${JSON.stringify(probes[kind])}`);
+    assert.equal(probes[kind].code, 'CAPS_MISSING');
     assert.match(probes[kind].detail, /超时/);
+  }
+
+  // 反面：runner 立刻回，同样的预算内三条照样 ok:true —— 结论由结果决定，不由挂钟决定。
+  const fast = fakeRunner({ ...HEALTHY, 'gh auth status': { code: 0, out: 'Logged in to github.com account x\n' } });
+  const quick = await probeAll({ host: FULL_HOST, cwd: REPO, runner: fast, timeoutMs: budget });
+  for (const kind of ['git', 'gh', 'ghAuth']) {
+    assert.equal(quick[kind].ok, true, `立刻回就该通过：${JSON.stringify(quick[kind])}`);
   }
 });
 
