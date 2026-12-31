@@ -58,6 +58,22 @@ test('assertProbe：死探针（正控读数为 0）抛 INSTRUMENT_DEAD，不按
   assert.match(caught.message, /先修正控/);
 });
 
+// C2：嵌套调用 assertProbe → PROBE_REENTRANT（同一把进程级探针不许重入）。
+test('assertProbe：嵌套调用抛 PROBE_REENTRANT', async () => {
+  const { probe, bump } = fakeProbe();
+  let caught = null;
+  await assertProbe('outer', probe, {
+    control: async () => {
+      bump(1);
+      try {
+        await assertProbe('inner', probe, { control: () => bump(1), cases: [{ label: 'x', run: () => {}, expect: 0 }] });
+      } catch (error) { caught = error; }
+    },
+    cases: [{ label: '外层照常通过', run: () => {}, expect: 0 }],
+  });
+  assert.equal(caught?.code, 'PROBE_REENTRANT');
+});
+
 // C7：read() 不是数字（比如返回字符串 / 布尔）→ BAD_PROBE。
 test('assertProbe：read() 返回非数字抛 BAD_PROBE（只认计数，不认状态）', async () => {
   const bad = { reset: () => {}, read: () => '0' };

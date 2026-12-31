@@ -1,5 +1,6 @@
 # E2. 断言空转：「判据没生效」写成断言时没人验它真的在数
 
+> 行号按 main `ffaa9ef` 取（与本文基线一致，文中 `path:line` 坐标均以该树为准）。
 基线：主干 `20017b7`（2026-12-30）。上游：无（独立小项）。本文只做设计，不含实现。
 来源：`D:\DSH\concerto-design\E2-assert-probe.md`（#476 原样落地进仓，除本行来源注外逐字保留）。
 
@@ -12,7 +13,7 @@
 - `#433 ④`：为证明「缓存生效、没有多余 git 调用」，测试写了 `assert(gitSpawnCountNow() <= 2)`。而那个计数器只在模块内部的记忆化辅助里累加，被测函数**自己起的那几个子进程一个都没被计到** ⇒ 计数器恒为 0 ⇒ 断言恒真 ⇒ **空转通过**。`#445` 的实现者发现并把它改成「按 `runCommand` 出口计数」才暴露真实数字。
 - 这类断言的特殊危险：它不红、也不假装红，它**绿得毫无意义**，而且它保护的对象（性能/缓存/幂等）恰恰是回归时最难肉眼发现的。
 - 代码事实（基线 `20017b7` 实读，**病根今天还在**）：计数器仍定义在 `lib/concerto-worktree.js:25-29`（`let gitSpawnCount = 0`，只在模块内的 `noteSpawn` 自增，开关是 `spawnTraceOn()` 读 `CONCERTO_GIT_SPAWN_TRACE === '1'`），`lib/runner.js:85-86` 的 `spawn(...)` 完全没被计数——也就是说「按 `runCommand` 出口计数」这条修法在主干上看不到，模块内自增仍在，`#433 ④` 的病因是活的。
-- 同一个文件 `:1543-1553` 的 demo 已经在**手工**做正控（第一次调用取 `firstSpawns`、第二次取 `secondSpawns`，`secondSpawns !== 0` 才报「缓存没生效」），但它只 `console.log(firstSpawns)` —— 第一次到底起了几个进程**没有人断言**，计数器坏了照样绿。这正是本项要把它从「惯例」变成「入口唯一」的地方。
+- 同一个文件 `:1690-1700` 的 demo 已经在**手工**做正控（第一次调用取 `firstSpawns`、第二次取 `secondSpawns`，`secondSpawns !== 0` 才报「缓存没生效」），但它只 `console.log(firstSpawns)` —— 第一次到底起了几个进程**没有人断言**，计数器坏了照样绿。这正是本项要把它从「惯例」变成「入口唯一」的地方。
 - 归宿判定：这条注定是 `@nongate:` —— 判据引擎判不出「这个断言是否在测量它声称测量的东西」。所以机制必须落在**测试写法**与**审校问法**上，机器只能做「可疑清单」。
 
 ## 2. 方案
@@ -41,8 +42,8 @@ assertProbe(label, probe, { control, cases })
 
 ### 2.2 探针必须钉在真实出口
 
-- git/npm 类子进程的**唯一口径**是 `lib/runner.js` 的 `runCommand`（`:237` 起，`spawn(shell:false)`）。计数器在这里累加，导出 `probeSnapshot()`；`lib/concerto-worktree.js:32` 的 `gitSpawnCountNow()` 改成对它的**投影**（保留旧名字，不破坏调用点）。
-- 计数只在 `CONCERTO_GIT_SPAWN_TRACE` 存在时累加（现场已有这个 env：`lib/concerto-worktree.js:1525` 开、该 demo 的 `finally` 里 `delete process.env.CONCERTO_GIT_SPAWN_TRACE` 复原，说明它就是当开关用的）—— `assertProbe` 自己负责开关与复位，测试不用记。
+- git/npm 类子进程的**唯一口径**是 `lib/runner.js` 的 `runCommand`（`:61` 起，`spawn(shell:false)`）。计数器在这里累加，导出 `probeSnapshot()`；`lib/concerto-worktree.js:32` 的 `gitSpawnCountNow()` 改成对它的**投影**（保留旧名字，不破坏调用点）。
+- 计数只在 `CONCERTO_GIT_SPAWN_TRACE` 存在时累加（现场已有这个 env：`lib/concerto-worktree.js:1672` 开、该 demo 的 `finally` 里 `delete process.env.CONCERTO_GIT_SPAWN_TRACE` 复原，说明它就是当开关用的）—— `assertProbe` 自己负责开关与复位，测试不用记。
 - 会话派发那条链（`lib/concerto-hub.js:509 session_spawn`）不是 git，**不并进这个探针**；要测它另起一个 probe 实例（同 API）。一条链一个探针，混在一起就又会数不准。
 
 ### 2.3 机器只做「可疑清单」，不做判决
@@ -98,7 +99,7 @@ reviewer 任务书由插件铸（`lib/concerto-dispatch-prepare.js`），在第 
 可断言：C7。
 
 **H8 老测试没迁移，新规矩只对新代码生效**
-收口：`probeScan` 的 WARN 清单本身就是迁移清单；`#433 ④`/`#445` 两处现成用例（`lib/concerto-worktree.js:1543-1553`）第一批改。
+收口：`probeScan` 的 WARN 清单本身就是迁移清单；`#433 ④`/`#445` 两处现成用例（`lib/concerto-worktree.js:1690-1700`）第一批改。
 可断言：C8（该段落改为 `assertProbe` 且 control 读数 > 0）。
 
 ## 4. 要改 / 新增的文件
@@ -107,7 +108,7 @@ reviewer 任务书由插件铸（`lib/concerto-dispatch-prepare.js`），在第 
 |---|---|---|
 | `lib/test-probe.js` | 新增 | `assertProbe` + `INSTRUMENT_DEAD`/`PROBE_MISMATCH`/`PROBE_REENTRANT`/`BAD_PROBE` + 尾 `demo()`（含「死探针必抛」的反证） |
 | `lib/runner.js` | 改 | 计数器累加（受 `CONCERTO_GIT_SPAWN_TRACE` 控制）+ 导出 `probeSnapshot()`/`resetSpawnProbe()` |
-| `lib/concerto-worktree.js:32` | 改 | `gitSpawnCountNow()` 改为投影 `probeSnapshot()`；`:1543-1553` 的 demo 改用 `assertProbe`（control=第一次 `patchIdOf`） |
+| `lib/concerto-worktree.js:32` | 改 | `gitSpawnCountNow()` 改为投影 `probeSnapshot()`；`:1690-1700` 的 demo 改用 `assertProbe`（control=第一次 `patchIdOf`） |
 | `lib/tools-introspect.js:94` | 改 | `code_review` 增加 `probeScan`（WARN 级、最多 10 条、`assertProbe(` 豁免） |
 | `lib/concerto-dispatch-prepare.js` | 改 | reviewer 任务书第 13 问 + `PROBE-AUDIT:` 行要求 |
 | `lib/concerto-gates-merge.js` | 改 | 可选：审校报告 `PROBE-AUDIT: 无` 与 `probeScan` 有可疑并存时，合并回执附提示（不拒） |
