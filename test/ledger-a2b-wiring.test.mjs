@@ -94,7 +94,9 @@ test('5：二次 merge 意图两次不同 key 都走守卫，返回 ALREADY_MERG
       keys.push(ctx.ledgerTxn.key);
       const issue = await getIssue(ctx.dir, args.id);
       const res = await mergeWorkspace({
-        issue, dir: ctx.dir, runCommand: async () => ({ code: 0, stdout: '', stderr: '' }),
+        issue, dir: ctx.dir,
+        // gate: safe 这一单是已落地的 DONE（ALREADY_MERGED 在跑任何 git 之前就返回），故意不跑命令
+        runCommand: async () => ({ code: 0, stdout: '', stderr: '' }),
       });
       return { ok: res.ok !== false, text: res.reason ?? '', ...(res.code ? { data: { code: res.code } } : {}) };
     });
