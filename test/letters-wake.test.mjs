@@ -122,6 +122,10 @@ test('⑤ sid 拿不到：静默跳过且下一轮照判', async () => {
     f.parentOf({});
     await tick();
     assert.equal(f.calls.length, 0, 'sid 缺失不应投递');
+    // #469：解析不出 sid 现在回 { ok:false, error }（不再是 null 静默跳过），tick 按失败退避；
+    // 冷却过后（等价于清零）仍照常投。
+    const entry = f.poll.WATCHERS.values().next().value;
+    entry.letterBackoffUntil = 0;
     f.parentOf(PARENT);
     await tick();
     assert.equal(f.calls.length, 1, 'sid 恢复后下一轮应照常投');
@@ -133,6 +137,11 @@ test('⑤ promptText 抛错：不打断轮询，下一轮仍尝试投递', async
     letter(f.root);
     const tick = await f.start();
     await tick();
+    // #469：抛错出口回 { ok:false, error }（落 deliver-failures.jsonl），tick 按失败退避；
+    // 清零冷却等价于退避到点，下一轮照常重试。
+    const entry = f.poll.WATCHERS.values().next().value;
+    assert.equal(f.calls.length, 1);
+    entry.letterBackoffUntil = 0;
     await tick();
     assert.equal(f.calls.length, 2, '抛错若冲出 try/catch，entry.busy 会卡住第二轮');
   });

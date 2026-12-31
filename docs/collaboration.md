@@ -836,6 +836,7 @@ node scripts/migrate-issues-to-github.mjs --work <仓库根> --json             
 
 - `.Concerto/attention/events.jsonl`：一行一条 `{id, at, kind, subject, severity, reason}`，只追加。
 - `.Concerto/attention/acks.jsonl`：一行一条 `{id, state:'delivered'|'silent', at}`，标记「已喊过 / 已静默」。
+- `.Concerto/attention/seen.jsonl`（#469）：PR 状态事实的基线，一行一条 `{key, at}`；key 是 `pr-state:<repo>#<号>:<merged|closed>` 或 `pr-ci:<repo>#<号>:<sha>` —— 同一 PR 同一状态（或同一 sha 的 CI 红）只喊一次，重启后读回磁盘不重喊。
 - 读侧只认 24 小时内的事件（文件不轮转，见 `lib/concerto-attention.js` 的 `ponytail:` 说明）。
 
 id 就是去重规则：`<kind>:<subject>:<10 分钟窗口>:<reason 摘要>`。
@@ -843,23 +844,25 @@ id 就是去重规则：`<kind>:<subject>:<10 分钟窗口>:<reason 摘要>`。
 - 同一 subject 同一状态在窗口内反复 raise → id 相同 → 只留一行，也只喊一次（喊过就进 acks，同一 id 不再进 pending）。
 - 状态变了（reason 变了）→ id 变了 → 这是新事实，允许再喊一声。所以「喊过且状态没变不喊第二次」与「状态变了要报」是同一个机制的两半。
 
-五类固定枚举，不做通用事件总线：
+六类固定枚举，不做通用事件总线：
 
 | kind | 默认 severity | 抛点 | 状态 |
 | --- | --- | --- | --- |
 | `issue-failed` | high | `lib/concerto-dispatch-land.js` 的 `settleIssue`（`finalStatus === 'FAILED'`） | 已接 |
 | `review-failed` | high | `lib/concerto-review-record.js` 的 `recordReview`（`verdict === 'FAIL'`）—— 单个抛点覆盖 settle 与 set 两条路 | 已接 |
 | `merge-queue-nonempty` | low | `lib/tools-merge.js` 的 `action=pending` 非空分支 | 已接 |
-| `ci-failed` | low | 拿不到 CI 结论 | 留空，不接 |
+| `ci-failed` | high | `lib/concerto-forge-watch.js` 的 `processSnapshot`（`checksRollup === 'failure'`）—— 只认本单绑定的 PR（repo slug + 号对得上），按 commit sha 去重 | 已接（#469） |
 | `gate-unverified` | low | 判据闸判不了时 | 枚举留位，暂不接 |
+| `pr-merged` | low | `lib/concerto-forge-watch.js` 的 `processSnapshot`（PR 收敛到 merged/closed）—— 只认本单绑定的 PR，状态翻转一次一喊 | 已接（#469） |
 
 三个动作（都不新开进程、不新写投递通道）：
 
 - **喊**：`lib/watcher-poll.js` 的 tick 尾部（与 #431 的依赖唤醒同一位置）。**一个 tick 最多喊一次**：有 high 就只喊 high（立刻），没 high 才轮到低频摘要（10 分钟一次，与静默窗口同一个常量）。投递复用轮询器现成的 `deliver`（失败按 tickMs 退避，不做重试风暴，失败的**不 markDelivered**）。
+- **PR 喊的边界（#469）**：`lib/concerto-forge-watch.js` 的 raise 只在本工作区台账能对上这条 PR（`prUrl` 的 repo slug + 号）时发生，别的仓或他人 PR 的快照只忽略、不写事件；`watch` 关闭且 GitHub 未绑定时不写假事件；没有 director 会话（`parent.id` 为空）时轮询器不启动，事件留在 pending 走注入兜底。
 - **兜底**：`lib/preset.js` 的动态注入段。`attentionSectionText` 非空才出现，所以「没 pending 时整段不存在」；任意一次会话起来都会重报一次，直到投递成功或该事件被静默。
 - **静默**：没有对应的 op（`markSilent` 只是库函数，操作者调不到）。可执行的两条出路：在 `.Concerto/attention/acks.jsonl` 追加一行 `{"id":"<events.jsonl 里那条 id>","state":"silent"}`，或什么都不做 —— 读侧只认 24 小时内的事件，过期后自然不再进 pending。
 
-失败语义（这一层自己不能成为新的失败点）：`raiseAttention` 永不抛，抛点在结算/审校/合并的收尾里，挡住正事比漏报更糟；读坏了当空（坏行跳过、不删文件）。测试见 `test/attention.test.mjs`。
+失败语义（这一层自己不能成为新的失败点）：`raiseAttention` 永不抛，抛点在结算/审校/合并的收尾里，挡住正事比漏报更糟；读坏了当空（坏行跳过、不删文件）。测试见 `test/attention.test.mjs` 与 `test/attention-delivery.test.mjs`（投递 / 去重 / 反证 / 无会话兜底）。
 
 ## 17. 合并留痕：issue.touches（#456）
 
