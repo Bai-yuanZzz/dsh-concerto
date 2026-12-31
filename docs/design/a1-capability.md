@@ -22,7 +22,7 @@
 |---|---|---|---|---|
 | `CAPS_MISSING` | `lib/adapters/index.js:46` `checkCaps()` | 手写 `caps` 常量（`lib/adapters/dsh.js:14`、`lib/adapters/cli.js:16`） | `lib/concerto-dispatch-caps.js:34` `requiredCapsFor()` → 派单前拦 | 只在**派单**这一条路上接线，且只拦「起会话」；op 执行期完全不问 |
 | `HOST_DEPS_MISSING` | `lib/mcp.js:187-188`（正则回填） | 错误文案里出现 `is not a function` | `docs/mcp-a2a-design.md:342` §九 表 + `test/concerto-hub.test.mjs:1316` `OPS_NO_HOST` | 事后认亲，不是事前判断；依赖名单没有维护点 |
-| `NO_DRAINER` | `lib/concerto-hub.js:963` | 适配器 `send()` 自报 `delivered:'queued'` | `lib/concerto-hub.js:601` `awakened = res?.delivered === 'started'` | 由**被观测方**换口径得来；它自身没有实测能力（见 1.3） |
+| `NO_DRAINER` | `lib/concerto-hub.js:967` | 适配器 `send()` 自报 `delivered:'queued'` | `lib/concerto-hub.js:601` `awakened = res?.delivered === 'started'` | 由**被观测方**换口径得来；它自身没有实测能力（见 1.3） |
 | `unknown`（probe） | `lib/concerto-hub.js:476` | `adapterMap[kind].probe` 存不存在 | 会话台账、`poke` 门铃 | 查不到就静默 unknown，不点名缺什么；且 `kind` 的语义是「怎么唤醒会话」，被当成了「宿主有什么」 |
 | `unknown`（身份） | `lib/concerto-review-identity.js:50` | 会话头 `parentSession == null && origin !== 'subagent'` | 审校/审计/approve/skip 写入门 | 这是**该**判 unknown 的一处：没有身份就没有授权，fail closed 是正确方向 |
 
@@ -89,7 +89,7 @@ if (out?.ok === false && !out.data?.code && /\bis not a function\b/.test(String(
 |---|---|---|
 | `lib/concerto-dispatch-caps.js:13` | 执行器没 `caps`，`adapter ?? kind` 也查不到 → 返回 `null` | 派单放行，`CAPS_MISSING` 不出现；注释原文（`:8`）「未知 ≠ 缺能力：不替它编一张表，也就放行」 |
 | `lib/concerto-hub.js:476` | `adapterMap[kind]` 没有 `probe` → `{ state:'unknown' }` | 会话台账显示 `unknown`，`poke` 不动（`:576`），但没人知道缺的是 `probe` 还是 `threadId` |
-| `lib/executor.js:263` | `SANDBOX_MODES` 不含传入档位（未钉）→ `false` | 合并闸按「不拦子进程」处理（`:1301` 只认 `=== true`），fail closed 成立，但「没钉住」与「钉住了且不拦」在台账上长得一样 |
+| `lib/executor.js:263` | `SANDBOX_MODES` 不含传入档位（未钉）→ `false` | 合并闸按「不拦子进程」处理（`lib/concerto-gates-merge.js:1301` 的 `spawnBlocked` 只认 `=== true`），fail closed 成立，但「没钉住」与「钉住了且不拦」在台账上长得一样 |
 
 第一处的放行有正当理由（软能力，缺了不拒，用户已拍板方案 B，见 `lib/concerto-dispatch-caps.js:23` 的注释）；第三处的 fail closed 也正确。**需要改的只有第二处**：`unknown` 必须带 `missing` 名单 —— 缺 `probe` 就写 `missing:['probe']`，缺 `threadId` 就写 `missing:['threadId']`，两者用同一个形状表达，和 `checkCaps` 的 `missing` 对齐。
 
@@ -353,7 +353,7 @@ backlog 的验收要求是 `OP_DEGRADED { missing: ['drainer'] }`。**不采用 
 
 `capabilities` op（第 6.3 节）的返回里把 `missing` 与 `unprobed` 一起报，backlog 要的那条验收读的是它，而不是要 `run()` 换码。
 
-**多条缺项同时出现时怎么取 `code`（`pr` 的 `['gh.cli','host.github','git.write']` 三项全缺就是这种情形）**：按 `HOST_DEPS_MISSING` > `CAPS_MISSING` > `NO_DRAINER` 取第一个命中的。理由只有一条 —— **先用既有码**：按 `code` 分支的既有调用方（`test/concerto-hub.test.mjs:1316` 那张表、`lib/mcp.js:204` 的审计留痕）全按老词表写，这样 `autoMerge`/`publish`/`pr` 的对外码与今天一致。不许改成「取 `missing[0]`」：那等于让 `NEEDS` 的书写顺序决定对外契约，实现者调一次数组顺序就静默改一次码。
+**多条缺项同时出现时怎么取 `code`（`pr` 的 `['gh.cli','host.github','git.write']` 三项全缺就是这种情形）**：按 `HOST_DEPS_MISSING` > `CAPS_MISSING` > `NO_DRAINER` 取第一个命中的。理由只有一条 —— **先用既有码**：按 `code` 分支的既有调用方（`test/concerto-hub.test.mjs:1316` 那张表、`lib/mcp.js:204` 的审计留痕）全按老词表写，这样 `autoMerge`/`publish` 的对外码与今天一致。**唯一的例外是 `pr`**：它今天在空工作区回 `NOT_A_REPO`（`test/concerto-hub.test.mjs:1333`），而它的三个 need 全缺、按本段优先级会落 `HOST_DEPS_MISSING` —— 这是**本节优先级规则下唯一一处有意换码**，别当成「零变化」读（另一处换码 `merge` 不来自本规则，来自「今天它在 `NO_ISSUE` 就返回、A1c 后是前置拒」，见 A1c 验收）。不许改成「取 `missing[0]`」：那等于让 `NEEDS` 的书写顺序决定对外契约，实现者调一次数组顺序就静默改一次码。
 
 **fail-closed 方向**：`unprobed` 非空即拒（`ok:false`）。今天 `lib/concerto-dispatch-caps.js:13` 的「未知放行」是**派单侧**的语义（软能力，用户拍板），**执行侧**不能沿用 —— 执行侧放行意味着「不知道能不能跑也去跑」，跑一半写坏磁盘的空间比派单大。两者的差别写进代码注释，免得后人以为两处不一致是 bug。
 
@@ -669,7 +669,7 @@ capability 层要做的事只有一件：**保证自己的能力机制不会被�
 - 根源：今天「哪条 op 依赖宿主」这件事的真源是**实现代码**；`NEEDS` 是把实现代码重写一遍成声明。两份拷贝必然漂移，而且漂移方向永远对闸有利（漏填 = 放行）。
 - 表面补丁：靠人在 review 里看一眼。→ 已经证明不够（`lib/mcp.js:187` 的正则就是「靠人记着」的产物）。
 - 机制层收口：2.6 的第 3 条不变量（覆盖性）+ A1c 的 `data.source` 标注。前者把「无宿主表」与 `NEEDS` 焊死，后者让「前置拒绝」与「事后回填」在留痕里长得不一样 —— 一旦某条 op 长期只出现 `source:'posthoc'`，说明它的 `NEEDS` 漏了，这是可以**查询**的（`runtime/ops-*.jsonl` 里 `grep posthoc`）。
-- 可断言验收：A1c 合入后，在 hub 上跑一遍全表，**7 条 `HOST_DEPS_MISSING` 全部是 `source:'precheck'`**，`posthoc` 计数为 0。这条比「表填对了」强：它测的是机制有没有生效。
+- 可断言验收：A1c 合入后，在 hub 上跑一遍全表，**8 条 `HOST_DEPS_MISSING`（今天 7 条原码 + A1c 换码进来的 `pr`）全部是 `source:'precheck'`**，`posthoc` 计数为 0。这条比「表填对了」强：它测的是机制有没有生效。
 
 **H3：`DECLARE_ONLY` 会缓慢膨胀成垃圾桶。**
 
@@ -729,11 +729,11 @@ capability 层要做的事只有一件：**保证自己的能力机制不会被�
 | `submit` | `HOST_DEPS_MISSING`（跑一半才发现） | `host.concerto` 经通道 → 真跑 | 全可用 |
 | `dispatch` | `HOST_DEPS_MISSING` | `host.concerto` + `host.subagents` → 真跑 | 全可用 |
 | `pending` `issues` `jobs` `plan` `set` `regress` `repos` `messenger` `rule` `authorize` `unauthorize` `openItems` | `ok:true` | 不变 | 全可用（零需求；`messenger` 的唤醒半与 `rule` 的 `add` 分支是半条需求例外，见 1.8 表注与 2.7 纪律 6） |
-| `merge` `mergeStatus` | `NO_ISSUE`（空工作区）—— 真仓里要 `git.write` + 审校票 | 同左 | 全可用（`file` + 台账，本来就不需要宿主） |
+| `merge` `mergeStatus` | `NO_ISSUE`（空工作区；A1c 后 `merge` 前置拒为 `CAPS_MISSING`，换码见 2.5 与 A1c 验收）—— 真仓里要 `git.write` + 审校票 | 同左 | 全可用（`file` + 台账，本来就不需要宿主） |
 | `cancel` | `HOST_DEPS_MISSING`（`host.cancel`） | 经通道 → 真跑 | 全可用 |
 | `unmark` | `ok:false, code:null` | 不变（它没有 code 是既有缺陷，与能力层无关，见 6.5） | 需单独修码 |
 | `promote` | `NOT_CANDIDATE` | 不变 | 全可用 |
-| `pr` | `NOT_A_REPO`（空工作区）→ 真仓里撞 `host.github` | `host.github` 经通道 → 真跑 | 全可用 |
+| `pr` | `NOT_A_REPO`（空工作区；A1c 后前置拒为 `HOST_DEPS_MISSING`，换码见 2.5 与 A1c 验收）→ 真仓里撞 `host.github` | `host.github` 经通道 → 真跑 | 全可用 |
 | `autoMerge` `publish` `linkRemote` | `HOST_DEPS_MISSING` | 同上 | 全可用 |
 | `watch` | `HOST_DEPS_MISSING`（`host.watcher`） | 经通道 → 真跑 | 全可用 |
 | `bindAssignments` | `UNAVAILABLE`（没有 botharness 服务） | 不变（这是外部服务的可用性，不是宿主能力） | 按服务 |
@@ -781,10 +781,10 @@ if (!adapter || typeof adapter.probe !== 'function') {
 | M2 | 空 `need` 不调 probe | 同上，probe 替身用计数器 | 计数 0，`ok:true` |
 | M3 | 键封闭性 | `node lib/capabilities.js`（demo 自检） | 退出 0；`NEEDS` 键 ⊆ `CAP_KEYS`；每个 `CAP_KEYS` 键有 probe 或在 `DECLARE_ONLY` 里 |
 | M4 | op 存在性 | 同上 | `Object.keys(NEEDS)` 每一项都在 `OPS`（27 个名字，见 `lib/ops.js:149`）里 |
-| M5 | 覆盖性（无宿主表 ↔ 需求表焊死） | `test/capabilities.test.mjs` 读 `test/fixtures/ops-no-host.mjs` | `OPS_NO_HOST` 里 code 为 `HOST_DEPS_MISSING` 的 7 条 op，`NEEDS` 都有且非空 |
+| M5 | 覆盖性（无宿主表 ↔ 需求表焊死） | `test/capabilities.test.mjs` 读 `test/fixtures/ops-no-host.mjs` | `OPS_NO_HOST` 里 code 为 `HOST_DEPS_MISSING` 的每条 op（今天 7 条；A1c 后 `pr` 换码进来，共 8 条），`NEEDS` 都有且非空 |
 | M6 | 闸真的插在 `run()` 里，且不执行 impl | 注册一个计数器 impl，need 一条必缺的键 | impl 计数 0；返回 `ok:false` + `code` + `data.capabilities.missing` |
 | M7 | 全部入口都受保护 | `test/capabilities-entry.test.mjs`：`lib/tools-op.js:254`、`lib/mcp.js:183`、`lib/web-server-actions.js:176` 三条路径各跑一次必缺的 op | 三条都返回同一个 `code`，且 impl 一次都没执行 |
-| M8 | 降级码没有重命名 | 读 `test/fixtures/ops-no-host.mjs` 与 `docs/mcp-a2a-design.md:342` §九 表 | 27 条 op 的 `code` 集合与今天完全相同（`HOST_DEPS_MISSING`/`NO_ISSUE`/`NOT_A_REPO`/`NOT_CANDIDATE`/`UNAVAILABLE`/`USER_ONLY`/`null`），只多一个 `CAPS_UNPROBED` 且它不出现在这张表里 |
+| M8 | 降级码没有重命名（两句分开断言，别合成一句） | 读 `test/fixtures/ops-no-host.mjs` 与 `docs/mcp-a2a-design.md:342` §九 表 | ①**除 `merge`/`pr` 两条外**，其余 25 条 op 的 `code` 与今天完全一致（`HOST_DEPS_MISSING`/`NO_ISSUE`/`NOT_CANDIDATE`/`UNAVAILABLE`/`USER_ONLY`/`null`），只多一个 `CAPS_UNPROBED` 且它不出现在这张表里；②`merge` 由 `NO_ISSUE` 变 `CAPS_MISSING`、`pr` 由 `NOT_A_REPO` 变 `HOST_DEPS_MISSING` —— 这两条是 A1c 的**有意换码**，在 A1c 验收（§7）里有专项断言，不在本条①的范围内 |
 
 ### 6.2 机器判：probe 五条 + 一条
 
@@ -927,7 +927,7 @@ assert.equal(resolveCapabilities({ op: 'session_send', need: ['drainer'], provid
 - **写域**：`lib/capabilities.js`、`test/fixtures/ops-no-host.mjs`、`test/concerto-hub.test.mjs`、`test/capabilities.test.mjs`、`docs/mcp-a2a-design.md`、`docs/design-backlog.md`、`changelog.d/**`
 - **做什么**：给 `submit`/`dispatch`/`cancel`/`merge`/`pr`/`autoMerge`/`publish`/`linkRemote`/`watch` **九条**填 `NEEDS`（照抄 2.7 的表；表里 `[]` 的 18 条一律空）；M5 覆盖性断言落地；§九 表加一列 `needs`；backlog 的 A1 条目改成「已出设计（docs/design/a1-capability.md），实现见 A1a/A1b/A1c」。
 - **不做**：不动任何 probe，不动求交规则。
-- **验收**：`node --test test/concerto-hub.test.mjs`（27 条 op 的 code 与今天一致 —— 但断言要分两类写，别合成一句：被 `NEEDS` 前置拒的 9 条里**只有 7 条原码不变**，`submit`/`dispatch`/`cancel`/`autoMerge`/`publish`/`linkRemote`/`watch` 今天就是 `HOST_DEPS_MISSING`，前置拒后仍是它，只是从 `posthoc` 变 `precheck`；另 2 条今天拿的不是这个码，前置拒后按 2.5 的映射与优先级**换码** —— `merge`（空工作区 `NO_ISSUE` → 缺 `git.write` → `CAPS_MISSING`）、`pr`（空工作区 `NOT_A_REPO` → 三个 need 全缺，`host.*` 优先 → `HOST_DEPS_MISSING`）。测试断言要加 `data.source` 一项）；真跑一律 `npm test`（`test/helpers/coordinate-home.mjs` 里设 `DSH_TEST_GUARD` / `DSH_COORDINATE_DIR` 做隔离），裸跑 `node --test` 会抹生产 marks。
+- **验收**：`node --test test/concerto-hub.test.mjs`（27 条 op 的 code 断言要**分两类写，别合成一句「与今天一致」**：被 `NEEDS` 前置拒的 9 条里**只有 7 条原码不变**，`submit`/`dispatch`/`cancel`/`autoMerge`/`publish`/`linkRemote`/`watch` 今天就是 `HOST_DEPS_MISSING`，前置拒后仍是它，只是从 `posthoc` 变 `precheck`；另 2 条今天拿的不是这个码，前置拒后按 2.5 的映射与优先级**换码** —— `merge`（空工作区 `NO_ISSUE` → 缺 `git.write` → `CAPS_MISSING`）、`pr`（空工作区 `NOT_A_REPO` → 三个 need 全缺，`host.*` 优先 → `HOST_DEPS_MISSING`）。测试断言要加 `data.source` 一项）；真跑一律 `npm test`（`test/helpers/coordinate-home.mjs` 里设 `DSH_TEST_GUARD` / `DSH_COORDINATE_DIR` 做隔离），裸跑 `node --test` 会抹生产 marks。
 - **不做会坏什么**：机制齐全但一条 op 都没声明需求，闸永远放行 —— 这是这类「元数据驱动」设计的典型死法（架子搭好，表永远空）。
 
 三单顺序不可调换：A1b 需要在 A1a 的 `provides` 形状上挂 probe；A1c 的覆盖性断言需要 A1b 的 `capabilities` op 才能观测。
