@@ -384,6 +384,7 @@ CONCERTO_HUB_TOKEN=<token> node scripts/concerto-hub-codex-register.mjs \
 | `openItemVerify` | fail | `USER_ONLY` | — | — | **是**：面板令牌只有 Concerto 面板页面拿得到 |
 | `openItemClear` | fail | `USER_ONLY` | — | — | **是**：同 `openItemVerify` |
 | `capabilities` | ok | `—` | — | — | 否（只读实测，本身不含宿主需求；hub 侧 `probes.sandbox` 仍如实记 false）|
+| `seat` | ok | `—` | — | — | 否（本地席位文件 `<work>/.Concerto/hub/seats`，不依赖宿主）|
 
 读法：
 

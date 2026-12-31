@@ -243,7 +243,8 @@ test('13：idempotencyKey 只在 lib/ops.js 以 randomUUID 生成，不按 args 
       if (derivePattern.test(line)) derived.push(`lib/${name}:${index + 1}: ${line.trim()}`);
     });
   }
-  assert.deepEqual(randomKeyUsers, ['lib/ops.js:484'], `请求级幂等键只允许在 ops.js 生成：${randomKeyUsers.join(', ')}`);
+  // #482：ledgerTxn.key 在有 requestId + seatId 时确定性派生（§2.5），生成点仍在 ops.js，只是行号随 run() 挪了。
+  assert.deepEqual(randomKeyUsers, ['lib/ops.js:507'], `请求级幂等键只允许在 ops.js 生成：${randomKeyUsers.join(', ')}`);
   assert.deepEqual(derived, [], `idempotencyKey 不允许按 args 派生：\n${derived.join('\n')}`);
   const ops = readFileSync(join(libDir, 'ops.js'), 'utf8');
   assert.match(ops, /key:\s*randomUUID\(\), n: 0,/);
