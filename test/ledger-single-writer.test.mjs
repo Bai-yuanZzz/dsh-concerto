@@ -225,6 +225,87 @@ test('⑧ 改脏检测：pending 行被改字 → 同 key 与跨 key 都 conflic
   } finally { cleanup(repo); }
 });
 
+// ⑧b 过期脏 pending 的 GC 兜底（回归）：新 key 写必须成功（不被脏 pending 锁死），记录被删、runtime/ops 有 healed:false。
+test('过期脏 pending + 新 key 写 → 成功，脏记录被删，runtime/ops 记 healed:false', async () => {
+  const repo = makeRepo('g');
+  try {
+    seedRepo(repo, { issues: [baseIssue('1', { progress: [] })], revision: 1 });
+    const finalBytes = JSON.stringify(baseIssue('1', { progress: [{ at: 't1', text: '正常' }] }), null, 2);
+    writePending(repo, {
+      key: 'stale-8b', baseRevision: 1, revIntent: 2, at: '2020-01-01T00:00:00.000Z',
+      rows: [{ id: '1', bytes: finalBytes, prevDigest: digestText(readEntity(repo, '1')) }],
+      writeRows: true,
+    });
+    writeEntity(repo, '1', JSON.stringify(baseIssue('1', { progress: [{ at: 't1', text: '被改了' }] }), null, 2));
+    const receipt = await mutateLedger(repo, (data) => {
+      const row = data.issues.find((item) => String(item.id) === '1');
+      row.progress = [...(row.progress ?? []), { at: 't2', text: '新 key 的一笔' }];
+      return { ok: true, by: 'fresh-8b' };
+    }, { ids: ['1'], op: 'set', idempotencyKey: 'fresh-8b', args: { id: '1' } });
+    assert.equal(receipt.by, 'fresh-8b');
+    assert.equal(readMeta(repo).revision, 2, '新 key 写照常生效（1 → 2）');
+    assert.deepEqual(appliedFiles(repo).filter((name) => name.includes('stale-8b')), [], '脏 pending 记录已被 GC 删掉');
+    const runtimeDir = join(COORDINATE_DIR, 'runtime');
+    const entries = readdirSync(runtimeDir)
+      .filter((name) => name.startsWith('ops-') && name.endsWith('.jsonl'))
+      .flatMap((name) => readFileSync(join(runtimeDir, name), 'utf8').split('\n').filter(Boolean))
+      .map((line) => JSON.parse(line))
+      .filter((entry) => entry.healed === false && entry.key === 'stale-8b');
+    assert.equal(entries.length, 1, 'runtime/ops 必须留一条 healed:false 归属 stale-8b');
+    assert.equal(entries[0].op, 'ledger-heal');
+  } finally { cleanup(repo); }
+});
+
+// 低危①：argsDigest 走规范化 JSON —— 同语义不同键序重试算重放，不误抛 IDEMPOTENCY_KEY_CONFLICT。
+test('argsDigest 规范化：同语义不同键序重试 → replayed:true，不抛 IDEMPOTENCY_KEY_CONFLICT', async () => {
+  const repo = makeRepo('j');
+  try {
+    seedRepo(repo, { issues: [baseIssue('1')], revision: 1 });
+    await mutateLedger(repo, (data) => { data.issues[0].title = 'canon'; return { ok: true }; }, {
+      ids: ['1'], op: 'set', idempotencyKey: 'k-j', args: { a: 1, b: { x: 1, y: 2 } },
+    });
+    const replay = await mutateLedger(repo, () => { throw new Error('重放不应跑 fn'); }, {
+      op: 'set', idempotencyKey: 'k-j', args: { b: { y: 2, x: 1 }, a: 1 },
+    });
+    assert.equal(replay.replayed, true);
+    assert.equal(readMeta(repo).revision, 2, '重放不涨 revision');
+  } finally { cleanup(repo); }
+});
+
+// 低危②：replayReceipt 保留记录里 result.ok 的原值（不被 replayed 标记覆盖）。
+test('replayReceipt 保留记录里的 result.ok（ok:false 不被覆盖成 true）', async () => {
+  const repo = makeRepo('o');
+  try {
+    seedRepo(repo, { issues: [baseIssue('1')], revision: 1 });
+    await mutateLedger(repo, (data) => { data.issues[0].title = 'x'; return { ok: false, code: 'NOPE' }; }, {
+      ids: ['1'], op: 'set', idempotencyKey: 'k-o', args: { id: '1' },
+    });
+    const replay = await mutateLedger(repo, () => { throw new Error('重放不应跑 fn'); }, {
+      op: 'set', idempotencyKey: 'k-o', args: { id: '1' },
+    });
+    assert.equal(replay.replayed, true);
+    assert.equal(replay.ok, false, '记录里的 result.ok 必须原样保留');
+    assert.equal(replay.code, 'NOPE');
+  } finally { cleanup(repo); }
+});
+
+// 低危③：非法字符键不撞文件 —— `a/b` 与 `a_b` 各留一份记录，互不覆盖。
+test('appliedPath 对非法字符键加哈希后缀：a/b 与 a_b 两份记录互不覆盖', async () => {
+  const repo = makeRepo('n');
+  try {
+    seedRepo(repo, { issues: [baseIssue('1')], revision: 1 });
+    for (const key of ['a/b', 'a_b']) {
+      await mutateLedger(repo, (data) => { data.issues[0].report = key; return { ok: true }; }, {
+        ids: ['1'], op: 'set', idempotencyKey: key, args: { key },
+      });
+    }
+    const files = appliedFiles(repo).filter((name) => name.endsWith('.json'));
+    assert.equal(files.length, 2, 'a/b 与 a_b 必须是两份不同文件');
+    assert.equal(readMeta(repo).revision, 3, '两次写都生效');
+    assert.equal(JSON.parse(readEntity(repo, '1')).report, 'a_b');
+  } finally { cleanup(repo); }
+});
+
 // ⑨ 两段式：一个请求内两次 mutateLedger → revision +2 无键冲突；整请求重试 → 两笔均 replayed:true、revision 不变。
 test('⑨ 两段式 #1/#2：两笔都生效 revision +2；整请求重试两笔都 replayed:true 且 revision 不变', async () => {
   const repo = makeRepo('t');

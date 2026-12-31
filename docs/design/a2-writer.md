@@ -98,7 +98,7 @@ hub 面每次 op 调用都写一条 `runtime/ops-<日期>.jsonl`（`lib/mcp.js:2
 收口：`mutateLedger` 拿锁后、跑 `fn` 前，先扫 `applied/` 里 `status==='pending'` 的记录（单写者锁下最多一条），**先愈合再执行本请求**：
 
 - 字节与记录一致 → 按 2.4 判定表补完到 `revIntent`、翻 `applied`，在 `runtime/ops` 记一条 `healed:true`（归属是原 key，回执给不出去也不假装给）；
-- 字节被改脏 → **不愈合**，抛 `LEDGER_WRITE_CONFLICT` 并把出问题的 id 与摘要写进错误体（此时拒绝是对的：仓确实被外部改过）；
+- 字节被改脏 → **不愈合**，抛 `LEDGER_WRITE_CONFLICT` 并把出问题的 id 与摘要写进错误体（此时拒绝是对的：仓确实被外部改过）；但超过 GC TTL 的脏 pending 改走 GC 分支（`runtime/ops` 记 `healed:false` 后删记录，不改台账），否则这笔没人会再重试的记录会把整仓锁死到永远；
 - 愈合本身是「按记录重写字节」，天然幂等，重跑一次结果相同。
 
 这样 WAL 才对得起「**写前日志**」这个名字：恢复的动力来自下一个写者，而不是「祈祷原请求还会重试」。
