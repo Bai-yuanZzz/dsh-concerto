@@ -96,7 +96,8 @@
     "sync:constraints": "node scripts/sync-constraint-count.mjs",
     "smoke": "node -e \"import('./lib/index.js')\"",
     "build:web": "node scripts/mkappcss.cjs && vite build",
-    "dev:web": "node scripts/mkappcss.cjs && vite build --watch"
+    "dev:web": "node scripts/mkappcss.cjs && vite build --watch",
+    "live-proof": "node scripts/live-proof.mjs"
   },
   "devDependencies": {
     "@heroui/react": "^3.2.7",
