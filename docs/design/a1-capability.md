@@ -7,7 +7,7 @@
 今天的问题不是「某个 op 坏了」，而是「同一个 op 在不同宿主上，能不能跑」这件事**没有单一答案，也没有单一产生点**：
 
 - 同一个能力缺失，在插件进程里表现为 `CAPS_MISSING`，在 hub 进程里表现为 `HOST_DEPS_MISSING`，在 codex 宿主上表现为 `NO_DRAINER`，在 `probeSession` 里表现为 `unknown` —— **四个码、三处产生、两套声明**。
-- 四处判断都建立在**声明**上：`lib/adapters/dsh.js:14` 的 `caps` 是手写常量，`lib/concerto-hub.js:382` 的 `adapterMap` 是配置字典，`lib/executor.js:263` 的 `sandboxBlocksSpawn` 是查档位表，`lib/concerto-hub.js:963` 的 `NO_DRAINER` 是适配器自报。声明齐全但实测缺失时，四处**全部**报「能用」。
+- 四处判断都建立在**声明**上：`lib/adapters/dsh.js:14` 的 `caps` 是手写常量，`lib/concerto-hub.js:382` 的 `adapterMap` 是配置字典，`lib/executor.js:263` 的 `sandboxBlocksSpawn` 是查档位表，`lib/concerto-hub.js:967` 的 `NO_DRAINER` 是适配器自报。声明齐全但实测缺失时，四处**全部**报「能用」。
 - 需求侧（「这个 op 需要什么」）根本没有表达：`lib/ops.js:149` 的 `OPS` 每条只有 `{name, summary, params, required}`，没有 needs。
 
 所以设计只有三件事：**给需求侧一张表**（第 2.1 节）、**给供给侧一份实测**（第 3 节）、**在一个点上求交**（第 2.4 节）。其余都是这三件事的边界（第 4/5 节）与验收（第 6 节）。
@@ -23,7 +23,7 @@
 | `CAPS_MISSING` | `lib/adapters/index.js:46` `checkCaps()` | 手写 `caps` 常量（`lib/adapters/dsh.js:14`、`lib/adapters/cli.js:16`） | `lib/concerto-dispatch-caps.js:34` `requiredCapsFor()` → 派单前拦 | 只在**派单**这一条路上接线，且只拦「起会话」；op 执行期完全不问 |
 | `HOST_DEPS_MISSING` | `lib/mcp.js:187-188`（正则回填） | 错误文案里出现 `is not a function` | `docs/mcp-a2a-design.md:342` §九 表 + `test/concerto-hub.test.mjs:1316` `OPS_NO_HOST` | 事后认亲，不是事前判断；依赖名单没有维护点 |
 | `NO_DRAINER` | `lib/concerto-hub.js:967` | 适配器 `send()` 自报 `delivered:'queued'` | `lib/concerto-hub.js:601` `awakened = res?.delivered === 'started'` | 由**被观测方**换口径得来；它自身没有实测能力（见 1.3） |
-| `unknown`（probe） | `lib/concerto-hub.js:476` | `adapterMap[kind].probe` 存不存在 | 会话台账、`poke` 门铃 | 查不到就静默 unknown，不点名缺什么；且 `kind` 的语义是「怎么唤醒会话」，被当成了「宿主有什么」 |
+| `unknown`（probe） | `lib/concerto-hub.js:477` | `adapterMap[kind].probe` 存不存在 | 会话台账、`poke` 门铃 | 查不到就静默 unknown，不点名缺什么；且 `kind` 的语义是「怎么唤醒会话」，被当成了「宿主有什么」 |
 | `unknown`（身份） | `lib/concerto-review-identity.js:50` | 会话头 `parentSession == null && origin !== 'subagent'` | 审校/审计/approve/skip 写入门 | 这是**该**判 unknown 的一处：没有身份就没有授权，fail closed 是正确方向 |
 
 前四个是「能力声明」，第五个是「身份声明」。**能力声明与身份声明必须分开走**：身份判不出来时应拒绝（今天就是这么做的），能力判不出来时今天却放行（`lib/concerto-dispatch-caps.js:13` 的 `executorCaps()` 两条都答不出就返回 `null`；注释原文在 `:8`：「两条都答不出 → null（未知适配器）。未知 ≠ 缺能力：不替它编一张表，也就放行。」）。这个不对称是两个不同的正确性目标造成的，不是疏漏 —— 但它必须写在设计里，否则实现者会觉得「unknown 一律放行」是惯例。
@@ -56,7 +56,7 @@ if (out?.ok === false && !out.data?.code && /\bis not a function\b/.test(String(
 
 **为什么在只看配置时是假的。** codex 的队列由 `codex daemon` 一侧消费；用户实际在用 `codex exec`/TUI，队列里堆着的消息没人取。于是：hub 记 `awakened:true` → 台账显示「已唤醒」→ 收件方什么都没收到 → 任务躺到超时。**配置全对，行为全错**，这就是分档里「自述」与「实测」的分界：配置回答的是「这台机器上装了什么」，实测回答的是「这一刻有没有东西在跑」。
 
-**修法是什么，以及它为什么还不算实测。** `commit b044cee`（#389，2026-12-28）做了两件事：adapter 出口换成 `delivered:'queued'` + `code:'NO_DRAINER'`（`lib/concerto-hub.js:963-969`，注释「只入队：本机没有 drainer 会把队列跑起来，别把「入队成功」报成「已唤醒」」）；hub 侧把判据改成只认 `delivered === 'started'`（`lib/concerto-hub.js:601`），其余一律 `wakeError.code = 'NO_DRAINER'`（`:602-608`）。
+**修法是什么，以及它为什么还不算实测。** `commit b044cee`（#389，2026-12-28）做了两件事：adapter 出口换成 `delivered:'queued'` + `code:'NO_DRAINER'`（`lib/concerto-hub.js:966-967`，理由注释在 `:963`：「只入队：本机没有 drainer 会把队列跑起来，别把「入队成功」报成「已唤醒」」）；hub 侧把判据改成只认 `delivered === 'started'`（`lib/concerto-hub.js:601`），其余一律 `wakeError.code = 'NO_DRAINER'`（`:602-608`）。
 
 这个修法的价值在于**不再说谎**，上限在于**仍然没有测量**：它把「一定没有人消费」写死了 —— 也就是 `NO_DRAINER` 现在是一条**常量断言**，谁把 daemon 起来了，它照样报 `NO_DRAINER`。方向对（默认怀疑），但它是猜的另一端。第 3.5 节的 probe 就是把这个常量换成一次有界实测。
 
@@ -88,7 +88,7 @@ if (out?.ok === false && !out.data?.code && /\bis not a function\b/.test(String(
 | 位置 | 判不出来的表现 | 后果 |
 |---|---|---|
 | `lib/concerto-dispatch-caps.js:13` | 执行器没 `caps`，`adapter ?? kind` 也查不到 → 返回 `null` | 派单放行，`CAPS_MISSING` 不出现；注释原文（`:8`）「未知 ≠ 缺能力：不替它编一张表，也就放行」 |
-| `lib/concerto-hub.js:476` | `adapterMap[kind]` 没有 `probe` → `{ state:'unknown' }` | 会话台账显示 `unknown`，`poke` 不动（`:576`），但没人知道缺的是 `probe` 还是 `threadId` |
+| `lib/concerto-hub.js:477` | `adapterMap[kind]` 没有 `probe` → `{ state:'unknown' }` | 会话台账显示 `unknown`，`poke` 不动（`:576`），但没人知道缺的是 `probe` 还是 `threadId` |
 | `lib/executor.js:263` | `SANDBOX_MODES` 不含传入档位（未钉）→ `false` | 合并闸按「不拦子进程」处理（`lib/concerto-gates-merge.js:1301` 的 `spawnBlocked` 只认 `=== true`），fail closed 成立，但「没钉住」与「钉住了且不拦」在台账上长得一样 |
 
 第一处的放行有正当理由（软能力，缺了不拒，用户已拍板方案 B，见 `lib/concerto-dispatch-caps.js:23` 的注释）；第三处的 fail closed 也正确。**需要改的只有第二处**：`unknown` 必须带 `missing` 名单 —— 缺 `probe` 就写 `missing:['probe']`，缺 `threadId` 就写 `missing:['threadId']`，两者用同一个形状表达，和 `checkCaps` 的 `missing` 对齐。
@@ -120,10 +120,10 @@ const adapterMap = Object.assign(Object.create(null), adapters ?? {});
 |---|---|---|---|
 | hub 独立进程调 `submit` | 跑到一半撞 `ensureConcerto` 空 → 回填 `HOST_DEPS_MISSING` | 事前就能知道（op 需要宿主注入） | `lib/mcp.js:187` |
 | 插件进程 + CLI 执行器 + reviewer | `sandbox` 是软能力，缺了不拒 | 钉不住沙箱是事实，审校能不能跑测试是另一件事 | `lib/concerto-dispatch-caps.js:42` |
-| codex 宿主 + 队列可写 + 没 daemon | `delivered:'queued'`（诚实） | 没有人会消费 | `lib/concerto-hub.js:963` |
+| codex 宿主 + 队列可写 + 没 daemon | `delivered:'queued'`（诚实） | 没有人会消费 | `lib/concerto-hub.js:967` |
 | codex 宿主 + 队列可写 + daemon 在跑 | 仍然 `NO_DRAINER` | **能唤醒** | 同上（过度怀疑） |
 | 审校子会话被钉 read-only | `spawnBlocked:true`（查档位表） | 该档 Windows 上确实拦 named pipes；但「这一台机器这一档真的拦住了吗」没人测过 | `lib/executor.js:263` |
-| 会话台账 `probe` 缺失 | `{}` → `unknown` | 缺的是 `probe` | `lib/concerto-hub.js:476` |
+| 会话台账 `probe` 缺失 | `{}` → `unknown` | 缺的是 `probe` | `lib/concerto-hub.js:477` |
 
 六行里有五行是「声明与实测之间的缝」。这张矩阵就是第 3 节 probe 清单的来源：**每一行对应一条可实测的能力**。
 
@@ -164,7 +164,7 @@ const adapterMap = Object.assign(Object.create(null), adapters ?? {});
 这张表的「今天」列不是人读出来的，是跑出来的 —— 三样输入都不在 `lib/` 里，先说清它们是什么（§1.9⑦ 只能查其中一半，另一半必须读测试）：
 
 - **`OPS_NO_HOST`**（`test/concerto-hub.test.mjs:1316`）：被测的**期望**表 —— 每条 op 在「空工作区 + 最小合规参数」下的 `{ ok, code }`。下文所有「7 条 `HOST_DEPS_MISSING`」「12 条 `ok:true`」都是这张表里的数（`rg -c` 各打出 7 与 12）。
-- **`opsArgs(ws)`**（`test/concerto-hub.test.mjs:1347`）：被测的**输入**表 —— 一个测试内的函数，为 27 条 op 各造一份最小合规参数（`submit`/`dispatch` 要 `title` + 带非空 `## 怎么做` 段的 `body` + `write_scope`，`merge`/`cancel` 只要 `id`，`pr` 还要 `prRepo`/`prHeadOwner`…），由 `test/concerto-hub.test.mjs:1429` 的 27 条全表用例消费，与 `OPS_NO_HOST` 逐条比对。**这张表之所以可信，全靠它**：没有输入表，「今天」列就是人猜的。
+- **`opsArgs(ws)`**（`test/concerto-hub.test.mjs:1347`）：被测的**输入**表 —— 一个测试内的函数，为 27 条 op 各造一份最小合规参数（`submit`/`dispatch` 要 `title` + 带非空 `## 怎么做` 段的 `body` + `write_scope`，`merge`/`cancel` 只要 `id`，`pr` 只写 `{ id: '9' }`（`:1364`）—— 它的 `prRepo`/`prHeadOwner` 是**可选**项，由 PR 创建时从 remote 推导，见 `lib/tools-concerto-pr.js:19-25`），由 `test/concerto-hub.test.mjs:1427` 的 27 条全表用例消费，与 `OPS_NO_HOST` 逐条比对。**这张表之所以可信，全靠它**：没有输入表，「今天」列就是人猜的。
 - **`createHeadlessRun`**（`lib/mcp.js:174`）：被测的**环境** —— 模拟「没有 DSH 宿主」的 op 执行环境。
 
 `opsArgs` 与 `OPS_NO_HOST` 都**不导出**。这就是从前那条命令（`node -e "import('./lib/ops.js').then(m=>console.log(m.OPS?.length, m.OPS_NO_HOST?.length, Object.keys(m.opsArgs??{}).length))"`）跑出 `27 undefined 0` 的原因：27 是 `OPS` 的长度，两个 `undefined` 是两张未导出的表，末位 `0` 是 `m.opsArgs??{}` 兜底成空对象后的键数。所以 §2.6 把 `OPS_NO_HOST` 提成 `test/fixtures/ops-no-host.mjs` 时，必须**把 `opsArgs` 一起搬** —— 否则夹具里有期望没输入。
@@ -474,7 +474,7 @@ memo 的**明确不覆盖**的三件事：
   3. **超时判定**：`min(2000ms, budgetMs)` 内两条都不成立 → `ok:false, reason:'no-consumer'`。
 
 - **通过判据**：nonce 出现在对方产出里（最强证据），或队列条目被消费（次强）。**不接受**「队列文件里我写的那行还在但格式对」「daemon 进程存在」这类间接证据 —— 那正是 #389 之前骗人的那套。
-- **撒谎反例**：`codexAdapter.send` 回 `delivered:'started'`（旧行为）而队列没人消费 → 探针的 nonce 永远不会出现在对方产出里，超时红。这条 probe 就是 #389 那个 bug 的**回归测试**：把 `lib/concerto-hub.js:963` 改回旧口径，P5 立刻红。
+- **撒谎反例**：`codexAdapter.send` 回 `delivered:'started'`（旧行为）而队列没人消费 → 探针的 nonce 永远不会出现在对方产出里，超时红。这条 probe 就是 #389 那个 bug 的**回归测试**：把 `lib/concerto-hub.js:967` 改回旧口径，P5 立刻红。
 - **误报风险**：收件方在线但忙（在跑一轮很长的任务），2000ms 内没轮到读信箱 → 误判无 drainer。缓解：探针**只对 `hostKind=codex-host` 且该 thread 当前 `probe` 为 `idle`** 时执行（`lib/concerto-hub.js:484` 已经能给出 `idle`）；`busy` 时返回 `unprobed{reason:'busy'}` 而不是 `missing`。这条比「一律再等 2 秒」便宜，也不误伤。
 - **上限**：探针会真的往队列里塞一条消息（收件方会读到一条无意义的口令）。用固定的探针标记（`[probe]` 前缀）让对方侧容易忽略；`ponytail:` 认这个副作用，不另造「干跑入队」通道（那通道本身就不被测）。
 
@@ -641,7 +641,7 @@ capability 层要做的事只有一件：**保证自己的能力机制不会被�
 
 1. **零需求的 op 完全不受影响**：`NEEDS` 为空 → 不调 probe、不做任何检查（2.3 规则 1）。今天 **18 条** op 属于这一类（2.7 表外的全部，占 27 条的 67%；44% 是其中「今天 `ok:true` 的 12 条」子集的比例，不是零需求集合的比例）：`OPS_NO_HOST` 里 `ok:true` 的 12 条，加上今天各报业务码的 6 条（`mergeStatus`/`unmark`/`promote`/`bindAssignments`/`openItemVerify`/`openItemClear`）。它们的代码路径一行不改 —— 后 6 条尤其要盯：它们今天回 `NO_ISSUE`/`NOT_CANDIDATE`/`UNAVAILABLE`/`USER_ONLY`，正是最容易被前置闸误判成「能力不足」而改掉码的一批。这 18 条里有两条不算真的零需求（`messenger` 的唤醒半、`rule` 的 `add` 分支，今天 `ok:true` 只因 `opsArgs` 没走到那半），见 1.8 表注与 2.7 纪律 6。
 2. **`capabilitiesOf(ctx)` 必须能从今天已有的 `ctx` 推出 `declared`**，不能要求插件先改造再上报 —— 否则第一次上线时所有 op 都会因为「不知道」而 fail closed，等于用一次全站故障换一个设计。
-3. **`unknown` 与 `absent` 在**声明**侧等价，在实测侧不等价**：`declared[key] === undefined`（没声明）+ 没有 probe → `unprobed`（拒）；有 probe → 以 probe 为准。这样「没接入的老插件」在没有任何 probe 的情况下只是回到今天的行为，一旦某个 probe 接上了就立刻有判定力。
+3. **`unknown` 与 `absent` 在**声明**侧等价，在实测侧不等价**：`declared[key] === undefined`（没声明）+ 没有 probe → `unprobed`（拒）；有 probe → 以 probe 为准。**未接 probe 的第三方适配器在带 `needs` 的 op 上会被拒**（`CAPS_UNPROBED`，取码见 2.5 的优先级表）——这是**有意的全站一次性收紧，不设 `DECLARE_ONLY` 兼容期**：老插件要么显式提供 probe，要么在 `DECLARE_ONLY` 里声明该键（2.2），接上 probe 后立刻以实测为准、声明不再作数。
 
 ### 4.3 红线三：重入环用 origin 标记 + 在飞登记
 
@@ -742,7 +742,7 @@ capability 层要做的事只有一件：**保证自己的能力机制不会被�
 
 ### 5.3 hub 侧 `probeSession` 的修正
 
-`lib/concerto-hub.js:476` 现在是「查不到 `probe` 就 `{ state:'unknown', reason:null }`」。改成：
+`lib/concerto-hub.js:477` 现在是「查不到 `probe` 就 `{ state:'unknown', reason:null }`」。改成：
 
 ```js
 if (!adapter || typeof adapter.probe !== 'function') {
@@ -799,7 +799,7 @@ if (!adapter || typeof adapter.probe !== 'function') {
 | P4b | `sandbox.write` 在 `workspace-write` 会话里绿，但 `test.run` 仍红 | 钉 workspace-write → 两个探针都跑 | 写成功；spawn 仍 `EPERM` |
 | P4c | 钉不住时报告矛盾 | 假 `agents`（`session.append` 抛） | `pinned:false`；`probedWrite:true` 与 `declaredMode:'read-only'` 同时落账，合并闸按 `REVIEW_PARTIAL` 拒 |
 | P5a | 无 consumer 时 `drainer` 红 | 真 codex 队列但不起 daemon（本机默认就是这状态） | 2s 内 `ok:false`，`reason:'no-consumer'` |
-| P5b | #389 回归：把 `delivered` 改回旧口径就红 | 把 `lib/concerto-hub.js:963` 临时改回 `delivered:'started'` 跑 P5 | 红；恢复后绿 |
+| P5b | #389 回归：把 `delivered` 改回旧口径就红 | 把 `lib/concerto-hub.js:967` 临时改回 `delivered:'started'` 跑 P5 | 红；恢复后绿 |
 | P5c | `busy` 时不误判 | 构造 `probe → 'busy'` 的假 adapter | 返回 `unprobed{reason:'busy'}`，不是 `missing` |
 | P6a | `gh.cli` 三态 | `gh` 不存在 / 存在未登录 / 已登录 | 三种分别是 `missing`、`missing`、`have` |
 | P7 | probe 不许调 op | 注入「一调用就抛」的 `opRegistry` 替身 | 无异常抛出（说明没被调到） |
@@ -917,7 +917,7 @@ assert.equal(resolveCapabilities({ op: 'session_send', need: ['drainer'], provid
 ### A1b：五条 probe + `capabilities` op
 
 - **写域**：`lib/capabilities.js`、`lib/capabilities-probes.js`（新增）、`lib/mcp.js`、`lib/concerto-hub.js`、`lib/executor.js`、`test/capabilities-probe.test.mjs`（新增）、`test/concerto-hub.test.mjs`、`changelog.d/**`
-- **做什么**：P1–P6 六个 probe；`lib/mcp.js:187` 的正则加 `data.source` 标注并只在 code 为空时触发；`lib/concerto-hub.js:476` 补 `missing:['probe']`；`lib/executor.js` 的 `sandboxBlocksSpawn` 注释改成「查表结论，真值由 P4/P3 实测」并让 `review.sandbox` 同时记 `probedWrite`/`probedSpawn`；`capabilities` op 上表（同步改 `OPS_NO_HOST` 与 §九 表）。
+- **做什么**：P1–P6 六个 probe；`lib/mcp.js:187` 的正则加 `data.source` 标注并只在 code 为空时触发；`lib/concerto-hub.js:477` 补 `missing:['probe']`；`lib/executor.js` 的 `sandboxBlocksSpawn` 注释改成「查表结论，真值由 P4/P3 实测」并让 `review.sandbox` 同时记 `probedWrite`/`probedSpawn`；`capabilities` op 上表（同步改 `OPS_NO_HOST` 与 §九 表）。
 - **不做**：不填 `NEEDS`（probe 已可单独调用并可单独验）。
 - **验收**：`node --test test/capabilities-probe.test.mjs`（P1a–P8 里除 P5b 外的全部）；P5b 手跑一次「改回旧口径 → 红 → 恢复 → 绿」并把命令写进报告；`node --test test/concerto-hub.test.mjs`。
 - **不做会坏什么**：能力层只有声明没有实测，第 1.3 节那类事故一点没防住 —— 等于把「自述」换了张表继续信。
