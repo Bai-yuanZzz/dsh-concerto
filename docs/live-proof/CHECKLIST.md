@@ -58,9 +58,13 @@ node scripts/live-proof.mjs verify docs/live-proof/<YYYY-MM-DD>.md [--max-age 7d
 ```
 
 - 缺头部任一行 → `HEADER_INCOMPLETE`
+- 机器段缺 `- verdict：` 或缺步骤行 → `MACHINE_INCOMPLETE`
+- 机器段 verdict 不是 `PASS`（`SKIP_NO_HOST` / `FAIL`）或有 FAIL 步骤 → `MACHINE_NOT_PASS`（`SKIP` 永不算通过）
+- `verify` 会重跑探针，证据机器段与现场步骤/仓库/verdict 不符 → `MACHINE_MISMATCH`（带 `--issue <单号>` 才能重算写链步骤）
 - 写链段空 → `INCOMPLETE`（不是 PASS）
-- 人填 `childId` 前缀与现场不符 → `CLAIM_MISMATCH`
-- 主干已前进或超期 → `EVIDENCE_STALE`（附「已前进 N 提交」）
+- 人填 `childId` 前缀不足 8 位、与现场不符、或时间不落在证据生成与核对之间 → `CLAIM_MISMATCH`
+- 主干已前进 **且** `--max-age` 超期 → `EVIDENCE_STALE`（附「已前进 N 提交」）
+- `git status` 读不出（非 git 目录 / 超时 / 缺 git）→ `probe` 判 `GIT_UNVERIFIED`，不当漂移干净
 
 ## 5. 不做 / 判不了的
 
@@ -68,3 +72,5 @@ node scripts/live-proof.mjs verify docs/live-proof/<YYYY-MM-DD>.md [--max-age 7d
 - 「子会话是否真的按任务书改对了代码」：语义问题，归审校。
 - 「宿主是否真跑完那一轮 prompt」：`prompt` 成功只证明消息进了队列。
 - 本脚本不接 CI（真机不可得，接了只会假绿）。
+- 本机宿主 `/concerto/api/state` 需要鉴权时脚本不带令牌 → `HTTP_401`，L0 只会 `SKIP_NO_HOST`（属宿主层，本单不做）。
+- `rotate` 可选链依赖的 B2 未落地：`OPS` 没有 `rotate`、也没有代码写 `kind:'rotated'`，`--expect rotate` 实际报 `OP_UNKNOWN`。

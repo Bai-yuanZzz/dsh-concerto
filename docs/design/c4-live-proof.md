@@ -188,3 +188,13 @@
 - 不覆盖面板 UI、不做浏览器自动化、不做 PR/GitHub 往返。
 - 不改既有 op 行为与台账格式；`probeFacts` 只读不入写。
 - 不承诺「一条命令验完所有链路」——写链需要真 Agent，这是设计前提，不是缺口。
+
+## 8. 已知限制（实现后回填）
+
+- **宿主状态面鉴权**：本机真宿主 `GET /concerto/api/state` 实测返回 `401`，脚本不发认证头
+  （设计 §2 假设 loopback 放行；实际环境未放行）。于是 L0 在真机上只能落 `SKIP_NO_HOST`，
+  随 PR 入库的当期证据证不出链路；`--require-host` 时转 `FAIL`。属宿主层，本轮不做鉴权。
+- **rotate 死路径**：`lib/ops.js` 的 `OPS` 里没有 `rotate`，全仓也没有代码写 `kind:'rotated'`
+  （上游 B2 未落）。`--expect rotate --rotate` 实际命中 `OP_UNKNOWN`，该步骤只在夹具里能过。
+- **合并即过期**：证据记的是生成时的主干短 sha，合并后主干前进，`verify` 判 `EVIDENCE_STALE`
+  （按 C7 需同时 `--max-age` 超期）；合并后应在主树重跑 `write`。

@@ -18,7 +18,7 @@ import { join, resolve, dirname, basename, relative } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { OPS } from '../lib/ops.js';
-import { probeFacts, renderEvidence, verifyEvidence, parseEvidence } from '../lib/live-proof-facts.js';
+import { probeFacts, renderEvidence, verifyEvidence, parseEvidence, WRITE_CHAIN } from '../lib/live-proof-facts.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, '..');
@@ -186,7 +186,8 @@ export function readLive(repo) {
 }
 
 function readGit(repo, issue) {
-  const porcelain = gitOut(repo, ['status', '--porcelain']) ?? '';
+  // null = git 读不出（非 git 目录 / 超时 / git 缺失）：交给 probeFacts 判 GIT_UNVERIFIED，不当「干净」
+  const porcelain = gitOut(repo, ['status', '--porcelain']);
   const out = { repo, porcelain };
   const mc = String(issue?.mergeCommit ?? '');
   if (mc) {
@@ -344,12 +345,24 @@ async function main() {
       const out = gitOut(repo, ['rev-list', '--count', `${trunk}..HEAD`]);
       ahead = out != null && /^\d+$/.test(out) ? Number(out) : 1;
     }
+    // 设计 §3.1：重读/重算机器事实，与证据文件里的机器段逐项核对
+    const chain = WRITE_CHAIN.filter((id) => parsed.steps.some((s) => s.id === id));
+    const issue = opts.issue || parsed.claims[0]?.issue || '';
+    const fresh = await probeLive({
+      repo,
+      stateBase: opts.stateBase,
+      issue,
+      expect: chain.length ? chain[chain.length - 1] : 'merge',
+      rotate: chain.includes('rotate'),
+      timeoutMs: opts.timeoutMs,
+    });
     const verdict = verifyEvidence({
       text,
       issues: ledger.issues ?? [],
       now: Date.now(),
       maxAgeMs: opts.maxAgeMs,
       commitsAhead: ahead,
+      facts: fresh.facts,
     });
     printVerdict(verdict, parsed);
     process.exitCode = verdict.verdict === 'PASS' ? 0 : 1;

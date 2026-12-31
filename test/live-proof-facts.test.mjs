@@ -4,6 +4,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, statSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
@@ -52,6 +53,12 @@ function hostStub(repo, issues) {
 /** 临时仓库：.Concerto/issues/_meta.json + issues/*.json，可选 live.json。 */
 function makeRepo({ issues = [{ id: '1', status: 'RUNNING', childId: 'cs-1' }], live = true, corruptMeta = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'live-proof-'));
+  // 真 git 仓库（.Concerto 不入库）：git status 可判——非 git 目录会被判 GIT_UNVERIFIED
+  const git = (argv) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...argv], { stdio: 'ignore' });
+  git(['init', '-q']);
+  writeFileSync(join(dir, '.gitignore'), '.Concerto/\n');
+  git(['add', '.gitignore']);
+  git(['commit', '-q', '-m', 'init']);
   const iss = join(dir, '.Concerto', 'issues');
   mkdirSync(iss, { recursive: true });
   writeFileSync(join(iss, '_meta.json'), corruptMeta ? '{bad' : JSON.stringify({ revision: 3, tombstones: [] }));
@@ -165,13 +172,22 @@ test('C6 证据头四行不全 → HEADER_INCOMPLETE', () => {
   assert.equal(v.code, 'HEADER_INCOMPLETE');
 });
 
-test('C7 证据超期或主干前进 → EVIDENCE_STALE', () => {
+test('C7 证据超期 且 主干前进 → EVIDENCE_STALE（两者缺一不算过期）', () => {
   const facts = probeFacts(green());
   const old = new Date(NOW - 10 * 86400 * 1000).toISOString();
   const text = renderEvidence(facts, { trunk: 'abc123', pluginVersion: '1', dshVersion: 'x', generatedAt: old });
   const stale = verifyEvidence({ text, now: NOW, commitsAhead: 3 });
   assert.equal(stale.verdict, 'EVIDENCE_STALE');
   assert.ok(stale.detail.includes('已前进 3 提交'), stale.detail);
+
+  const fresh = new Date(NOW).toISOString();
+  const freshText = renderEvidence(facts, { trunk: 'abc123', pluginVersion: '1', dshVersion: 'x', generatedAt: fresh });
+  const onlyAhead = verifyEvidence({ text: freshText, now: NOW, commitsAhead: 3 });
+  assert.notEqual(onlyAhead.verdict, 'EVIDENCE_STALE');
+  assert.equal(onlyAhead.verdict, 'INCOMPLETE');
+  const onlyOld = verifyEvidence({ text, now: NOW, commitsAhead: 0 });
+  assert.notEqual(onlyOld.verdict, 'EVIDENCE_STALE');
+  assert.equal(onlyOld.verdict, 'INCOMPLETE');
 });
 
 test('C8 证据写链段为空 → INCOMPLETE（不是 PASS）', () => {
@@ -186,14 +202,91 @@ test('C8 证据写链段为空 → INCOMPLETE（不是 PASS）', () => {
 test('C9 写链记录 childId 对不上现场 → CLAIM_MISMATCH；对得上 → PASS', () => {
   const facts = probeFacts(green());
   const base = renderEvidence(facts, { trunk: 'abc123', pluginVersion: '1', dshVersion: 'x', generatedAt: new Date(NOW).toISOString() });
-  const row = '| 链路2 结算 | 单 #1 | childId=cs-1-abc | 时间 2026-12-31T04:59:00Z |';
+  const row = '| 链路2 结算 | 单 #1 | childId=cs-1-abc | 时间 2026-12-31T05:00:30Z |';
   const text = base.replace('| --- | --- | --- | --- |\n', `| --- | --- | --- | --- |\n${row}\n`);
   assert.equal(parseEvidence(text).claims.length, 1);
-  const bad = verifyEvidence({ text, now: NOW, issues: [{ id: '1', childId: 'zz-9-other' }] });
+  const later = NOW + 3600 * 1000;
+  const bad = verifyEvidence({ text, now: later, issues: [{ id: '1', childId: 'zz-9-other' }] });
   assert.equal(bad.verdict, 'FAIL');
   assert.equal(bad.code, 'CLAIM_MISMATCH');
-  const ok = verifyEvidence({ text, now: NOW, issues: [{ id: '1', childId: 'cs-1-abcdefgh' }] });
+  const ok = verifyEvidence({ text, now: later, issues: [{ id: '1', childId: 'cs-1-abcdefgh' }] });
   assert.equal(ok.verdict, 'PASS');
+});
+
+test('机器段非 PASS（SKIP_NO_HOST / 缺 verdict）→ 不得返回 PASS', () => {
+  const facts = probeFacts(green());
+  const base = renderEvidence(facts, { trunk: 'abc123', pluginVersion: '1', dshVersion: 'x', generatedAt: new Date(NOW).toISOString() });
+  const row = '| 链路2 结算 | 单 #1 | childId=cs-1-abc | 时间 2026-12-31T05:00:30Z |';
+  const withRow = (t) => t.replace('| --- | --- | --- | --- |\n', `| --- | --- | --- | --- |\n${row}\n`);
+  const skipped = withRow(base
+    .replace('| state | PASS | OK · status=200 repos=1 |', '| state | FAIL | SKIP_NO_HOST · 无宿主 · status=无 repos=0 |')
+    .replace('- verdict：PASS', '- verdict：SKIP_NO_HOST'));
+  assert.equal(parseEvidence(skipped).verdict, 'SKIP_NO_HOST');
+  assert.equal(parseEvidence(skipped).steps[0].ok, false);
+  const v = verifyEvidence({ text: skipped, now: NOW + 3600000, issues: [{ id: '1', childId: 'cs-1-abcdefgh' }] });
+  assert.equal(v.verdict, 'FAIL');
+  assert.equal(v.code, 'MACHINE_NOT_PASS');
+  assert.ok(v.detail.includes('SKIP_NO_HOST'), v.detail);
+
+  const failed = withRow(base.replace('- verdict：PASS', '- verdict：FAIL'));
+  assert.equal(verifyEvidence({ text: failed, now: NOW + 3600000, issues: [{ id: '1', childId: 'cs-1-abcdefgh' }] }).code, 'MACHINE_NOT_PASS');
+
+  const noVerdict = withRow(base.replace('- verdict：PASS\n', ''));
+  assert.equal(verifyEvidence({ text: noVerdict, now: NOW + 3600000 }).code, 'MACHINE_INCOMPLETE');
+});
+
+test('verify 重算机器事实：证据机器段与现场不符 → MACHINE_MISMATCH', () => {
+  const facts = probeFacts(green());
+  const base = renderEvidence(facts, { trunk: 'abc123', pluginVersion: '1', dshVersion: 'x', generatedAt: new Date(NOW).toISOString() });
+  const row = '| 链路2 结算 | 单 #1 | childId=cs-1-abc | 时间 2026-12-31T05:00:30Z |';
+  const text = base.replace('| --- | --- | --- | --- |\n', `| --- | --- | --- | --- |\n${row}\n`);
+  const issues = [{ id: '1', childId: 'cs-1-abcdefgh' }];
+  const later = NOW + 3600 * 1000;
+  // 现场一致 → 走到写链判据
+  assert.equal(verifyEvidence({ text, now: later, issues, facts }).verdict, 'PASS');
+  // 现场变脏（手改机器段也会被这条抓到）
+  const changed = green();
+  changed.git[0].porcelain = ' M lib/a.js';
+  const mismatch = verifyEvidence({ text, now: later, issues, facts: probeFacts(changed) });
+  assert.equal(mismatch.verdict, 'FAIL');
+  assert.equal(mismatch.code, 'MACHINE_MISMATCH');
+  assert.ok(mismatch.detail.includes('drift'), mismatch.detail);
+});
+
+test('写链记录：childId 前缀不足 8 位 / 时间不在生成与核对之间 → CLAIM_MISMATCH', () => {
+  const facts = probeFacts(green());
+  const base = renderEvidence(facts, { trunk: 'abc123', pluginVersion: '1', dshVersion: 'x', generatedAt: new Date(NOW).toISOString() });
+  const withRow = (row) => base.replace('| --- | --- | --- | --- |\n', `| --- | --- | --- | --- |\n${row}\n`);
+  const issues = [{ id: '1', childId: 'cs-1-abcdefgh' }];
+  const later = NOW + 3600 * 1000;
+  const short = verifyEvidence({ text: withRow('| 链路2 结算 | 单 #1 | childId=cs-1 | 时间 2026-12-31T05:00:30Z |'), now: later, issues });
+  assert.equal(short.code, 'CLAIM_MISMATCH');
+  assert.ok(short.detail.includes('不足 8 位'), short.detail);
+  const early = verifyEvidence({ text: withRow('| 链路2 结算 | 单 #1 | childId=cs-1-abc | 时间 2026-12-31T04:59:00Z |'), now: later, issues });
+  assert.equal(early.code, 'CLAIM_MISMATCH');
+  assert.ok(early.detail.includes('不落在'), early.detail);
+  const future = verifyEvidence({ text: withRow('| 链路2 结算 | 单 #1 | childId=cs-1-abc | 时间 2026-12-31T07:00:00Z |'), now: later, issues });
+  assert.equal(future.code, 'CLAIM_MISMATCH');
+});
+
+test('git 读不出（porcelain=null / 无 git 事实 / 非 git 目录）→ FAIL GIT_UNVERIFIED，不当干净', async () => {
+  const noGit = green();
+  noGit.git = [{ repo: 'D:/ws/a', porcelain: null }];
+  assert.equal(probeFacts(noGit).steps.find((s) => s.id === 'drift').code, 'GIT_UNVERIFIED');
+  const missing = green();
+  missing.git = [];
+  assert.equal(probeFacts(missing).steps.find((s) => s.id === 'drift').code, 'GIT_UNVERIFIED');
+
+  const dir = mkdtempSync(join(tmpdir(), 'live-proof-nogit-'));
+  try {
+    mkdirSync(join(dir, '.Concerto'), { recursive: true });
+    writeFileSync(join(dir, '.Concerto', 'issues.json'), JSON.stringify({ revision: 1, issues: [] }));
+    const res = await probeLive({ repo: dir, now: NOW, env: {}, stateBase: 'http://127.0.0.1:1', fetchImpl: hostStub(dir, []) });
+    assert.equal(res.facts.verdict, 'FAIL');
+    assert.equal(res.facts.steps.find((s) => s.id === 'drift').code, 'GIT_UNVERIFIED');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('C10 证据脱敏：无盘符绝对路径、无 ≥32 位 hex 令牌', () => {
