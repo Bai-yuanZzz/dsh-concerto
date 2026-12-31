@@ -29,7 +29,7 @@
 - **判据闸判 UNKNOWN 不等于通过**：git 跑不动就是「判不了」，一律按 `CONSTRAINT_UNVERIFIED` 拒（`lib/concerto-gates-merge.js:84`）。
 - **省 CI 工作流（prMode 下）**：测试闸不会跳过，只会在**本地合并树**上跑全量 `npm test`；有 CI 工作流时才是 `TEST_DELEGATED_TO_CI`（把闸交给 PR 检查与分支保护，`lib/concerto-gates-merge.js:1201-1220`）。只改文档的单是 `TEST_SKIPPED_DOCS_ONLY`（`:1595`）。
 - **有工作流但没武装必需检查（第 3b 步）**：比上一条更隐蔽 —— 闸照样写 `TEST_DELEGATED_TO_CI`，本地没跑、PR 上也没人拦，合进主干的就只有「假定 CI 会跑」。代码只认「主仓有 workflow 文件」这一个事实，不假定哪条检查必需（`lib/concerto-gates-merge.js:1206-1207`），所以这一步只能由人核对 ruleset。
-- **省第 3 步的 token 不会炸在建 PR 上**：这两个 token 文件只服务 REST 侧（面板的 `hasToken`、迁移 apply 的 `NO_TOKEN`），建 PR 侧根本不读它们（见第 3 行）。真缺建 PR 的凭据是 `GH_NOT_AUTHED`（`lib/concerto-pr-create.js:625`，「gh 未登录」）。PR 侧那几个码与 token 无关，是 head / 基线 / PR 身份对不上：`REVIEW_STALE`（审校指纹不在这个 head 上）、`BASE_MISMATCH`（基线名不一致）、`NO_PR_NUMBER`、`PR_NOT_OPEN`（`lib/concerto-pr-create.js:65,85,190,204`）。
+- **省第 3 步的 token 不会炸在建 PR 上**：这两个 token 文件只服务 REST 侧（面板的 `hasToken`、迁移 apply 的 `NO_TOKEN`），建 PR 侧根本不读它们（见本节表的第 3 步）。真缺建 PR 的凭据是 `GH_NOT_AUTHED`（`lib/concerto-pr-create.js:625`，「gh 未登录」）。PR 侧那几个码与 token 无关，是 head / 基线 / PR 身份对不上：`REVIEW_STALE`（审校指纹不在这个 head 上）、`BASE_MISMATCH`（基线名不一致）、`NO_PR_NUMBER`、`PR_NOT_OPEN`（`lib/concerto-pr-create.js:65,85,190,204`）。
 
 ### hub（daemon）不是首次使用的前置
 
