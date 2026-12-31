@@ -836,7 +836,7 @@ node scripts/migrate-issues-to-github.mjs --work <仓库根> --json             
 
 - `.Concerto/attention/events.jsonl`：一行一条 `{id, at, kind, subject, severity, reason}`，只追加。
 - `.Concerto/attention/acks.jsonl`：一行一条 `{id, state:'delivered'|'silent', at}`，标记「已喊过 / 已静默」。
-- `.Concerto/attention/seen.jsonl`（#469）：PR 状态事实的基线，一行一条 `{key, at}`；key 是 `<repo>#<号>:<merged|closed>` 或 `<repo>#<号>:<sha>` —— 同一 PR 同一状态（或同一 sha 的 CI 红）只喊一次，重启后读回磁盘不重喊。
+- `.Concerto/attention/seen.jsonl`（#469）：PR 状态事实的基线，一行一条 `{key, at}`；key 是 `pr-state:<repo>#<号>:<merged|closed>` 或 `pr-ci:<repo>#<号>:<sha>` —— 同一 PR 同一状态（或同一 sha 的 CI 红）只喊一次，重启后读回磁盘不重喊。
 - 读侧只认 24 小时内的事件（文件不轮转，见 `lib/concerto-attention.js` 的 `ponytail:` 说明）。
 
 id 就是去重规则：`<kind>:<subject>:<10 分钟窗口>:<reason 摘要>`。

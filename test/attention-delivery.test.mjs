@@ -14,6 +14,7 @@ import {
 import { getIssue, upsertIssue } from '../lib/concerto-store.js';
 import { applyRemoteActions } from '../lib/watcher-remote.js';
 import { initForgeWatch, inspectForgeWatch } from '../lib/concerto-forge-watch.js';
+import { saveSessionGithub } from '../lib/watcher-session.js';
 
 const PARENT = { id: 'sid-469' };
 const PR_URL = (n) => `https://github.com/acme/app/pull/${n}`;
@@ -349,6 +350,81 @@ test('⑧ watch 关闭 / 未绑 GitHub 时不喊、不写假事件（raiseAttent
       assert.equal(readJsonl(attentionEventsPath(dir2)).length, 0, '不写假事件');
     } finally { handle.dispose(); host.disposeAll(); }
   } finally { rmSync(dir2, { recursive: true, force: true }); }
+});
+
+test('⑩ 只按会话绑 GitHub、watch.json 未开：也算有人在听，PR 合并照喊 pr-merged', async () => {
+  // 红证：把 attentionListening 里 watcherListens 的 sid 传参改回漏传（watcherListens(dir, undefined, deps)）
+  // → 只读得到工作区级 github.json，本用例必红（events.jsonl 里没有 pr-merged）。
+  const dir = mkdtempSync(join(tmpdir(), 'cs-attn-469-session-gh-'));
+  try {
+    await upsertIssue(dir, {
+      id: '1', title: 't', status: 'REVIEW', executionStatus: 'REVIEW', attempt: 1,
+      prUrl: PR_URL(42), prNumber: '42', prAttempt: 1, headSha: 'head1', worktree: join(dir, 'wt'),
+    });
+    mkdirSync(join(dir, '.Concerto'), { recursive: true });
+    writeFileSync(join(dir, '.Concerto', 'watch.json'), JSON.stringify({ enabled: false, intervalMs: 10000 }), 'utf8');
+    await saveSessionGithub(dir, PARENT, { repo: 'acme/app', enabled: true });
+    assert.ok(existsSync(join(dir, '.Concerto', 'sessions', PARENT.id, 'github.json')), 'GitHub 源按会话存');
+    const forge = makeForge();
+    const host = makeHost();
+    const handle = initForgeWatch(host.ctx, { listDirs: () => [dir], deps: forgeDeps() });
+    try {
+      host.spawn(forge);
+      await settleForge();
+      forge.emit(PR_URL(42), forgeSnap(42, 'merged'));
+      await settleForge();
+      assert.equal((await getIssue(dir, '1')).status, 'DONE');
+      const events = readJsonl(attentionEventsPath(dir)).filter((it) => it.kind === 'pr-merged');
+      assert.equal(events.length, 1, '按会话绑 GitHub、watch.json 未开也要喊 pr-merged');
+      assert.equal(events[0].subject, '#1');
+    } finally { handle.dispose(); host.disposeAll(); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('⑪ raise 失败不认领基线：下一轮同一事实还会再喊（成功后才落 seen）', async () => {
+  // 红证：把 announceOnce 改回「先 claimFor 落 seen 再 raise」→ 第二次 emit 不会再喊、seen 里已有
+  // 该 key 而 events.jsonl 里没有事件，本用例必红。
+  const dir = mkdtempSync(join(tmpdir(), 'cs-attn-469-raise-fail-'));
+  const failSnap = (updatedAt) => forgeSnap(42, 'open', {
+    headSha: 'sha1', updatedAt, checksRollup: 'failure',
+    checks: [{ name: 'unit', conclusion: 'FAILURE', status: 'COMPLETED' }],
+  });
+  try {
+    await upsertIssue(dir, {
+      id: '1', title: 't', status: 'REVIEW', executionStatus: 'REVIEW', attempt: 1,
+      prUrl: PR_URL(42), prNumber: '42', prAttempt: 1, headSha: 'sha1', worktree: join(dir, 'wt'),
+    });
+    mkdirSync(join(dir, '.Concerto'), { recursive: true });
+    writeFileSync(join(dir, '.Concerto', 'watch.json'), JSON.stringify({ enabled: true, intervalMs: 10000 }), 'utf8');
+    const raises = [];
+    let failFirst = true;
+    const deps = {
+      ...forgeDeps(),
+      raiseAttention: (ev, root) => {
+        raises.push(ev);
+        if (failFirst) { failFirst = false; return { ok: false, code: 'ATTENTION_WRITE_FAILED', reason: '磁盘满了' }; }
+        return raiseAttention(ev, root);
+      },
+    };
+    const count = () => readJsonl(attentionEventsPath(dir)).filter((it) => it.kind === 'ci-failed').length;
+    const forge = makeForge();
+    const host = makeHost();
+    const handle = initForgeWatch(host.ctx, { listDirs: () => [dir], deps });
+    try {
+      host.spawn(forge);
+      await settleForge();
+      forge.emit(PR_URL(42), failSnap('t1'));
+      await settleForge();
+      assert.equal(raises.length, 1, '第一轮喊过但失败');
+      assert.equal(count(), 0, 'raise 失败不落事件');
+      assert.equal(readAttentionSeen(dir).has('pr-ci:acme/app#42:sha1'), false, 'raise 失败不许认领基线');
+      forge.emit(PR_URL(42), failSnap('t2'));
+      await settleForge();
+      assert.equal(raises.length, 2, '下一轮同一 sha 还会再喊');
+      assert.equal(count(), 1, '这次喊成功，事件落盘');
+      assert.equal(readAttentionSeen(dir).has('pr-ci:acme/app#42:sha1'), true, '成功后才认领基线');
+    } finally { handle.dispose(); host.disposeAll(); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('⑨ 没有 director 会话：轮询器不启动、不投递、不伪造送达，事件走既有注入兜底', async () => {
