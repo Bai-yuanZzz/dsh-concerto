@@ -14,6 +14,7 @@ import { opsAuditPath } from '../lib/session-roles.js';
 import { OPS } from '../lib/ops.js';
 import { workspacesFile } from '../lib/concerto-workspaces.js';
 import { childEnv } from './helpers/coordinate-home.mjs';
+import { OPS_NO_HOST } from './fixtures/ops-no-host.mjs';
 
 function makeTmp(t) {
   const dir = mkdtempSync(join(tmpdir(), 'cs-hub-'));
@@ -1311,40 +1312,8 @@ test('#351/#353 docs: Codex 接入一节含 config.toml、--approve-for-me、--c
 const SESSION_TOOLS = ['session_spawn', 'session_send', 'session_inbox', 'session_list', 'session_resolve', 'session_status', 'session_close'];
 const OP_BODY = '## 目标\nx\n\n## 怎么做\n1. 只动 a.js\n';
 
-// 无宿主降级面：每条 op 在「空工作区 + 最小合规参数」下的 ok/code。
-// 与 docs/mcp-a2a-design.md §九 的表逐行对应（改一边就得改另一边，两个测试会一起红）。
-const OPS_NO_HOST = {
-  submit: { ok: false, code: 'HOST_DEPS_MISSING' },
-  dispatch: { ok: false, code: 'HOST_DEPS_MISSING' },
-  pending: { ok: true, code: null },
-  merge: { ok: false, code: 'NO_ISSUE' },
-  mergeStatus: { ok: false, code: 'NO_ISSUE' },
-  cancel: { ok: false, code: 'HOST_DEPS_MISSING' },
-  issues: { ok: true, code: null },
-  // #429：派发记录只读查盘（`runtime/jobs/`），不依赖宿主。
-  jobs: { ok: true, code: null },
-  // #467：能力实测只读，本身不含宿主需求（无宿主时 probes.sandbox 如实记 false，但它不是 op 的失败）。
-  capabilities: { ok: true, code: null },
-  plan: { ok: true, code: null },
-  set: { ok: true, code: null },
-  unmark: { ok: false, code: null },
-  regress: { ok: true, code: null },
-  promote: { ok: false, code: 'NOT_CANDIDATE' },
-  repos: { ok: true, code: null },
-  messenger: { ok: true, code: null },
-  pr: { ok: false, code: 'NOT_A_REPO' },
-  autoMerge: { ok: false, code: 'HOST_DEPS_MISSING' },
-  publish: { ok: false, code: 'HOST_DEPS_MISSING' },
-  linkRemote: { ok: false, code: 'HOST_DEPS_MISSING' },
-  rule: { ok: true, code: null },
-  watch: { ok: false, code: 'HOST_DEPS_MISSING' },
-  authorize: { ok: true, code: null },
-  unauthorize: { ok: true, code: null },
-  openItems: { ok: true, code: null },
-  bindAssignments: { ok: false, code: 'UNAVAILABLE' },
-  openItemVerify: { ok: false, code: 'USER_ONLY' },
-  openItemClear: { ok: false, code: 'USER_ONLY' },
-};
+// 无宿主降级面：每条 op 在「空工作区 + 最小合规参数」下的 ok/code/source。
+// 表搬进 test/fixtures/ops-no-host.mjs（#470），docs §九 也按它对齐。
 
 function opsArgs(ws) {
   return {
@@ -1427,15 +1396,19 @@ test('#420 hub 的 tools/list = 会话 7 件 + OPS 全表，每个 op 都经 too
   }
 });
 
-test(`#420 无宿主降级面：${OPS.length} op 的 ok/code 与 docs §九 的表一致`, async (t) => {
+test(`#420 无宿主降级面：${OPS.length} op 的 ok/code/source 与 docs §九 的表一致`, async (t) => {
   const { ws, call } = await opsRig(t);
   const args = opsArgs(ws);
   const actual = {};
   for (const op of OPS) {
     const { out } = await call(op.name, args[op.name] ?? {});
-    actual[op.name] = { ok: out?.ok !== false, code: out?.code ?? null };
+    actual[op.name] = { ok: out?.ok !== false, code: out?.code ?? null, source: out?.data?.source ?? null };
   }
   assert.deepEqual(actual, OPS_NO_HOST);
+  // 被前置能力闸拦下的，执行代码根本没跑（不再是「跑一半抛 TypeError 再补码」）。
+  const precheck = Object.entries(OPS_NO_HOST).filter(([, v]) => v.source === 'precheck').map(([k]) => k);
+  assert.ok(precheck.length > 0, '至少要有一条 precheck 才证得出闸生效');
+  for (const name of precheck) assert.equal(actual[name].ok, false, `${name} 被闸拦下却还 ok:true`);
 
   const doc = readFileSync(new URL('../docs/mcp-a2a-design.md', import.meta.url), 'utf8');
   assert.match(doc, /## 九、无宿主降级面（MCP 侧）/);

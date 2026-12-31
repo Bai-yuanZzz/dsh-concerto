@@ -230,7 +230,7 @@ export const NEEDS = Object.freeze({
 | `host.subagents` | 子会话执行器（起会话） | `dispatch` | 结构声明 + 一次真起会话（P1） |
 | `host.watcher` | `ensureWatcher` / `runScan` | `watch` | 结构声明 |
 | `host.github` | `loadSessionGithub`（会话 GitHub 绑定） | `pr`、`autoMerge`、`publish`、`linkRemote`、`watch` | 结构声明 + `gh auth status`（P6，见 3.6） |
-| `git.write` | 能在工作区里真写一个提交 | `submit`、`dispatch`、`merge`、`cancel(removeCopy)`、`regress` | **实测**（P2） |
+| `git.write` | 能在工作区里真写一个提交 | `submit`、`dispatch`、`merge`、`cancel(removeCopy)` | **实测**（P2） |
 | `gh.cli` | 本机 `gh` 可用且已登录 | `pr`、`autoMerge`、`publish`、`linkRemote` | **实测**（P6） |
 | `drainer` | 有人正在消费队列 | 任何 `hostKind=codex-host` 上的唤醒 | **实测**（P5） |
 
@@ -391,8 +391,8 @@ backlog 的验收要求是 `OP_DEGRADED { missing: ['drainer'] }`。**不采用 
 2. **一条 op 的 needs 里不许出现 `host.*` 与 `git.write` 之外的组合歧义** —— 即「要么缺会话、要么缺盘」，不许出现「缺盘但也可能只是缺会话」这种含糊项。`dispatch` 那三键是唯一的三项组合，因为它真的同时需要三件东西，而且回执要能点名是哪一件。
 3. **`bindAssignments` 不进表**（见 1.8）：`UNAVAILABLE` 是外部服务状态，把它塞进 `NEEDS` 会让「没装 botharness」看起来像「宿主能力不足」。
 4. **`openItemVerify` / `openItemClear` 不进表**（见 4.1）：它们的拒绝理由是授权，不是能力。
-5. **`regress` 是表外的已知不一致，A1c 必须就地决断**：2.1 的 `git.write` 需求方列了它，本表没给它键，而 `OPS_NO_HOST` 里它是 `ok:true`。二选一（补进本表成第 10 条带键的 op，或把它从 2.1 的需求方删掉），别两边都留着让实现者猜。
-6. **`rule` 是第二处「半条需求」（纪律 5 的同族）**：`lib/tools-concerto.js:109` 的 `add` 分支调 `deps.ensureConcerto`，无宿主时同样回填 `HOST_DEPS_MISSING`；`OPS_NO_HOST` 里它是 `ok:true`，只因 `opsArgs` 给的是 `rule: {}`（走默认 `list`）。二选一：补 `['host.concerto']`（闸对 `add` 也生效，最小改动），或在表注写明「`rule` 的 `add` 分支不受闸保护」并把输入改成 `{ op:'add', … }` 让缺口在测试里可见。别两边都留着。
+5. **`regress` 是表外的已知不一致 —— 已决（#470）：不补表。** `regress` 在 `NEEDS` 里保持零需求，`OPS_NO_HOST` 里 `ok:true` 保留；2.1 的 `git.write` 需求方清单已删去 `regress`（它只是台账复制，不是 git 写）。别再回头给它加键。
+6. **`rule` 是第二处「半条需求」—— 已决（#470）：不补表。** `lib/tools-concerto.js:109` 的 `add` 分支调 `deps.ensureConcerto`，但 `rule` 在 `NEEDS` 里保持零需求，`OPS_NO_HOST` 与测试输入（`rule: {}` 走默认 `list`）都不动；**`rule` 的 `add` 分支不受闸保护**，这个缺口按文档记录、不在 A1c 修。
 
 ### 2.8 求交的调用代价，以及 memo 的边界在哪
 

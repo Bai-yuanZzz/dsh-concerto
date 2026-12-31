@@ -277,12 +277,12 @@ test('#467 取码优先级：HOST_DEPS_MISSING > CAPS_MISSING > NO_DRAINER，不
   assert.equal(pickCapabilityCode(undefined), null);
 });
 
-test('#467 逐 op 结论：NEEDS 空表全放行；注入需求表时真求交并给出优先级码', () => {
+test('#467 逐 op 结论：NEEDS 9 条带键，注入需求表时真求交并给出优先级码', () => {
   const probes = Object.fromEntries(PROBE_KINDS.map((kind) => [kind, { kind, ok: true }]));
   const view = opsCapabilityView(probes, ['merge', 'capabilities']);
   assert.deepEqual(view.merge, { ok: true });
   assert.deepEqual(view.capabilities, { ok: true });
-  assert.deepEqual(Object.keys(NEEDS), [], 'A1a 的 NEEDS 仍是空表：本单不碰它的语义');
+  assert.equal(Object.keys(NEEDS).length, 9, 'A1c (#470) 落地 9 条带键');
 
   // 注入假需求表：证明求交/取码这条链真接上了，而不是恒定 ok（需求键沿用设计口径 `CAP_KEYS`）。
   const missingProbes = { ...probes, sandbox: { kind: 'sandbox', ok: false, code: 'CAPS_MISSING', detail: '无宿主' } };
@@ -300,6 +300,12 @@ test('#467 无宿主也要能回：capabilities op 自身不含宿主需求', as
   assert.deepEqual(Object.keys(out.data.ops), OPS.map((op) => op.name), '每条 op 都要有结论，一条不许漏');
   assert.equal(out.data.probes.sandbox.ok, false, '无宿主时 sandbox 必然是 false —— 这是事实，不是降级');
   assert.match(out.text, /能力实测/);
-  // NEEDS 空表期间逐 op 全放行；A1c 填表后这条会自然变红，届时连同本断言一起改。
-  assert.deepEqual(Object.values(out.data.ops).filter((value) => value.ok !== true), []);
+  // 填表后（#470）：capabilities 自己零需求仍放行；带宿主/本机需求的 op 逐条给出结论。
+  assert.equal(out.data.ops.capabilities.ok, true, 'capabilities 自己不该被判缺能力');
+  const blocked = Object.entries(out.data.ops).filter(([, value]) => value.ok !== true);
+  assert.ok(blocked.length > 0, '无宿主 + NEEDS 有键，至少应有若干 op 被判不可用');
+  for (const [name, value] of blocked) {
+    assert.ok(value.code, `${name} 被判不可用却没给 code`);
+    assert.match(value.reason, /缺能力：/, `${name} 没给缺席清单`);
+  }
 });

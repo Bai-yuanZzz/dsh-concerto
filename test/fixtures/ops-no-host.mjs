@@ -1,0 +1,38 @@
+// 无宿主降级面（hub / stdio 的 MCP 侧）：每条 op 在「空工作区 + 最小合规参数」下的
+// ok / code / source。与 docs/mcp-a2a-design.md §九 的表逐行对应（改一边就得改另一边，
+// 测试会一起红）。
+//
+// source：'precheck' = 在 op 执行前被能力闸拦下（lib/ops.js capabilityGate，#470）；
+// null = 没被闸拦（自己跑完，或原路业务失败）。
+export const OPS_NO_HOST = {
+  submit: { ok: false, code: 'HOST_DEPS_MISSING', source: 'precheck' },
+  dispatch: { ok: false, code: 'HOST_DEPS_MISSING', source: 'precheck' },
+  pending: { ok: true, code: null, source: null },
+  merge: { ok: false, code: 'CAPS_MISSING', source: 'precheck' },
+  mergeStatus: { ok: false, code: 'NO_ISSUE', source: null },
+  cancel: { ok: false, code: 'HOST_DEPS_MISSING', source: 'precheck' },
+  issues: { ok: true, code: null, source: null },
+  // #429：派发记录只读查盘（`runtime/jobs/`），不依赖宿主。
+  jobs: { ok: true, code: null, source: null },
+  // #467：能力实测只读，本身不含宿主需求（无宿主时 probes.sandbox 如实记 false，但它不是 op 的失败）。
+  capabilities: { ok: true, code: null, source: null },
+  plan: { ok: true, code: null, source: null },
+  set: { ok: true, code: null, source: null },
+  unmark: { ok: false, code: null, source: null },
+  regress: { ok: true, code: null, source: null },
+  promote: { ok: false, code: 'NOT_CANDIDATE', source: null },
+  repos: { ok: true, code: null, source: null },
+  messenger: { ok: true, code: null, source: null },
+  pr: { ok: false, code: 'HOST_DEPS_MISSING', source: 'precheck' },
+  autoMerge: { ok: false, code: 'HOST_DEPS_MISSING', source: 'precheck' },
+  publish: { ok: false, code: 'HOST_DEPS_MISSING', source: 'precheck' },
+  linkRemote: { ok: false, code: 'HOST_DEPS_MISSING', source: 'precheck' },
+  rule: { ok: true, code: null, source: null },
+  watch: { ok: false, code: 'HOST_DEPS_MISSING', source: 'precheck' },
+  authorize: { ok: true, code: null, source: null },
+  unauthorize: { ok: true, code: null, source: null },
+  openItems: { ok: true, code: null, source: null },
+  bindAssignments: { ok: false, code: 'UNAVAILABLE', source: null },
+  openItemVerify: { ok: false, code: 'USER_ONLY', source: null },
+  openItemClear: { ok: false, code: 'USER_ONLY', source: null },
+};

@@ -348,49 +348,59 @@ CONCERTO_HUB_TOKEN=<token> node scripts/concerto-hub-codex-register.mjs \
 `WORKSPACE_NOT_ALLOWED`，`args` 不是对象时回 `INVALID_ARGUMENTS`。
 
 下表是**实测**：`test/concerto-hub.test.mjs` 的「#420 无宿主降级面」逐条经真 HTTP 面（`tools/call`）调一遍，
-与本表逐行比对 —— 改表不改测试（或反之）会红。口径：空工作区 + 各 op 的最小合规参数，记 `ok` 与机器码 `code`
-（没有码记 `—`）。
+与本表逐行比对（期望值在 `test/fixtures/ops-no-host.mjs`，表与测试同一份）—— 改表不改测试（或反之）会红。
+口径：空工作区 + 各 op 的最小合规参数，记 `ok` 与机器码 `code`（没有码记 `—`）。
+`source` 记结论从哪来（#470）：`precheck` = 执行前就被 `lib/ops.js` 的能力闸拦下（`NEEDS × provides`，
+`data.source:'precheck'`）；`—` = 没被闸拦（op 自己跑完，或原路业务失败）。
 
-| op | ok | code | 是否依赖宿主 |
-| --- | --- | --- | --- |
-| `submit` | fail | `HOST_DEPS_MISSING` | **是**：宿主注入的 `ensureConcerto`（git 闸 + 建副本）；起会话还另需执行器 |
-| `dispatch` | fail | `HOST_DEPS_MISSING` | **是**：同 `submit`，另需子会话执行器（subagents） |
-| `pending` | ok | `—` | 否（本地台账/文件，不依赖宿主） |
-| `merge` | fail | `NO_ISSUE` | 否（本地台账/文件，不依赖宿主） |
-| `mergeStatus` | fail | `NO_ISSUE` | 否（本地台账/文件，不依赖宿主） |
-| `cancel` | fail | `HOST_DEPS_MISSING` | **是**：宿主 runtime 的 `cancelIssue`（打断该单的子会话） |
-| `issues` | ok | `—` | 否（本地台账/文件，不依赖宿主） |
-| `jobs` | ok | `—` | 否（`runtime/jobs/` 下的派发记录，纯本地文件，不依赖宿主） |
-| `plan` | ok | `—` | 否（本地台账/文件，不依赖宿主） |
-| `set` | ok | `—` | 否（本地台账/文件，不依赖宿主） |
-| `unmark` | fail | `—` | 否（本地台账/文件，不依赖宿主） |
-| `regress` | ok | `—` | 否（本地台账/文件，不依赖宿主） |
-| `promote` | fail | `NOT_CANDIDATE` | 否（本地台账/文件，不依赖宿主） |
-| `repos` | ok | `—` | 否（本地台账/文件，不依赖宿主） |
-| `messenger` | ok | `—` | **是**：宿主会话（落信箱 + 唤醒其它项目的会长） |
-| `pr` | fail | `NOT_A_REPO` | **是**：会话 GitHub 绑定（`loadSessionGithub`）+ `gh` CLI |
-| `autoMerge` | fail | `HOST_DEPS_MISSING` | **是**：同 `pr`，另需 GitHub 远端与合并队列 |
-| `publish` | fail | `HOST_DEPS_MISSING` | **是**：同 `pr` |
-| `linkRemote` | fail | `HOST_DEPS_MISSING` | **是**：同 `pr` |
-| `rule` | ok | `—` | 否（本地台账/文件，不依赖宿主） |
-| `watch` | fail | `HOST_DEPS_MISSING` | **是**：会话 GitHub 绑定 + watcher（`ensureWatcher`/`runScan`） |
-| `authorize` | ok | `—` | 否（本地台账/文件，不依赖宿主） |
-| `unauthorize` | ok | `—` | 否（本地台账/文件，不依赖宿主） |
-| `openItems` | ok | `—` | 否（本地台账/文件，不依赖宿主） |
-| `bindAssignments` | fail | `UNAVAILABLE` | **是**：botharness 调度适配器（agents 服务） |
-| `openItemVerify` | fail | `USER_ONLY` | **是**：面板令牌只有 Concerto 面板页面拿得到 |
-| `openItemClear` | fail | `USER_ONLY` | **是**：同 `openItemVerify` |
-| `capabilities` | ok | `—` | 否（只读实测，本身不含宿主需求；hub 侧 `probes.sandbox` 仍如实记 false）|
+| op | ok | code | source | 是否依赖宿主 |
+| --- | --- | --- | --- | --- |
+| `submit` | fail | `HOST_DEPS_MISSING` | precheck | **是**：宿主注入的 `ensureConcerto`（git 闸 + 建副本）；起会话还另需执行器 |
+| `dispatch` | fail | `HOST_DEPS_MISSING` | precheck | **是**：同 `submit`，另需子会话执行器（subagents） |
+| `pending` | ok | `—` | — | 否（本地台账/文件，不依赖宿主） |
+| `merge` | fail | `CAPS_MISSING` | precheck | 否（本地台账/文件），但写盘要 `git.write`，无宿主供给判不了 → 前置拦下 |
+| `mergeStatus` | fail | `NO_ISSUE` | — | 否（本地台账/文件，不依赖宿主） |
+| `cancel` | fail | `HOST_DEPS_MISSING` | precheck | **是**：宿主 runtime 的 `cancelIssue`（打断该单的子会话） |
+| `issues` | ok | `—` | — | 否（本地台账/文件，不依赖宿主） |
+| `jobs` | ok | `—` | — | 否（`runtime/jobs/` 下的派发记录，纯本地文件，不依赖宿主） |
+| `plan` | ok | `—` | — | 否（本地台账/文件，不依赖宿主） |
+| `set` | ok | `—` | — | 否（本地台账/文件，不依赖宿主） |
+| `unmark` | fail | `—` | — | 否（本地台账/文件，不依赖宿主） |
+| `regress` | ok | `—` | — | 否（本地台账/文件，不依赖宿主） |
+| `promote` | fail | `NOT_CANDIDATE` | — | 否（本地台账/文件，不依赖宿主） |
+| `repos` | ok | `—` | — | 否（本地台账/文件，不依赖宿主） |
+| `messenger` | ok | `—` | — | **是**：宿主会话（落信箱 + 唤醒其它项目的会长） |
+| `pr` | fail | `HOST_DEPS_MISSING` | precheck | **是**：会话 GitHub 绑定（`loadSessionGithub`）+ `gh` CLI + `git.write` |
+| `autoMerge` | fail | `HOST_DEPS_MISSING` | precheck | **是**：同 `pr`，另需 GitHub 远端与合并队列 |
+| `publish` | fail | `HOST_DEPS_MISSING` | precheck | **是**：同 `pr` |
+| `linkRemote` | fail | `HOST_DEPS_MISSING` | precheck | **是**：会话 GitHub 绑定 |
+| `rule` | ok | `—` | — | 否（本地台账/文件，不依赖宿主） |
+| `watch` | fail | `HOST_DEPS_MISSING` | precheck | **是**：会话 GitHub 绑定 + watcher（`ensureWatcher`/`runScan`） |
+| `authorize` | ok | `—` | — | 否（本地台账/文件，不依赖宿主） |
+| `unauthorize` | ok | `—` | — | 否（本地台账/文件，不依赖宿主） |
+| `openItems` | ok | `—` | — | 否（本地台账/文件，不依赖宿主） |
+| `bindAssignments` | fail | `UNAVAILABLE` | — | **是**：botharness 调度适配器（agents 服务） |
+| `openItemVerify` | fail | `USER_ONLY` | — | **是**：面板令牌只有 Concerto 面板页面拿得到 |
+| `openItemClear` | fail | `USER_ONLY` | — | **是**：同 `openItemVerify` |
+| `capabilities` | ok | `—` | — | 否（只读实测，本身不含宿主需求；hub 侧 `probes.sandbox` 仍如实记 false）|
 
 读法：
 
-- `HOST_DEPS_MISSING` = 这条 op 实现的依赖由 DSH 宿主注入，hub 是独立进程、手里没有，工具里抛的 TypeError 被 op
-  层兜成 `ok:false`。原文（如 `cancel 失败：cancelIssue is not a function`）照旧透传，这个码只是给它标个类，
-  免得客户端把「要宿主」当成 bug。兜底在 `lib/mcp.js` 的 `createHeadlessRun` 里，将来宿主依赖缺失有了真错误码就该删。
+- `precheck` = **前置能力闸**（#470，`lib/ops.js` 的 `capabilityGate`）：`NEEDS` 有键的 op（9 条：
+  `submit` / `dispatch` / `cancel` / `merge` / `pr` / `autoMerge` / `publish` / `linkRemote` / `watch`）
+  在**执行前**按 `needs(op) × provides(kind)` 求交，缺任一键（含「判不了」）就直接拒，实现代码根本不跑；
+  回执带 `data.source:'precheck'` 与 `data.code`。无宿主侧（hub / stdio）供给由 `headlessProvides()`
+  显式全判 false，所以这 9 条在无宿主面上必被前置拦下：其中带 `host.*` 键的回 `HOST_DEPS_MISSING`，
+  只有 `git.write` 的 `merge` 回 `CAPS_MISSING`。
+- `posthoc` 是**旧兜底**（`lib/mcp.js` 的 `createHeadlessRun`）：工具实现里抛的 `TypeError`（`is not a function`）
+  被 op 层兜成 `ok:false` 之后按错误文本补 `HOST_DEPS_MISSING`，标 `data.source:'posthoc'`。只给 `NEEDS`
+  表外、却仍碰到宿主依赖的路径用（例如 `messenger` / `bindAssignments`）；前置闸能判的已不再走它。
+  原文（如 `cancel 失败：cancelIssue is not a function`）照旧透传。
 - 「是否依赖宿主」为**是**的那些 op 在 hub 侧必然降级，别指望经 MCP 干成：要么回 DSH 会话里用 `code_op`，
   要么把对应依赖接进 hub（下一步的事，本单不做）。
-- `pr` / `autoMerge` / `publish` / `linkRemote` / `watch` 的降级点取决于工作区是不是 git 仓：非 git 仓先回
-  `NOT_A_REPO`，git 仓才走到 `loadSessionGithub`（→ `HOST_DEPS_MISSING`）。
+- `pr` / `autoMerge` / `publish` / `linkRemote` / `watch` 现在**无论是不是 git 仓**都先被前置闸拦：
+  它们在 `NEEDS` 里有 `gh.cli` / `host.github`（`pr` 还有 `git.write`），无宿主时全缺 → `HOST_DEPS_MISSING`
+  （此前非 git 仓会先回 `NOT_A_REPO`，那条只有自身能力齐备时才会出现）。
 - `openItemVerify` / `openItemClear` 在 hub 侧始终 `USER_ONLY`：面板令牌是进程内随机生成、不落盘，hub 拿不到。
   这不是 hub 另加的闸，是同一个 `checkPanelToken` 判出来的（单一真相）。
 - `submit` / `dispatch` 在**真 git 仓**里也还是 `HOST_DEPS_MISSING`（`ensureConcerto` 那步也是宿主注入的），
