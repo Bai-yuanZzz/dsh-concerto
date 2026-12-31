@@ -4,6 +4,8 @@
 //
 // source：'precheck' = 在 op 执行前被能力闸拦下（lib/ops.js capabilityGate，#470）；
 // null = 没被闸拦（自己跑完，或原路业务失败）。
+export const OP_BODY = '## 目标\nx\n\n## 怎么做\n1. 只动 a.js\n';
+
 export const OPS_NO_HOST = {
   submit: { ok: false, code: 'HOST_DEPS_MISSING', source: 'precheck' },
   dispatch: { ok: false, code: 'HOST_DEPS_MISSING', source: 'precheck' },
@@ -27,7 +29,7 @@ export const OPS_NO_HOST = {
   autoMerge: { ok: false, code: 'HOST_DEPS_MISSING', source: 'precheck' },
   publish: { ok: false, code: 'HOST_DEPS_MISSING', source: 'precheck' },
   linkRemote: { ok: false, code: 'HOST_DEPS_MISSING', source: 'precheck' },
-  rule: { ok: true, code: null, source: null },
+  rule: { ok: false, code: 'HOST_DEPS_MISSING', source: 'precheck' },
   watch: { ok: false, code: 'HOST_DEPS_MISSING', source: 'precheck' },
   authorize: { ok: true, code: null, source: null },
   unauthorize: { ok: true, code: null, source: null },
@@ -36,3 +38,37 @@ export const OPS_NO_HOST = {
   openItemVerify: { ok: false, code: 'USER_ONLY', source: null },
   openItemClear: { ok: false, code: 'USER_ONLY', source: null },
 };
+
+// 被测的输入表（设计 §2.6：与期望表一起搬，否则夹具里有期望没输入）。
+export function opsArgs(ws) {
+  return {
+    submit: { id: '1', title: 't1', body: OP_BODY, write_scope: ['a.js'] },
+    dispatch: { id: '2', title: 't2', body: OP_BODY, write_scope: ['a.js'] },
+    pending: {},
+    merge: { id: '1' },
+    mergeStatus: { id: '1' },
+    cancel: { id: '1' },
+    issues: {},
+    jobs: {},
+    capabilities: {},
+    plan: {},
+    set: { id: '9', status: 'READY' },
+    unmark: { id: '9' },
+    regress: { from: '9' },
+    promote: { knowledge: 'k-nope' },
+    repos: {},
+    messenger: {},
+    pr: { id: '9' },
+    autoMerge: { id: '9' },
+    publish: { id: '9' },
+    linkRemote: { id: '9', githubNumber: '1' },
+    rule: {},
+    watch: {},
+    authorize: { dir: ws },
+    unauthorize: { dir: ws },
+    openItems: {},
+    bindAssignments: {},
+    openItemVerify: { key: 'k1' },
+    openItemClear: { key: 'k1' },
+  };
+}

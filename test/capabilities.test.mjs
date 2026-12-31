@@ -6,16 +6,18 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { NEEDS, capabilityReasonText, resolveCapabilities } from '../lib/capabilities.js';
 import { createOpRegistry } from '../lib/ops.js';
+import { OPS_NO_HOST } from './fixtures/ops-no-host.mjs';
 
 // 夹具：一张有需求的表（① 之外都用它，避免依赖 NEEDS 以后改表）。
 const NEEDS_FIXTURE = Object.freeze({ submit: ['host.concerto', 'git.write'] });
 
-test('① NEEDS 表：9 条带键，其余 op 零需求（放行）', () => {
+test('① NEEDS 表：10 条带键（含 rule），其余 op 零需求（放行）', () => {
   assert.deepEqual(Object.keys(NEEDS).sort(), [
-    'autoMerge', 'cancel', 'dispatch', 'linkRemote', 'merge', 'pr', 'publish', 'submit', 'watch',
+    'autoMerge', 'cancel', 'dispatch', 'linkRemote', 'merge', 'pr', 'publish', 'rule', 'submit', 'watch',
   ]);
+  assert.deepEqual(NEEDS.rule, ['host.concerto']);
   // 表外 op（regress / rule / 只读类）不看 provides 直接放行
-  for (const op of ['regress', 'rule', 'issues']) {
+  for (const op of ['regress', 'issues']) {
     const r = resolveCapabilities({ op, needs: NEEDS, provides: {} });
     assert.deepEqual(r, { ok: true, missing: [], reasons: [] });
   }
@@ -103,7 +105,9 @@ test('⑦ 执行前能力闸装在 run() 入口：缺能力拒绝且 source=prec
   const unprobed = await reg.run('merge', { id: '1' }, { capabilities: {} });
   assert.equal(unprobed.ok, false);
   assert.equal(unprobed.data?.source, 'precheck');
+  assert.equal(unprobed.data?.code, 'CAPS_UNPROBED');
   assert.deepEqual(unprobed.data?.unprobed, ['git.write']);
+  assert.deepEqual(unprobed.data?.missing, [], '判不了不算缺席');
 
   // 能力齐 → 放行到实现
   const ok = await reg.run('merge', { id: '1' }, { capabilities: { 'git.write': { ok: true } } });
@@ -118,4 +122,12 @@ test('⑦ 执行前能力闸装在 run() 入口：缺能力拒绝且 source=prec
   // 零需求的 op 不看 provides
   const free = await reg.run('issues', {}, { capabilities: {} });
   assert.equal(free.ok, true);
+});
+
+test('⑧ M5 覆盖性：OPS_NO_HOST 里 code=HOST_DEPS_MISSING 的每条 op，NEEDS 都非空（夹具两边共用）', () => {
+  const hostOps = Object.entries(OPS_NO_HOST).filter(([, v]) => v.code === 'HOST_DEPS_MISSING').map(([op]) => op);
+  assert.ok(hostOps.length > 0, '无宿主表里至少要有一条 HOST_DEPS_MISSING');
+  for (const op of hostOps) {
+    assert.ok(Array.isArray(NEEDS[op]) && NEEDS[op].length > 0, `${op} 在无宿主表里是 HOST_DEPS_MISSING，NEEDS 却为空`);
+  }
 });
