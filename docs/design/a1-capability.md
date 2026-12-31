@@ -71,7 +71,7 @@ if (out?.ok === false && !out.data?.code && /\bis not a function\b/.test(String(
 | 接线 | `lib/concerto-dispatch-caps.js:34`（派单前） | —— |
 | 消费者 | 派单回执的 `CAPS_MISSING` | 各 op 自己的实现，各判各的 |
 
-`lib/adapters/index.js:14-15` 的文件头写着「caps 手写常量：不探测、不推断。探到的能力会骗人，写死的能力至少可读、可测。派单前先 `checkCaps(adapter, required)`（S6 才接线，本单只做库层）」—— 这段话把「手写」的动机说得很清楚，而它今天要修订的地方只有半句：**手写是对的，因为手写的东西可读；但手写的东西必须有 probe 去核对它**。手写常量 + 定期核对 ≠ 探测；手写常量 + 从没核对 = 今天的 `NO_DRAINER`。
+`lib/adapters/index.js:13-14` 的文件头写着「caps 手写常量：不探测、不推断。探到的能力会骗人，写死的能力至少可读、可测。派单前先 `checkCaps(adapter, required)`（S6 才接线，本单只做库层）」—— 这段话把「手写」的动机说得很清楚，而它今天要修订的地方只有半句：**手写是对的，因为手写的东西可读；但手写的东西必须有 probe 去核对它**。手写常量 + 定期核对 ≠ 探测；手写常量 + 从没核对 = 今天的 `NO_DRAINER`。
 
 `checkCaps` 的返回形状已经是最终形状：
 
