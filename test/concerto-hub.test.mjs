@@ -1306,7 +1306,7 @@ test('#351/#353 docs: Codex 接入一节含 config.toml、--approve-for-me、--c
   assert.ok(doc.includes('桌面 GUI 里这个批准是**弹窗**'), '8.3 必须写清 GUI 是弹窗审批');
 });
 
-// ---- #420：hub 的 /mcp 挂上 OPS 全表（会话 7 件 + `lib/ops.js` 的 27 op）----
+// ---- #420：hub 的 /mcp 挂上 OPS 全表（会话 7 件 + `lib/ops.js` 全表，条数现算）----
 
 const SESSION_TOOLS = ['session_spawn', 'session_send', 'session_inbox', 'session_list', 'session_resolve', 'session_status', 'session_close'];
 const OP_BODY = '## 目标\nx\n\n## 怎么做\n1. 只动 a.js\n';
@@ -1323,6 +1323,8 @@ const OPS_NO_HOST = {
   issues: { ok: true, code: null },
   // #429：派发记录只读查盘（`runtime/jobs/`），不依赖宿主。
   jobs: { ok: true, code: null },
+  // #467：能力实测只读，本身不含宿主需求（无宿主时 probes.sandbox 如实记 false，但它不是 op 的失败）。
+  capabilities: { ok: true, code: null },
   plan: { ok: true, code: null },
   set: { ok: true, code: null },
   unmark: { ok: false, code: null },
@@ -1354,6 +1356,7 @@ function opsArgs(ws) {
     cancel: { id: '1' },
     issues: {},
     jobs: {},
+    capabilities: {},
     plan: {},
     set: { id: '9', status: 'READY' },
     unmark: { id: '9' },
@@ -1424,7 +1427,7 @@ test('#420 hub 的 tools/list = 会话 7 件 + OPS 全表，每个 op 都经 too
   }
 });
 
-test('#420 无宿主降级面：27 op 的 ok/code 与 docs §九 的表一致', async (t) => {
+test(`#420 无宿主降级面：${OPS.length} op 的 ok/code 与 docs §九 的表一致`, async (t) => {
   const { ws, call } = await opsRig(t);
   const args = opsArgs(ws);
   const actual = {};
