@@ -1,21 +1,36 @@
 import './helpers/coordinate-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { hostname, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   SEAT_POLL_FAST_MS, SEAT_POLL_IDLE_MS, SEAT_POLL_FAST_CAP_MS,
   seatPollDelayMs, countPendingTickets, startSeatPoller, createSeatTicketConsumer,
 } from '../lib/index.js';
 import { writeSeat } from '../lib/concerto-seats.js';
+import { childEnv } from './helpers/coordinate-home.mjs';
 
 const HOST = 'win-A';
+const FIXTURE = fileURLToPath(new URL('./fixtures/seat-poll-apply.mjs', import.meta.url));
 
 function makeTmp(t) {
   const dir = mkdtempSync(join(tmpdir(), 'cs-seat-poll-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
+}
+
+/** 真跑 apply 的夹具（子进程，cwd/COORDINATE_DIR 都隔离在临时目录里），返回它打印的事实。 */
+function applyProbe(mode, { cwd, ws = null, coord = null } = {}) {
+  const env = childEnv({
+    ...(ws ? { SEAT_POLL_APPLY_WS: ws } : {}),
+    ...(coord ? { DSH_COORDINATE_DIR: coord } : {}),
+  });
+  const res = spawnSync(process.execPath, [FIXTURE, mode], { cwd, env, encoding: 'utf8', timeout: 60000 });
+  assert.equal(res.status, 0, `apply 夹具应正常结束：${res.stderr || res.stdout}`);
+  return JSON.parse(res.stdout.trim().split('\n').pop());
 }
 
 function putTicket(hubDir, seatName, ticket) {
@@ -32,25 +47,25 @@ const ticketOf = (hubDir, seatName, requestId) => JSON.parse(
   readFileSync(join(hubDir, 'mailboxes', `${encodeURIComponent(seatName)}.json`), 'utf8'),
 ).tickets[requestId];
 
-function pendingTicket(requestId, { fromSeat = 'director', fromSession = 'sid-director', op = 'dispatch' } = {}) {
+function pendingTicket(requestId, { fromSeat = 'director', fromSession = 'sid-director', op = 'dispatch', host = HOST } = {}) {
   return {
     requestId, traceId: `trace-${requestId}`, op, args: { id: '7' }, path: [fromSeat],
-    from: { seat: fromSeat, session: fromSession, host: HOST, epoch: 1 },
+    from: { seat: fromSeat, session: fromSession, host, epoch: 1 },
     toSeat: 'lead:ws', ledgerTxnKey: `${requestId}:lead:ws`,
     status: 'pending', receipt: null, at: '2026-12-31T00:00:00.000Z',
   };
 }
 
-async function seatWorkspace(t) {
+async function seatWorkspace(t, host = HOST) {
   const ws = makeTmp(t);
   const hubDir = join(ws, '.Concerto', 'hub');
   await writeSeat(hubDir, 'director', {
-    parentSeat: null, host: HOST, workspace: ws, epoch: 1, state: 'active', acceptedOps: ['dispatch', 'reply'],
-    incumbent: { sessionId: 'sid-director', host: HOST, since: '2026-12-31T00:00:00.000Z', prov: 'test' },
+    parentSeat: null, host, workspace: ws, epoch: 1, state: 'active', acceptedOps: ['dispatch', 'reply'],
+    incumbent: { sessionId: 'sid-director', host, since: '2026-12-31T00:00:00.000Z', prov: 'test' },
   });
   await writeSeat(hubDir, 'lead:ws', {
-    parentSeat: 'director', host: HOST, workspace: ws, epoch: 1, state: 'active', acceptedOps: ['dispatch'],
-    incumbent: { sessionId: 'sid-lead', host: HOST, since: '2026-12-31T00:00:00.000Z', prov: 'test' },
+    parentSeat: 'director', host, workspace: ws, epoch: 1, state: 'active', acceptedOps: ['dispatch', 'messenger'],
+    incumbent: { sessionId: 'sid-lead', host, since: '2026-12-31T00:00:00.000Z', prov: 'test' },
   });
   return { ws, hubDir };
 }
@@ -65,15 +80,56 @@ test('#484 档位纯函数：空队列 3s、有 pending 500ms、快档满 5min �
   assert.equal(seatPollDelayMs({ pending: 3, fastSinceMs: 1000, nowMs: 1000 + SEAT_POLL_FAST_CAP_MS }), SEAT_POLL_IDLE_MS);
 });
 
-test('#484 countPendingTickets 只数 pending，坏信箱跳过', (t) => {
+test('#484 countPendingTickets 数 pending 与在飞 running，坏信箱跳过', (t) => {
   const ws = makeTmp(t);
   const hubDir = join(ws, '.Concerto', 'hub');
   putTicket(hubDir, 'lead:ws', pendingTicket('req-1'));
   putTicket(hubDir, 'lead:ws', { ...pendingTicket('req-2'), status: 'executed' });
   putTicket(hubDir, 'other', pendingTicket('req-3'));
+  putTicket(hubDir, 'other', { ...pendingTicket('req-4'), status: 'running', claimedAt: '2026-12-31T00:00:00.000Z' });
   writeFileSync(join(hubDir, 'mailboxes', 'broken.json'), '{ not json');
-  assert.equal(countPendingTickets([ws]), 2);
+  assert.equal(countPendingTickets([ws]), 3);
   assert.equal(countPendingTickets([makeTmp(t)]), 0);
+});
+
+test('#484 在飞 running 票：TTL 过期后被下一轮 accept 重跑（不再死在那）', async (t) => {
+  const { ws, hubDir } = await seatWorkspace(t);
+  putTicket(hubDir, 'lead:ws', {
+    ...pendingTicket('req-run'), status: 'running', claimedAt: '2020-01-01T00:00:00.000Z',
+  });
+  assert.equal(countPendingTickets([ws]), 1, '在飞票计入 pending 数，§2.7 才进快档');
+  const ran = [];
+  const consume = createSeatTicketConsumer({
+    dirs: [ws],
+    opRegistry: { run: async (name) => { ran.push(name); return { ok: true, text: '重跑' }; } },
+    resolveAgent: async (sid) => ({ id: sid }),
+    host: HOST,
+  });
+  await consume();
+  assert.deepEqual(ran, ['dispatch'], '过期 running 票被重新执行');
+  assert.equal(ticketOf(hubDir, 'lead:ws', 'req-run').status, 'executed');
+});
+
+test('#484 路径白名单：越界路径参被拒，不交给宿主 opRegistry', async (t) => {
+  const { ws, hubDir } = await seatWorkspace(t);
+  const outside = join(ws, '..', 'outside-484');
+  putTicket(hubDir, 'lead:ws', { ...pendingTicket('req-dir'), op: 'messenger', args: { dir: outside } });
+  putTicket(hubDir, 'lead:ws', { ...pendingTicket('req-work'), op: 'dispatch', args: { id: '7', work: outside } });
+  const ran = [];
+  const opRegistry = { run: async (name, args) => { ran.push({ name, args }); return { ok: true, text: '' }; } };
+  const consume = createSeatTicketConsumer({
+    dirs: [ws],
+    opRegistry,
+    resolveAgent: async (sid) => ({ id: sid, name: 'lead:ws' }),
+    host: HOST,
+  });
+  await consume();
+  assert.deepEqual(ran, [], '越界工单一次都没进宿主执行体');
+  for (const id of ['req-dir', 'req-work']) {
+    const done = ticketOf(hubDir, 'lead:ws', id);
+    assert.equal(done.status, 'failed');
+    assert.equal(done.receipt.code, 'WORKSPACE_NOT_ALLOWED');
+  }
 });
 
 test('#484 startSeatPoller：tick 到 pending 真调 onPending；延迟随档位走；disposer 停表', (t) => {
@@ -154,20 +210,43 @@ test('#484 onPending 真消费：pending 工单经 hub.seat.accept 由在位会�
 test('#484 拿不到会话对象不消费：票留 pending，不伪造身份判死', async (t) => {
   const { ws, hubDir } = await seatWorkspace(t);
   putTicket(hubDir, 'lead:ws', pendingTicket('req-2'));
-  let calls = 0;
   const consume = createSeatTicketConsumer({
     dirs: [ws],
-    opRegistry: { run: async () => { calls += 1; return { ok: true, text: '' }; } },
+    // 被调到就直接炸：拿不到会话对象时执行体根本不该进来
+    opRegistry: { run: async () => { throw new Error('不该执行：拿不到会话对象还跑了工单'); } },
     resolveAgent: async () => null,
     host: HOST,
   });
   await consume();
-  assert.equal(calls, 0);
   assert.equal(ticketOf(hubDir, 'lead:ws', 'req-2').status, 'pending');
 });
 
-test('#484 接线：apply 里 startSeatPoller 的 onPending 不是默认 noop', () => {
-  const src = readFileSync(new URL('../lib/index.js', import.meta.url), 'utf8');
-  assert.ok(/startSeatPoller\(\{[^}]*onPending:\s*consumeTickets/s.test(src), '调用处必须传 onPending');
-  assert.equal(/startSeatPoller\(\{\s*dirs:\s*seatDirs\s*\}\)/.test(src), false, '不许留默认 noop');
+test('#484 接线：真跑 apply —— seatPoll 默认起 poller（有工单排 500ms），seatPoll:false 一个定时器都不排', (t) => {
+  const ws = makeTmp(t);
+  putTicket(join(ws, '.Concerto', 'hub'), 'lead:ws', pendingTicket('req-1'));
+  const coord = makeTmp(t);
+  writeFileSync(join(coord, 'workspaces.json'), JSON.stringify([ws]));
+
+  const on = applyProbe('on', { cwd: makeTmp(t), ws, coord });
+  assert.ok(on.tools > 0, 'apply 真把工具注册上了');
+  assert.deepEqual(on.seatDelays, [SEAT_POLL_FAST_MS], '有在飞工单 → poller 排 500ms 快档（seatDirs 接对了工作区）');
+
+  const off = applyProbe('off', { cwd: makeTmp(t), ws, coord });
+  assert.deepEqual(off.timeouts, [], 'seatPoll:false 一个定时器都不排');
+  assert.ok(off.tools > 0, 'tools 照常注册，关的只是 poller');
+});
+
+test('#484 接线：apply 起的 poller 真消费掉工单（tick → onPending → hub.seat.accept 走到底）', async (t) => {
+  const host = hostname();
+  const { ws, hubDir } = await seatWorkspace(t, host);
+  putTicket(hubDir, 'lead:ws', pendingTicket('req-1', { host }));
+  const coord = makeTmp(t);
+  writeFileSync(join(coord, 'workspaces.json'), JSON.stringify([ws]));
+
+  const out = applyProbe('drive', { cwd: makeTmp(t), ws, coord });
+  assert.deepEqual(out.seatDelays, [SEAT_POLL_FAST_MS]);
+  const done = ticketOf(hubDir, 'lead:ws', 'req-1');
+  assert.equal(['pending', 'running'].includes(done.status), false, `票应被消费掉，实际 ${done.status}`);
+  assert.ok(done.receipt && typeof done.receipt.code === 'string' && done.receipt.code, `回执来自真 opRegistry：${JSON.stringify(done.receipt)}`);
+  assert.ok(done.doneAt, 'hub 把票结算了（doneAt 落盘）');
 });
