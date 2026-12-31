@@ -49,7 +49,7 @@ DSH（阶段1：客户端） ──MCP──▶  concerto-hub（独立外部程�
 | `session_inbox` | 读自己信箱（`to` 由 hub 按连接主体注入，不接调用方传参） |
 | `session_status` / `session_close` | 查状态 / 关会话 |
 
-上表是 hub 自己的**会话**面。自 #420 起 `tools/list` = 这 7 件 + `lib/ops.js` 的 `OPS` 全表（27 op，与 stdio 面
+上表是 hub 自己的**会话**面。自 #420 起 `tools/list` = 这 7 件 + `lib/ops.js` 的 `OPS` 全表（条数以 `OPS` 表为准，与 stdio 面
 `lib/mcp.js` 由同一份 `OPS` 派生，不再各写一份工具面）；`tools/call` **先查会话 7 件、未命中才落 OPS 面**，
 将来 OPS 里出现同名 op 也顶不掉会话工具。逐 op 在无宿主时的降级面见 §九。
 
@@ -341,7 +341,8 @@ CONCERTO_HUB_TOKEN=<token> node scripts/concerto-hub-codex-register.mjs \
 
 ## 九、无宿主降级面（MCP 侧）
 
-#420 把 `OPS` 全表挂上了 hub 的 `/mcp`：Codex 侧 `tools/list` 从 7 条变成 34 条，调 `code_op` 那 27 个 op 不再回
+#420 把 `OPS` 全表挂上了 hub 的 `/mcp`：Codex 侧 `tools/list` 从 7 条变成 7 + `OPS` 全表（条数以 `lib/ops.js`
+的 `OPS` 表为准，别写字面数），调 `code_op` 那批 op 不再回
 「未知工具」。OPS 面由 `createHeadlessRun(workspaceRoot)`（`lib/mcp.js`）承接 —— 与 stdio 面同一个 run，`args.work`
 相对 hub 的 workspace 根解析（同 stdio 面的 `resolve(root, String(args.work))` 口径）；`work` 落在未授权目录时回
 `WORKSPACE_NOT_ALLOWED`，`args` 不是对象时回 `INVALID_ARGUMENTS`。
@@ -379,6 +380,7 @@ CONCERTO_HUB_TOKEN=<token> node scripts/concerto-hub-codex-register.mjs \
 | `bindAssignments` | fail | `UNAVAILABLE` | **是**：botharness 调度适配器（agents 服务） |
 | `openItemVerify` | fail | `USER_ONLY` | **是**：面板令牌只有 Concerto 面板页面拿得到 |
 | `openItemClear` | fail | `USER_ONLY` | **是**：同 `openItemVerify` |
+| `capabilities` | ok | `—` | 否（只读实测，本身不含宿主需求；hub 侧 `probes.sandbox` 仍如实记 false）|
 
 读法：
 
