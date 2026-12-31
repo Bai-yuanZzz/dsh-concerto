@@ -18,6 +18,8 @@ export const OPS_NO_HOST = {
   jobs: { ok: true, code: null, source: null },
   // #467：能力实测只读，本身不含宿主需求（无宿主时 probes.sandbox 如实记 false，但它不是 op 的失败）。
   capabilities: { ok: true, code: null, source: null },
+  // #482：席位管理只读本地席位文件（<work>/.Concerto/hub/seats），无宿主也能 list。
+  seat: { ok: true, code: null, source: null },
   plan: { ok: true, code: null, source: null },
   set: { ok: true, code: null, source: null },
   unmark: { ok: false, code: null, source: null },
@@ -51,6 +53,7 @@ export function opsArgs(ws) {
     issues: {},
     jobs: {},
     capabilities: {},
+    seat: { seatOp: 'list' },
     plan: {},
     set: { id: '9', status: 'READY' },
     unmark: { id: '9' },
