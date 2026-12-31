@@ -384,3 +384,97 @@ test('#478 判据12 两进程并发投同一键 200 次 → 信箱 1 条、JSON 
   assert.equal(ticket.receipt.phase, 'queued');
   assert.equal(ticket.receipt.why, 'vacant', 'lead:c 没 incumbent → 落 pending 等轮换（§三-1）');
 });
+
+test('#481 ① 轮换后旧 session + 旧 epoch 的票 → STALE_EPOCH（先判 epoch，不报身份不符）', async (t) => {
+  const runs = [];
+  const rig = await seatRig(t, {
+    seats: [
+      { seat: 'director', acceptedOps: ['dispatch', 'reply'] },
+      { seat: 'lead:repo-a', parentSeat: 'director', acceptedOps: ['dispatch'] },
+    ],
+    executors: executorsOf(runs),
+  });
+  const sidDirector = await rig.hold('director');
+  const sidLead = await rig.hold('lead:repo-a');
+  const oldEpoch = seat(rig, 'director').epoch;
+
+  const delivered = await rig.hub.seat.deliver({ toSeat: 'lead:repo-a', op: 'dispatch', requestId: 'req-old-both' }, sidDirector);
+  assert.equal(delivered.ok, true, JSON.stringify(delivered));
+
+  // 轮换：换成新 session（epoch+1）—— 票的 session 与 epoch 同时过期
+  const rotated = await rotateIncumbent(rig.hubDir, 'director', { host: HOST, sessionId: 'sid-director-new' });
+  assert.equal(rotated.ok, true, JSON.stringify(rotated));
+  assert.equal(seat(rig, 'director').epoch, oldEpoch + 1);
+
+  const stale = await rig.hub.seat.accept({ requestId: 'req-old-both' }, sidLead);
+  assert.equal(stale.ok, false, JSON.stringify(stale));
+  assert.equal(stale.code, 'STALE_EPOCH');
+  assert.equal(runs.length, 0, '被拒的工单一次都不该执行');
+});
+
+test('#481 ② 同 requestId 从另一席位投递被拒，不返回旧票回执', async (t) => {
+  const runs = [];
+  const rig = await seatRig(t, {
+    seats: [
+      { seat: 'director', acceptedOps: ['dispatch', 'reply'] },
+      { seat: 'lead:repo-a', parentSeat: 'director', acceptedOps: ['dispatch', 'reply'] },
+      { seat: 'worker', parentSeat: 'lead:repo-a', acceptedOps: ['dispatch'] },
+    ],
+    executors: executorsOf(runs),
+  });
+  const sidDirector = await rig.hold('director');
+  const sidLead = await rig.hold('lead:repo-a');
+  const sidWorker = await rig.hold('worker');
+
+  // director 投一单并执行完（信箱里已有 executed 回执）
+  await rig.hub.seat.deliver({ toSeat: 'lead:repo-a', op: 'dispatch', traceId: 't', requestId: 'req-shared' }, sidDirector);
+  const done = await rig.hub.seat.accept({ requestId: 'req-shared' }, sidLead);
+  assert.equal(done.phase, 'executed', JSON.stringify(done));
+
+  // worker 用同一 requestId 投给 lead:repo-a（上行 reply）：必须拒，拿不到别人那单的回执
+  const hijack = await rig.hub.seat.deliver({ toSeat: 'lead:repo-a', op: 'reply', requestId: 'req-shared' }, sidWorker);
+  assert.equal(hijack.ok, false, JSON.stringify(hijack));
+  assert.equal(hijack.code, 'SEAT_EDGE_DENIED');
+  assert.equal(hijack.phase, undefined, '不返回旧票回执');
+
+  // pending 态同样拒，且原票不受影响
+  await rig.hub.seat.deliver({ toSeat: 'lead:repo-a', op: 'dispatch', traceId: 't', requestId: 'req-pending' }, sidDirector);
+  const hijack2 = await rig.hub.seat.deliver({ toSeat: 'lead:repo-a', op: 'reply', requestId: 'req-pending' }, sidWorker);
+  assert.equal(hijack2.code, 'SEAT_EDGE_DENIED');
+  const leadDone = await rig.hub.seat.accept({ requestId: 'req-pending' }, sidLead);
+  assert.equal(leadDone.phase, 'executed', JSON.stringify(leadDone));
+  assert.equal(runs.length, 2);
+});
+
+test('#481 ③ running 票超 TTL 可重跑；TTL 内仍 busy', async (t) => {
+  const runs = [];
+  const rig = await seatRig(t, {
+    seats: [
+      { seat: 'director', acceptedOps: ['dispatch', 'reply'] },
+      { seat: 'lead:repo-a', parentSeat: 'director', acceptedOps: ['dispatch'] },
+    ],
+    executors: executorsOf(runs),
+  });
+  const sidDirector = await rig.hold('director');
+  const sidLead = await rig.hold('lead:repo-a');
+  await rig.hub.seat.deliver({ toSeat: 'lead:repo-a', op: 'dispatch', requestId: 'req-ttl' }, sidDirector);
+  const base = rig.mailboxOf('lead:repo-a').tickets['req-ttl'];
+
+  // TTL 内：仍回 queued busy，不重跑
+  putTicket(rig.hubDir, 'lead:repo-a', { ...base, status: 'running', claimedAt: new Date(Date.now() - 60_000).toISOString() });
+  const busy = await rig.hub.seat.accept({ requestId: 'req-ttl' }, sidLead);
+  assert.equal(busy.ok, true, JSON.stringify(busy));
+  assert.equal(busy.phase, 'queued');
+  assert.equal(busy.why, 'busy');
+  assert.equal(runs.length, 0);
+
+  // 超 TTL：按过期回收，重新验信并执行
+  putTicket(rig.hubDir, 'lead:repo-a', { ...base, status: 'running', claimedAt: new Date(Date.now() - 11 * 60_000).toISOString() });
+  const rerun = await rig.hub.seat.accept({ requestId: 'req-ttl' }, sidLead);
+  assert.equal(rerun.ok, true, JSON.stringify(rerun));
+  assert.equal(rerun.phase, 'executed');
+  assert.equal(runs.length, 1);
+  const settled = rig.mailboxOf('lead:repo-a').tickets['req-ttl'];
+  assert.equal(settled.status, 'executed');
+  assert.ok(Number.isFinite(Date.parse(settled.claimedAt)), `accept 置 running 时要记 claimedAt：${settled.claimedAt}`);
+});
