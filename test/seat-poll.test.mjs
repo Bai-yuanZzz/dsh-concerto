@@ -115,8 +115,8 @@ test('#484 路径白名单：越界路径参被拒，不交给宿主 opRegistry'
   const outside = join(ws, '..', 'outside-484');
   putTicket(hubDir, 'lead:ws', { ...pendingTicket('req-dir'), op: 'messenger', args: { dir: outside } });
   putTicket(hubDir, 'lead:ws', { ...pendingTicket('req-work'), op: 'dispatch', args: { id: '7', work: outside } });
-  const ran = [];
-  const opRegistry = { run: async (name, args) => { ran.push({ name, args }); return { ok: true, text: '' }; } };
+  // 桩直接炸：越界工单只要进了宿主执行体就会把回执变成 OP_FAILED，下面的 WORKSPACE_NOT_ALLOWED 断言立刻失守
+  const opRegistry = { run: async () => { throw new Error('不该执行：越界路径参被放进了宿主执行体'); } };
   const consume = createSeatTicketConsumer({
     dirs: [ws],
     opRegistry,
@@ -124,7 +124,6 @@ test('#484 路径白名单：越界路径参被拒，不交给宿主 opRegistry'
     host: HOST,
   });
   await consume();
-  assert.deepEqual(ran, [], '越界工单一次都没进宿主执行体');
   for (const id of ['req-dir', 'req-work']) {
     const done = ticketOf(hubDir, 'lead:ws', id);
     assert.equal(done.status, 'failed');
@@ -205,6 +204,29 @@ test('#484 onPending 真消费：pending 工单经 hub.seat.accept 由在位会�
   assert.equal(done.receipt.executedBySeat, 'lead:ws');
   assert.equal(done.receipt.data.text, '已执行 dispatch');
   assert.deepEqual(done.receipt.data.data, { id: '7' });
+});
+
+test('#484 工单号透传进 run 的 ctx：同一张票重跑两次，requestId/seatId/traceId 一致', async (t) => {
+  const { ws, hubDir } = await seatWorkspace(t);
+  const ticket = pendingTicket('req-x');
+  putTicket(hubDir, 'lead:ws', ticket);
+  const seen = [];
+  const opRegistry = {
+    run: async (name, args, ctx) => {
+      seen.push({ requestId: ctx.requestId, seatId: ctx.seatId, traceId: ctx.traceId });
+      return { ok: true, text: '' };
+    },
+  };
+  const consume = () => createSeatTicketConsumer({
+    dirs: [ws], opRegistry,
+    resolveAgent: async (sid) => ({ id: sid, name: 'lead:ws' }), host: HOST,
+  });
+  await consume()();
+  putTicket(hubDir, 'lead:ws', ticket); // 模拟 TTL 重投：同一张票回到 pending 再跑一遍
+  await consume()();
+  assert.equal(seen.length, 2, '两张票各跑一次，重投的也真执行了');
+  assert.deepEqual(seen[0], { requestId: 'req-x', seatId: 'lead:ws', traceId: 'trace-req-x' });
+  assert.deepEqual(seen[1], seen[0], '重跑同一张票拿到同一组号（ctx 派生态，不是 randomUUID）');
 });
 
 test('#484 拿不到会话对象不消费：票留 pending，不伪造身份判死', async (t) => {
