@@ -167,7 +167,7 @@ const adapterMap = Object.assign(Object.create(null), adapters ?? {});
 - **`opsArgs(ws)`**（`test/concerto-hub.test.mjs:1347`）：被测的**输入**表 —— 一个测试内的函数，为 27 条 op 各造一份最小合规参数（`submit`/`dispatch` 要 `title` + 带非空 `## 怎么做` 段的 `body` + `write_scope`，`merge`/`cancel` 只要 `id`，`pr` 还要 `prRepo`/`prHeadOwner`…），由 `test/concerto-hub.test.mjs:1429` 的 27 条全表用例消费，与 `OPS_NO_HOST` 逐条比对。**这张表之所以可信，全靠它**：没有输入表，「今天」列就是人猜的。
 - **`createHeadlessRun`**（`lib/mcp.js:174`）：被测的**环境** —— 模拟「没有 DSH 宿主」的 op 执行环境。
 
-`opsArgs` 与 `OPS_NO_HOST` 都**不导出**（`lib/ops.js` 里查它们一律是 `undefined`，这就是 §1.9⑦ 从前那条命令跑出 `27 undefined undefined` 的原因）。所以 §2.6 把 `OPS_NO_HOST` 提成 `test/fixtures/ops-no-host.mjs` 时，必须**把 `opsArgs` 一起搬** —— 否则夹具里有期望没输入。
+`opsArgs` 与 `OPS_NO_HOST` 都**不导出**。这就是从前那条命令（`node -e "import('./lib/ops.js').then(m=>console.log(m.OPS?.length, m.OPS_NO_HOST?.length, Object.keys(m.opsArgs??{}).length))"`）跑出 `27 undefined 0` 的原因：27 是 `OPS` 的长度，两个 `undefined` 是两张未导出的表，末位 `0` 是 `m.opsArgs??{}` 兜底成空对象后的键数。所以 §2.6 把 `OPS_NO_HOST` 提成 `test/fixtures/ops-no-host.mjs` 时，必须**把 `opsArgs` 一起搬** —— 否则夹具里有期望没输入。
 
 两条从这张表里直接读出来的结论：
 
@@ -185,7 +185,7 @@ git show b044cee -- lib/concerto-hub.js | rg -n "delivered|NO_DRAINER|enqueueMes
 rg -n "HOST_DEPS_MISSING" lib/ scripts/ | rg -v '^docs/'
 # ③ 那 7 条 op 各自缺什么（依赖名从「谁取用它」读，没有一张表）
 rg -n "is not a function" lib/mcp.js                  # → :187，唯一把「依赖缺失」兜成 HOST_DEPS_MISSING 的判据
-rg -n "deps\.(ensureConcerto|loadSessionGithub|runCommand)" lib/tools-concerto.js   # → 6 处：gh 面 5 处（:66/:70/:72/:82/:86 = pr/autoMerge/publish）+ rule add 的 ensureConcerto（:109）
+rg -n "deps\.(ensureConcerto|loadSessionGithub|runCommand)" lib/tools-concerto.js   # → 6 处 = autoMerge 3 处（:66/:70/:72）+ publish/linkRemote 2 处（:82/:86，:82 的 loadSessionGithub 同时覆盖 linkRemote）+ rule add 的 ensureConcerto（:109）；pr 的依赖在 lib/tools-concerto-pr.js:12 解构（不带 deps. 前缀，这条命令查不到它）
 rg -n "^\s+await ensureConcerto" lib/tools-concerto-dispatch.js                    # → :151，submit/dispatch 共用的那处（:44 解构后直呼，不带 deps. 前缀，上面那条命令查不到它）
 rg -n "cancelIssue|ensureWatcher" lib/tools-op.js lib/tools-concerto-pr.js          # → cancel 的宿主句柄（tools-op:183/:226）、watch 的 watcher（pr:81/:110）
 # ④ op 的全部入口是否都过 run()：4 个文件 7 处 opRegistry.run + lib/ops.js 自检里 5 处 reg.run
@@ -927,7 +927,7 @@ assert.equal(resolveCapabilities({ op: 'session_send', need: ['drainer'], provid
 - **写域**：`lib/capabilities.js`、`test/fixtures/ops-no-host.mjs`、`test/concerto-hub.test.mjs`、`test/capabilities.test.mjs`、`docs/mcp-a2a-design.md`、`docs/design-backlog.md`、`changelog.d/**`
 - **做什么**：给 `submit`/`dispatch`/`cancel`/`merge`/`pr`/`autoMerge`/`publish`/`linkRemote`/`watch` **九条**填 `NEEDS`（照抄 2.7 的表；表里 `[]` 的 18 条一律空）；M5 覆盖性断言落地；§九 表加一列 `needs`；backlog 的 A1 条目改成「已出设计（docs/design/a1-capability.md），实现见 A1a/A1b/A1c」。
 - **不做**：不动任何 probe，不动求交规则。
-- **验收**：`node --test test/concerto-hub.test.mjs`（27 条 op 的 code 与今天一致 —— 但断言要分两类写，别合成一句：被 `NEEDS` 前置拒的 9 条里**只有 7 条原码不变**，`submit`/`dispatch`/`cancel`/`autoMerge`/`publish`/`linkRemote`/`watch` 今天就是 `HOST_DEPS_MISSING`，前置拒后仍是它，只是从 `posthoc` 变 `precheck`；另 2 条今天拿的不是这个码，前置拒后按 2.5 的映射与优先级**换码** —— `merge`（空工作区 `NO_ISSUE` → 缺 `git.write` → `CAPS_MISSING`）、`pr`（空工作区 `NOT_A_REPO` → 三个 need 全缺，`host.*` 优先 → `HOST_DEPS_MISSING`）。测试断言要加 `data.source` 一项）；`npm test`。
+- **验收**：`node --test test/concerto-hub.test.mjs`（27 条 op 的 code 与今天一致 —— 但断言要分两类写，别合成一句：被 `NEEDS` 前置拒的 9 条里**只有 7 条原码不变**，`submit`/`dispatch`/`cancel`/`autoMerge`/`publish`/`linkRemote`/`watch` 今天就是 `HOST_DEPS_MISSING`，前置拒后仍是它，只是从 `posthoc` 变 `precheck`；另 2 条今天拿的不是这个码，前置拒后按 2.5 的映射与优先级**换码** —— `merge`（空工作区 `NO_ISSUE` → 缺 `git.write` → `CAPS_MISSING`）、`pr`（空工作区 `NOT_A_REPO` → 三个 need 全缺，`host.*` 优先 → `HOST_DEPS_MISSING`）。测试断言要加 `data.source` 一项）；真跑一律 `npm test`（`test/helpers/coordinate-home.mjs` 里设 `DSH_TEST_GUARD` / `DSH_COORDINATE_DIR` 做隔离），裸跑 `node --test` 会抹生产 marks。
 - **不做会坏什么**：机制齐全但一条 op 都没声明需求，闸永远放行 —— 这是这类「元数据驱动」设计的典型死法（架子搭好，表永远空）。
 
 三单顺序不可调换：A1b 需要在 A1a 的 `provides` 形状上挂 probe；A1c 的覆盖性断言需要 A1b 的 `capabilities` op 才能观测。
