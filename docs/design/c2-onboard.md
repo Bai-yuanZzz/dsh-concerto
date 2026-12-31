@@ -8,14 +8,15 @@
 
 ## 1. 真实前置链：从零到跑通一单
 
-一个空目录跑到「一单被合回主干」，中间有 6 道硬前置。每道都是**独立**的：跳过前面任何一道，都会在它自己的那道闸上炸，而不是在最后一步。
+一个空目录跑到「一单被合回主干」，中间有 7 道硬前置（其中 3b 只在 PR 模式下才用得上）。每道都是**独立**的：跳过前面任何一道，都会在它自己的那道闸上炸，而不是在最后一步。
 
 | # | 步骤 | 验证命令（可直接粘） | 失败时看到什么 | 证据 |
 |---|---|---|---|---|
-| 0 | Concerto 已作为 bundle 插进 profile | `grep -n "id: concerto" -A 2 cordis.patch.yml` | 工具表里没有 `code_op` / `code_merge`，全部命令「不存在」 —— 不是错误码，是能力缺席 | `README.md:9-19` |
+| 0 | Concerto 已作为 bundle 插进 profile | `rg -n '"concerto"' ~/.dsh/profiles/<profile>/package.json` 应命中两条（`dependencies` 与 `dsh.profile.bundles`） | 工具表里没有 `code_op` / `code_merge`，全部命令「不存在」 —— 不是错误码，是能力缺席。只在 `cordis.patch.yml` 里有那条 insert **不算**已加载：它不是权威清单，能通过而插件并未加载 | `README.md:9-19`；权威口径 `README.md:284` |
 | 1 | 目标目录必须是 git 仓库 | `git -C <dir> rev-parse --is-inside-work-tree` | `fatal: not a git repository (or any of the parent directories): .git`（exit 128）；经派单入口时是 `GIT_INIT_PROPOSE`（先问一次）或 `NOT_GIT_REPO` | `lib/concerto-worktree.js:1254-1275`（判定入口 `:352`） |
 | 2 | 工作区要授权，面板/仓库清单才看得见它 | `code_op authorize dir=<abs>` 然后 `code_op repos` | 面板仓库列表里根本没有这个仓（不是报错，是空白）；`~/.dsh/coordinate/workspaces.json` 里没有这条路径 | `lib/concerto-workspaces.js:19`；面板取清单 `lib/web-server-panel.js:110` |
-| 3 | 只在要 PR 时才需要：PR 模式 + 两种 token | `code_op set prMode=true work=<repo>` 后看 `.Concerto/issues/_meta.json` 的 `"prMode"`；REST 用 `test -s .Concerto/github-token`，建 PR 用 `gh auth status` | REST 侧：面板显示「未存 token」；迁移 apply 是 `NO_TOKEN`。建 PR 侧根本不读 `.Concerto/github-token` —— 它走本机 gh 自己的凭据 | `lib/concerto-store.js:1143`；`lib/concerto-github-config.js:21,32`；`lib/concerto-github-migrate.js:168`；`README.md:86` |
+| 3 | 只在要 PR 时才需要：PR 模式 + 两种 token | `code_op set prMode=true work=<repo>` 后看 `.Concerto/issues/_meta.json` 的 `"prMode"`；REST 的 PAT 用 `ls -1 .Concerto/sessions/*/github-token .Concerto/github-token 2>/dev/null`（任一条命中即「已存」，会话级优先、工作区级回退）；建 PR 用 `gh auth status` | REST 侧：面板显示「未存 token」；迁移 apply 是 `NO_TOKEN`。建 PR 侧根本不读这两个 token 文件 —— 它走本机 gh 自己的凭据 | `lib/concerto-store.js:1143`；会话级优先链 `lib/watcher-session.js:39-41` + 回退 `lib/concerto-github-config.js:76-80`；`lib/concerto-github-migrate.js:168`；`README.md:79,86` |
+| 3b | 只在 prMode 下才需要：PR 的 `test` 必须是**必需检查**，否则测试闸静默消失 | `gh api repos/<owner>/<repo>/rulesets --jq '.[].id'` 取 id（本仓 `29699797`），再 `gh api repos/<owner>/<repo>/rulesets/<id> --jq '.rules[].parameters?.required_status_checks[]?.context'` 应打印 `test`；**无输出 = 没武装** | 不报错，是**闸消失**：合并回执照实写 `TEST_DELEGATED_TO_CI`（「假定 CI 会跑」，本地一行测试没跑），而 PR 上没有必需检查 → `gh pr merge --auto` 只等 required checks，可能直接合入（`docs/collaboration-review.md:35`）。ruleset 是**人工运维步骤**，插件不会替你改（`docs/github-workflow.md:58`） | `lib/concerto-gates-merge.js:1201-1220`（只认「主仓有 workflow 文件」，不假定哪条检查必需 `:1206-1207`）；ruleset 整份 PUT `docs/collaboration.md:625-640` |
 | 4 | 备单/派单：body 要有 `## 怎么做`，写域要关住路径 | `code_op dispatch work=<repo> title=... body=...` 然后 `git -C <repo> worktree list` 应出现 `.Concerto/worktrees/issue-<id>` | `BODY_NO_PLAN`（缺施工单段）、`BODY_PLAN_OUT_OF_SCOPE`（点名了写域外路径）、`WORKTREE_RESIDUE`（副本路径被别的分支或空目录占着）、`TOO_MANY_GROUPS`（在飞实现者超 `MAX_GROUPS = 2`） | `lib/tools-concerto-dispatch.js:115`；`lib/tools-concerto-dispatch.js:136`；`lib/concerto-worktree.js:1155`；`lib/concerto-dispatch-send.js:218`；`lib/concerto-dispatch-decide.js:9` |
 | 5 | 审校：账本里要有 `review.verdict === "PASS"` | `code_op dispatch id=<n> role=reviewer`，结算后 `code_op issues` 看该单 `review.verdict` | 直接合并会被拒 `REVIEW_REQUIRED`（不是「合并失败」，是闸没放行） | `lib/concerto-gate-policy.js:93`；`README.md:53` |
 | 6 | 合并：放行判定 + 五道硬闸按固定顺序过（另有测试计划、覆盖率两道判定） | `code_merge id=<n>`（只读预演用 `action:"status"`） | 顺序里的第一个不满足者：①放行判定 审校 → 审计 → 判据 → 人工放行（`REVIEW_REQUIRED` / `AUDIT_FAILED` / `CONSTRAINT_FAILED`/`CONSTRAINT_UNVERIFIED` / `APPROVAL_REQUIRED`）→ ②`MERGE_IN_PROGRESS` → ③`COMMIT_FAILED` → ④`DIRTY_COPY` → ⑤祖先预判（`ALREADY_MERGED` / `MERGE_BASE_UNKNOWN`）→ ⑥测试闸（`TEST_FAILED`/`TEST_UNVERIFIED`/`TEST_SKIPPED`/`TEST_DELEGATED_TO_CI`）→ ⑦覆盖率 `REVIEW_PARTIAL` → ⑧`USER_DRIFT` → 合并 | 顺序即代码行序：放行判定 `decideRelease` 在 `lib/concerto-gates-merge.js:984`、`APPROVAL_REQUIRED` 在 `:1038`；`MERGE_IN_PROGRESS` `:1074`、`COMMIT_FAILED` `:1091`、`DIRTY_COPY` `:1095`、祖先预判 `:1149`/`:1167`、测试闸 `:1201-1268`、覆盖率 `:1329-1331`、`USER_DRIFT` `:1397`。注释 `:1119-1121` 只覆盖「`MERGE_IN_PROGRESS` → 合并」这一段，不能当整条链的权威；判据码另见 `lib/concerto-gate-policy.js:105,116`，`TEST_SKIPPED_DOCS_ONLY` 见 `:1595` |
@@ -27,6 +28,7 @@
 - **省第 6 步里的 `DIRTY_COPY`**：等于把副本里**没提交**的改动当成已审内容合进去（注释明写「合并过去等于把没审过的东西合进主干」，`lib/concerto-gates-merge.js:767-769`），闸只取副本里已提交的 commit。
 - **判据闸判 UNKNOWN 不等于通过**：git 跑不动就是「判不了」，一律按 `CONSTRAINT_UNVERIFIED` 拒（`lib/concerto-gates-merge.js:84`）。
 - **省 CI 工作流（prMode 下）**：测试闸不会跳过，只会在**本地合并树**上跑全量 `npm test`；有 CI 工作流时才是 `TEST_DELEGATED_TO_CI`（把闸交给 PR 检查与分支保护，`lib/concerto-gates-merge.js:1201-1220`）。只改文档的单是 `TEST_SKIPPED_DOCS_ONLY`（`:1595`）。
+- **有工作流但没武装必需检查（第 3b 步）**：比上一条更隐蔽 —— 闸照样写 `TEST_DELEGATED_TO_CI`，本地没跑、PR 上也没人拦，合进主干的就只有「假定 CI 会跑」。代码只认「主仓有 workflow 文件」这一个事实，不假定哪条检查必需（`lib/concerto-gates-merge.js:1206-1207`），所以这一步只能由人核对 ruleset。
 - **省第 3 步的 token**：prMode 下 `code_merge` 过闸后要 push 分支并建 PR，这时才炸：`REVIEW_STALE`（审校结论不在这个 head 上）、`BASE_MISMATCH`、`NO_PR_NUMBER`、`PR_NOT_OPEN`（`lib/concerto-pr-create.js:65,85,190,204`）。
 
 ### hub（daemon）不是首次使用的前置
@@ -42,9 +44,9 @@
 | # | 问用户 | 系统能先推断的依据（可机器求） | 推断 → 提问的分界 | 猜错时怎么纠正 |
 |---|---|---|---|---|
 | 1 | **仓库目录是哪个** | 会话 cwd（`sessionCwd()`，`lib/web-server-panel.js:64`）+ `code_op repos` 的授权清单 | 能推断出**唯一**一个已授权 git 仓 → 不问；0 个或多个 → 必须问 | `code_op authorize dir=<abs>` 补授权；`code_op unauthorize dir=<abs>` 撤 |
-| 2 | **要不要连 GitHub** | `git remote -v` 里有没有 `origin`；`.Concerto/github.json` 的 `enabled` 与 `repo` 是否同时为真 | 有 origin **且** 被显式要求提 PR → 才建议开 prMode；只有 remote 不等于要 PR | `code_op set prMode=false`（不带 id）回本地合并；`/concerto-watch github off` 断开源 |
-| 3 | **token 存不存** | `.Concerto/github-token` 文件是否存在 → `hasToken`（`lib/concerto-github-config.js:21`；token 与 `github.json` 分文件存，`:32`） | 已存在 → 不问，只显示「已存」；不存在且第 2 问答「要连」 → 问一次 | `/concerto-watch token off` 清除；建 PR 的凭据在 gh 自己那里，不在这个文件（`README.md:86`） |
-| 4 | **串行还是并行** | 台账 `_meta.json` 的 `queue` 字段（`lib/concerto-store.js:1143` 同笔写入），默认 `false` | 默认并行分叉，不问；用户说「一次只做一件」时置 `queue=true` | `code_op set queue=false`（不带 id） |
+| 2 | **要不要连 GitHub** | `git remote -v` 里有没有 `origin`；**当前会话**的 GitHub 源是否已开 —— `loadSessionGithub` 先读 `.Concerto/sessions/<rootSid>/github.json`，没有才回退工作区级 `.Concerto/github.json`，两边都要 `enabled` 与 `repo` 同时为真（面板读的是同一条链） | 有 origin **且** 被显式要求提 PR → 才建议开 prMode；只有 remote 不等于要 PR | `code_op set prMode=false`（不带 id）回本地合并；`/concerto-watch github off` 断开源 |
+| 3 | **token 存不存** | **当前会话**是否已存 PAT —— `loadSessionToken` 先读 `.Concerto/sessions/<rootSid>/github-token`，没有才回退工作区级 `.Concerto/github-token`，任一存在即面板上的 `hasToken`（`lib/watcher-session.js:39-41`；回退链 `lib/concerto-github-config.js:76-80`；面板 `lib/web-server-panel.js:122-123`；`README.md:79`） | 已存在 → 不问，只显示「已存」；不存在且第 2 问答「要连」 → 问一次 | `/concerto-watch token off` 清除；建 PR 的凭据在 gh 自己那里，不在这些 token 文件里（`README.md:86`） |
+| 4 | **串行还是并行** | 台账 `_meta.json` 的 `queue` 字段（`lib/concerto-store.js:1142`，与 `prMode` 同笔写 `_meta.json` `:1140-1147`），默认 `false` | 默认并行分叉，不问；用户说「一次只做一件」时置 `queue=true` | `code_op set queue=false`（不带 id） |
 | 5 | **测试命令是什么** | `package.json` 的 `scripts.test` 是否存在（本仓是 `node scripts/self-check-constraints.mjs && …`） | 存在 → 不问，测试闸就用它；合并目标与副本都没有 test 脚本 → `TEST_SKIPPED`（`lib/concerto-gates-merge.js:1248`） | 改 `package.json` 的 `scripts.test`；或显式 `skipTest=true`（留痕） |
 
 **已初始化判定**：`.Concerto/issues/` 目录存在且可读即视为已初始化（目录路径 `lib/concerto-store.js:186`，读取入口 `:421`）；老仓库只有 `.Concerto/issues.json` 时走只读回退（`lib/concerto-store.js:9-11`），首次写入才迁移。向导不该再问「是否 init」，而该问「要不要沿用老台账」。
