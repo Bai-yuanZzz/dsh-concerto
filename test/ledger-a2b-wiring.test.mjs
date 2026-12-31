@@ -261,6 +261,7 @@ test('14：审计对账口径成立，日志有台账没有时报出具体 op', 
     assert.equal(entry.revisionAfter, 2);
     assert.equal(entry.writer, 'local');
     assert.equal(entry.replayed, false);
+    assert.equal(entry.writes, 1);
     const report = reconcileOpsAudit([entry]);
     assert.equal(report.ok, true, JSON.stringify(report.problems));
     assert.equal(report.checked, 1);
@@ -270,16 +271,103 @@ test('14：审计对账口径成立，日志有台账没有时报出具体 op', 
     const persisted = readFileSync(opsFile, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
     assert.ok(persisted.some((row) => row.idempotencyKey === entry.idempotencyKey && row.revisionAfter === 2));
     const synthetic = [
-      { op: 'set', actor: 't', work: repo, ok: true, replayed: false, writer: 'local', revisionBefore: 1, revisionAfter: 2 },
-      { op: 'set', actor: 't', work: repo, ok: true, replayed: true, writer: 'local', revisionBefore: 2, revisionAfter: 2 },
-      { op: 'cancel', actor: 't', work: repo, ok: false, replayed: false, writer: 'local', revisionBefore: 2, revisionAfter: 2 },
+      { op: 'set', actor: 't', work: repo, ok: true, replayed: false, writer: 'local', revisionBefore: 1, revisionAfter: 2, writes: 1 },
+      { op: 'set', actor: 't', work: repo, ok: true, replayed: true, writer: 'local', revisionBefore: 2, revisionAfter: 2, writes: 0 },
+      { op: 'cancel', actor: 't', work: repo, ok: false, replayed: false, writer: 'local', revisionBefore: 2, revisionAfter: 2, writes: 0 },
     ];
     assert.equal(reconcileOpsAudit(synthetic).ok, true);
-    const bad = { op: 'claim', actor: 't', work: repo, ok: true, replayed: false, writer: 'local', revisionBefore: 2, revisionAfter: 2 };
+    const bad = { op: 'claim', actor: 't', work: repo, ok: true, replayed: false, writer: 'local', revisionBefore: 2, revisionAfter: 2, writes: 1 };
     const badReport = reconcileOpsAudit([...synthetic, bad]);
     assert.equal(badReport.ok, false);
     assert.equal(badReport.problems.length, 1);
     assert.equal(badReport.problems[0].op, 'claim', '必须报出具体对不上的 op');
+  } finally { cleanup(repo); }
+});
+
+// §五 14 补：一请求两段写（set 同时改 title+progress）→ delta 2、writes 2，对账不误报。
+test('14b：set 同时改 title+progress 两段落盘，audit.writes=2 且对账成立', async () => {
+  const repo = makeRepo('audit2');
+  try {
+    seedRepo(repo, { issues: [baseIssue('1', { title: '初始' })], revision: 1 });
+    const reg = setRegistry(setDeps(), repo);
+    const out = await reg.run('set', { id: '1', title: '新标题', progress: '第一步' }, {
+      dir: repo, exec: { agent: { id: 'lead' } },
+    });
+    assert.equal(out.ok, true, out.text);
+    assert.equal(out.audit?.revisionBefore, 1);
+    assert.equal(out.audit?.revisionAfter, 3);
+    assert.equal(out.audit?.writes, 2);
+    assert.equal(readMeta(repo).revision, 3);
+    const entry = recordOpsCall({ op: 'set', actor: 'tester', work: repo, args: { id: '1' }, out });
+    assert.equal(entry.writes, 2);
+    const report = reconcileOpsAudit([entry]);
+    assert.equal(report.ok, true, JSON.stringify(report.problems));
+    assert.equal(report.checked, 1);
+  } finally { cleanup(repo); }
+});
+
+// §五 10 / 14 补：引擎转发成功 → before 取转发前本地 revision、after 取 forwarded.revision，writes=1 对账成立。
+test('14c：引擎转发成功 audit.revisionBefore/After 取真值且对账成立；未知 revision 标 revisionUnknown 跳过', async () => {
+  const repo = makeRepo('fwd-ok');
+  try {
+    seedRepo(repo, { issues: [baseIssue('1', { title: '初始' })], revision: 1 });
+    const reg = createOpRegistry();
+    reg.register('set', async (args, ctx) => {
+      await mutateLedger(ctx.dir, (data) => { data.issues[0].title = '引擎写'; return { ok: true }; }, {
+        ids: ['1'], op: 'set',
+      });
+      return { ok: true, text: 'fwd' };
+    });
+    setLedgerEngine({
+      layout: LEDGER_LAYOUT,
+      forward: async () => ({ ok: true, revision: 2, result: { ok: true, text: 'engine-ok' } }),
+    });
+    try {
+      const out = await reg.run('set', {}, { dir: repo, exec: { agent: { id: 'lead' } } });
+      assert.equal(out.ok, true, out.text);
+      assert.equal(out.audit?.writer, 'engine');
+      assert.equal(out.audit?.revisionBefore, 1, 'before 必须是转发前本地台账 revision');
+      assert.equal(out.audit?.revisionAfter, 2, 'after 必须是 forwarded.revision');
+      assert.equal(out.audit?.writes, 1);
+      assert.equal(out.audit?.revisionUnknown, false);
+      const entry = recordOpsCall({ op: 'set', actor: 'tester', work: repo, args: {}, out });
+      const report = reconcileOpsAudit([entry]);
+      assert.equal(report.ok, true, JSON.stringify(report.problems));
+      assert.equal(report.checked, 1);
+      // 引擎不回报 revision → revisionUnknown，对账跳过而不是当 0 计。
+      setLedgerEngine({ layout: LEDGER_LAYOUT, forward: async () => ({ ok: true, result: { ok: true, text: 'engine-ok' } }) });
+      const unknown = await reg.run('set', {}, { dir: repo, exec: { agent: { id: 'lead' } } });
+      assert.equal(unknown.ok, true, unknown.text);
+      assert.equal(unknown.audit?.revisionUnknown, true);
+      const unknownEntry = recordOpsCall({ op: 'set', actor: 'tester', work: repo, args: {}, out: unknown });
+      assert.equal(unknownEntry.revisionUnknown, true);
+      const skipped = reconcileOpsAudit([unknownEntry]);
+      assert.equal(skipped.ok, true);
+      assert.equal(skipped.checked, 0, '判不了 revision 的条目必须跳过');
+    } finally { setLedgerEngine(null); }
+  } finally { cleanup(repo); }
+});
+
+// §五 补：writer 由适配器在场推断成 engine 时，无 key 也 fail-closed。
+test('14d：适配器在场推断 writer=engine 且无幂等键 → IDEMPOTENCY_KEY_REQUIRED 且台账未变', async () => {
+  const repo = makeRepo('fwd-nokey');
+  try {
+    seedRepo(repo, { issues: [baseIssue('1', { title: '未改前' })], revision: 1 });
+    const beforeEntity = readEntity(repo, '1');
+    let forwarded = 0;
+    setLedgerEngine({
+      layout: LEDGER_LAYOUT,
+      forward: async () => { forwarded += 1; return { ok: true, revision: 9 }; },
+    });
+    try {
+      await assert.rejects(
+        () => mutateLedger(repo, (data) => { data.issues[0].title = '被改'; return { ok: true }; }, { ids: ['1'] }),
+        (error) => error?.code === 'IDEMPOTENCY_KEY_REQUIRED',
+      );
+      assert.equal(forwarded, 0, '无 key 不允许转发引擎');
+      assert.equal(readEntity(repo, '1'), beforeEntity, '台账实体必须原样未变');
+      assert.equal(readMeta(repo).revision, 1);
+    } finally { setLedgerEngine(null); }
   } finally { cleanup(repo); }
 });
 
