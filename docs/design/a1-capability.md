@@ -172,7 +172,7 @@ const adapterMap = Object.assign(Object.create(null), adapters ?? {});
 两条从这张表里直接读出来的结论：
 
 1. **7 条 `HOST_DEPS_MISSING` 里，只有 3 条是真的宿主会话能力**（`dispatch`、`cancel`、`watch` 的轮询那半）。`messenger` 的唤醒半**不在这 7 条里** —— 它在 `OPS_NO_HOST` 里是 `ok:true`（写盘那半跑得动），唤醒那半是同一个洞但今天没有码（见上表）。剩下的 4 条（`submit`/`autoMerge`/`publish`/`linkRemote`）缺的其实是 `file` 面 + `gh`，**hub 进程自己就能干**（见 5.1）；`pr` 同理（它今天在空工作区先撞 `NOT_A_REPO`，真仓里撞的也是 `gh`）。今天它们一起被标成 `HOST_DEPS_MISSING`，是因为「能力」这个词从来没有被拆开过。
-2. **零需求的 op 有 12 条**，占 27 条的 44%。这 12 条在 A1a 落地后必须一声不响地照旧跑 —— 这是 4.2 节的机制保证，也是「先立骨架」的可行性依据。
+2. **零需求的 op 有 18 条**（2.7 表外全部：27 − 9 条带键），占 27 条的 67%。其中今天 `ok:true` 的 12 条是上表 `ok:true` 那批；另外 6 条今天各自报业务码 —— `mergeStatus`=`NO_ISSUE`、`unmark`=`ok:false` 无码、`promote`=`NOT_CANDIDATE`、`bindAssignments`=`UNAVAILABLE`、`openItemVerify`/`openItemClear`=`USER_ONLY`。这 18 条在 A1a 落地后必须一声不响地照旧跑（今天成功的照旧成功，报业务码的照旧报同一个码）—— 这是 4.2 节的机制保证，也是「先立骨架」的可行性依据。
 
 ### 1.9 本章每条事实怎么复核（抽查用，只读）
 
@@ -183,8 +183,10 @@ const adapterMap = Object.assign(Object.create(null), adapters ?? {});
 git show b044cee -- lib/concerto-hub.js | rg -n "delivered|NO_DRAINER|enqueueMessage"
 # ② HOST_DEPS_MISSING 的唯一产生点
 rg -n "HOST_DEPS_MISSING" lib/ scripts/ | rg -v '^docs/'
-# ③ 那 7 条 op 各自缺什么（读 lib/ops.js 里内部抛 TypeError 的依赖名）
-rg -n "ensureConcerto|cancelIssue|ensureWatcher|subagents|gh " lib/ops.js
+# ③ 那 7 条 op 各自缺什么（依赖名从「谁取用它」读，没有一张表）
+rg -n "is not a function" lib/mcp.js                  # → :187，唯一把「依赖缺失」兜成 HOST_DEPS_MISSING 的判据
+rg -n "deps\.(ensureConcerto|loadSessionGithub|runCommand)" lib/tools-concerto.js   # → 6 处：submit/dispatch 的 ensureConcerto 与 pr/autoMerge/publish 的 gh 面
+rg -n "cancelIssue|ensureWatcher" lib/tools-op.js lib/tools-concerto-pr.js          # → cancel 的宿主句柄（tools-op:183/:226）、watch 的 watcher（pr:81/:110）
 # ④ op 的全部入口是否都过 run()：4 个文件 7 处 opRegistry.run + lib/ops.js 自检里 5 处 reg.run
 rg -n "opRegistry\.run\(" lib/
 rg -c "reg\.run\(" lib/ops.js
@@ -633,7 +635,7 @@ capability 层要做的事只有一件：**保证自己的能力机制不会被�
 
 「能力适配层」的失败模式不能是「谁也跑不了」。三条实现约束：
 
-1. **零需求的 op 完全不受影响**：`NEEDS` 为空 → 不调 probe、不做任何检查（2.3 规则 1）。今天 **12 条** op 属于这一类（`OPS_NO_HOST` 里 `ok:true` 的那些，占 27 条的 44%），它们的代码路径一行不改。
+1. **零需求的 op 完全不受影响**：`NEEDS` 为空 → 不调 probe、不做任何检查（2.3 规则 1）。今天 **18 条** op 属于这一类（2.7 表外的全部，占 27 条的 67%；44% 是其中「今天 `ok:true` 的 12 条」子集的比例，不是零需求集合的比例）：`OPS_NO_HOST` 里 `ok:true` 的 12 条，加上今天各报业务码的 6 条（`mergeStatus`/`unmark`/`promote`/`bindAssignments`/`openItemVerify`/`openItemClear`）。它们的代码路径一行不改 —— 后 6 条尤其要盯：它们今天回 `NO_ISSUE`/`NOT_CANDIDATE`/`UNAVAILABLE`/`USER_ONLY`，正是最容易被前置闸误判成「能力不足」而改掉码的一批。
 2. **`capabilitiesOf(ctx)` 必须能从今天已有的 `ctx` 推出 `declared`**，不能要求插件先改造再上报 —— 否则第一次上线时所有 op 都会因为「不知道」而 fail closed，等于用一次全站故障换一个设计。
 3. **`unknown` 与 `absent` 在**声明**侧等价，在实测侧不等价**：`declared[key] === undefined`（没声明）+ 没有 probe → `unprobed`（拒）；有 probe → 以 probe 为准。这样「没接入的老插件」在没有任何 probe 的情况下只是回到今天的行为，一旦某个 probe 接上了就立刻有判定力。
 
