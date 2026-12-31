@@ -5,7 +5,7 @@
  */
 import { appendProgressOn, loadIssues, mutateLedger } from '../../../lib/concerto-store.js';
 
-const cfg = JSON.parse(process.argv[2]);
+const cfg = JSON.parse(process.env.LEDGER_WRITER_CFG ?? '{}');
 const id = String(cfg.id);
 const count = Number(cfg.count ?? 1);
 const tag = String(cfg.tag ?? 'w');

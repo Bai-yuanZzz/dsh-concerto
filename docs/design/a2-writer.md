@@ -1,4 +1,5 @@
 > 来源：D:\DSH\concerto-design\A2-engine-writer.md
+> 行号按本单改动前的树 `4db834e` 取（§一 的 `path:line` 记的是改动前现状）。
 
 # A2 · engine-writer：台账单写者与写侧搬迁
 
@@ -14,15 +15,15 @@
 ## 一、问题复述（用实例）
 
 **实例 1 · 今天真实存在的是「两个写者」，不是「一个写者 + 一个引擎」。**
-引擎（常驻 daemon）还不存在（那是 D1），所以「插件写 vs 引擎写」的搬迁风险今天表现为另一对：**DSH 进程 与 hub 进程**。两者跑同一份 `lib/`，`lib/mcp.js:175` 的 `createHeadlessRun` 走同一批 op，最终都落到 `mutateLedger`（`lib/concerto-store.js:1090`）。互斥靠 `.Concerto/issues.json.lock` 目录锁（`concerto-store.js:42` 定义、`:1053` 路径、`:1061` `withLedgerLock`，超时抛 `LEDGER_LOCK_TIMEOUT`）。
+引擎（常驻 daemon）还不存在（那是 D1），所以「插件写 vs 引擎写」的搬迁风险今天表现为另一对：**DSH 进程 与 hub 进程**。两者跑同一份 `lib/`，`lib/mcp.js:175` 的 `createHeadlessRun` 走同一批 op，最终都落到 `mutateLedger`（`lib/concerto-store.js:1090`）。互斥靠 `.Concerto/issues.json.lock` 目录锁（`lib/concerto-store.js:42` 定义、`:1053` 路径、`:1061` `withLedgerLock`，超时抛 `LEDGER_LOCK_TIMEOUT`）。
 
 也就是说：**今天能撑住，靠的是锁写得对，而不是架构上只有一个写者。** 一旦有人在别处开第二个写口（直写 `.Concerto/issues/<id>.json`、或未来的 daemon 加一层内存缓存后回写），分叉立刻发生，而且不会有任何一处代码在结构上阻止它。
 
 **实例 2 · 「写不进去却显示已落」是这个仓今年真的出过的病。**
-`mutateLedger` 现在是这么活的：`written.ok === false` 就抛 `ledgerWriteError`（`concerto-store.js:1128-1132`，#149/#352），meta 写失败同样抛（`:1148`）。这条性质是 A2 的唯一硬底线：**任何搬迁（本地→引擎、同步→转发）都不许把「没落地」说成「已落地」**，也不许把「稍后重试就行」的 `WRITE_BUSY` 说成硬失败。
+`mutateLedger` 现在是这么活的：`written.ok === false` 就抛 `ledgerWriteError`（`lib/concerto-store.js:1128-1132`，#149/#352），meta 写失败同样抛（`:1148`）。这条性质是 A2 的唯一硬底线：**任何搬迁（本地→引擎、同步→转发）都不许把「没落地」说成「已落地」**，也不许把「稍后重试就行」的 `WRITE_BUSY` 说成硬失败。
 
 **实例 3 · 重试没有载体。**
-`mutateLedger` 的注释写明「冲突**不重放 fn**：fn 有副作用（追加 progress / 写 recovery / 改内存对象），重放会重复追加」（`concerto-store.js:1078-1080` 一带）。所以今天的外部重试只有两种下场：**要么丢（不重试）、要么重（重试则 progress 追加两次）**。搬迁到引擎后网络失败变成常态，这个洞会被放大成「同一件事写两遍」。
+`mutateLedger` 的注释写明「冲突**不重放 fn**：fn 有副作用（追加 progress / 写 recovery / 改内存对象），重放会重复追加」（`lib/concerto-store.js:1078-1080` 一带）。所以今天的外部重试只有两种下场：**要么丢（不重试）、要么重（重试则 progress 追加两次）**。搬迁到引擎后网络失败变成常态，这个洞会被放大成「同一件事写两遍」。
 
 **实例 4 · 已经有一个不占锁的第二写口，且必须说明它为什么安全。**
 hub 面每次 op 调用都写一条 `runtime/ops-<日期>.jsonl`（`lib/mcp.js:204-218`）。它 append-only、单行、不同文件、不参与台账状态机 —— 所以它不进锁是对的；但它也因此**不能作为「台账是否落地」的证据**，所以 A2 要求它带上与台账可对账的 `revision`/`writer`（见隐患 8）。
@@ -160,7 +161,7 @@ hub 面每次 op 调用都写一条 `runtime/ops-<日期>.jsonl`（`lib/mcp.js:2
 
 ### 4）redo 记录自身变成第二个写口 / 无限膨胀 / 半截文件
 
-- **收口**：只在 `mutateLedger` 锁内写，用既有 `writeAtomic`（`concerto-store.js:218`）；GC（默认 1h，参数化）**也在锁内**跑，避免删掉别人正在写的；只落 `runtime/applied/`，不进版本库、不进 `issues/`；`pending` 超过 TTL 仍未完成 → GC 时按判定表处理：字节与记录一致则补完成，否则记一条 `runtime/ops` 告警后删记录（不改台账）。
+- **收口**：只在 `mutateLedger` 锁内写，用既有 `writeAtomic`（`lib/concerto-store.js:218`）；GC（默认 1h，参数化）**也在锁内**跑，避免删掉别人正在写的；只落 `runtime/applied/`，不进版本库、不进 `issues/`；`pending` 超过 TTL 仍未完成 → GC 时按判定表处理：字节与记录一致则补完成，否则记一条 `runtime/ops` 告警后删记录（不改台账）。
 - **可断言验收**：并发两进程写同一 key → 只有一个完整的 `applied/<key>.json`（非半截）；造 100 条过期记录 → 一次写后清到 TTL 内、无 IO 报错、无台账变化。
 
 ### 5）锁内做了锁外的事（merge 跑测试 / dispatch 起会话）
@@ -175,7 +176,7 @@ hub 面每次 op 调用都写一条 `runtime/ops-<日期>.jsonl`（`lib/mcp.js:2
 
 ### 7）迁移期布局不一致（老 `issues.json` 只读回退 vs `issues/` 目录）
 
-`concerto-store.js:9-11/:415-419/:484-497` 已三态（目录布局 / 老文件只读回退 / 并存以目录为准）。转发到引擎时若版本不同会读到另一套布局。
+`lib/concerto-store.js:9-11/:415-419/:484-497` 已三态（目录布局 / 老文件只读回退 / 并存以目录为准）。转发到引擎时若版本不同会读到另一套布局。
 
 - **收口**：A3 握手带 `layout: 'issues-dir@1'`，不符即拒；A2 侧只要求把当前 layout 报给 `ledgerWriteOwner()`。
 - **可断言验收**：mock 引擎声明旧 layout → 写被拒且台账未变（不是写到一半）。

@@ -32,9 +32,9 @@ function cleanup(dir) {
 
 function runWorker(cfg) {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [WORKER, JSON.stringify(cfg)], {
+    const child = spawn(process.execPath, [WORKER], {
       stdio: ['ignore', 'pipe', 'pipe'],
-      env: childEnv(),
+      env: childEnv({ LEDGER_WRITER_CFG: JSON.stringify(cfg) }),
     });
     let stdout = '';
     let stderr = '';
