@@ -177,7 +177,7 @@ git show b044cee -- lib/concerto-hub.js | rg -n "delivered|NO_DRAINER|enqueueMes
 rg -n "HOST_DEPS_MISSING" lib/ scripts/ | rg -v '^docs/'
 # ③ 那 7 条 op 各自缺什么（读 lib/ops.js 里内部抛 TypeError 的依赖名）
 rg -n "ensureConcerto|cancelIssue|ensureWatcher|subagents|gh " lib/ops.js
-# ④ 五个入口是否都过 run()
+# ④ op 的全部入口是否都过 run()（3 个文件 6 处调用点）
 rg -n "\.run\(" lib/tools-op.js lib/web-server-actions.js lib/mcp.js lib/ops.js
 # ⑤ 沙箱档位到底是谁给的（插件 append，宿主折叠）
 rg -n "sandbox/mode|SANDBOX_MODES|sandboxBlocksSpawn" lib/executor.js lib/concerto-dispatch*.js
@@ -301,7 +301,7 @@ async run(name, args, ctx = {}) {
 }
 ```
 
-**为什么必须在这里，而不是每个 op 里各判一遍：** 五个入口全部经过 `opRegistry.run` ——
+**为什么必须在这里，而不是每个 op 里各判一遍：** op 的入口一共 3 个文件 6 处调用点（`rg -n 'opRegistry\.run' lib/`），全部经过 `opRegistry.run` ——
 
 | 入口 | 文件:行 | 面 |
 |---|---|---|
@@ -761,7 +761,7 @@ if (!adapter || typeof adapter.probe !== 'function') {
 | M4 | op 存在性 | 同上 | `Object.keys(NEEDS)` 每一项都在 `OPS`（27 个名字，见 `lib/ops.js:149`）里 |
 | M5 | 覆盖性（无宿主表 ↔ 需求表焊死） | `test/capabilities.test.mjs` 读 `test/fixtures/ops-no-host.mjs` | `OPS_NO_HOST` 里 code 为 `HOST_DEPS_MISSING` 的 7 条 op，`NEEDS` 都有且非空 |
 | M6 | 闸真的插在 `run()` 里，且不执行 impl | 注册一个计数器 impl，need 一条必缺的键 | impl 计数 0；返回 `ok:false` + `code` + `data.capabilities.missing` |
-| M7 | 五个入口都受保护 | `test/capabilities-entry.test.mjs`：`lib/tools-op.js:254`、`lib/mcp.js:183`、`lib/web-server-actions.js:176` 三条路径各跑一次必缺的 op | 三条都返回同一个 `code`，且 impl 一次都没执行 |
+| M7 | 全部入口都受保护 | `test/capabilities-entry.test.mjs`：`lib/tools-op.js:254`、`lib/mcp.js:183`、`lib/web-server-actions.js:176` 三条路径各跑一次必缺的 op | 三条都返回同一个 `code`，且 impl 一次都没执行 |
 | M8 | 降级码没有重命名 | 读 `test/fixtures/ops-no-host.mjs` 与 `docs/mcp-a2a-design.md:342` §九 表 | 27 条 op 的 `code` 集合与今天完全相同（`HOST_DEPS_MISSING`/`NO_ISSUE`/`NOT_A_REPO`/`NOT_CANDIDATE`/`UNAVAILABLE`/`USER_ONLY`/`null`），只多一个 `CAPS_UNPROBED` 且它不出现在这张表里 |
 
 ### 6.2 机器判：probe 五条 + 一条
@@ -868,7 +868,7 @@ assert.equal(resolveCapabilities({ op: 'session_send', need: ['drainer'], provid
 | 断言 | 红了通常说明 | 先看 |
 |---|---|---|
 | M3 / M4 | `NEEDS` 表漏了一条，或某个 op 借了别的 op 的键 | `lib/capabilities.js` 的 `NEEDS`，对照 1.8 的表 |
-| M7 | 有人把 `missing` 改成了字符串数组（`source` 丢了） | `lib/capabilities.js` 的 `resolveCapabilities` 出口 |
+| M1 | 有人把 `missing` 改成了字符串数组（`source` 丢了） | `lib/capabilities.js` 的 `resolveCapabilities` 出口 |
 | M8 | 有两处同时回填 `HOST_DEPS_MISSING`（正则那处没撤） | `lib/mcp.js:184`、`lib/ops.js` 的新映射 |
 | P2a / P2b | 探针在只读档下还在用临时目录（`.Concerto/` 被沙箱挡了） | `lib/capabilities-probes.js` 的 `probeGitWrite` |
 | P4b | 探针写成功但读不回 —— 通常是读回路径写错，不是沙箱问题 | 同上 `probeSandboxWrite` 的读回路径 |
