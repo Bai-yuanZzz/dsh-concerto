@@ -18,7 +18,7 @@
 | 3 | 只在要 PR 时才需要：PR 模式 + 两种 token | `code_op set prMode=true work=<repo>` 后看 `.Concerto/issues/_meta.json` 的 `"prMode"`；REST 用 `test -s .Concerto/github-token`，建 PR 用 `gh auth status` | REST 侧：面板显示「未存 token」；迁移 apply 是 `NO_TOKEN`。建 PR 侧根本不读 `.Concerto/github-token` —— 它走本机 gh 自己的凭据 | `lib/concerto-store.js:1143`；`lib/concerto-github-config.js:21,32`；`lib/concerto-github-migrate.js:168`；`README.md:86` |
 | 4 | 备单/派单：body 要有 `## 怎么做`，写域要关住路径 | `code_op dispatch work=<repo> title=... body=...` 然后 `git -C <repo> worktree list` 应出现 `.Concerto/worktrees/issue-<id>` | `BODY_NO_PLAN`（缺施工单段）、`BODY_PLAN_OUT_OF_SCOPE`（点名了写域外路径）、`WORKTREE_RESIDUE`（副本路径被别的分支或空目录占着）、`TOO_MANY_GROUPS`（在飞实现者超 `MAX_GROUPS = 2`） | `lib/tools-concerto-dispatch.js:115`；`lib/tools-concerto-dispatch.js:136`；`lib/concerto-worktree.js:1155`；`lib/concerto-dispatch-send.js:218`；`lib/concerto-dispatch-decide.js:9` |
 | 5 | 审校：账本里要有 `review.verdict === "PASS"` | `code_op dispatch id=<n> role=reviewer`，结算后 `code_op issues` 看该单 `review.verdict` | 直接合并会被拒 `REVIEW_REQUIRED`（不是「合并失败」，是闸没放行） | `lib/concerto-gate-policy.js:93`；`README.md:53` |
-| 6 | 合并：五道闸按固定顺序过 | `code_merge id=<n>`（只读预演用 `action:"status"`） | 顺序里的第一个不满足者：`MERGE_IN_PROGRESS` → `DIRTY_COPY` → 祖先预判 → `USER_DRIFT` → 判据 `CONSTRAINT_FAILED`/`CONSTRAINT_UNVERIFIED` → 测试 `TEST_FAILED`/`TEST_UNVERIFIED` | 顺序写死在 `lib/concerto-gates-merge.js:1120-1121`；各码见 `:1095-1097`、`:1397-1399`、`lib/concerto-gate-policy.js:105,116`、`lib/concerto-gates-merge.js:1248,1595` |
+| 6 | 合并：放行判定 + 五道硬闸按固定顺序过（另有测试计划、覆盖率两道判定） | `code_merge id=<n>`（只读预演用 `action:"status"`） | 顺序里的第一个不满足者：①放行判定 审校 → 审计 → 判据 → 人工放行（`REVIEW_REQUIRED` / `AUDIT_FAILED` / `CONSTRAINT_FAILED`/`CONSTRAINT_UNVERIFIED` / `APPROVAL_REQUIRED`）→ ②`MERGE_IN_PROGRESS` → ③`COMMIT_FAILED` → ④`DIRTY_COPY` → ⑤祖先预判（`ALREADY_MERGED` / `MERGE_BASE_UNKNOWN`）→ ⑥测试闸（`TEST_FAILED`/`TEST_UNVERIFIED`/`TEST_SKIPPED`/`TEST_DELEGATED_TO_CI`）→ ⑦覆盖率 `REVIEW_PARTIAL` → ⑧`USER_DRIFT` → 合并 | 顺序即代码行序：放行判定 `decideRelease` 在 `lib/concerto-gates-merge.js:984`、`APPROVAL_REQUIRED` 在 `:1038`；`MERGE_IN_PROGRESS` `:1074`、`COMMIT_FAILED` `:1091`、`DIRTY_COPY` `:1095`、祖先预判 `:1149`/`:1167`、测试闸 `:1201-1268`、覆盖率 `:1329-1331`、`USER_DRIFT` `:1397`。注释 `:1119-1121` 只覆盖「`MERGE_IN_PROGRESS` → 合并」这一段，不能当整条链的权威；判据码另见 `lib/concerto-gate-policy.js:105,116`，`TEST_SKIPPED_DOCS_ONLY` 见 `:1595` |
 
 ### 哪一步不能省，省了在哪一步炸
 
@@ -45,7 +45,7 @@
 | 2 | **要不要连 GitHub** | `git remote -v` 里有没有 `origin`；`.Concerto/github.json` 的 `enabled` 与 `repo` 是否同时为真 | 有 origin **且** 被显式要求提 PR → 才建议开 prMode；只有 remote 不等于要 PR | `code_op set prMode=false`（不带 id）回本地合并；`/concerto-watch github off` 断开源 |
 | 3 | **token 存不存** | `.Concerto/github-token` 文件是否存在 → `hasToken`（`lib/concerto-github-config.js:21`；token 与 `github.json` 分文件存，`:32`） | 已存在 → 不问，只显示「已存」；不存在且第 2 问答「要连」 → 问一次 | `/concerto-watch token off` 清除；建 PR 的凭据在 gh 自己那里，不在这个文件（`README.md:86`） |
 | 4 | **串行还是并行** | 台账 `_meta.json` 的 `queue` 字段（`lib/concerto-store.js:1143` 同笔写入），默认 `false` | 默认并行分叉，不问；用户说「一次只做一件」时置 `queue=true` | `code_op set queue=false`（不带 id） |
-| 5 | **测试命令是什么** | `package.json` 的 `scripts.test` 是否存在（本仓是 `node scripts/self-check-constraints.mjs && …`） | 存在 → 不问，测试闸就用它；合并目标与副本都没有 test 脚本 → `TEST_SKIPPED`（`lib/ops.js:66`） | 改 `package.json` 的 `scripts.test`；或显式 `skipTest=true`（留痕） |
+| 5 | **测试命令是什么** | `package.json` 的 `scripts.test` 是否存在（本仓是 `node scripts/self-check-constraints.mjs && …`） | 存在 → 不问，测试闸就用它；合并目标与副本都没有 test 脚本 → `TEST_SKIPPED`（`lib/concerto-gates-merge.js:1248`） | 改 `package.json` 的 `scripts.test`；或显式 `skipTest=true`（留痕） |
 
 **已初始化判定**：`.Concerto/issues/` 目录存在且可读即视为已初始化（目录路径 `lib/concerto-store.js:186`，读取入口 `:421`）；老仓库只有 `.Concerto/issues.json` 时走只读回退（`lib/concerto-store.js:9-11`），首次写入才迁移。向导不该再问「是否 init」，而该问「要不要沿用老台账」。
 
@@ -154,7 +154,7 @@
 
 - 写域：`test/`、`changelog.d/**`
 - 做什么：用夹具台账 + 桩 `loadIssues` 跑一次状态聚合，断言下发字段差集 == `{__dir, repoName}`（把第 4 节的判据变成可跑用例）
-- 验收命令：`node --test test/panel-field-trace.test.mjs`
+- 验收命令：`node --import ./test/helpers/coordinate-home.mjs --test test/panel-field-trace.test.mjs`（`node --test` 裸跑会抹生产 marks，`npm-test-no-prod-marks` 判据会命中，故必须带这条隔离；S1/S2 两条命令不跑 `node --test`，无此问题）
 - 不做什么：不起 HTTP 服务器、不依赖真实 `.Concerto/`
 
 ---
