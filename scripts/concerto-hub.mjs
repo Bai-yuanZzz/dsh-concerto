@@ -18,6 +18,7 @@
  */
 import { join, resolve } from 'node:path';
 import { createHub, codexAdapter } from '../lib/concerto-hub.js';
+import { seatExecutors } from '../lib/mcp.js';
 import { createHubHttp } from '../lib/concerto-hub-http.js';
 
 function parseArgs(argv) {
@@ -52,6 +53,7 @@ async function main() {
     dir: stateDir,
     workRoot: workspaceRoot,
     workspaces: opts.workspaces,
+    seatExecutors: seatExecutors(workspaceRoot),
     adapters: {
       codex: codexAdapter({
         principal: opts.codexAgent,

@@ -3,11 +3,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { hostname, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { createHub } from '../lib/concerto-hub.js';
+import { createHeadlessRun, createMcpServer, headlessRunContext, opsToolSpecs, seatExecutors } from '../lib/mcp.js';
 import { readSeat, reassignIncumbent, rotateIncumbent, writeSeat } from '../lib/concerto-seats.js';
 import { createOpRegistry } from '../lib/ops.js';
 import { seatOp, seatsView } from '../lib/tools-op.js';
@@ -43,15 +44,15 @@ function probeAdapter({ probe = 'idle' } = {}) {
  * 席位台架：hubDir 里建好 seats，按需 spawn 会话并 reassign 占位（principal = incumbent.sessionId）。
  * 默认台架：director（dispatch/reply）→ lead:repo-a（dispatch）/ lead:b（dispatch）。
  */
-async function seatRig(t, { seats, adapter = probeAdapter(), executors = {} } = {}) {
+async function seatRig(t, { seats, adapter = probeAdapter(), executors = {}, host = HOST, nestedHub = false } = {}) {
   const dir = makeTmp(t);
   const ws = join(dir, 'workspace');
-  const hubDir = join(dir, 'hub');
-  const hub = createHub({ dir: hubDir, workspaces: [ws], adapters: { fake: adapter }, host: HOST, seatExecutors: executors });
+  const hubDir = nestedHub ? join(ws, '.Concerto', 'hub') : join(dir, 'hub');
+  const hub = createHub({ dir: hubDir, workspaces: [ws], adapters: { fake: adapter }, host, seatExecutors: typeof executors === 'function' ? executors(ws) : executors });
   for (const s of seats) {
     await writeSeat(hubDir, s.seat, {
       parentSeat: s.parentSeat ?? null,
-      host: HOST,
+      host,
       workspace: ws,
       incumbent: null,
       epoch: 1,
@@ -64,7 +65,7 @@ async function seatRig(t, { seats, adapter = probeAdapter(), executors = {} } = 
     const spawned = await hub.tools.session_spawn({ kind: 'fake', workspace: ws, name: seat }, 'alice');
     assert.equal(spawned.ok, true, JSON.stringify(spawned));
     const sid = spawned.session.id;
-    const res = await reassignIncumbent(hubDir, seat, { host: HOST, sessionId: sid });
+    const res = await reassignIncumbent(hubDir, seat, { host, sessionId: sid });
     assert.equal(res.ok, true, JSON.stringify(res));
     sessions[seat] = sid;
     return sid;
@@ -733,4 +734,146 @@ test('#482 acceptedOps 传非数组：拒（不静默清空既有值）', async 
   assert.equal(bad.data.code, 'SEAT_BAD_ARGS', JSON.stringify(bad));
   assert.deepEqual(readSeat(root, 'director').acceptedOps, ['dispatch', 'reply'], '既有的 acceptedOps 不该被清空');
   assert.equal(readSeat(root, 'director').incumbent.sessionId, 'sid-1', '被拒的 reassign 不该换 incumbent');
+});
+
+test('#483 经 seatExecutors 真链路：requestId+seatId 派生出 ledgerTxn.key `${requestId}:${seat}`', async (t) => {
+  const seen = [];
+  const reg = createOpRegistry();
+  reg.register('issues', async (_args, ctx) => {
+    seen.push({ key: ctx.ledgerTxn?.key, requestId: ctx.requestId, traceId: ctx.traceId, seatId: ctx.seatId });
+    return { ok: true, text: 'ok' };
+  });
+  const rig = await seatRig(t, {
+    seats: [
+      { seat: 'director', acceptedOps: ['issues'] },
+      { seat: 'lead:repo-a', parentSeat: 'director', acceptedOps: ['issues'] },
+    ],
+    executors: (ws) => seatExecutors(ws, { opRegistry: reg }),
+  });
+  const sidDirector = await rig.hold('director');
+  const sidLead = await rig.hold('lead:repo-a');
+  const sent = await rig.hub.seat.deliver({ toSeat: 'lead:repo-a', op: 'issues', requestId: 'req-483', traceId: 'trace-483' }, sidDirector);
+  assert.equal(sent.ok, true, JSON.stringify(sent));
+  const rec = await rig.hub.seat.accept({ requestId: 'req-483' }, sidLead);
+  assert.equal(rec.ok, true, JSON.stringify(rec));
+  assert.equal(rec.phase, 'executed', JSON.stringify(rec));
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].key, 'req-483:lead:repo-a');
+  assert.equal(seen[0].requestId, 'req-483');
+  assert.equal(seen[0].traceId, 'trace-483');
+  assert.equal(seen[0].seatId, 'lead:repo-a');
+});
+
+test('#483 hostOnly 转投递走 hub.seat.deliver：toSeat 由调用方指定、信封 from 由 hub 盖章', async (t) => {
+  const host = hostname();
+  const rig = await seatRig(t, {
+    host,
+    nestedHub: true,
+    seats: [
+      { seat: 'director', acceptedOps: ['dispatch', 'reply'] },
+      { seat: 'lead:repo-a', parentSeat: 'director', acceptedOps: ['dispatch'] },
+      { seat: 'lead:b', parentSeat: 'director', acceptedOps: ['dispatch'] },
+    ],
+  });
+  const sidDirector = await rig.hold('director');
+  await rig.hold('lead:repo-a');
+  const run = createHeadlessRun(rig.ws);
+  const out = await run({
+    name: 'dispatch',
+    args: { toSeat: 'lead:b', id: '9', title: 't', body: '## 怎么做\n1. x' },
+    work: rig.ws,
+    principal: sidDirector,
+    requestId: 'req-deliver-1',
+    traceId: 'trace-deliver-1',
+  });
+  assert.equal(out.ok, true, JSON.stringify(out));
+  assert.equal(out.data.phase, 'queued', JSON.stringify(out.data));
+  assert.equal(out.data.toSeat, 'lead:b', 'to 由调用方指定，不取第一个边允许的席位');
+  const ticket = rig.mailboxOf('lead:b').tickets['req-deliver-1'];
+  assert.equal(ticket.from.seat, 'director');
+  assert.equal(ticket.from.session, sidDirector);
+  assert.equal(ticket.ledgerTxnKey, 'req-deliver-1:lead:b');
+  const other = join(rig.hubDir, 'mailboxes', `${encodeURIComponent('lead:repo-a')}.json`);
+  assert.equal(existsSync(other) ? rig.mailboxOf('lead:repo-a').tickets?.['req-deliver-1'] : undefined, undefined, '别的席位信箱不该出现这张票');
+
+  const noPrincipal = await run({ name: 'dispatch', args: { toSeat: 'lead:b' }, work: rig.ws, requestId: 'req-no-p' });
+  assert.equal(noPrincipal.ok, false, JSON.stringify(noPrincipal));
+  assert.equal(noPrincipal.data.code, 'SEAT_DELIVERY_UNAVAILABLE', JSON.stringify(noPrincipal));
+
+  const noSeat = await run({ name: 'dispatch', args: { id: '9' }, work: rig.ws, principal: sidDirector, requestId: 'req-leave-local' });
+  assert.equal(noSeat.ok, false, '没给 toSeat 的 hostOnly 直调不走投递');
+  assert.equal(rig.mailboxOf('lead:b').tickets?.['req-leave-local'], undefined);
+});
+
+test('#483 审校修复：转投递的临时 hub 带 adapters（poke 真触发）；seatExecutors 过 PATH_ARGS 白名单', async (t) => {
+  const host = hostname();
+  const rig = await seatRig(t, {
+    host,
+    nestedHub: true,
+    seats: [
+      { seat: 'director', acceptedOps: ['dispatch', 'reply'] },
+      { seat: 'lead:b', parentSeat: 'director', acceptedOps: ['dispatch'] },
+    ],
+  });
+  const sidDirector = await rig.hold('director');
+  await rig.hold('lead:b');
+  const adapter = probeAdapter();
+  const run = createHeadlessRun(rig.ws, { seatAdapters: { fake: adapter } });
+  const out = await run({
+    name: 'dispatch',
+    args: { toSeat: 'lead:b', id: '9', title: 't', body: '## 怎么做\n1. x' },
+    work: rig.ws,
+    principal: sidDirector,
+    requestId: 'req-poke-483',
+  });
+  assert.equal(out.ok, true, JSON.stringify(out));
+  assert.equal(out.data.why, 'poked', '临时 hub 必须带 adapters，否则 seatDeliveryWhy 恒 vacant、poke 不触发');
+  assert.equal(adapter.calls.send.length, 1, 'poke 应经 adapter.send 真发一次');
+
+  // tools/list：hostOnly op 的 schema 公开转投递入口
+  const dispatchSpec = opsToolSpecs().find((s) => s.name === 'dispatch');
+  for (const key of ['toSeat', 'requestId', 'traceId']) {
+    assert.ok(dispatchSpec.inputSchema.properties[key], `dispatch schema 缺 ${key}`);
+  }
+
+  // seatExecutors 与 lib/index.js 的 seatExecutorsFor 同口径：路径类入参过白名单、越界不进 op
+  const reg = createOpRegistry();
+  let called = 0;
+  reg.register('authorize', async () => { called += 1; return { ok: false, text: 'without code' }; });
+  const ex = seatExecutors(rig.ws, { opRegistry: reg });
+  const denied = await ex.authorize({ op: 'authorize', args: { dir: join(rig.dir, 'outside') }, ticket: { requestId: 'r1', traceId: 't1' } });
+  assert.equal(denied.ok, false, JSON.stringify(denied));
+  assert.equal(denied.code, 'WORKSPACE_NOT_ALLOWED', JSON.stringify(denied));
+  assert.equal(called, 0, '越界的路径不应进入 opRegistry');
+  const inside = await ex.authorize({ op: 'authorize', args: { dir: join(rig.ws, 'sub') }, ticket: { requestId: 'r2', traceId: 't2' } });
+  assert.equal(inside.ok, false, JSON.stringify(inside));
+  assert.equal(inside.code, 'OP_FAILED', '无错误码的失败不该兜底成 HOST_DEPS_MISSING');
+  assert.equal(called, 1);
+});
+
+test('#483 MCP stdio callTool 带 principal；headlessRunContext 增 origin/path/traceId', async () => {
+  assert.deepEqual(headlessRunContext('/w', 'alice'), { dir: '/w', exec: { agent: { name: 'alice' } } });
+  assert.deepEqual(headlessRunContext('/w'), { dir: '/w', exec: {} });
+  const withExtra = headlessRunContext('/w', 'alice', { origin: 'director', path: ['director'], traceId: 'trace-1' });
+  assert.equal(withExtra.traceId, 'trace-1');
+  assert.equal(withExtra.origin, 'director');
+  assert.deepEqual(withExtra.path, ['director']);
+  assert.equal(withExtra.exec.agent.id, undefined, '仍然不给 exec.agent.id');
+
+  const calls = [];
+  const server = createMcpServer({
+    run: async (call) => { calls.push(call); return { ok: true, text: 'ok' }; },
+    root: '/w',
+    principal: 'sid-director',
+  });
+  const res = await server.handle({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'tools/call',
+    params: { name: 'dispatch', arguments: { id: '9', toSeat: 'lead:repo-a' } },
+  });
+  assert.equal(res?.result?.isError, undefined, JSON.stringify(res));
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].principal, 'sid-director');
+  assert.equal(calls[0].work, '/w');
 });

@@ -252,7 +252,7 @@ onEnd(handler)                                        → unsubscribe   // 可�
 
 `lib/mcp.js` 把同一批 op 暴露成 MCP stdio server（JSON-RPC over stdio，一行一条 NDJSON；不监听端口不联网）：
 
-- 启动：`node <插件目录>/lib/mcp.js --root <仓库目录>`（省略 `--root` 用 `cwd`）。宿主没加载插件也能跑。
+- 启动：`node <插件目录>/lib/mcp.js --root <仓库目录>`（省略 `--root` 用 `cwd`）。宿主没加载插件也能跑。`--principal <身份>`（或环境变量 `CONCERTO_PRINCIPAL`）声明这条 stdio 连接的调用方身份——hostOnly op（`dispatch` / `merge` 等）按席位转投递时信封 `from` 靠它盖章，缺了只能回 `SEAT_DELIVERY_UNAVAILABLE`。
 - 协议：`initialize` 回 `serverInfo = { name: "concerto", version }`，协议版本取客户端传入的 `params.protocolVersion`（原样回显），缺省回 `2024-11-05`；支持 `notifications/initialized`、`ping`、`tools/list`、`tools/call`、`resources/list`、`resources/read`。
 - 工具名就是 op 名（26 个，`tools/list` 由 `OPS` 自动生成，说明与参数来自 `ops.js`）：`dispatch`、`merge`、`watch`、`pr`、`issues` 等。缺参数由 `opSchema` 报错；宿主相关 op 在无宿主时返回 `ok:false`（`isError: true`），不崩 stdio。
 - 资源：`concerto://skill`（`skills/agent-team-autonomy/SKILL.md`）与 `concerto://role/<role>`（`ROLE_CARDS` 角色卡全文）。
