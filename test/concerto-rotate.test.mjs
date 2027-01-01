@@ -6,7 +6,10 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { rotate, leaseLineText, rotationIdOf, rotationsRoot } from '../lib/concerto-rotate.js';
-import { markChild, markOf, unmarkChild } from '../lib/session-roles.js';
+import { clearMarks, markChild, markOf, unmarkChild } from '../lib/session-roles.js';
+import { heartbeat as realHeartbeat } from '../lib/concerto-roles.js';
+import { makeDshExecutor } from '../lib/executor.js';
+import { buildOpRegistry, buildOpTool } from '../lib/tools-op.js';
 
 function freshRoot() {
   return mkdtempSync(join(tmpdir(), 'concerto-rotate-'));
@@ -302,20 +305,31 @@ test('C18 issue 目标继承副本：cwd/ worktree / label / writeScope 都取�
   }
 });
 
-test('C19 水位读数被测到：handoff 记 anchorLine，手册带水位锚点行', async () => {
+test('C19 水位读数被测到：handoff 保留完整 watermark（含 state），真实 heartbeat 把水位锚点行写进 state.md', async () => {
   const root = freshRoot();
   try {
     seedLease(root, 'old-1');
     const wm = { state: 'measured', bytes: 2 * 1024 * 1024, estTokens: 123456, tokensPerMB: 30000, tokensSource: 'config', level: 'warn' };
-    const { deps, calls } = makeDeps({ heartbeat: heartbeatWriter(root), readWatermark: () => wm });
+    const { deps, calls } = makeDeps({
+      heartbeat: realHeartbeat,
+      markChild: (sid, info) => markChild(sid, info),
+      readWatermark: () => wm,
+    });
     const res = await rotate(root, { role: 'director', newSid: 'new-1' }, deps);
     assert.equal(res.ok, true, res.text);
     const id = rotationIdOf('role', 'director', 'old-1');
     const handoff = JSON.parse(readFileSync(join(rotationsRoot(root), id, 'handoff.json'), 'utf8'));
+    assert.equal(handoff.watermark.state, 'measured', 'handoff.watermark 必须保留完整对象（含 state）');
     assert.match(handoff.watermarkAnchorLine, /^- 水位：/);
+    const stateText = readFileSync(join(root, '.Concerto', 'memory', 'roles', 'director', 'state.md'), 'utf8');
+    assert.match(stateText, /会话 new-1/, '真实 heartbeat 应把租约翻到 new-1');
+    assert.match(stateText, /^- 水位：2\.0MB ≈ 0\.0 亿 tokens（0\.0M tokens\/MB）· @/m, '真实 heartbeat 应把水位锚点行写进 state.md');
     const promptText = calls.find((c) => c[0] === 'prompt')[2];
     assert.match(promptText, /^- 水位：/m, '手册应带水位锚点行');
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally {
+    try { clearMarks(); } catch { /* ignore */ }
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('C20 连续换代第三次是「第 3 代」（不硬编码第 2 代）', async () => {
@@ -339,4 +353,94 @@ test('C21 rotate 的 role 是自由字符串（角色锚点名），set 的 role
   assert.ok(opSchema('set').properties.role.enum.includes('worker'), 'set.role 应保留枚举');
   assert.equal(genericSchema().properties.role.enum, undefined, '并集 schema 的 role 被 rotate 覆盖成自由字符串');
   assert.equal(genericSchema().properties.roleFree, undefined, 'roleFree 不该作为参数名泄进 schema');
+});
+
+test('C22 工具入口把真实 executor 交给 rotate：走真实 classify（不注入）判出 alive，并留 classify:alive 证据', async () => {
+  const root = freshRoot();
+  try {
+    seedLease(root, 'old-1');
+    const subagents = {
+      startActivation: async () => ({}),
+      listDescendants: async () => [],
+      sendMessage: async () => {},
+    };
+    const agents = { get: (id) => (id === 'old-1' ? { id: 'old-1' } : undefined) };
+    const hostCtx = {
+      get: (name) => (name === 'sessionController'
+        ? { resolveAgent() {}, create() {}, prompt() {} }
+        : name === 'workspaceRegistry' ? { create() {} } : null),
+    };
+    const registry = buildOpRegistry({
+      concertoTool: {}, mergeTool: {}, cancelIssue: async () => ({}), runCommand: async () => ({}),
+      ctx: hostCtx,
+      executorFor: (parent) => makeDshExecutor({ subagents, agents, parent }),
+    });
+    const tool = buildOpTool({ opRegistry: registry, workDir: () => root });
+    const out = await tool.execute({ op: 'rotate', role: 'director', newSid: 'new-1' }, { agent: { id: 'parent-1' } });
+    assert.equal(out.code, 'ROTATE_LEASE_LIVE', out.report);
+    assert.doesNotMatch(out.report, /ROTATE_LIVENESS_UNKNOWN/);
+    const gateLog = readFileSync(join(root, '.Concerto', 'tool-gate.log'), 'utf8');
+    assert.match(gateLog, /\tclassify:alive\t[^\t]*\tclassify\trotate\t/, 'H3：判活必须按 watcher 同通道留痕');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('C23 真实 classify 的 dead 路径：父会话目录 + 会话日志结算式结束 → 放行（不是 UNKNOWN），并留 classify:dead 证据', async () => {
+  const root = freshRoot();
+  const sessionRoot = freshRoot();
+  try {
+    seedLease(root, 'old-1');
+    markChild('old-1', { role: 'director', parentId: 'parent-1' });
+    const wsDir = join(sessionRoot, 'ws');
+    const sidDir = join(wsDir, 'session-old-1');
+    mkdirSync(sidDir, { recursive: true });
+    writeFileSync(join(sidDir, 'session.v4.jsonl'), [
+      JSON.stringify({ seq: 1, type: 'turn/start' }),
+      JSON.stringify({ seq: 2, type: 'turn/end', data: { reason: { kind: 'completed' } } }),
+    ].join('\n') + '\n', 'utf8');
+    const subagents = {
+      startActivation: async () => ({}),
+      listDescendants: async () => [{ id: 'old-1', mode: 'continuable', depth: 1 }],
+      sendMessage: async () => {},
+    };
+    const agents = { get: () => undefined };
+    const executor = makeDshExecutor({ subagents, agents, parent: { id: 'parent-1' } });
+    const { deps } = makeDeps({
+      classify: undefined,
+      executor,
+      sessionRoot,
+      ensureSession: async () => ({ ok: false, error: 'STOP_AFTER_PREFLIGHT' }),
+    });
+    const res = await rotate(root, { role: 'director', newSid: 'new-1' }, deps);
+    assert.equal(res.code, 'ROTATE_SPAWN_FAILED', res.text);
+    assert.equal(res.data.step, 'spawn', '应过 preflight 闸，停在 spawn');
+    const gateLog = readFileSync(join(root, '.Concerto', 'tool-gate.log'), 'utf8');
+    assert.match(gateLog, /\tclassify:dead\t[^\t]*\tclassify\trotate\t/);
+  } finally {
+    try { clearMarks(); } catch { /* ignore */ }
+    rmSync(root, { recursive: true, force: true });
+    rmSync(sessionRoot, { recursive: true, force: true });
+  }
+});
+
+test('C24 默认墓碑走官方 appendSettledTombstone：rotated 记录（kind/rotatedTo）照样落盘并可读', async () => {
+  const root = freshRoot();
+  try {
+    seedLease(root, 'old-1');
+    const { deps } = makeDeps();
+    delete deps.appendSettledTombstone; // 不注入，走真实现
+    const res = await rotate(root, { role: 'director', newSid: 'new-1' }, deps);
+    assert.equal(res.ok, true, res.text);
+    const { settledTombstonePath, isTombstoned } = await import('../lib/session-roles.js');
+    assert.equal(isTombstoned('old-1'), true, '官方墓碑通道落盘后 isTombstoned 为真');
+    const lines = readFileSync(settledTombstonePath(), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    const rec = lines.find((r) => r.childId === 'old-1');
+    assert.equal(rec.kind, 'rotated');
+    assert.equal(rec.rotatedTo, 'new-1');
+    assert.equal(rec.settled, true);
+  } finally {
+    try { clearMarks(); } catch { /* ignore */ }
+    rmSync(root, { recursive: true, force: true });
+  }
 });
