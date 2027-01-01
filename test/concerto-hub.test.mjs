@@ -1044,7 +1044,7 @@ test('#351 win32 .cmd/.ps1 边界：明确拒绝并给 reason，不假装可执�
   assert.equal((await posixAdapter.send({ session: { threadId: 'th-1' }, wakeText: 'x' })).ok, true);
 });
 
-test('#389 ① 门铃只发短口令：--message 含 msgId、不含正文、<200 字', async (t) => {
+test('#389 ① 门铃只发短口令：--message 为 [Concerto] 信箱唤醒、不含正文', async (t) => {
   const { ws, hub, calls } = wakeRig(t);
   const { address } = await spawnOne(hub, { workspace: ws, kind: 'codex', threadId: 'th-1' });
   const body = `正文不该进队列：${'很长的正文。'.repeat(40)}结尾标记`;
@@ -1053,12 +1053,12 @@ test('#389 ① 门铃只发短口令：--message 含 msgId、不含正文、<200
   const argv = calls[0];
   const wake = argv[argv.indexOf('--message') + 1];
   assert.equal(argv[0], 'codex-bin');
-  assert.ok(wake.includes(res.messageId), `口令必须带 msgId：${wake}`);
+  assert.equal(wake, '[Concerto] 信箱唤醒', '固定唤醒词，不带 msgId');
   assert.equal(wake.includes('结尾标记'), false, `口令不该搬运正文：${wake}`);
-  assert.ok(wake.length < 200, `口令要短，实得 ${wake.length} 字`);
-  // 纯函数口径：msgId 进、正文不进
+  // 纯函数口径：固定短句、不带正文、不带 msgId
   const direct = wakeTextFor({ id: 'm-77', text: body });
-  assert.ok(direct.includes('m-77') && !direct.includes('结尾标记'), direct);
+  assert.equal(direct, '[Concerto] 信箱唤醒');
+  assert.ok(!direct.includes('m-77') && !direct.includes('结尾标记'), direct);
 });
 
 test('#389 ② 只入队不谎报唤醒：awakened:false + queuedOnly:true + wakeError.code=NO_DRAINER', async (t) => {
