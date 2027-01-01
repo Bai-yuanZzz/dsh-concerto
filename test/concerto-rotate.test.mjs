@@ -241,7 +241,7 @@ test('C16 rotate 在 OPS 表里且已注册（无缺实现）', async () => {
   assert.ok(spec, 'OPS 缺 rotate');
   assert.equal(spec.hostOnly, true);
   const registry = buildOpRegistry({
-    concertoTool: {}, mergeTool: {}, cancelIssue: async () => ({}), runCommand: async () => ({}), ctx: null,
+    concertoTool: {}, mergeTool: {}, cancelIssue: async () => ({}), runCommand: async (cmd) => { throw new Error('unexpected runCommand: ' + cmd); }, ctx: null,
   });
   assert.ok(!registry.missing().includes('rotate'), 'rotate 没注册实现');
 });
@@ -371,7 +371,7 @@ test('C22 工具入口把真实 executor 交给 rotate：走真实 classify（�
         : name === 'workspaceRegistry' ? { create() {} } : null),
     };
     const registry = buildOpRegistry({
-      concertoTool: {}, mergeTool: {}, cancelIssue: async () => ({}), runCommand: async () => ({}),
+      concertoTool: {}, mergeTool: {}, cancelIssue: async () => ({}), runCommand: async (cmd) => { throw new Error('unexpected runCommand: ' + cmd); },
       ctx: hostCtx,
       executorFor: (parent) => makeDshExecutor({ subagents, agents, parent }),
     });
