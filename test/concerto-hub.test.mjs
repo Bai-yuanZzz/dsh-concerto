@@ -1386,7 +1386,7 @@ test(`#420 无宿主降级面：${OPS.length} op 的 ok/code/source 与 docs §�
     gitOk ? { ok: false, code: 'NO_ISSUE', source: null } : { ok: false, code: 'CAPS_MISSING', source: 'precheck' },
     'merge 有 git 时过闸落业务失败 NO_ISSUE；无 git 仍 CAPS_MISSING/precheck');
   assert.deepEqual(actual.pr, { ok: false, code: 'HOST_DEPS_MISSING', source: 'precheck' }, 'pr 有意换码：NOT_A_REPO → HOST_DEPS_MISSING');
-  const PRECHECK_SAME_CODE = ['submit', 'dispatch', 'cancel', 'autoMerge', 'publish', 'linkRemote', 'watch', 'rule', 'messenger'];
+  const PRECHECK_SAME_CODE = ['submit', 'dispatch', 'cancel', 'autoMerge', 'publish', 'linkRemote', 'watch', 'rule', 'messenger', 'rotate'];
   for (const name of PRECHECK_SAME_CODE) {
     assert.equal(actual[name].ok, false, `${name} 被闸拦下却还 ok:true`);
     assert.equal(actual[name].code, 'HOST_DEPS_MISSING', `${name} 的码应保持 HOST_DEPS_MISSING`);

@@ -16,7 +16,7 @@
 - **设计必须回答**：① `needs(op)` 与 `provides(kind)` 的命名与求交规则（缺项要能点名缺的是哪个方法，不是一句 MISSING）；② 降级码在 registry **前面**一层产生，如何保证新增 op 不绕过；③ 能力只由 probe 实测推导，自述一律不信——probe 的最小可信集合是什么。
 - **验收**：造一个「自述齐全、实测缺 drainer」的宿主，`capabilities` 必须给出 `OP_DEGRADED { missing: ['drainer'] }` 而不是 `ok`。
 - **边界**：不做动态重探活；不做宿主注册表 UI。
-- **状态**：设计已出 —— `docs/design/a1-capability.md`（七节 920 行：需求表 `NEEDS`、六条 probe 契约、插入点与码映射、三条红线与隐患反思、MCP 面关系、断言清单、三条子单 A1a/A1b/A1c）。上面那条验收的代码落地口径按该文第 2.5 节：码沿用 `NO_DRAINER`，`missing` 给出 `[{key,source}]`。**A1a（#465 骨架）+ A1b（#467 六条 probe）+ A1c（#470 填表接线）+ A4-1（#486 补 `messenger` 与 `host.identity`）已落**：`NEEDS` 11 条带键（含 `rule`、`messenger`），执行前能力闸装在 `lib/ops.js` 的 `run()`（`data.source:'precheck'`，判不了单出 `CAPS_UNPROBED`），无宿主侧 `headlessProvides()` 显式全 false；`regress` 已决不补表、`rule` 已决补 `host.concerto`。
+- **状态**：设计已出 —— `docs/design/a1-capability.md`（七节 920 行：需求表 `NEEDS`、六条 probe 契约、插入点与码映射、三条红线与隐患反思、MCP 面关系、断言清单、三条子单 A1a/A1b/A1c）。上面那条验收的代码落地口径按该文第 2.5 节：码沿用 `NO_DRAINER`，`missing` 给出 `[{key,source}]`。**A1a（#465 骨架）+ A1b（#467 六条 probe）+ A1c（#470 填表接线）+ A4-1（#486 补 `messenger` 与 `host.identity`）已落**：`NEEDS` 12 条带键（含 `rule`、`messenger`、`rotate`），执行前能力闸装在 `lib/ops.js` 的 `run()`（`data.source:'precheck'`，判不了单出 `CAPS_UNPROBED`），无宿主侧 `headlessProvides()` 显式全 false；`regress` 已决不补表、`rule` 已决补 `host.concerto`。
 
 ### A2. engine-writer —— 台账单写者：引擎写、插件只读转发
 - **状态**：已实现 —— #471 设计被 #472 / #473 实现吸收，设计文档已入库。
@@ -56,6 +56,7 @@
 - **边界**：不做自动压缩、不自动换会话（换代是人的动作，见 B2）。
 
 ### B2. rotate-op —— `code_op rotate`：四步交接并留墓碑（持租者换代）
+- **状态**：已实现（#490，`lib/concerto-rotate.js` + `lib/ops.js` 的 `rotate` op）。
 - **提出时的问题**：换会话会**丢锚**。已发生：主管锚点 `state.md` 里还指着**前任会话** id，新会话读到的「我是谁、我在哪」是错的（这就是用户说的「现象一」）。用户要的是「换会话不等于换身份」。
 - **代码事实**：`lib/ops.js` 69 个 op 里**没有 `rotate`**；换会话目前只能人工开新会话 + 手写交接。
 - **依赖**：B1（水位提供「该换了」的判据）。

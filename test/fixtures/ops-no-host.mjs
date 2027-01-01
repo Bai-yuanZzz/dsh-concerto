@@ -22,6 +22,8 @@ export const OPS_NO_HOST = {
   capabilities: { ok: true, code: null, source: null },
   // #482：席位管理只读本地席位文件（<work>/.Concerto/hub/seats），无宿主也能 list。
   seat: { ok: true, code: null, source: null },
+  // #490：rotate 标 hostOnly 且 NEEDS 带 host.sessions → 无宿主面由前置闸拦下
+  rotate: { ok: false, code: 'HOST_DEPS_MISSING', source: 'precheck' },
   plan: { ok: true, code: null, source: null },
   set: { ok: true, code: null, source: null },
   unmark: { ok: false, code: null, source: null },
@@ -57,6 +59,7 @@ export function opsArgs(ws) {
     jobs: {},
     capabilities: {},
     seat: { seatOp: 'list' },
+    rotate: {},
     plan: {},
     set: { id: '9', status: 'READY' },
     unmark: { id: '9' },

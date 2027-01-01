@@ -19,9 +19,9 @@ import { OPS_NO_HOST } from './fixtures/ops-no-host.mjs';
 // 夹具：一张有需求的表（① 之外都用它，避免依赖 NEEDS 以后改表）。
 const NEEDS_FIXTURE = Object.freeze({ submit: ['host.concerto', 'git.write'] });
 
-test('① NEEDS 表：11 条带键（A4-1 补 messenger 与 host.identity），逐条等于设计 §2.5', () => {
+test('① NEEDS 表：12 条带键（A4-1 补 messenger 与 host.identity；#490 补 rotate），逐条等于设计 §2.5', () => {
   assert.deepEqual(Object.keys(NEEDS).sort(), [
-    'autoMerge', 'cancel', 'dispatch', 'linkRemote', 'merge', 'messenger', 'pr', 'publish', 'rule', 'submit', 'watch',
+    'autoMerge', 'cancel', 'dispatch', 'linkRemote', 'merge', 'messenger', 'pr', 'publish', 'rotate', 'rule', 'submit', 'watch',
   ]);
   assert.deepEqual(NEEDS.submit, ['host.concerto', 'git.write']);
   assert.deepEqual(NEEDS.dispatch, ['host.concerto', 'host.subagents', 'git.write']);
