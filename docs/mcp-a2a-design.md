@@ -359,7 +359,7 @@ CONCERTO_HUB_TOKEN=<token> node scripts/concerto-hub-codex-register.mjs \
 | `submit` | fail | `HOST_DEPS_MISSING` | precheck | `host.concerto`、`git.write` | **是**：宿主注入的 `ensureConcerto`（git 闸 + 建副本）；起会话还另需执行器 |
 | `dispatch` | fail | `HOST_DEPS_MISSING` | precheck | `host.concerto`、`host.subagents`、`git.write` | **是**：同 `submit`，另需子会话执行器（subagents） |
 | `pending` | ok | `—` | — | — | 否（本地台账/文件，不依赖宿主） |
-| `merge` | fail | `CAPS_MISSING` | precheck | `git.write` | 否（本地台账/文件），但写盘要 `git.write`，无宿主供给判不了 → 前置拦下 |
+| `merge` | fail | `NO_ISSUE` | — | `git.write` | 否（本地台账/文件）；`git.write` 走实测（A4-3），本机有 git 即过闸、空工作区落业务失败 `NO_ISSUE`；无 git 的机器仍 `CAPS_MISSING`/precheck |
 | `mergeStatus` | fail | `NO_ISSUE` | — | — | 否（本地台账/文件，不依赖宿主） |
 | `cancel` | fail | `HOST_DEPS_MISSING` | precheck | `host.cancel` | **是**：宿主 runtime 的 `cancelIssue`（打断该单的子会话） |
 | `issues` | ok | `—` | — | — | 否（本地台账/文件，不依赖宿主） |
@@ -391,9 +391,12 @@ CONCERTO_HUB_TOKEN=<token> node scripts/concerto-hub-codex-register.mjs \
 - `precheck` = **前置能力闸**（#470，`lib/ops.js` 的 `capabilityGate`）：`NEEDS` 有键的 op（11 条：
   `submit` / `dispatch` / `cancel` / `merge` / `messenger` / `pr` / `autoMerge` / `publish` / `linkRemote` / `watch` / `rule`）
   在**执行前**按 `needs(op) × provides(kind)` 求交，缺任一键（含「判不了」）就直接拒，实现代码根本不跑；
-  回执带 `data.source:'precheck'` 与 `data.code`。无宿主侧（hub / stdio）供给由 `headlessProvides()`
-  显式全判 false，所以这 11 条在无宿主面上必被前置拦下：其中带 `host.*` 键的回 `HOST_DEPS_MISSING`，
-  只有 `git.write` 的 `merge` 回 `CAPS_MISSING`。
+  回执带 `data.source:'precheck'` 与 `data.code`。无宿主侧（hub / stdio）供给：声明类键（`host.*`）
+  由 `headlessProvides()` 显式全判 false；有探针的键（`git.write` / `gh.cli` / `drainer`）由 `probeAll`
+  实测（A4-3，#488，见下节；其中 `drainer` 不传 `sent`，恒落 `NO_DRAINER`「未注入消费证据 = 未实测」）。
+  所以这 11 条里 needs 带 `host.*` 的在无宿主面上仍必被前置拦下
+  （`HOST_DEPS_MISSING`）；只有 `git.write` 的 `merge` 在本机有 git 时过闸落到业务失败（空工作区
+  `NO_ISSUE`），无 git 的机器仍是 `CAPS_MISSING`/precheck。
 - `posthoc` 是**旧兜底**（`lib/mcp.js` 的 `createHeadlessRun`）：工具实现里抛的 `TypeError`（`is not a function`）
   被 op 层兜成 `ok:false` 之后按错误文本补 `HOST_DEPS_MISSING`，标 `data.source:'posthoc'`。只给 `NEEDS`
   表外、却仍碰到宿主依赖的路径用（例如 `bindAssignments`）；前置闸能判的已不再走它。
@@ -467,3 +470,30 @@ hub 面一条路，两个出口：
 
 两者不冲突：`route` 是拒绝回执上的指路牌，不是第二个转发器 —— 不会自动转投（那会绕开 A3 的
 树边 / incumbent / epoch 校验）。
+
+### hub 面 provides：实测键 vs 声明类键，TTL 缓存（A4-3，#488）
+
+`createHeadlessRun`（`lib/mcp.js`）不再把 `headlessProvides()` 一刀切当 provides，而是按 workDir 现取
+`headlessCapabilities(workDir)`：
+
+- **有探针的键**（`PROBE_CAP_KEY` 值域里非 `host.*` 的：`git.write` / `gh.cli` / `drainer`）←
+  `probeAll({ cwd: workDir })` 实测，经 `providesFromProbes(probes)`（`lib/capability-probe.js`，
+  与 `opsCapabilityView` 共用同一份构造）归一成 provides 后覆盖。其中 `headlessCapabilities` 不传
+  `sent`，`probeDrainer`（`lib/capability-probe.js`）恒回 `NO_DRAINER`「未注入消费证据 = 未实测」
+  （fail-closed）—— 所以 hub 面上真可能实测为 true 的只有 `git.write` / `gh.cli` 两把；`drainer`
+  的「有人正在消费队列」结论要等 P5 注入消费证据才成立，眼下它只是 fail-closed 的 false；
+- **声明类键**（`host.*` 五把 + `host.identity` + `host.sessions`）← 保持 `headlessProvides()` 的
+  `{ ok:false, detail:'无宿主：宿主依赖未注入' }`，实测结果里带 `host.*` 的键一律跳过
+  （`sandbox` 探针归 `host.subagents`，无宿主时本就 false，也不许被覆盖成 true）；
+- **缓存**：模块级 `Map<workDir, { at, provides }>`，TTL `HEADLESS_CAPS_TTL_MS = 60_000`（导出给测试），
+  到期重探；首调同步 await（不做后台预热，测试与调用方拿到的口径单一）；
+- **fail-closed**：`probeAll` 抛错 → 回落 `headlessProvides()`（全 false），不阻断 op 调用。
+
+posthoc 兜底（`is not a function` → `HOST_DEPS_MISSING`）保留，另加模块级命中计数：
+`headlessPosthocHits()` 读数、`resetHeadlessPosthocHits()` 归零（`lib/mcp.js`）。
+对应用例（`test/concerto-hub.test.mjs`）：#488 C12（本机有 git 时 `merge` 的 `missing` 不含
+`git.write`，无 git 则 skip）、C13（`assertProbe` 正控：stub opRegistry 回 `is not a function` 走真实
+posthoc 分支、读数 > 0；再 reset 后跑 hub 夹具一整轮 OPS 全表 + `toSeat` 转投递，计数为 0）、
+C14（`mergeHeadlessProvides` 守卫反证：喂 `host.subagents: {ok:true}` 仍保持 false）、
+反证（`dispatch` 仍是 `HOST_DEPS_MISSING`/precheck，`host.concerto`、`host.subagents` 仍在 missing，
+`unprobed` 为空）。

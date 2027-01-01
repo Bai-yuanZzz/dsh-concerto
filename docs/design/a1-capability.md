@@ -335,7 +335,7 @@ async run(name, args, ctx = {}) {
 **谁来提供 `ctx.capabilities`（供给）**：
 
 - 插件进程（`lib/tools-op.js:254` 那条）不传 —— 由 `lib/capabilities.js` 的 `capabilitiesOf(ctx)` 从 `ctx`（`{ dir, exec, agent }`）就地推出 `declared`（`typeof ctx.exec?.ensureConcerto === 'function'` 之类），并挂上 in-process 的 probe 表；结果按 `ctx.exec` 对象做 `WeakMap` memo，一次请求只探一次。
-- hub 进程（`lib/mcp.js:183` 那条）在 `createHeadlessRun` 里构造一次 `provides`（`hostKind:'hub-standalone'`，`declared` 全 false，`probes` 用第 3 节的 hub 侧实现），同样 memo。
+- hub 进程（`lib/mcp.js` 的 `createHeadlessRun` 那条）**不再一律 false**（A4-3 #488 改）：声明类键（`host.*`）仍按 `headlessProvides()` 显式 false；有探针的键（`git.write` / `gh.cli` / `drainer`）由 `probeAll({ cwd: workDir })` 实测、经 `providesFromProbes()` 覆盖，按 workDir 缓存 `HEADLESS_CAPS_TTL_MS`（60s），探针抛错回落全 false（fail-closed）。不传 `sent` ⇒ `drainer` 恒 `NO_DRAINER`（未注入消费证据 = 未实测，fail-closed），本面实测为 true 的只有 `git.write` / `gh.cli`。详见 `docs/mcp-a2a-design.md` §九「hub 面 provides」。
 - 面板那条（`lib/web-server-actions.js:176`）与插件同源，走同一个 `capabilitiesOf`。
 
 **不做的**：不让 `createOpRegistry()` 的构造函数收 `capabilities` —— 那样每个调用点都要记着传，漏传就静默退化（今天 `lib/concerto-dispatch-caps.js:13` 的「未知放行」就是这么来的）。改成「从 `ctx` 现推 + memo」，调用方零改动。
@@ -493,6 +493,7 @@ memo 的**明确不覆盖**的三件事：
 
 - **纯读优先**：能用「查结构 / 跑空进程 / 读状态」回答的，不写盘、不建副本、不起会话。P2/P4/P5 必须产生副作用，各自的清理步骤写在实现里（P2 删临时目录、P4 删探针文件、P5 只塞一条带标记的消息）。
 - **结果 memo**：一次请求内同一 `provides` 对象只探一次（`WeakMap`）。**跨请求不缓存** —— backlog 边界明写「不做动态重探活」，反过来也不做「缓存到进程退出」，否则一次冷启动的失败会粘住整个进程的生命周期。
+  （A4-3 #488 的例外：hub 无宿主面按 workDir 缓存实测 provides，TTL 60s 到期重探，不是进程级粘住；见 `docs/mcp-a2a-design.md` §九。）
 - **失败不抛**：probe 抛异常一律折成 `{ ok:false, reason }`（与 `lib/executor.js:288` 「钉不上就 false」同风格）。
 - **可关**：`CONCERTO_CAP_PROBES=off` 关掉全部 probe，此时所有非 `DECLARE_ONLY` 的键判 `unprobed`（即执行侧 fail closed）。这个开关是给「probe 本身出问题」准备的逃生口，不是给「我想绕过闸」准备的 —— 关掉它的后果是大部分 op 拒绝执行，没人会想常驻这个状态。
 

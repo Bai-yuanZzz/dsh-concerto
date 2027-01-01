@@ -10,7 +10,12 @@ import { fileURLToPath } from 'node:url';
 import { createHub, codexAdapter, PATH_ARGS, resolveCodexCommand, wakeTextFor } from '../lib/concerto-hub.js';
 import { writeSeat } from '../lib/concerto-seats.js';
 import { createHubHttp } from '../lib/concerto-hub-http.js';
-import { headlessRunContext } from '../lib/mcp.js';
+import {
+  createHeadlessRun, headlessCapabilities, headlessPosthocHits, headlessRunContext, mergeHeadlessProvides,
+  resetHeadlessPosthocHits,
+} from '../lib/mcp.js';
+import { assertProbe } from '../lib/test-probe.js';
+import { probeGit } from '../lib/capability-probe.js';
 import { opsAuditPath } from '../lib/session-roles.js';
 import { OPS } from '../lib/ops.js';
 import { workspacesFile } from '../lib/concerto-workspaces.js';
@@ -1366,14 +1371,20 @@ test('#420 hub 的 tools/list = 会话 7 件 + OPS 全表，每个 op 都经 too
 test(`#420 无宿主降级面：${OPS.length} op 的 ok/code/source 与 docs §九 的表一致`, async (t) => {
   const { ws, call } = await opsRig(t);
   const args = opsArgs(ws);
+  // A4-3：git.write 走实测。本机有 git（本套件本就要求，capability-probe 的 git 用例同样依赖）→ merge 过闸；
+  // 没装 git 的机器退回 CAPS_MISSING/precheck 的旧期望。
+  const gitOk = (await probeGit({})).ok === true;
+  const expected = gitOk ? OPS_NO_HOST : { ...OPS_NO_HOST, merge: { ok: false, code: 'CAPS_MISSING', source: 'precheck' } };
   const actual = {};
   for (const op of OPS) {
     const { out } = await call(op.name, args[op.name] ?? {});
     actual[op.name] = { ok: out?.ok !== false, code: out?.code ?? null, source: out?.data?.source ?? null };
   }
-  assert.deepEqual(actual, OPS_NO_HOST);
+  assert.deepEqual(actual, expected);
   // 27 条分两类写（#470）：① 有意换码的两条单独断言；② 其余原码不变。
-  assert.deepEqual(actual.merge, { ok: false, code: 'CAPS_MISSING', source: 'precheck' }, 'merge 有意换码：NO_ISSUE → CAPS_MISSING');
+  assert.deepEqual(actual.merge,
+    gitOk ? { ok: false, code: 'NO_ISSUE', source: null } : { ok: false, code: 'CAPS_MISSING', source: 'precheck' },
+    'merge 有 git 时过闸落业务失败 NO_ISSUE；无 git 仍 CAPS_MISSING/precheck');
   assert.deepEqual(actual.pr, { ok: false, code: 'HOST_DEPS_MISSING', source: 'precheck' }, 'pr 有意换码：NOT_A_REPO → HOST_DEPS_MISSING');
   const PRECHECK_SAME_CODE = ['submit', 'dispatch', 'cancel', 'autoMerge', 'publish', 'linkRemote', 'watch', 'rule', 'messenger'];
   for (const name of PRECHECK_SAME_CODE) {
@@ -1394,8 +1405,78 @@ test(`#420 无宿主降级面：${OPS.length} op 的 ok/code/source 与 docs §�
   for (const op of OPS) {
     const row = doc.split('\n').find((line) => line.startsWith(`| \`${op.name}\` |`));
     assert.ok(row, `docs §九 缺 ${op.name} 那一行`);
-    assert.ok(row.includes(OPS_NO_HOST[op.name].code ?? '—'), `${op.name} 行的 code 与实测不符：${row}`);
+    assert.ok(row.includes(expected[op.name].code ?? '—'), `${op.name} 行的 code 与实测不符：${row}`);
   }
+});
+
+// ---- #488 A4-3：hub 面 provides 实测键 vs 声明类键 + posthoc 计数 -------------------
+
+test('#488 C12 有探针的键走实测：本机有 git 时 hub merge 的 missing 不含 git.write', async (t) => {
+  const git = await probeGit({});
+  if (git.ok !== true) return t.skip('本机没有 git：C12 跳过');
+  const { ws, call } = await opsRig(t);
+  const { out } = await call('merge', { id: '1' });
+  const missing = out?.data?.missing ?? [];
+  assert.equal(missing.includes('git.write'), false, `merge 的 missing 仍含 git.write：${JSON.stringify(missing)}`);
+  assert.notEqual(out?.code, 'CAPS_MISSING', `merge 仍被能力闸按 git.write 拦下：${JSON.stringify(out)}`);
+  assert.notEqual(out?.data?.source, 'precheck', 'merge 不该再由前置闸拦下');
+
+  // 直接看本次 provides：有探针的键是实测值，声明类键仍是 false
+  const provides = await headlessCapabilities(ws);
+  assert.equal(provides['git.write']?.ok, true, `git.write 应实测为 true：${JSON.stringify(provides['git.write'])}`);
+  assert.equal(provides['host.concerto']?.ok, false, 'host.concerto 必须仍是声明类 false');
+  assert.equal(provides['host.subagents']?.ok, false, 'host.subagents 是 host.* 声明类键，不许被 sandbox 探针覆盖');
+});
+
+test('#488 C13 posthoc 命中计数（正控 + 归零）：兜底真能动，hub 夹具一整轮后仍为 0', async (t) => {
+  const { ws, call } = await opsRig(t);
+  const args = opsArgs(ws);
+  // 正控：stub opRegistry 回一条 is-not-a-function 失败，走 lib/mcp.js 真实的 posthoc 兜底分支
+  const run = createHeadlessRun(ws, {
+    opRegistry: { run: async () => ({ ok: false, text: 'stub: ensureConcerto is not a function', data: {} }) },
+  });
+  const result = await assertProbe('headless posthoc 命中计数', { reset: resetHeadlessPosthocHits, read: headlessPosthocHits }, {
+    control: async () => {
+      const out = await run({ name: 'dispatch', args: {}, work: ws });
+      assert.equal(out?.data?.code, 'HOST_DEPS_MISSING');
+      assert.equal(out?.data?.source, 'posthoc');
+    },
+    cases: [{
+      label: 'hub 夹具一整轮（OPS 全表 + hostOnly 转投递）',
+      run: async () => {
+        for (const op of OPS) await call(op.name, args[op.name] ?? {});
+        // hostOnly 转投递路径（带 toSeat）：无论投递成没成，都不许落到 posthoc 兜底
+        await call('dispatch', { ...args.dispatch, toSeat: 'lead:no-such-repo' });
+        await call('cancel', { ...args.cancel, toSeat: 'lead:no-such-repo' });
+      },
+      expect: 0,
+    }],
+  });
+  assert.ok(result.control > 0, `posthoc 正控读数应 > 0：${result.control}`);
+});
+
+test('#488 C14 host.* 守卫：实测里的 host.subagents ok:true 也不许覆盖声明类键', () => {
+  const merged = mergeHeadlessProvides({
+    'host.subagents': { ok: true, detail: '假实测：四方法齐备' },
+    'git.write': { ok: true, detail: 'git rev-parse 通过' },
+  });
+  assert.equal(merged['host.subagents']?.ok, false, 'host.* 声明类键被实测覆盖了：守卫没生效');
+  assert.equal(merged['host.subagents']?.detail, '无宿主：宿主依赖未注入');
+  assert.deepEqual(merged['git.write'], { ok: true, detail: 'git rev-parse 通过' }, '非 host.* 的实测键应被合并');
+});
+
+test('#488 反证：无探针的声明类键不被实测改掉，dispatch 仍是 HOST_DEPS_MISSING / precheck', async (t) => {
+  const { ws, call } = await opsRig(t);
+  const args = opsArgs(ws);
+  const { out } = await call('dispatch', args.dispatch);
+  assert.equal(out?.ok, false);
+  assert.equal(out?.code, 'HOST_DEPS_MISSING');
+  assert.equal(out?.data?.source, 'precheck');
+  const missing = out?.data?.missing ?? [];
+  assert.ok(missing.includes('host.concerto'), `missing 应含 host.concerto：${JSON.stringify(missing)}`);
+  // host.subagents 虽有 sandbox 探针，但属 host.* 声明类键：实测不许把它改成 true，也不许变成 unprobed
+  assert.ok(missing.includes('host.subagents'), `missing 应含 host.subagents：${JSON.stringify(missing)}`);
+  assert.equal((out?.data?.unprobed ?? []).length, 0, `声明类键应是显式 false，不该判成 unprobed：${JSON.stringify(out?.data?.unprobed)}`);
 });
 
 test('#487 闸拒回执带 route / seatHint / hint（C4–C7，hub 面）', async (t) => {
@@ -1419,12 +1500,17 @@ test('#487 闸拒回执带 route / seatHint / hint（C4–C7，hub 面）', asyn
   assert.equal(pr.out?.data?.seatHint, null);
   assert.match(pr.out?.data?.hint ?? '', /会话身份/);
 
-  // C6 merge：route env，missing 深等 ['git.write']
+  // C6 merge：route env。本机有 git 时 git.write 已被 A4-3 实测通过 → 过闸落业务失败 NO_ISSUE；
+  // 无 git 时仍是 CAPS_MISSING，missing 深等 ['git.write']，route=env、hint 带「未实测」
   const merge = await call('merge', args.merge);
-  assert.equal(merge.out?.data?.code, 'CAPS_MISSING');
-  assert.deepEqual(merge.out?.data?.missing, ['git.write']);
-  assert.equal(merge.out?.data?.route, 'env');
-  assert.match(merge.out?.data?.hint ?? '', /未实测/);
+  if ((await probeGit({})).ok === true) {
+    assert.equal(merge.out?.data?.code, 'NO_ISSUE');
+  } else {
+    assert.equal(merge.out?.data?.code, 'CAPS_MISSING');
+    assert.deepEqual(merge.out?.data?.missing, ['git.write']);
+    assert.equal(merge.out?.data?.route, 'env');
+    assert.match(merge.out?.data?.hint ?? '', /未实测/);
+  }
 
   // C7 messenger：hostOnly → seat，missing 深等 ['host.sessions']
   const messenger = await call('messenger', args.messenger);
