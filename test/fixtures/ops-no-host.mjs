@@ -10,7 +10,9 @@ export const OPS_NO_HOST = {
   submit: { ok: false, code: 'HOST_DEPS_MISSING', source: 'precheck' },
   dispatch: { ok: false, code: 'HOST_DEPS_MISSING', source: 'precheck' },
   pending: { ok: true, code: null, source: null },
-  merge: { ok: false, code: 'CAPS_MISSING', source: 'precheck' },
+  // A4-3（#488）：`git.write` 走 probeAll 实测（本机有 git → ok）→ merge 过闸，落到业务失败 NO_ISSUE。
+  // 没装 git 的机器上这条仍是 { ok:false, code:'CAPS_MISSING', source:'precheck' }（测试按 probeGit 选期望）。
+  merge: { ok: false, code: 'NO_ISSUE', source: null },
   mergeStatus: { ok: false, code: 'NO_ISSUE', source: null },
   cancel: { ok: false, code: 'HOST_DEPS_MISSING', source: 'precheck' },
   issues: { ok: true, code: null, source: null },
