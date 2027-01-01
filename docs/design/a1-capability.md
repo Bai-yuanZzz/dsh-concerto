@@ -172,7 +172,7 @@ const adapterMap = Object.assign(Object.create(null), adapters ?? {});
 两条从这张表里直接读出来的结论：
 
 1. **7 条 `HOST_DEPS_MISSING` 里，只有 3 条是真的宿主会话能力**（`dispatch`、`cancel`、`watch` 的轮询那半）。`messenger` 的唤醒半**不在这 7 条里** —— 它在 `OPS_NO_HOST` 里是 `ok:true`（写盘那半跑得动），唤醒那半是同一个洞但今天没有码（见上表）。剩下的 4 条（`submit`/`autoMerge`/`publish`/`linkRemote`）缺的其实是 `file` 面 + `gh`，**hub 进程自己就能干**（见 5.1）；`pr` 同理（它今天在空工作区先撞 `NOT_A_REPO`，真仓里撞的也是 `gh`）。今天它们一起被标成 `HOST_DEPS_MISSING`，是因为「能力」这个词从来没有被拆开过。
-2. **零需求的 op 有 17 条**（2.7 表外全部：27 − 10 条带键），占 27 条的 63%。其中今天 `ok:true` 的 11 条是上表 `ok:true` 那批（`rule` 已按 #470 补进 `NEEDS`）；另外 6 条今天各自报业务码 —— `mergeStatus`=`NO_ISSUE`、`unmark`=`ok:false` 无码、`promote`=`NOT_CANDIDATE`、`bindAssignments`=`UNAVAILABLE`、`openItemVerify`/`openItemClear`=`USER_ONLY`。这 17 条在 A1a 落地后必须一声不响地照旧跑（今天成功的照旧成功，报业务码的照旧报同一个码）—— 这是 4.2 节的机制保证，也是「先立骨架」的可行性依据。**但 17 条里还有一处「半条需求」不许被「零需求」这句话盖住**：`messenger`（唤醒那半）—— 它今天 `ok:true` 只是 `opsArgs` 没走到那半，所以它不进 `NEEDS` 的 10 条，也不等于真的零需求。
+2. **零需求的 op 有 16 条**（2.7 表外全部：27 − 11 条带键），占 27 条的 59%。其中今天 `ok:true` 的 10 条是上表 `ok:true` 那批（`rule` 已按 #470 补进 `NEEDS`）；另外 6 条今天各自报业务码 —— `mergeStatus`=`NO_ISSUE`、`unmark`=`ok:false` 无码、`promote`=`NOT_CANDIDATE`、`bindAssignments`=`UNAVAILABLE`、`openItemVerify`/`openItemClear`=`USER_ONLY`。这 16 条在 A1a 落地后必须一声不响地照旧跑（今天成功的照旧成功，报业务码的照旧报同一个码）—— 这是 4.2 节的机制保证，也是「先立骨架」的可行性依据。原本的「半条需求」`messenger`（唤醒那半）已按 A4-1（#486）补进 `NEEDS`（`host.sessions`），不再算零需求。
 
 ### 1.9 本章每条事实怎么复核（抽查用，只读）
 
@@ -221,7 +221,7 @@ export const NEEDS = Object.freeze({
 });
 ```
 
-能力键的取值域（`CAP_KEYS`，八个，够覆盖今天的全部依赖，且每个都有 probe 或明确的「只能声明」理由）：
+能力键的取值域（`CAP_KEYS`，十二键，够覆盖今天的全部依赖，且每个都有 probe 或明确的「只能声明」理由；A4-1（#486）追加 `host.identity`、`host.sessions` 两把声明类键，只声明、无探针）：
 
 | 键 | 含义 | 需求方（今天/将来） | 供给方如何回答 |
 |---|---|---|---|
@@ -230,6 +230,8 @@ export const NEEDS = Object.freeze({
 | `host.subagents` | 子会话执行器（起会话） | `dispatch` | 结构声明 + 一次真起会话（P1） |
 | `host.watcher` | `ensureWatcher` / `runScan` | `watch` | 结构声明 |
 | `host.github` | `loadSessionGithub`（会话 GitHub 绑定） | `pr`、`autoMerge`、`publish`、`linkRemote`、`watch` | 结构声明 + `gh auth status`（P6，见 3.6） |
+| `host.identity` | 调用方会话身份（`sessionIdOf(ctx.exec.agent)` 非空，A4-1 新增） | `pr`、`autoMerge`、`publish`、`linkRemote`、`watch` | 只能声明（DECLARE_ONLY，无探针）：`capabilitiesOf` 每次调用派生 |
+| `host.sessions` | 宿主注入的会话服务 `sessionController`（投递唤醒，A4-1 新增） | `messenger` | 只能声明（DECLARE_ONLY，无探针）：in-process 由面表自动 ok，headless 判 false |
 | `git.write` | 能在工作区里真写一个提交 | `submit`、`dispatch`、`merge`、`cancel(removeCopy)` | **实测**（P2） |
 | `gh.cli` | 本机 `gh` 可用且已登录 | `pr`、`autoMerge`、`publish`、`linkRemote` | **实测**（P6） |
 | `drainer` | 有人正在消费队列 | 任何 `hostKind=codex-host` 上的唤醒 | **实测**（P5） |
@@ -346,7 +348,7 @@ backlog 的验收要求是 `OP_DEGRADED { missing: ['drainer'] }`。**不采用 
 
 | 缺的键 | `code` | 为什么是这个码 |
 |---|---|---|
-| `host.*`（五个） | `HOST_DEPS_MISSING` | 语义完全一致：宿主注入的东西这里没有。只把「事后回填」换成「事前点名」 |
+| `host.*`（七个，含 A4-1 的 `host.identity`/`host.sessions`） | `HOST_DEPS_MISSING` | 语义完全一致：宿主注入的东西这里没有。只把「事后回填」换成「事前点名」 |
 | `git.write`、`gh.cli`、`sandbox.write` | `CAPS_MISSING` | 与 `lib/adapters/index.js:46` 同码同义（能力缺项），`missing[]` 同形状。`host.subagents` 不在此列 —— 它是上一行五个 `host.*` 之一，只能有一个码 |
 | `drainer` | `NO_DRAINER` | 与 `lib/concerto-hub.js:967` 同码；今天它是 adapter 出口的常量断言，前移后变成 precheck 结论 |
 | 有 `unprobed`（判不了） | `CAPS_UNPROBED` | **唯一新增码**。语义是「不知道该不该跑」——与 `missing`（知道跑不了）分开，否则又回到 1.5 的静默放行 |
@@ -369,7 +371,7 @@ backlog 的验收要求是 `OP_DEGRADED { missing: ['drainer'] }`。**不采用 
 
 ### 2.7 27 条 op 的需求表草案（A1c 要照抄的表）
 
-这张表就是 A1c 落地时 `NEEDS` 的内容。**A1a/A1b 期间它是空的**。按 `OPS` 现数（§1.9⑦）的 27 条这样分配：显式列出 **11 行**（10 条带键 + `mergeStatus` 的 `[]`），其余 **16 行**归并成最后一行，11 + 16 = 27。写 `[]` 的 17 条（`mergeStatus` + 其余 16 条）永远不填（零需求），写键的 **10 条**是 A1c 的正文 —— 两处表外例外按纪律 5/6 已决（`regress`、`rule`），别当成「零需求就是永远不用管」。
+这张表就是 A1c 落地时 `NEEDS` 的内容（A4-1（#486）按 A4 设计 §2.5 补齐 `messenger` 与五条 op 的 `host.identity`）。**A1a/A1b 期间它是空的**。按 `OPS` 现数（§1.9⑦）的 27 条这样分配：显式列出 **12 行**（11 条带键 + `mergeStatus` 的 `[]`），其余 **15 行**归并成最后一行，12 + 15 = 27。写 `[]` 的 16 条（`mergeStatus` + 其余 15 条）永远不填（零需求），写键的 **11 条**是 A1c/A4-1 的正文 —— 两处表外例外按纪律 5/6 已决（`regress`、`rule`），别当成「零需求就是永远不用管」。
 
 | op | `needs`（A1c 填） | 依据（读实现得出） |
 |---|---|---|
@@ -378,13 +380,14 @@ backlog 的验收要求是 `OP_DEGRADED { missing: ['drainer'] }`。**不采用 
 | `cancel` | `['host.cancel']` | `cancelIssue` 由宿主 runtime 注入（`lib/concerto-core-guard.js:15` 同族） |
 | `merge` | `['git.write']` | 合并闸三道 + `git merge --no-ff`；空工作区时它在 `NO_ISSUE` 就返回了，所以今天看不出这条需求 |
 | `mergeStatus` | `[]` | 只读判漂移 |
-| `pr` | `['gh.cli','host.github','git.write']` | `gh` 提 PR + 会话 GitHub 绑定（`loadSessionGithub`）+ push |
-| `autoMerge` | `['gh.cli','host.github']` | 排队合并，不需要本地写 git |
-| `publish` | `['gh.cli','host.github']` | 同上 |
-| `linkRemote` | `['host.github']` | 只绑号，不动远端 |
-| `watch` | `['host.watcher','host.github']` | 本地监听跑得动（零需求那半）+ GitHub 轮询那半要绑定与 watcher |
+| `messenger` | `['host.sessions']` | 投递唤醒走宿主会话服务 `sessionController`（A4-1 补表） |
+| `pr` | `['gh.cli','host.github','git.write','host.identity']` | `gh` 提 PR + 会话 GitHub 绑定（`loadSessionGithub`）+ push + 调用方会话身份（A4-1 追加） |
+| `autoMerge` | `['gh.cli','host.github','host.identity']` | 排队合并，不需要本地写 git；仍要调用方会话身份（A4-1 追加） |
+| `publish` | `['gh.cli','host.github','host.identity']` | 同上（A4-1 追加） |
+| `linkRemote` | `['host.github','host.identity']` | 只绑号，不动远端；仍要调用方会话身份（A4-1 追加） |
+| `watch` | `['host.watcher','host.github','host.identity']` | 本地监听跑得动（零需求那半）+ GitHub 轮询那半要绑定与 watcher；仍要调用方会话身份（A4-1 追加） |
 | `rule` | `['host.concerto']` | `lib/tools-concerto.js:109` 的 `add` 分支调 `deps.ensureConcerto`（#470 已决补表，见纪律 6） |
-| 其余 16 条 | `[]` | 台账 / 知识 / 文件系统 / 外部服务，均由实现自己报业务码 |
+| 其余 15 条 | `[]` | 台账 / 知识 / 文件系统 / 外部服务，均由实现自己报业务码 |
 
 六条填表纪律：
 
@@ -401,7 +404,7 @@ backlog 的验收要求是 `OP_DEGRADED { missing: ['drainer'] }`。**不采用 
 
 | 情形 | 额外开销 | 说明 |
 |---|---|---|
-| `NEEDS[op]` 为空（27 − 10 = 17 条 op） | 一次对象属性读 + 一次 `Array.isArray` | 微秒级。`NEEDS` 是冻结对象，V8 走内联缓存 |
+| `NEEDS[op]` 为空（27 − 11 = 16 条 op） | 一次对象属性读 + 一次 `Array.isArray` | 微秒级。`NEEDS` 是冻结对象，V8 走内联缓存 |
 | 有 need，`provides` 已 memo（同一请求内第二次调用） | 一次 `WeakMap.get` + 12 次集合查 | 微秒级 |
 | 有 need，`provides` 未 memo（本请求第一次） | 全部 probe 的耗时之和，上限 `budgetMs`（默认 1500ms） | 只有第一次贵。P2/P3/P6 都是执子进程，各 100–800ms |
 

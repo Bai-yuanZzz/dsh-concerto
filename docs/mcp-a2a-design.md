@@ -370,13 +370,13 @@ CONCERTO_HUB_TOKEN=<token> node scripts/concerto-hub-codex-register.mjs \
 | `regress` | ok | `—` | — | — | 否（本地台账/文件，不依赖宿主） |
 | `promote` | fail | `NOT_CANDIDATE` | — | — | 否（本地台账/文件，不依赖宿主） |
 | `repos` | ok | `—` | — | — | 否（本地台账/文件，不依赖宿主） |
-| `messenger` | ok | `—` | — | — | **是**：宿主会话（落信箱 + 唤醒其它项目的会长） |
-| `pr` | fail | `HOST_DEPS_MISSING` | precheck | `gh.cli`、`host.github`、`git.write` | **是**：会话 GitHub 绑定（`loadSessionGithub`）+ `gh` CLI + `git.write` |
-| `autoMerge` | fail | `HOST_DEPS_MISSING` | precheck | `gh.cli`、`host.github` | **是**：同 `pr`，另需 GitHub 远端与合并队列 |
-| `publish` | fail | `HOST_DEPS_MISSING` | precheck | `gh.cli`、`host.github` | **是**：同 `pr` |
-| `linkRemote` | fail | `HOST_DEPS_MISSING` | precheck | `host.github` | **是**：会话 GitHub 绑定 |
+| `messenger` | fail | `HOST_DEPS_MISSING` | precheck | `host.sessions` | **是**：宿主会话服务（落信箱 + 唤醒其它项目的会长；A4-1 补表后无宿主面由前置闸拦下） |
+| `pr` | fail | `HOST_DEPS_MISSING` | precheck | `gh.cli`、`host.github`、`git.write`、`host.identity` | **是**：会话 GitHub 绑定（`loadSessionGithub`）+ `gh` CLI + `git.write` + 调用方会话身份 |
+| `autoMerge` | fail | `HOST_DEPS_MISSING` | precheck | `gh.cli`、`host.github`、`host.identity` | **是**：同 `pr`，另需 GitHub 远端与合并队列 |
+| `publish` | fail | `HOST_DEPS_MISSING` | precheck | `gh.cli`、`host.github`、`host.identity` | **是**：同 `pr` |
+| `linkRemote` | fail | `HOST_DEPS_MISSING` | precheck | `host.github`、`host.identity` | **是**：会话 GitHub 绑定 + 调用方会话身份 |
 | `rule` | fail | `HOST_DEPS_MISSING` | precheck | `host.concerto` | **是**：规则写入前的 `ensureConcerto`（#470 补表，`list`/`remove` 也随 op 一并前置拦下） |
-| `watch` | fail | `HOST_DEPS_MISSING` | precheck | `host.watcher`、`host.github` | **是**：会话 GitHub 绑定 + watcher（`ensureWatcher`/`runScan`） |
+| `watch` | fail | `HOST_DEPS_MISSING` | precheck | `host.watcher`、`host.github`、`host.identity` | **是**：会话 GitHub 绑定 + watcher（`ensureWatcher`/`runScan`）+ 调用方会话身份 |
 | `authorize` | ok | `—` | — | — | 否（本地台账/文件，不依赖宿主） |
 | `unauthorize` | ok | `—` | — | — | 否（本地台账/文件，不依赖宿主） |
 | `openItems` | ok | `—` | — | — | 否（本地台账/文件，不依赖宿主） |
@@ -388,15 +388,15 @@ CONCERTO_HUB_TOKEN=<token> node scripts/concerto-hub-codex-register.mjs \
 
 读法：
 
-- `precheck` = **前置能力闸**（#470，`lib/ops.js` 的 `capabilityGate`）：`NEEDS` 有键的 op（10 条：
-  `submit` / `dispatch` / `cancel` / `merge` / `pr` / `autoMerge` / `publish` / `linkRemote` / `watch` / `rule`）
+- `precheck` = **前置能力闸**（#470，`lib/ops.js` 的 `capabilityGate`）：`NEEDS` 有键的 op（11 条：
+  `submit` / `dispatch` / `cancel` / `merge` / `messenger` / `pr` / `autoMerge` / `publish` / `linkRemote` / `watch` / `rule`）
   在**执行前**按 `needs(op) × provides(kind)` 求交，缺任一键（含「判不了」）就直接拒，实现代码根本不跑；
   回执带 `data.source:'precheck'` 与 `data.code`。无宿主侧（hub / stdio）供给由 `headlessProvides()`
-  显式全判 false，所以这 10 条在无宿主面上必被前置拦下：其中带 `host.*` 键的回 `HOST_DEPS_MISSING`，
+  显式全判 false，所以这 11 条在无宿主面上必被前置拦下：其中带 `host.*` 键的回 `HOST_DEPS_MISSING`，
   只有 `git.write` 的 `merge` 回 `CAPS_MISSING`。
 - `posthoc` 是**旧兜底**（`lib/mcp.js` 的 `createHeadlessRun`）：工具实现里抛的 `TypeError`（`is not a function`）
   被 op 层兜成 `ok:false` 之后按错误文本补 `HOST_DEPS_MISSING`，标 `data.source:'posthoc'`。只给 `NEEDS`
-  表外、却仍碰到宿主依赖的路径用（例如 `messenger` / `bindAssignments`）；前置闸能判的已不再走它。
+  表外、却仍碰到宿主依赖的路径用（例如 `bindAssignments`）；前置闸能判的已不再走它。
   原文（如 `cancel 失败：cancelIssue is not a function`）照旧透传。
 - 「是否依赖宿主」为**是**的那些 op 在 hub 侧必然降级，别指望经 MCP 干成：要么回 DSH 会话里用 `code_op`，
   要么把对应依赖接进 hub（下一步的事，本单不做）。
