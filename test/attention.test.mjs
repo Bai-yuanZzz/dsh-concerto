@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createPoller } from '../lib/watcher-poll.js';
 import {
-  ATTENTION_WINDOW_MS, attentionEventsPath, attentionSectionText, pendingAttention, raiseAttention,
+  ATTENTION_WAKE_TEXT, ATTENTION_WINDOW_MS, attentionEventsPath, attentionSectionText, pendingAttention, raiseAttention,
 } from '../lib/concerto-attention.js';
 import { makePresetHarness } from './helpers/preset-harness.mjs';
 import { runCommand } from '../lib/runner.js';
@@ -73,7 +73,8 @@ test('① 同一 subject 10 分钟内 raise 两次只喊一次', async () => {
     await tick();
     assert.equal(f.calls.length, 1, '同一状态在窗口内被喊了两次');
     assert.equal(f.calls[0].sid, PARENT.id);
-    assert.equal((f.calls[0].text.match(/issue-failed #7/g) ?? []).length, 1, '同一条事件在摘要里出现两次');
+    assert.equal(f.calls[0].text, ATTENTION_WAKE_TEXT, '唤醒文本是固定短口令');
+    assert.ok(!f.calls[0].text.includes('#7') && !f.calls[0].text.includes('issue-failed'), '不带 kind/subject 明细');
     // 喊过之后再 raise 同一个状态：已经被 ack 掉，不许喊第二次。
     raise(f.root, 'issue-failed', '#7', '子会话非正常结束');
     await tick();
@@ -89,7 +90,7 @@ test('② high 立即喊；low 攒摘要且每 10 分钟最多一次', async () 
     raise(f.root, 'merge-queue-nonempty', 'merge-queue', '待合并区 2 单：#3 #4');
     await tick();
     assert.equal(f.calls.length, 1);
-    assert.match(f.calls[0].text, /merge-queue-nonempty merge-queue/);
+    assert.equal(f.calls[0].text, ATTENTION_WAKE_TEXT, '唤醒文本是固定短口令');
     assert.equal(f.entry().attentionLowAt > 0, true, 'low 摘要记了节流时间');
 
     // 窗口内又来一条 low：pending 非空，但不许再喊。
@@ -102,13 +103,13 @@ test('② high 立即喊；low 攒摘要且每 10 分钟最多一次', async () 
     f.entry().attentionLowAt = Date.now() - ATTENTION_WINDOW_MS - 1;
     await tick();
     assert.equal(f.calls.length, 2);
-    assert.match(f.calls[1].text, /gate-unverified merge-queue/);
+    assert.equal(f.calls[1].text, ATTENTION_WAKE_TEXT);
 
     // high 不等窗口：立刻喊。
     raise(f.root, 'review-failed', '#9', '审校未通过');
     await tick();
     assert.equal(f.calls.length, 3);
-    assert.match(f.calls[2].text, /review-failed #9/);
+    assert.equal(f.calls[2].text, ATTENTION_WAKE_TEXT);
   });
 });
 
@@ -142,8 +143,8 @@ test('④ 一次 tick 里 10 条 low 合并成 1 条唤醒', async () => {
     const tick = await f.start();
     await tick();
     assert.equal(f.calls.length, 1, '10 条 low 应该合成 1 次唤醒');
-    const text = f.calls[0].text;
-    assert.equal((text.match(/^- \[low\]/gm) ?? []).length, 10, '摘要要把 10 条都列出来');
+    assert.equal(f.calls[0].text, ATTENTION_WAKE_TEXT, '唤醒文本是固定短口令，不列 10 条明细');
+    assert.ok(!f.calls[0].text.includes('gate-unverified'), '唤醒文本不带 kind 明细');
     assert.equal(pendingAttention(f.root).length, 0);
   });
 });
