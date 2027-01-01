@@ -207,8 +207,9 @@ test('readLibSources 默认（不递归）与旧口径逐字节一致，递归�
   const deep = readLibSources(join(dir, 'lib'), { recurse: true });
   assert.deepEqual([...deep.keys()].sort(), ['lib/a.js', 'lib/adapters/x.js']);
   assert.equal(deep.get('lib/adapters/x.js'), 'export const x = 1;\n');
-  // 同一夹具上：正向推导（默认口径）仍看不见子目录，反向图看得见 —— 两边的差异是显式的
-  assert.equal(deriveProtectedCore(dir).files.some((f) => f.startsWith('lib/adapters/')), false);
+  // 同一夹具上：正向推导（#494 起读子目录，但仍只沿种子闭包走）看不见没人依赖的子目录模块
+  assert.equal(deriveProtectedCore(dir).files.some((f) => f.startsWith('lib/adapters/')), false,
+    '没人依赖的子目录模块不该进受保护集合');
 });
 
 test('指纹：同图同 hash，加一条边就变', () => {

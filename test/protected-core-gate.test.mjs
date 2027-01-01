@@ -443,6 +443,33 @@ test('推导沿真实 import 图走：闸新增依赖自动纳入，断开来源
   assert.deepEqual(broken.unresolved, [{ path: 'lib/concerto-review-identity.js', spec: './gone.js' }]);
 });
 
+test('#494 种子闭包走进子目录：子目录 import 按源文件目录解析，不再误报 unresolved', () => {
+  const root = mkdtempSync(join(tmpdir(), 'cs-derive-subdir-'));
+  mkdirSync(join(root, 'lib/adapters'), { recursive: true });
+  writeFileSync(join(root, 'lib/concerto-review-identity.js'),
+    "import './mid.js';\nexport const identity = 1;\n");
+  writeFileSync(join(root, 'lib/mid.js'),
+    "import { run } from './executor.js';\nexport const a = run;\n");
+  writeFileSync(join(root, 'lib/executor.js'),
+    "import * as dsh from './adapters/dsh.js';\nimport { ADAPTERS } from './adapters/index.js';\nexport const run = [dsh, ADAPTERS];\n");
+  writeFileSync(join(root, 'lib/adapters/index.js'),
+    "import * as dsh from './dsh.js';\nimport * as cli from './cli.js';\nexport const ADAPTERS = { dsh, cli };\n");
+  writeFileSync(join(root, 'lib/adapters/dsh.js'),
+    "export const name = 'dsh';\n");
+  writeFileSync(join(root, 'lib/adapters/cli.js'),
+    "export const name = 'cli';\n");
+  const derived = deriveProtectedCore(root);
+  assert.deepEqual(derived.unresolved, [], '子目录相对 import（含适配器互引）必须按源文件目录解析');
+  for (const p of [
+    'lib/executor.js',
+    'lib/adapters/index.js',
+    'lib/adapters/dsh.js',
+    'lib/adapters/cli.js',
+  ]) {
+    assert.ok(derived.files.includes(p), `${p} 应被种子闭包纳入受保护核心`);
+  }
+});
+
 test('继承未过期的 skip：binding 对得上才沿用，保留 expiresAt，不重发 skip_grant', async () => {
   const dir = await makeRepo(
     { 'lib/other.js': 'x\n' },
