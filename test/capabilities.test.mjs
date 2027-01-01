@@ -5,7 +5,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -241,4 +241,28 @@ test('⑫ 闸拒回执带 route / seatHint / hint（A4-2，设计 §2.3）', asy
   assert.equal(withSeat.data?.seatHint, 'lead:repo-a', '不因 acceptedOps 被过滤');
   assert.match(withSeat.data?.hint ?? '', /toSeat=lead:repo-a/);
   assert.match(withSeat.text, /toSeat=lead:repo-a/);
+
+  // 回落根同名 seats/ 里只有非法席位文件名 → 不当席位目录，seatHint 仍 null
+  const stray = mkdtempSync(join(tmpdir(), 'caps-stray-'));
+  t.after(() => rmSync(stray, { recursive: true, force: true }));
+  mkdirSync(join(stray, 'seats'), { recursive: true });
+  writeFileSync(
+    join(stray, 'seats', 'not a seat.json'),
+    JSON.stringify({ state: 'active', incumbent: { host: 'h', sessionId: 's1' } }),
+  );
+  const straySeat = await reg.run('cancel', { id: '1' }, { dir: stray, capabilities: { 'host.cancel': { ok: false } } });
+  assert.equal(straySeat.data?.route, 'seat');
+  assert.equal(straySeat.data?.seatHint, null, '没有合法席位文件的 seats/ 不当席位目录');
+
+  // timeout：deadline 已过、missing 为空 → 专属文案，不得落成「无缺项」
+  const timedOut = await reg.run('merge', { id: '1' }, {
+    capabilities: { 'git.write': { ok: true } },
+    deadline: Date.now() - 1,
+  });
+  assert.equal(timedOut.ok, false);
+  assert.equal(timedOut.data?.code, 'CAPABILITIES_TIMEOUT');
+  assert.deepEqual(timedOut.data?.missing, []);
+  assert.match(timedOut.data?.hint ?? '', /超时/);
+  assert.doesNotMatch(timedOut.data?.hint ?? '', /无缺项/);
+  assert.match(timedOut.text, /CAPABILITIES_TIMEOUT/);
 });

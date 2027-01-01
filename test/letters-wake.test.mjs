@@ -12,7 +12,7 @@ import { buildLetterTool } from '../lib/tools-letter.js';
 
 // 信件方案 C 的轮询唤醒：不起真定时器，用 createPoller 的依赖注入把 tick 抓出来手动跑。
 const PARENT = { id: 'sid-277' };
-const WAKE = '[Concerto] 你有来信。'; // #285 固定文案 + #286 方括号来源前缀：不含封数、逐封明细与回应要求
+const WAKE = '[Concerto] 信箱唤醒'; // #285 固定文案 + #286 方括号来源前缀：不含封数、逐封明细与回应要求
 
 function fixture({ throws = false, fail = false, projects = null } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'cs-letters-wake-'));

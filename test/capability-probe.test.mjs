@@ -7,7 +7,9 @@
 // 或把取码换成 `missing[0]`，对应用例必须红（红证见报告）。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { dirname, resolve } from 'node:path';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   CAP_KEYS, GH_AUTH_BUDGET_SHARES, PROBE_CAP_KEY, PROBE_KINDS, PROBE_TIMEOUT_MS,
@@ -16,7 +18,8 @@ import {
 } from '../lib/capability-probe.js';
 import { capabilitiesOp } from '../lib/tools-op.js';
 import { OPS } from '../lib/ops.js';
-import { NEEDS } from '../lib/capabilities.js';
+import { NEEDS, headlessProvides } from '../lib/capabilities.js';
+import { HEADLESS_CAPS_CACHE_MAX, HEADLESS_CAPS_TTL_MS, headlessCapabilities } from '../lib/mcp.js';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -317,4 +320,66 @@ test('#467 无宿主也要能回：capabilities op 自身不含宿主需求', as
     assert.ok(value.code, `${name} 被判不可用却没给 code`);
     assert.match(value.reason, /缺能力：/, `${name} 没给缺席清单`);
   }
+});
+
+test('#491 headlessCapabilities：TTL 内命中、到期重探，同一路径不同写法共用缓存键', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'caps-ttl-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  let calls = 0;
+  let clock = 1_000_000;
+  const probe = async () => {
+    calls += 1;
+    return { git: { kind: 'git', ok: true, detail: `call-${calls}` } };
+  };
+  const now = () => clock;
+
+  const first = await headlessCapabilities(dir, { probe, now });
+  assert.equal(calls, 1);
+  assert.equal(first['git.write'].ok, true);
+
+  // 同一条路径换个写法（混分隔符 + ..）→ 归一后命中同一条缓存，不重探
+  const viaDotDot = `${dir}/sub/..`;
+  assert.equal(await headlessCapabilities(viaDotDot, { probe, now }), first);
+  assert.equal(calls, 1, '归一后的缓存键应当命中');
+
+  clock += HEADLESS_CAPS_TTL_MS - 1;
+  await headlessCapabilities(dir, { probe, now });
+  assert.equal(calls, 1, 'TTL 内不该重探');
+
+  clock += 1;
+  const fresh = await headlessCapabilities(dir, { probe, now });
+  assert.equal(calls, 2, 'TTL 到期应当重探');
+  assert.equal(fresh['git.write'].detail, 'call-2');
+});
+
+test('#491 headlessCapabilities：probeAll 抛错走 fail-closed，回落 headlessProvides()', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'caps-throw-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const provides = await headlessCapabilities(dir, {
+    probe: async () => { throw new Error('probe boom'); },
+    now: () => 1,
+  });
+  assert.deepEqual(provides, headlessProvides());
+  assert.equal(Object.values(provides).every((p) => p.ok === false), true, '失败必须全 false，不许放行');
+});
+
+test('#491 headlessCapabilities：缓存条目有上限，超限淘汰最旧', async (t) => {
+  const base = mkdtempSync(join(tmpdir(), 'caps-max-'));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const calls = new Map();
+  const probe = async ({ cwd }) => {
+    calls.set(cwd, (calls.get(cwd) ?? 0) + 1);
+    return {};
+  };
+  const now = () => 42;
+  const dirs = Array.from({ length: HEADLESS_CAPS_CACHE_MAX + 1 }, (_, i) => join(base, `w${i}`));
+  for (const d of dirs) await headlessCapabilities(d, { probe, now });
+
+  const oldest = resolve(dirs[0]);
+  assert.equal(calls.get(oldest), 1);
+  await headlessCapabilities(dirs[0], { probe, now });
+  assert.equal(calls.get(oldest), 2, '最旧条目应已被淘汰，再访问要重探');
+  const newest = resolve(dirs[dirs.length - 1]);
+  await headlessCapabilities(newest, { probe, now });
+  assert.equal(calls.get(newest), 1, '最新条目仍在缓存里');
 });

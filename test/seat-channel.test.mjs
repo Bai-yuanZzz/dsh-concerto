@@ -295,7 +295,7 @@ test('#478 判据8 queued 四因各一条，均不带 executed', async (t) => {
     queued.push(await rig.hub.seat.deliver({ toSeat: 'lead:x', op: 'dispatch', requestId: 'q-busy' }, sidDirector));
     assert.equal(adapter.calls.send.length, 0, 'busy 不敲铃');
   }
-  // ③ poked：空闲 → 敲铃成功；口令只带 requestId，不搬 payload
+  // ③ poked：空闲 → 敲铃成功；固定口令，不搬 requestId 与 payload
   {
     const adapter = probeAdapter({ probe: 'idle' });
     const rig = await seatRig(t, { seats, adapter });
@@ -306,7 +306,7 @@ test('#478 判据8 queued 四因各一条，均不带 executed', async (t) => {
       sidDirector,
     ));
     assert.equal(adapter.calls.send.length, 1);
-    assert.ok(adapter.calls.send[0].wakeText.includes('q-poked'), adapter.calls.send[0].wakeText);
+    assert.equal(adapter.calls.send[0].wakeText, '[Concerto] 信箱唤醒', '门铃固定口令，不带 requestId');
     assert.equal(adapter.calls.send[0].wakeText.includes('不该进门铃'), false, '门铃不搬 args 正文');
   }
   // ④ rotating：席位轮换中只落 pending（不敲铃）
