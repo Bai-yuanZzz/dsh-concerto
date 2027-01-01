@@ -8,7 +8,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { createHub } from '../lib/concerto-hub.js';
-import { createHeadlessRun, createMcpServer, headlessRunContext, seatExecutors } from '../lib/mcp.js';
+import { createHeadlessRun, createMcpServer, headlessRunContext, opsToolSpecs, seatExecutors } from '../lib/mcp.js';
 import { readSeat, reassignIncumbent, rotateIncumbent, writeSeat } from '../lib/concerto-seats.js';
 import { createOpRegistry } from '../lib/ops.js';
 import { seatOp, seatsView } from '../lib/tools-op.js';
@@ -803,6 +803,52 @@ test('#483 hostOnly 转投递走 hub.seat.deliver：toSeat 由调用方指定、
   const noSeat = await run({ name: 'dispatch', args: { id: '9' }, work: rig.ws, principal: sidDirector, requestId: 'req-leave-local' });
   assert.equal(noSeat.ok, false, '没给 toSeat 的 hostOnly 直调不走投递');
   assert.equal(rig.mailboxOf('lead:b').tickets?.['req-leave-local'], undefined);
+});
+
+test('#483 审校修复：转投递的临时 hub 带 adapters（poke 真触发）；seatExecutors 过 PATH_ARGS 白名单', async (t) => {
+  const host = hostname();
+  const rig = await seatRig(t, {
+    host,
+    nestedHub: true,
+    seats: [
+      { seat: 'director', acceptedOps: ['dispatch', 'reply'] },
+      { seat: 'lead:b', parentSeat: 'director', acceptedOps: ['dispatch'] },
+    ],
+  });
+  const sidDirector = await rig.hold('director');
+  await rig.hold('lead:b');
+  const adapter = probeAdapter();
+  const run = createHeadlessRun(rig.ws, { seatAdapters: { fake: adapter } });
+  const out = await run({
+    name: 'dispatch',
+    args: { toSeat: 'lead:b', id: '9', title: 't', body: '## 怎么做\n1. x' },
+    work: rig.ws,
+    principal: sidDirector,
+    requestId: 'req-poke-483',
+  });
+  assert.equal(out.ok, true, JSON.stringify(out));
+  assert.equal(out.data.why, 'poked', '临时 hub 必须带 adapters，否则 seatDeliveryWhy 恒 vacant、poke 不触发');
+  assert.equal(adapter.calls.send.length, 1, 'poke 应经 adapter.send 真发一次');
+
+  // tools/list：hostOnly op 的 schema 公开转投递入口
+  const dispatchSpec = opsToolSpecs().find((s) => s.name === 'dispatch');
+  for (const key of ['toSeat', 'requestId', 'traceId']) {
+    assert.ok(dispatchSpec.inputSchema.properties[key], `dispatch schema 缺 ${key}`);
+  }
+
+  // seatExecutors 与 lib/index.js 的 seatExecutorsFor 同口径：路径类入参过白名单、越界不进 op
+  const reg = createOpRegistry();
+  let called = 0;
+  reg.register('authorize', async () => { called += 1; return { ok: false, text: 'without code' }; });
+  const ex = seatExecutors(rig.ws, { opRegistry: reg });
+  const denied = await ex.authorize({ op: 'authorize', args: { dir: join(rig.dir, 'outside') }, ticket: { requestId: 'r1', traceId: 't1' } });
+  assert.equal(denied.ok, false, JSON.stringify(denied));
+  assert.equal(denied.code, 'WORKSPACE_NOT_ALLOWED', JSON.stringify(denied));
+  assert.equal(called, 0, '越界的路径不应进入 opRegistry');
+  const inside = await ex.authorize({ op: 'authorize', args: { dir: join(rig.ws, 'sub') }, ticket: { requestId: 'r2', traceId: 't2' } });
+  assert.equal(inside.ok, false, JSON.stringify(inside));
+  assert.equal(inside.code, 'OP_FAILED', '无错误码的失败不该兜底成 HOST_DEPS_MISSING');
+  assert.equal(called, 1);
 });
 
 test('#483 MCP stdio callTool 带 principal；headlessRunContext 增 origin/path/traceId', async () => {
