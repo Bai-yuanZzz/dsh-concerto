@@ -2,10 +2,11 @@
 import './helpers/coordinate-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { rotate, leaseLineText, rotationIdOf, rotationsRoot } from '../lib/concerto-rotate.js';
+import { markChild, markOf, unmarkChild } from '../lib/session-roles.js';
 
 function freshRoot() {
   return mkdtempSync(join(tmpdir(), 'concerto-rotate-'));
@@ -240,4 +241,102 @@ test('C16 rotate 在 OPS 表里且已注册（无缺实现）', async () => {
     concertoTool: {}, mergeTool: {}, cancelIssue: async () => ({}), runCommand: async () => ({}), ctx: null,
   });
   assert.ok(!registry.missing().includes('rotate'), 'rotate 没注册实现');
+});
+
+test('C17 S4 announce 失败后重跑即续跑（租约已翻 newSid 也能找回现场），回执带重跑命令', async () => {
+  const root = freshRoot();
+  try {
+    seedLease(root, 'old-1');
+    const run1 = makeDeps({
+      heartbeat: heartbeatWriter(root),
+      promptSession: async () => ({ ok: false, error: 'HOST_DOWN' }),
+    });
+    const first = await rotate(root, { role: 'director', newSid: 'new-1' }, run1.deps);
+    assert.equal(first.code, 'ROTATE_ANNOUNCE_FAILED');
+    assert.equal(first.data.retry, 'code_op rotate role=director step=announce');
+    assert.match(first.text, /下一步：重跑 code_op rotate role=director step=announce/);
+    assert.equal(readLease(root, 'director'), 'new-1', 'heartbeat CAS 已经把锚点翻到 newSid');
+
+    // 裸重跑：holder 现在是 newSid，仍应认得出同一现场（不再 preflight、不再 ensureSession）
+    const run2 = makeDeps({ heartbeat: heartbeatWriter(root) });
+    const second = await rotate(root, { role: 'director' }, run2.deps);
+    assert.equal(second.ok, true, second.text);
+    assert.ok(!run2.calls.some((c) => c[0] === 'ensure'), '续跑不该再 ensureSession');
+    assert.equal(run2.calls.filter((c) => c[0] === 'tombstone').length, 0);
+    assert.equal(run2.calls.filter((c) => c[0] === 'prompt').length, 1);
+    assert.equal(readLease(root, 'director'), 'new-1');
+    assert.equal(readdirSync(rotationsRoot(root)).length, 1, '不该多出第二份现场');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('C18 issue 目标继承副本：cwd/ worktree / label / writeScope 都取老 mark 与 issue，不许落仓根', async () => {
+  const root = freshRoot();
+  try {
+    const wt = join(root, '.Concerto', 'worktrees', 'issue-7');
+    markChild('old-7', { role: 'worker', label: 'issue:7', writeScope: ['lib/**'], worktree: wt, issue: '7', repo: 'o/n' });
+    const issue = { id: '7', title: 't', status: 'RUNNING', childId: 'old-7', worktree: wt };
+    let cwd = '';
+    const { deps, calls } = makeDeps({
+      loadIssues: async () => ({ issues: [issue] }),
+      ensureSession: async (_c, opts) => { cwd = opts.cwd; calls.push(['ensure', opts.cwd]); return { ok: true }; },
+      markChild: (sid, info) => { calls.push(['markChild', sid, info.role]); return markChild(sid, info); },
+      mutateLedger: async (_r, fn) => { fn({ issues: [issue] }); return true; },
+    });
+    const res = await rotate(root, { id: '7', newSid: 'new-7' }, deps);
+    assert.equal(res.ok, true, res.text);
+    assert.equal(cwd, wt, '新会话必须起在副本目录，不是仓根');
+    const mark = markOf('new-7');
+    assert.equal(mark.worktree, wt);
+    assert.equal(mark.label, 'issue:7');
+    assert.equal(mark.issue, '7');
+    assert.equal(mark.role, 'worker');
+    assert.deepEqual(mark.writeScope, ['lib/**']);
+    const marksOnDisk = JSON.parse(readFileSync(join(process.env.DSH_COORDINATE_DIR, 'marks.json'), 'utf8'));
+    assert.equal(marksOnDisk['old-7'], undefined, '老 mark 应已从 marks.json 摘掉');
+    assert.equal(issue.childId, 'new-7', '台账 childId 应指新会话');
+    assert.equal(res.data.targetType, 'issue');
+  } finally {
+    try { unmarkChild('new-7', { issue: '7' }); } catch { /* 清理失败不影响断言 */ }
+    try { unmarkChild('old-7', { issue: '7' }); } catch { /* ignore */ }
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('C19 水位读数被测到：handoff 记 anchorLine，手册带水位锚点行', async () => {
+  const root = freshRoot();
+  try {
+    seedLease(root, 'old-1');
+    const wm = { state: 'measured', bytes: 2 * 1024 * 1024, estTokens: 123456, tokensPerMB: 30000, tokensSource: 'config', level: 'warn' };
+    const { deps, calls } = makeDeps({ heartbeat: heartbeatWriter(root), readWatermark: () => wm });
+    const res = await rotate(root, { role: 'director', newSid: 'new-1' }, deps);
+    assert.equal(res.ok, true, res.text);
+    const id = rotationIdOf('role', 'director', 'old-1');
+    const handoff = JSON.parse(readFileSync(join(rotationsRoot(root), id, 'handoff.json'), 'utf8'));
+    assert.match(handoff.watermarkAnchorLine, /^- 水位：/);
+    const promptText = calls.find((c) => c[0] === 'prompt')[2];
+    assert.match(promptText, /^- 水位：/m, '手册应带水位锚点行');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('C20 连续换代第三次是「第 3 代」（不硬编码第 2 代）', async () => {
+  const root = freshRoot();
+  try {
+    seedLease(root, 'old-1');
+    const run1 = makeDeps({ heartbeat: heartbeatWriter(root) });
+    assert.equal((await rotate(root, { role: 'director', newSid: 'new-1' }, run1.deps)).ok, true);
+    const run2 = makeDeps({ heartbeat: heartbeatWriter(root) });
+    const second = await rotate(root, { role: 'director', newSid: 'new-2' }, run2.deps);
+    assert.equal(second.ok, true, second.text);
+    const promptText = run2.calls.find((c) => c[0] === 'prompt')[2];
+    assert.match(promptText, /第 3 代持租者/);
+    assert.match(leaseLineText(root, 'director'), /new-2（第 3 代，接自 new-1）/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('C21 rotate 的 role 是自由字符串（角色锚点名），set 的 role 仍受枚举约束', async () => {
+  const { opSchema, genericSchema } = await import('../lib/ops.js');
+  assert.equal(opSchema('rotate').properties.role.enum, undefined, 'rotate.role 不该带 dispatch 枚举');
+  assert.ok(opSchema('set').properties.role.enum.includes('worker'), 'set.role 应保留枚举');
+  assert.equal(genericSchema().properties.role.enum, undefined, '并集 schema 的 role 被 rotate 覆盖成自由字符串');
+  assert.equal(genericSchema().properties.roleFree, undefined, 'roleFree 不该作为参数名泄进 schema');
 });
