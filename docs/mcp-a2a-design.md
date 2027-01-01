@@ -184,7 +184,7 @@ codex exec --approve-for-me "调 session_inbox 读出我的信，逐封摘要"
 
 从任意客户端（DSH 侧）先 `session_spawn` 一个 codex 会话（`kind:"codex"`, `workspace` 须在白名单内, `threadId` 必填），
 再 `session_send`。发信分两步，回执也分开报（#389）：**信先落对方信箱**，**门铃只发短口令**——
-`codex queue --message` 收到的是 `wakeTextFor(message)` 的固定短句（带 `messageId`、**不含正文**），
+`codex queue --message` 收到的是 `wakeTextFor(message)` 的固定短句 `[Concerto] 信箱唤醒`（**不含 `messageId`、不含正文**），
 正文留在信箱里等对方 `session_inbox` 读走；整段正文灌进对方输入口既可能落错线程，也让「有来信」比信还长。
 
 `queued`（信已落盘，恒真）与 `awakened`（对方**真被跑起来了**）是两件事：`awakened` 只在适配器明确回

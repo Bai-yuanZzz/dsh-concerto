@@ -39,7 +39,7 @@ test('直投：正文落来信箱（逐字），唤醒文本固定且不含正�
       args: { sessionId: 'cs-345-target', text: BODY, from: 'lead', byRole: 'main' },
     });
     assert.deepEqual(sent.map((x) => x.text), [LETTER_WAKE_TEXT], '只发固定唤醒文本，不拼正文');
-    assert.equal(LETTER_WAKE_TEXT, '[Concerto] 你有来信。');
+    assert.equal(LETTER_WAKE_TEXT, '[Concerto] 信箱唤醒');
     const inbox = pendingLetters(r.dir, { to: 'cs-345-target' });
     assert.equal(inbox.letters.length, 1, JSON.stringify(inbox));
     assert.equal(sent[0].requestId, `letter:${inbox.letters[0].id}`, '唤醒的 requestId 由信件 id 派生（同目标多信不被去重吞）');

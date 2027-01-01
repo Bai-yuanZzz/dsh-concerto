@@ -43,7 +43,7 @@ test('① 固定口令：attentionWakeText 不含 severity/kind/subject/reason �
   const row = { severity: 'high', kind: 'issue-failed', subject: '#7', reason: '子会话挂了' };
   const text = attentionWakeText([row]);
   assert.equal(text, ATTENTION_WAKE_TEXT, '固定口令');
-  assert.equal(text, '[Concerto] 有提醒。');
+  assert.equal(text, '[Concerto] 注意力唤醒');
   for (const detail of ['high', 'issue-failed', '#7', '子会话挂了', 'reason', 'severity']) {
     assert.ok(!text.includes(detail), `固定口令不该带 ${detail}`);
   }
