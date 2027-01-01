@@ -335,7 +335,7 @@ async run(name, args, ctx = {}) {
 **谁来提供 `ctx.capabilities`（供给）**：
 
 - 插件进程（`lib/tools-op.js:254` 那条）不传 —— 由 `lib/capabilities.js` 的 `capabilitiesOf(ctx)` 从 `ctx`（`{ dir, exec, agent }`）就地推出 `declared`（`typeof ctx.exec?.ensureConcerto === 'function'` 之类），并挂上 in-process 的 probe 表；结果按 `ctx.exec` 对象做 `WeakMap` memo，一次请求只探一次。
-- hub 进程（`lib/mcp.js` 的 `createHeadlessRun` 那条）**不再一律 false**（A4-3 #488 改）：声明类键（`host.*`）仍按 `headlessProvides()` 显式 false；有探针的键（`git.write` / `gh.cli` / `drainer`）由 `probeAll({ cwd: workDir })` 实测、经 `providesFromProbes()` 覆盖，按 workDir 缓存 `HEADLESS_CAPS_TTL_MS`（60s），探针抛错回落全 false（fail-closed）。详见 `docs/mcp-a2a-design.md` §九「hub 面 provides」。
+- hub 进程（`lib/mcp.js` 的 `createHeadlessRun` 那条）**不再一律 false**（A4-3 #488 改）：声明类键（`host.*`）仍按 `headlessProvides()` 显式 false；有探针的键（`git.write` / `gh.cli` / `drainer`）由 `probeAll({ cwd: workDir })` 实测、经 `providesFromProbes()` 覆盖，按 workDir 缓存 `HEADLESS_CAPS_TTL_MS`（60s），探针抛错回落全 false（fail-closed）。不传 `sent` ⇒ `drainer` 恒 `NO_DRAINER`（未注入消费证据 = 未实测，fail-closed），本面实测为 true 的只有 `git.write` / `gh.cli`。详见 `docs/mcp-a2a-design.md` §九「hub 面 provides」。
 - 面板那条（`lib/web-server-actions.js:176`）与插件同源，走同一个 `capabilitiesOf`。
 
 **不做的**：不让 `createOpRegistry()` 的构造函数收 `capabilities` —— 那样每个调用点都要记着传，漏传就静默退化（今天 `lib/concerto-dispatch-caps.js:13` 的「未知放行」就是这么来的）。改成「从 `ctx` 现推 + memo」，调用方零改动。

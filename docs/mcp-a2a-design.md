@@ -393,7 +393,8 @@ CONCERTO_HUB_TOKEN=<token> node scripts/concerto-hub-codex-register.mjs \
   在**执行前**按 `needs(op) × provides(kind)` 求交，缺任一键（含「判不了」）就直接拒，实现代码根本不跑；
   回执带 `data.source:'precheck'` 与 `data.code`。无宿主侧（hub / stdio）供给：声明类键（`host.*`）
   由 `headlessProvides()` 显式全判 false；有探针的键（`git.write` / `gh.cli` / `drainer`）由 `probeAll`
-  实测（A4-3，#488，见下节）。所以这 11 条里 needs 带 `host.*` 的在无宿主面上仍必被前置拦下
+  实测（A4-3，#488，见下节；其中 `drainer` 不传 `sent`，恒落 `NO_DRAINER`「未注入消费证据 = 未实测」）。
+  所以这 11 条里 needs 带 `host.*` 的在无宿主面上仍必被前置拦下
   （`HOST_DEPS_MISSING`）；只有 `git.write` 的 `merge` 在本机有 git 时过闸落到业务失败（空工作区
   `NO_ISSUE`），无 git 的机器仍是 `CAPS_MISSING`/precheck。
 - `posthoc` 是**旧兜底**（`lib/mcp.js` 的 `createHeadlessRun`）：工具实现里抛的 `TypeError`（`is not a function`）
@@ -451,7 +452,10 @@ CONCERTO_HUB_TOKEN=<token> node scripts/concerto-hub-codex-register.mjs \
 
 - **有探针的键**（`PROBE_CAP_KEY` 值域里非 `host.*` 的：`git.write` / `gh.cli` / `drainer`）←
   `probeAll({ cwd: workDir })` 实测，经 `providesFromProbes(probes)`（`lib/capability-probe.js`，
-  与 `opsCapabilityView` 共用同一份构造）归一成 provides 后覆盖；
+  与 `opsCapabilityView` 共用同一份构造）归一成 provides 后覆盖。其中 `headlessCapabilities` 不传
+  `sent`，`probeDrainer`（`lib/capability-probe.js`）恒回 `NO_DRAINER`「未注入消费证据 = 未实测」
+  （fail-closed）—— 所以 hub 面上真可能实测为 true 的只有 `git.write` / `gh.cli` 两把；`drainer`
+  的「有人正在消费队列」结论要等 P5 注入消费证据才成立，眼下它只是 fail-closed 的 false；
 - **声明类键**（`host.*` 五把 + `host.identity` + `host.sessions`）← 保持 `headlessProvides()` 的
   `{ ok:false, detail:'无宿主：宿主依赖未注入' }`，实测结果里带 `host.*` 的键一律跳过
   （`sandbox` 探针归 `host.subagents`，无宿主时本就 false，也不许被覆盖成 true）；
@@ -462,6 +466,8 @@ CONCERTO_HUB_TOKEN=<token> node scripts/concerto-hub-codex-register.mjs \
 posthoc 兜底（`is not a function` → `HOST_DEPS_MISSING`）保留，另加模块级命中计数：
 `headlessPosthocHits()` 读数、`resetHeadlessPosthocHits()` 归零（`lib/mcp.js`）。
 对应用例（`test/concerto-hub.test.mjs`）：#488 C12（本机有 git 时 `merge` 的 `missing` 不含
-`git.write`，无 git 则 skip）、C13（hub 夹具一整轮 OPS 全表 + `toSeat` 转投递后命中数为 0）、
+`git.write`，无 git 则 skip）、C13（`assertProbe` 正控：stub opRegistry 回 `is not a function` 走真实
+posthoc 分支、读数 > 0；再 reset 后跑 hub 夹具一整轮 OPS 全表 + `toSeat` 转投递，计数为 0）、
+C14（`mergeHeadlessProvides` 守卫反证：喂 `host.subagents: {ok:true}` 仍保持 false）、
 反证（`dispatch` 仍是 `HOST_DEPS_MISSING`/precheck，`host.concerto`、`host.subagents` 仍在 missing，
 `unprobed` 为空）。

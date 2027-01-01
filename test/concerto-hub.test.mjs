@@ -9,7 +9,11 @@ import { join, posix, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHub, codexAdapter, PATH_ARGS, resolveCodexCommand, wakeTextFor } from '../lib/concerto-hub.js';
 import { createHubHttp } from '../lib/concerto-hub-http.js';
-import { headlessCapabilities, headlessPosthocHits, headlessRunContext, resetHeadlessPosthocHits } from '../lib/mcp.js';
+import {
+  createHeadlessRun, headlessCapabilities, headlessPosthocHits, headlessRunContext, mergeHeadlessProvides,
+  resetHeadlessPosthocHits,
+} from '../lib/mcp.js';
+import { assertProbe } from '../lib/test-probe.js';
 import { probeGit } from '../lib/capability-probe.js';
 import { opsAuditPath } from '../lib/session-roles.js';
 import { OPS } from '../lib/ops.js';
@@ -1423,15 +1427,41 @@ test('#488 C12 有探针的键走实测：本机有 git 时 hub merge 的 missin
   assert.equal(provides['host.subagents']?.ok, false, 'host.subagents 是 host.* 声明类键，不许被 sandbox 探针覆盖');
 });
 
-test('#488 C13 posthoc 命中计数：hub 夹具一整轮（OPS 全表 + hostOnly 转投递）后仍为 0', async (t) => {
-  resetHeadlessPosthocHits();
+test('#488 C13 posthoc 命中计数（正控 + 归零）：兜底真能动，hub 夹具一整轮后仍为 0', async (t) => {
   const { ws, call } = await opsRig(t);
   const args = opsArgs(ws);
-  for (const op of OPS) await call(op.name, args[op.name] ?? {});
-  // hostOnly 转投递路径（带 toSeat）：无论投递成没成，都不许落到 posthoc 兜底
-  await call('dispatch', { ...args.dispatch, toSeat: 'lead:no-such-repo' });
-  await call('cancel', { ...args.cancel, toSeat: 'lead:no-such-repo' });
-  assert.equal(headlessPosthocHits(), 0, 'posthoc 兜底仍被命中：有规范路径的 op 在靠 is not a function 认亲');
+  // 正控：stub opRegistry 回一条 is-not-a-function 失败，走 lib/mcp.js 真实的 posthoc 兜底分支
+  const run = createHeadlessRun(ws, {
+    opRegistry: { run: async () => ({ ok: false, text: 'stub: ensureConcerto is not a function', data: {} }) },
+  });
+  const result = await assertProbe('headless posthoc 命中计数', { reset: resetHeadlessPosthocHits, read: headlessPosthocHits }, {
+    control: async () => {
+      const out = await run({ name: 'dispatch', args: {}, work: ws });
+      assert.equal(out?.data?.code, 'HOST_DEPS_MISSING');
+      assert.equal(out?.data?.source, 'posthoc');
+    },
+    cases: [{
+      label: 'hub 夹具一整轮（OPS 全表 + hostOnly 转投递）',
+      run: async () => {
+        for (const op of OPS) await call(op.name, args[op.name] ?? {});
+        // hostOnly 转投递路径（带 toSeat）：无论投递成没成，都不许落到 posthoc 兜底
+        await call('dispatch', { ...args.dispatch, toSeat: 'lead:no-such-repo' });
+        await call('cancel', { ...args.cancel, toSeat: 'lead:no-such-repo' });
+      },
+      expect: 0,
+    }],
+  });
+  assert.ok(result.control > 0, `posthoc 正控读数应 > 0：${result.control}`);
+});
+
+test('#488 C14 host.* 守卫：实测里的 host.subagents ok:true 也不许覆盖声明类键', () => {
+  const merged = mergeHeadlessProvides({
+    'host.subagents': { ok: true, detail: '假实测：四方法齐备' },
+    'git.write': { ok: true, detail: 'git rev-parse 通过' },
+  });
+  assert.equal(merged['host.subagents']?.ok, false, 'host.* 声明类键被实测覆盖了：守卫没生效');
+  assert.equal(merged['host.subagents']?.detail, '无宿主：宿主依赖未注入');
+  assert.deepEqual(merged['git.write'], { ok: true, detail: 'git rev-parse 通过' }, '非 host.* 的实测键应被合并');
 });
 
 test('#488 反证：无探针的声明类键不被实测改掉，dispatch 仍是 HOST_DEPS_MISSING / precheck', async (t) => {
