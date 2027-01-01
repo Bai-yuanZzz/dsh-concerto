@@ -19,6 +19,7 @@
 - **状态**：设计已出 —— `docs/design/a1-capability.md`（七节 920 行：需求表 `NEEDS`、六条 probe 契约、插入点与码映射、三条红线与隐患反思、MCP 面关系、断言清单、三条子单 A1a/A1b/A1c）。上面那条验收的代码落地口径按该文第 2.5 节：码沿用 `NO_DRAINER`，`missing` 给出 `[{key,source}]`。**A1a（#465 骨架）+ A1b（#467 六条 probe）+ A1c（#470 填表接线）+ A4-1（#486 补 `messenger` 与 `host.identity`）已落**：`NEEDS` 11 条带键（含 `rule`、`messenger`），执行前能力闸装在 `lib/ops.js` 的 `run()`（`data.source:'precheck'`，判不了单出 `CAPS_UNPROBED`），无宿主侧 `headlessProvides()` 显式全 false；`regress` 已决不补表、`rule` 已决补 `host.concerto`。
 
 ### A2. engine-writer —— 台账单写者：引擎写、插件只读转发
+- **状态**：已实现 —— #471 设计被 #472 / #473 实现吸收，设计文档已入库。
 - **提出时的问题**：台账 `issues.json` 现在有两个潜在写者（插件进程 + hub 引擎）。搬迁任何 op 到引擎，都会把「两个写者」放大成数据分叉；今年已出现「台账上登记与实际不符」的多起事故（`#298` 真源双写、`#400` 报告写不进去却显示已落）。
 - **代码事实**：`lib/fs-lock.js` 已给 `marks.json`/`live.json`/知识侧加锁；台账**跨进程锁**刚由 `#443`/`#444` 补上（`issues.json` 读-改-写过锁，原子 rename + 持有人判死）。
 - **依赖**：`#444` 落主干（正在进行）。
@@ -27,6 +28,7 @@
 - **边界**：不动 op 的对外语义；不做远端（跨机）台账。
 
 ### A3. engine-reverse —— 反向通道：hub 能调进 DSH 进程
+- **状态**：已实现 —— A3a #477 / A3b #478 / A3c #482–#484，设计已入库（`docs/design/a3-engine-reverse.md`）。
 - **提出时的问题**：MCP 基座若跑在独立进程，`dispatch`/`cancel`/`set`/`messenger`/`watch` 这些**必须宿主执行**的 op 永远不可用 —— 基座等于半残。用户「谁都可以连」的前提是这些 op 经 MCP 也能跑。这是 A4 的硬前置。
 - **代码事实**：`docs/mcp-a2a-design.md` 里目前**连「反向通道」字样都没有**（grep 过），只有 hub 侧只读面。
 - **依赖**：A2（否则反向通道会引入第二个写者）。
@@ -34,7 +36,8 @@
 - **验收**：hub 进程对 DSH 发起 `dispatch`，DSH 真起子会话并回 `jobId`；同一次调用里嵌套 MCP 调用被 `REENTRY` 拒而不是死锁。
 - **边界**：`approve` 与所有 `skip*` **永不对任何 adapter 开放**（人工放行权只能来自根会话）。
 
-### A4. engine-hostops —— 宿主 op 转正（依赖 A3，当前 blocked）
+### A4. engine-hostops —— 宿主 op 转正（依赖 A3）
+- **状态**：已实现 —— A4-1 #486 / A4-2 #487 / A4-3 #488，设计已入库。
 - **提出时的问题**：同上；A3 通了之后，这批 op 才谈得上「经 MCP 可跑」。
 - **代码事实**：`code_op` 表 69 个 op 中宿主依赖部分在 hub 上一律 `HOST_DEPS_MISSING`。
 - **设计必须回答**：逐 op 的 `needs` 清单、每条降级路径的用户可见提示、以及**保留 in-process fallback**（不能把可用性降到「常驻进程在才行」）。
