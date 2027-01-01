@@ -277,12 +277,12 @@ test('#467 取码优先级：HOST_DEPS_MISSING > CAPS_MISSING > NO_DRAINER，不
   assert.equal(pickCapabilityCode(undefined), null);
 });
 
-test('#467 逐 op 结论：NEEDS 10 条带键（含 rule），注入需求表时真求交并给出优先级码', () => {
+test('#467 逐 op 结论：NEEDS 11 条带键（含 rule/messenger），注入需求表时真求交并给出优先级码', () => {
   const probes = Object.fromEntries(PROBE_KINDS.map((kind) => [kind, { kind, ok: true }]));
   const view = opsCapabilityView(probes, ['merge', 'capabilities']);
   assert.deepEqual(view.merge, { ok: true });
   assert.deepEqual(view.capabilities, { ok: true });
-  assert.equal(Object.keys(NEEDS).length, 10, 'A1c (#470) 落地 10 条带键（含 rule）');
+  assert.equal(Object.keys(NEEDS).length, 11, 'A4-1 (#486) 后 11 条带键（新增 messenger）');
 
   // 注入假需求表：证明求交/取码这条链真接上了，而不是恒定 ok（需求键沿用设计口径 `CAP_KEYS`）。
   const missingProbes = { ...probes, sandbox: { kind: 'sandbox', ok: false, code: 'CAPS_MISSING', detail: '无宿主' } };
@@ -291,6 +291,15 @@ test('#467 逐 op 结论：NEEDS 10 条带键（含 rule），注入需求表时
   assert.equal(hard.dispatch.code, 'HOST_DEPS_MISSING', '宿主缺项优先级最高');
   assert.match(hard.dispatch.reason, /缺能力：host\.subagents/);
   assert.doesNotMatch(hard.dispatch.reason, /git\.write/, '齐备的 git.write 不该出现在缺席清单里');
+});
+
+test('#486 两把声明类键进 CAP_KEYS 但无探针：PROBE_CAP_KEY 不登记 host.identity/host.sessions', () => {
+  assert.ok(CAP_KEYS.includes('host.identity'));
+  assert.ok(CAP_KEYS.includes('host.sessions'));
+  for (const key of Object.values(PROBE_CAP_KEY)) {
+    assert.notEqual(key, 'host.identity');
+    assert.notEqual(key, 'host.sessions');
+  }
 });
 
 test('#467 无宿主也要能回：capabilities op 自身不含宿主需求', async () => {

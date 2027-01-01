@@ -26,7 +26,8 @@ export const OPS_NO_HOST = {
   regress: { ok: true, code: null, source: null },
   promote: { ok: false, code: 'NOT_CANDIDATE', source: null },
   repos: { ok: true, code: null, source: null },
-  messenger: { ok: true, code: null, source: null },
+  // #486：messenger 补 host.sessions 进 NEEDS，无宿主面改由前置闸拦下
+  messenger: { ok: false, code: 'HOST_DEPS_MISSING', source: 'precheck' },
   pr: { ok: false, code: 'HOST_DEPS_MISSING', source: 'precheck' },
   autoMerge: { ok: false, code: 'HOST_DEPS_MISSING', source: 'precheck' },
   publish: { ok: false, code: 'HOST_DEPS_MISSING', source: 'precheck' },

@@ -1,20 +1,34 @@
 /**
  * #465 A1a 能力适配层骨架 + #470 A1c 填表与执行前闸：`needs(op) × provides(kind)` 求交。
  * 纯函数之外，⑦ 还测 `lib/ops.js` run() 入口真的把闸装上了（unprobed 一律拒）。
+ * #486 A4-1：NEEDS 补表、CAP_CATEGORY/routeOf、capabilitiesOf 派生 host.identity。
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { NEEDS, capabilityReasonText, resolveCapabilities } from '../lib/capabilities.js';
-import { createOpRegistry } from '../lib/ops.js';
+import {
+  CAP_CATEGORY, NEEDS, capabilitiesOf, capabilityReasonText, resolveCapabilities, routeOf,
+} from '../lib/capabilities.js';
+import { CAP_KEYS } from '../lib/capability-probe.js';
+import { OPS, createOpRegistry } from '../lib/ops.js';
 import { OPS_NO_HOST } from './fixtures/ops-no-host.mjs';
 
 // 夹具：一张有需求的表（① 之外都用它，避免依赖 NEEDS 以后改表）。
 const NEEDS_FIXTURE = Object.freeze({ submit: ['host.concerto', 'git.write'] });
 
-test('① NEEDS 表：10 条带键（含 rule），其余 op 零需求（放行）', () => {
+test('① NEEDS 表：11 条带键（A4-1 补 messenger 与 host.identity），逐条等于设计 §2.5', () => {
   assert.deepEqual(Object.keys(NEEDS).sort(), [
-    'autoMerge', 'cancel', 'dispatch', 'linkRemote', 'merge', 'pr', 'publish', 'rule', 'submit', 'watch',
+    'autoMerge', 'cancel', 'dispatch', 'linkRemote', 'merge', 'messenger', 'pr', 'publish', 'rule', 'submit', 'watch',
   ]);
+  assert.deepEqual(NEEDS.submit, ['host.concerto', 'git.write']);
+  assert.deepEqual(NEEDS.dispatch, ['host.concerto', 'host.subagents', 'git.write']);
+  assert.deepEqual(NEEDS.cancel, ['host.cancel']);
+  assert.deepEqual(NEEDS.merge, ['git.write']);
+  assert.deepEqual(NEEDS.messenger, ['host.sessions']);
+  assert.deepEqual(NEEDS.pr, ['gh.cli', 'host.github', 'git.write', 'host.identity']);
+  assert.deepEqual(NEEDS.autoMerge, ['gh.cli', 'host.github', 'host.identity']);
+  assert.deepEqual(NEEDS.publish, ['gh.cli', 'host.github', 'host.identity']);
+  assert.deepEqual(NEEDS.linkRemote, ['host.github', 'host.identity']);
+  assert.deepEqual(NEEDS.watch, ['host.watcher', 'host.github', 'host.identity']);
   assert.deepEqual(NEEDS.rule, ['host.concerto']);
   // 表外 op（regress / rule / 只读类）不看 provides 直接放行
   for (const op of ['regress', 'issues']) {
@@ -130,4 +144,56 @@ test('⑧ M5 覆盖性：OPS_NO_HOST 里 code=HOST_DEPS_MISSING 的每条 op，N
   for (const op of hostOps) {
     assert.ok(Array.isArray(NEEDS[op]) && NEEDS[op].length > 0, `${op} 在无宿主表里是 HOST_DEPS_MISSING，NEEDS 却为空`);
   }
+});
+
+test('⑨ OPS 里 hostOnly === true 的 op，NEEDS 都非空（A4 §2.5 覆盖性）', () => {
+  const hostOnly = OPS.filter((op) => op.hostOnly === true).map((op) => op.name);
+  assert.ok(hostOnly.length > 0, 'OPS 里至少要有一条 hostOnly');
+  for (const op of hostOnly) {
+    assert.ok(Array.isArray(NEEDS[op]) && NEEDS[op].length > 0, `${op} 打了 hostOnly 却没有 NEEDS`);
+  }
+});
+
+test('⑩ routeOf 表驱动六例 + CAP_CATEGORY 十二键全覆盖', () => {
+  assert.equal(routeOf([]), 'none');
+  assert.equal(routeOf(['host.identity'], { hostOnly: true }), 'seat');
+  assert.equal(routeOf(['host.github']), 'identity');
+  assert.equal(routeOf(['host.concerto']), 'seat');
+  assert.equal(routeOf(['git.write']), 'env');
+  assert.equal(routeOf(['host.watcher', 'host.identity']), 'identity');
+  // hostOnly 优先于 identity 类（watch 投给席位后由席位自己带身份）
+  assert.equal(routeOf(['host.watcher', 'host.identity'], { hostOnly: true }), 'seat');
+  // 分类表覆盖 CAP_KEYS 全键，且不认识的键按 env 兜底
+  for (const key of CAP_KEYS) {
+    assert.ok(['seat', 'identity', 'env'].includes(CAP_CATEGORY[key]), `${key} 缺路由分类`);
+  }
+  assert.equal(Object.keys(CAP_CATEGORY).length, CAP_KEYS.length);
+  assert.equal(routeOf(['unknown.key']), 'env');
+});
+
+test('⑪ capabilitiesOf 派生 host.identity 双向：explicit 优先但这一键按调用方派生', async () => {
+  const withId = capabilitiesOf({ exec: { agent: { id: 'lead' } } });
+  assert.equal(withId['host.identity'].ok, true);
+  const nameOnly = capabilitiesOf({ exec: { agent: { name: 'alice' } } });
+  assert.equal(nameOnly['host.identity'].ok, false);
+  assert.equal(nameOnly['git.write'].ok, true, '其余键照进程内面基线全真');
+  // explicit 覆盖其余键，但不改变 host.identity 的派生
+  const explicit = capabilitiesOf({
+    capabilities: { 'git.write': { ok: false } },
+    exec: { agent: { id: 'lead' } },
+  });
+  assert.equal(explicit['git.write'].ok, false);
+  assert.equal(explicit['host.identity'].ok, true);
+  // 无 exec / 无 agent → 缺身份
+  assert.equal(capabilitiesOf({})['host.identity'].ok, false);
+
+  // 闸上双向（H1 验收）：linkRemote 只差 host.identity 时，有 id 放行、只有 name 被拒
+  const reg = createOpRegistry();
+  reg.register('linkRemote', async () => ({ ok: true, text: 'linked' }));
+  const ok = await reg.run('linkRemote', { id: '1', githubNumber: '1' }, { dir: '/repo', exec: { agent: { id: 'lead' } } });
+  assert.equal(ok.ok, true, 'exec.agent 有 id 时不该因 host.identity 被拒');
+  const denied = await reg.run('linkRemote', { id: '1', githubNumber: '1' }, { dir: '/repo', exec: { agent: { name: 'alice' } } });
+  assert.equal(denied.ok, false);
+  assert.equal(denied.data?.code, 'HOST_DEPS_MISSING');
+  assert.deepEqual(denied.data?.missing, ['host.identity']);
 });

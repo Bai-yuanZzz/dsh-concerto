@@ -1374,7 +1374,7 @@ test(`#420 无宿主降级面：${OPS.length} op 的 ok/code/source 与 docs §�
   // 27 条分两类写（#470）：① 有意换码的两条单独断言；② 其余原码不变。
   assert.deepEqual(actual.merge, { ok: false, code: 'CAPS_MISSING', source: 'precheck' }, 'merge 有意换码：NO_ISSUE → CAPS_MISSING');
   assert.deepEqual(actual.pr, { ok: false, code: 'HOST_DEPS_MISSING', source: 'precheck' }, 'pr 有意换码：NOT_A_REPO → HOST_DEPS_MISSING');
-  const PRECHECK_SAME_CODE = ['submit', 'dispatch', 'cancel', 'autoMerge', 'publish', 'linkRemote', 'watch', 'rule'];
+  const PRECHECK_SAME_CODE = ['submit', 'dispatch', 'cancel', 'autoMerge', 'publish', 'linkRemote', 'watch', 'rule', 'messenger'];
   for (const name of PRECHECK_SAME_CODE) {
     assert.equal(actual[name].ok, false, `${name} 被闸拦下却还 ok:true`);
     assert.equal(actual[name].code, 'HOST_DEPS_MISSING', `${name} 的码应保持 HOST_DEPS_MISSING`);
