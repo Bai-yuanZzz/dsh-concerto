@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join, posix, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHub, codexAdapter, PATH_ARGS, resolveCodexCommand, wakeTextFor } from '../lib/concerto-hub.js';
+import { writeSeat } from '../lib/concerto-seats.js';
 import { createHubHttp } from '../lib/concerto-hub-http.js';
 import { headlessRunContext } from '../lib/mcp.js';
 import { opsAuditPath } from '../lib/session-roles.js';
@@ -1395,6 +1396,52 @@ test(`#420 无宿主降级面：${OPS.length} op 的 ok/code/source 与 docs §�
     assert.ok(row, `docs §九 缺 ${op.name} 那一行`);
     assert.ok(row.includes(OPS_NO_HOST[op.name].code ?? '—'), `${op.name} 行的 code 与实测不符：${row}`);
   }
+});
+
+test('#487 闸拒回执带 route / seatHint / hint（C4–C7，hub 面）', async (t) => {
+  const { ws, call } = await opsRig(t);
+  const args = opsArgs(ws);
+
+  // C4 dispatch：hostOnly → seat，missing 含 host.subagents；空席位目录 seatHint=null
+  const dispatch = await call('dispatch', args.dispatch);
+  assert.equal(dispatch.out?.data?.code, 'HOST_DEPS_MISSING');
+  assert.equal(dispatch.out?.data?.route, 'seat');
+  assert.ok(dispatch.out?.data?.missing.includes('host.subagents'), 'missing 应含 host.subagents');
+  assert.equal(dispatch.out?.data?.seatHint, null, '没有席位文件时 seatHint 为 null');
+  assert.match(dispatch.out?.data?.hint ?? '', /本机暂无 active 席位/);
+
+  // C5 pr：route identity，missing 含 host.identity 与 host.github
+  const pr = await call('pr', args.pr);
+  assert.equal(pr.out?.data?.code, 'HOST_DEPS_MISSING');
+  assert.equal(pr.out?.data?.route, 'identity');
+  assert.ok(pr.out?.data?.missing.includes('host.identity'), 'missing 应含 host.identity');
+  assert.ok(pr.out?.data?.missing.includes('host.github'), 'missing 应含 host.github');
+  assert.equal(pr.out?.data?.seatHint, null);
+  assert.match(pr.out?.data?.hint ?? '', /会话身份/);
+
+  // C6 merge：route env，missing 深等 ['git.write']
+  const merge = await call('merge', args.merge);
+  assert.equal(merge.out?.data?.code, 'CAPS_MISSING');
+  assert.deepEqual(merge.out?.data?.missing, ['git.write']);
+  assert.equal(merge.out?.data?.route, 'env');
+  assert.match(merge.out?.data?.hint ?? '', /未实测/);
+
+  // C7 messenger：hostOnly → seat，missing 深等 ['host.sessions']
+  const messenger = await call('messenger', args.messenger);
+  assert.equal(messenger.out?.data?.code, 'HOST_DEPS_MISSING');
+  assert.deepEqual(messenger.out?.data?.missing, ['host.sessions']);
+  assert.equal(messenger.out?.data?.route, 'seat');
+
+  // seatHint 指到 active + incumbent 的席位（席位存储根 <ws>/.Concerto/hub）
+  await writeSeat(join(ws, '.Concerto', 'hub'), 'lead:s', {
+    state: 'active',
+    incumbent: { host: 'h', sessionId: 's1' },
+    acceptedOps: ['dispatch'],
+  });
+  const again = await call('dispatch', args.dispatch);
+  assert.equal(again.out?.data?.route, 'seat');
+  assert.equal(again.out?.data?.seatHint, 'lead:s');
+  assert.match(again.out?.data?.hint ?? '', /toSeat=lead:s/);
 });
 
 // ---- #421：路径类入参收口 + 状态目录 -------------------------------------------
