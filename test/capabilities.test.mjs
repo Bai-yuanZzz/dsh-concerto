@@ -5,11 +5,15 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   CAP_CATEGORY, NEEDS, capabilitiesOf, capabilityReasonText, resolveCapabilities, routeOf,
 } from '../lib/capabilities.js';
 import { CAP_KEYS } from '../lib/capability-probe.js';
 import { OPS, createOpRegistry } from '../lib/ops.js';
+import { writeSeat } from '../lib/concerto-seats.js';
 import { OPS_NO_HOST } from './fixtures/ops-no-host.mjs';
 
 // 夹具：一张有需求的表（① 之外都用它，避免依赖 NEEDS 以后改表）。
@@ -196,4 +200,45 @@ test('⑪ capabilitiesOf 派生 host.identity 双向：explicit 优先但这一�
   assert.equal(denied.ok, false);
   assert.equal(denied.data?.code, 'HOST_DEPS_MISSING');
   assert.deepEqual(denied.data?.missing, ['host.identity']);
+});
+
+test('⑫ 闸拒回执带 route / seatHint / hint（A4-2，设计 §2.3）', async (t) => {
+  const reg = createOpRegistry();
+  reg.register('merge', async () => ({ ok: true, text: 'merged' }));
+  reg.register('cancel', async () => ({ ok: true, text: 'cancelled' }));
+
+  // env：git.write 给了但 false → route env，文案必须含「未实测」（H2）
+  const env = await reg.run('merge', { id: '1' }, { capabilities: { 'git.write': { ok: false } } });
+  assert.equal(env.ok, false);
+  assert.equal(env.data?.route, 'env');
+  assert.equal(env.data?.seatHint, null, '非 seat 路由不读盘');
+  assert.match(env.data?.hint ?? '', /未实测/);
+  assert.match(env.text, /未实测/, 'text 末尾要带上 hint');
+
+  // none：provides 里没提到键 = 全 unprobed → route none，hint 带 unprobed 清单（H8）
+  const none = await reg.run('merge', { id: '1' }, { capabilities: {} });
+  assert.equal(none.ok, false);
+  assert.equal(none.data?.route, 'none');
+  assert.equal(none.data?.seatHint, null);
+  assert.match(none.data?.hint ?? '', /unprobed/);
+  assert.match(none.data?.hint ?? '', /git\.write/);
+
+  // seat：临时 dir 下写一条 active + incumbent 的席位 → seatHint 就是席位名
+  const dir = mkdtempSync(join(tmpdir(), 'caps-seat-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const noSeat = await reg.run('cancel', { id: '1' }, { dir, capabilities: { 'host.cancel': { ok: false } } });
+  assert.equal(noSeat.data?.route, 'seat');
+  assert.equal(noSeat.data?.seatHint, null, '无席位 dir 时 seatHint 为 null');
+  assert.match(noSeat.data?.hint ?? '', /本机暂无 active 席位/);
+
+  await writeSeat(dir, 'lead:repo-a', {
+    state: 'active',
+    incumbent: { host: 'h', sessionId: 's1' },
+    acceptedOps: ['merge'],
+  });
+  const withSeat = await reg.run('cancel', { id: '1' }, { dir, capabilities: { 'host.cancel': { ok: false } } });
+  assert.equal(withSeat.data?.route, 'seat');
+  assert.equal(withSeat.data?.seatHint, 'lead:repo-a', '不因 acceptedOps 被过滤');
+  assert.match(withSeat.data?.hint ?? '', /toSeat=lead:repo-a/);
+  assert.match(withSeat.text, /toSeat=lead:repo-a/);
 });
