@@ -445,6 +445,32 @@ CONCERTO_HUB_TOKEN=<token> node scripts/concerto-hub-codex-register.mjs \
   `--state-dir`（旧别名 `--dir`）显式覆盖。
 - 会话 7 件工具的行为与返回形状未动（Codex 侧已按现状调通）；OPS 面只多出 `{ok, code?, text, data?}` 这一层。
 
+### `route` 四类与 hub 面两拓扑（#487）
+
+执行前能力闸拒回执的 `data` 在既有 `code/source/missing/unprobed` 之外追加 `route` / `seatHint` / `hint`
+（`text` 末尾追加一句 `。${hint}`，其余原样）。`route` 由缺项集合经纯函数 `routeOf` 导出，是同一集合给同一路由：
+
+| route | 含义 | 调用方该做什么 |
+|---|---|---|
+| `seat` | 缺件属于宿主插件进程里才有的一类（`host.concerto/cancel/subagents/watcher/sessions`，或 op 带 `hostOnly`） | hub 面经 `toSeat` 投给席位；read 面等席位上线 |
+| `identity` | 缺的是调用方会话身份（`host.identity` / `host.github`） | 到带会话身份的宿主面（DSH GUI 会话）去调；hub 面永远没有 |
+| `env` | 本机运行件（git / gh / drainer / sandbox / test）缺 | 本机补齐，或在 `capabilities` 报告看实测（hub 面未实测，不写「本机没有」） |
+| `none` | 没有缺项（只有 `unprobed`，或没有缺项） | 看 `unprobed` 清单（`hint` 里带着） |
+
+- `seatHint`：只有 `route==='seat'` 时才读席位，取第一个 `state==='active' && incumbent` 非空的席位名；
+  不判 `acceptedOps`（席位侧判）。读不到 / 无 dir → `null`。其它 route 不读盘。
+- `hint`：四类各一句固定文案（`seat` 带 `seatHint`，`none` 带 unprobed 清单）。
+
+hub 面一条路，两个出口：
+
+| hub 面调用 | 走哪条 | 回执 |
+|---|---|---|
+| 带 `toSeat` 且 op ∈ hostOnly（dispatch / cancel / messenger / watch） | 不进 `run()`，经 `hub.seat.deliver` 投递 | A3 三态 `executed/queued/failed` |
+| 不带 `toSeat` | 进 `run()` → `capabilityGate` 先拒 | `HOST_DEPS_MISSING` + `route:'seat'` + `seatHint` |
+
+两者不冲突：`route` 是拒绝回执上的指路牌，不是第二个转发器 —— 不会自动转投（那会绕开 A3 的
+树边 / incumbent / epoch 校验）。
+
 ### hub 面 provides：实测键 vs 声明类键，TTL 缓存（A4-3，#488）
 
 `createHeadlessRun`（`lib/mcp.js`）不再把 `headlessProvides()` 一刀切当 provides，而是按 workDir 现取
