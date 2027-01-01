@@ -207,9 +207,31 @@ test('readLibSources 默认（不递归）与旧口径逐字节一致，递归�
   const deep = readLibSources(join(dir, 'lib'), { recurse: true });
   assert.deepEqual([...deep.keys()].sort(), ['lib/a.js', 'lib/adapters/x.js']);
   assert.equal(deep.get('lib/adapters/x.js'), 'export const x = 1;\n');
-  // 同一夹具上：正向推导（#494 起读子目录，但仍只沿种子闭包走）看不见没人依赖的子目录模块
+  // 同一夹具上：正向推导（#494 起读子目录）沿种子闭包走，看不见没人依赖的子目录模块；
+  // 但身份转发启发式扫整个 lib（含子目录）——没人依赖且不命中启发式的子目录模块才不进受保护集合
   assert.equal(deriveProtectedCore(dir).files.some((f) => f.startsWith('lib/adapters/')), false,
-    '没人依赖的子目录模块不该进受保护集合');
+    '没人依赖且不命中身份转发启发式的子目录模块不该进受保护集合');
+});
+
+test('正控：命中身份转发启发式子目录模块进受保护集合（即使没人依赖）', () => {
+  const dir = fixture({
+    'a.js': "import './adapters/x.js';\n",
+    'adapters/x.js': 'export const x = 1;\n',
+    'adapters/agent-literal.js': "export const fwd = { agent: 'lead' };\n",
+  });
+  const files = deriveProtectedCore(dir).files;
+  assert.ok(files.includes('lib/adapters/agent-literal.js'),
+    '命中 AGENT_LITERAL 的子目录模块必须进受保护集合（证明启发式确实扫子目录）');
+  assert.equal(files.includes('lib/adapters/x.js'), false, '不命中启发式、没人依赖的模块不进');
+});
+
+test('正控：种子 import 的子目录模块进受保护集合', () => {
+  const dir = fixture({
+    'concerto-review-identity.js': "import { x } from './adapters/x.js';\nexport const identity = x;\n",
+    'adapters/x.js': 'export const x = 1;\n',
+  });
+  assert.ok(deriveProtectedCore(dir).files.includes('lib/adapters/x.js'),
+    '被种子相对 import 到的子目录模块必须进受保护集合');
 });
 
 test('指纹：同图同 hash，加一条边就变', () => {
