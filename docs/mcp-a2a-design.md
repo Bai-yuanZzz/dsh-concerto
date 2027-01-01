@@ -385,16 +385,17 @@ CONCERTO_HUB_TOKEN=<token> node scripts/concerto-hub-codex-register.mjs \
 | `openItemClear` | fail | `USER_ONLY` | — | — | **是**：同 `openItemVerify` |
 | `capabilities` | ok | `—` | — | — | 否（只读实测，本身不含宿主需求；hub 侧 `probes.sandbox` 仍如实记 false）|
 | `seat` | ok | `—` | — | — | 否（本地席位文件 `<work>/.Concerto/hub/seats`，不依赖宿主）|
+| `rotate` | fail | `HOST_DEPS_MISSING` | precheck | `host.sessions` | **是**：持租者换代（#490）需要宿主会话面（`ensureSession` / `promptSession`），无宿主面由前置闸拦下 |
 
 读法：
 
-- `precheck` = **前置能力闸**（#470，`lib/ops.js` 的 `capabilityGate`）：`NEEDS` 有键的 op（11 条：
-  `submit` / `dispatch` / `cancel` / `merge` / `messenger` / `pr` / `autoMerge` / `publish` / `linkRemote` / `watch` / `rule`）
+- `precheck` = **前置能力闸**（#470，`lib/ops.js` 的 `capabilityGate`）：`NEEDS` 有键的 op（12 条：
+  `submit` / `dispatch` / `cancel` / `merge` / `messenger` / `pr` / `autoMerge` / `publish` / `linkRemote` / `watch` / `rule` / `rotate`）
   在**执行前**按 `needs(op) × provides(kind)` 求交，缺任一键（含「判不了」）就直接拒，实现代码根本不跑；
   回执带 `data.source:'precheck'` 与 `data.code`。无宿主侧（hub / stdio）供给：声明类键（`host.*`）
   由 `headlessProvides()` 显式全判 false；有探针的键（`git.write` / `gh.cli` / `drainer`）由 `probeAll`
   实测（A4-3，#488，见下节；其中 `drainer` 不传 `sent`，恒落 `NO_DRAINER`「未注入消费证据 = 未实测」）。
-  所以这 11 条里 needs 带 `host.*` 的在无宿主面上仍必被前置拦下
+  所以这 12 条里 needs 带 `host.*` 的在无宿主面上仍必被前置拦下
   （`HOST_DEPS_MISSING`）；只有 `git.write` 的 `merge` 在本机有 git 时过闸落到业务失败（空工作区
   `NO_ISSUE`），无 git 的机器仍是 `CAPS_MISSING`/precheck。
 - `posthoc` 是**旧兜底**（`lib/mcp.js` 的 `createHeadlessRun`）：工具实现里抛的 `TypeError`（`is not a function`）
