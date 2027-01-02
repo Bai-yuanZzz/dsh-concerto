@@ -14,7 +14,7 @@
 
 ---
 
-## 一、现状盘点：两套适配器、一层包装、三条硬编码
+## 一、现状盘点：两套适配器、一层包装、三类共七处硬编码
 
 ### 1.1 适配器注册表的契约（`lib/adapters/index.js`）
 
@@ -36,7 +36,7 @@
 | `caps` | 六项全真（`:14`） | 只有 `interrupt:true`，其余五项全假（`:16`）；理由注释在 `:13-15`（工具/技能/记忆由被拉起 Agent 自决，桥不冒充；无沙箱、无持久会话） |
 | `start(opts)` | 要求 `subagents.startActivation`（`:39`）与 `parent.id`（`:40`）；`withDepthCap(buildDispatchRequest(...))`（`:43`）→ `subagents.startActivation`（`:44`）→ `pinSandbox`（`:50`）；返回 `{childId, sandboxPinned, handle:{childId}}`（`:51`） | 要求 `command`（`:36`）；`spawn(command, argv, {stdio:['pipe','pipe','pipe'], windowsHide:true})`（`:41-45`）；prompt 走 `child.stdin?.end(String(prompt ?? ''))`（`:69-70`）；返回 `{childId, handle:entry}`（`:71`） |
 | `wait(handle)` | 返回归一化产出；终态被淘汰过 → `unknown`（`lib/adapters/dsh.js:65`），绝不挂起 | 同形状；未知 handle → `unknown`（`lib/adapters/cli.js:92`） |
-| `send`（契约里没写） | **没有**（DSH 的 send 在 `lib/executor.js:193-200`） | 有：`send({childId,text,run})` → 写 stdin（`lib/adapters/cli.js:98-106`），找不到 run 抛 `NO_SEND_MESSAGE`（`:101-103`） |
+| `send`（§2.2 标为可选） | **没有**（DSH 的 send 由执行器包装层 `lib/executor.js:193-200` 补） | 有：`send({childId,text,run})` → 写 stdin（`lib/adapters/cli.js:98-106`），找不到 run 抛 `NO_SEND_MESSAGE`（`:101-103`） |
 | `interrupt(handle, ctx)` | `subagents.interrupt(id, {kind:'ancestor', agent:parent})`（`lib/adapters/dsh.js:95-100`） | `child.kill()`（`lib/adapters/cli.js:112`） |
 | `resume(childId)` | 有，返回 `{childId}` 句柄（`lib/adapters/dsh.js:103-105`） | 没有（CLI 进程无持久会话） |
 | 专有 | `emitEnd(info)`（`:73-88`，终态缓存 `OUTCOME_KEEP=50`，淘汰记 `ended`） | — |
@@ -58,7 +58,7 @@
 2. 能力闸：`run()` 里 `routeOf(missing, {hostOnly})`（`lib/ops.js:478-479`）——执行侧是 **fail-closed**（`lib/capabilities.js:85-106`）。
 3. 分发：`dispatchSubmitAction`（`lib/tools-concerto-dispatch.js:43`）由 `lib/tools-concerto.js:189` 调用。
 4. 派单入口 `lib/tools-concerto-dispatch.js:210-263`：审校/审计角色只许主 Agent 派（`:213-218`）；任务书由插件铸（`:219-222`）；取执行器 `executorFor(parent)`（`:223`）；调 `dispatchIssue`（`:229-239`）。
-5. 编排 `lib/concerto-dispatch-run.js:47` `dispatchIssue({...})`，九阶段编号写在 `:15-26`：`:59` 字段解析 → `:64` 分诊闸 → `:69` 解析执行器 → `:74` 能力校验 → `:90` 计划 → `:213` 续跑（`sendExisting`）或 `:238` 新建（`startNew`）→ `:277` 写台账；判活 `:325` `ex.list({signal})`、`:341` `classify(...)`，证据层名只有两个值：`ex?.kind === 'cli' ? 'cli-live' : 'dsh-runset'`（`:344`）。同款硬编码另有一处：`lib/concerto-dispatch-decide.js:413`（`probeWriterSlots` 里的 `classify(...)` 调用，判活证据层同样按 `ex?.kind === 'cli'` 二分）。
+5. 编排 `lib/concerto-dispatch-run.js:47` `dispatchIssue({...})`，九阶段编号写在 `:15-26`：`:59` 字段解析 → `:64` 分诊闸 → `:69` 解析执行器 → `:74` 能力校验 → `:90` 计划 → `:213` 续跑（`sendExisting`）或 `:238` 新建（`startNew`）→ `:277` 写台账；判活 `:325` `ex.list({signal})`、`:341` `classify(...)`，证据层名只有两个值：`ex?.kind === 'cli' ? 'cli-live' : 'dsh-runset'`（`:344`）。**同款硬编码在 `lib/` 下共 5 处**（两种写法：`ex?.kind === 'cli'` 3 处、`executor?.kind === 'cli'` 2 处；`rg -n "dsh-runset" lib/` 全中，另 `lib/session-classify.js:552` 原样收 `opts.layer`）：本处之外另有 `lib/concerto-dispatch-decide.js:413`（`probeWriterSlots`，写者名额探测）、`lib/concerto-dispatch-send.js:177`（`stillAlive`，投递失败后回查）、`lib/concerto-writer.js:110`（`claimWriter`，写者位换绑判活）、`lib/review-preconditions.js:135`（`assertReviewerIdle`，审校/审计前置判活）。其余 `classify(...)` 调用点不按执行器 kind 二分，不算同款：`lib/concerto-rotate.js:134`、`:321` 传固定字面 `layer:'rotate'`；`lib/session-classify.js:695`、`:721-722` 是模块自检夹具。
 6. `resolveExecutor`（`lib/concerto-dispatch-prepare.js:114-131`）：显式 `executor` 优先；没给且没有 `subagents.startActivation` → `NO_EXECUTOR`（`:119`）；兜底现场 `makeDshExecutor`（`:122-123`）；`executorProblem` → `BAD_EXECUTOR`（`:128-129`）。
 7. 真起会话：`lib/concerto-dispatch-send.js:428-433` `ex.start({childId, label, prompt, cwd, route, signal, sandboxMode})`；发送失败/钉沙箱失败的失败出口见 `:434-489`——执行器异常若带 `childId` 就按「会话可能已建出」处理（`:441-442`），不回滚。
 8. 续跑：`lib/concerto-dispatch-send.js:79` `sendExisting` → `:137` `await ex.send({childId, text, signal})`。
@@ -92,12 +92,12 @@
 | 执行器包装 | `make*Executor` 工厂（`lib/executor.js:100`/`:309` 两个样板） | 没有 `kind`/`adapter` 字段 → 失败码里名字是 `'?'`（`lib/concerto-dispatch-prepare.js:151`） |
 | 选择逻辑 | `lib/runtime.js:48-52` 只有「config.executor.command → cli，否则 dsh」 | 想按名字选 adapter（`adapter:'gemini'`）没有入口 |
 | 执行器标签 | `lib/tools-concerto-dispatch.js:277` 只认 `cli` 与 `EXECUTOR_LABEL` | 新适配器的派发记录全记成 `dsh` |
-| 判活证据层 | 两处同款硬编码：`lib/concerto-dispatch-run.js:344`（续跑复查）与 `lib/concerto-dispatch-decide.js:413`（`probeWriterSlots`），都是 `layer: ex?.kind === 'cli' ? 'cli-live' : 'dsh-runset'` | 新 `kind` 的证据层被记成 `dsh-runset`（只认 `cli`/其余二分；`lib/session-classify.js:552` 原样收 `opts.layer`） |
+| 判活证据层 | **五处**同款硬编码（`ex?.kind === 'cli'` ×3、`executor?.kind === 'cli'` ×2）：`lib/concerto-dispatch-run.js:344`（续跑复查）、`lib/concerto-dispatch-decide.js:413`（`probeWriterSlots`）、`lib/concerto-dispatch-send.js:177`（`stillAlive`）、`lib/concerto-writer.js:110`（写者位换绑 `claimWriter`）、`lib/review-preconditions.js:135`（审校/审计前置 `assertReviewerIdle`），都是 `layer: … === 'cli' ? 'cli-live' : 'dsh-runset'` | 新 `kind` 的证据层被记成 `dsh-runset`（只认 `cli`/其余二分；`lib/session-classify.js:552` 原样收 `opts.layer`）——派单续跑、名额探测、失败回查、换绑、审校前置五条判活路径全中 |
 | E1 心跳 | 只有 `makeCliExecutor` 写 `live/cli-*.json`（`lib/executor.js:343`） | 新执行器不写心跳 → `childLiveness` 恒 `unknown`（`lib/executor.js:79`），换绑闸保守拒绝 |
 | `wait` 接线 | 派单/结算走 `onEnd`，不走 `wait`（见 1.6） | 适配器层 `wait` 写了也没人消费；两套产出形状（`handle` vs `end` 事件）没有对账点 |
 | 席位侧另起炉灶 | `lib/concerto-hub.js:1233` + `lib/codex-bridge.js:8` | codex 已能读/写 thread，却接不进执行器；Gemini CLI 与桌面端也没有执行器侧入口（桌面端见 `docs/mcp-a2a-design.md:93-102`） |
 
-卡点一句话：**「怎么起/怎么递/怎么读/怎么判活/怎么中断」没有单一形状**——适配器层有 `wait` 没 `send/list/isLive`，执行器层有 `send/list/isLive` 没 `wait`，两个工厂再把它们拼起来；新 agent 要同时补两层、再改四处硬编码（执行器标签、两处证据层名、选择逻辑），否则「能起但校验不到、活着判成 unknown、记录记错人」。
+卡点一句话：**「怎么起/怎么递/怎么读/怎么判活/怎么中断」没有单一形状**——适配器层有 `wait` 没 `send/list/isLive`，执行器层有 `send/list/isLive` 没 `wait`，两个工厂再把它们拼起来；新 agent 要同时补两层、再改七处硬编码（执行器标签 1 处、判活证据层名 5 处、选择逻辑 1 处），否则「能起但校验不到、活着判成 unknown、记录记错人」。
 
 ---
 
@@ -112,7 +112,7 @@
 
 规则：
 
-1. 名字只许用 `start` / `send` / `list` / `isLive` / `liveness` / `stop` / `onEnd`（执行器层）与 `start` / `send` / `wait` / `interrupt` / `resume`（适配器层）；**不再出现第三套**。适配器层的 `wait` 必须能被执行器层的 `onEnd` 消费（把归一化产出原样喂给 `emit`）。
+1. 名字只许用 `start` / `send` / `list` / `isLive` / `liveness` / `stop` / `onEnd`（执行器层）与 `start` / `send?` / `wait` / `interrupt` / `resume?`（适配器层）；**不再出现第三套**。适配器层的 `wait` 必须能被执行器层的 `onEnd` 消费（把归一化产出原样喂给 `emit`）。
 2. `kind` 必须等于它在 `ADAPTERS` 里的注册键（`lib/executor.js:142`、`:378` 已经如此）；执行器对象上有 `adapter` 字段时，`executorCaps` 优先读它（`lib/concerto-dispatch-caps.js:13`）。
 3. 新适配器**必须导出 `caps` 常量**（手写、不探测，`lib/adapters/index.js:13-14`）；缺 `caps` 视为未完成适配器，注册表层（`resolveAdapter` 后校 `caps` 是对象且六键齐）按 `CAPS_UNKNOWN_ADAPTER` 拒——这是对现状的收紧（现状：未知放行，`lib/concerto-dispatch-prepare.js:141`），收紧只针对「已登记但没声明能力」的残缺实现，不针对未知名字的配置入口。
 4. `caps` 六键固定：`{tools, skills, sandbox, memory, persist, interrupt}`（`lib/adapters/dsh.js:14`、`lib/adapters/cli.js:16`）。
@@ -126,8 +126,9 @@ export const caps = Object.freeze({ tools, skills, sandbox, memory, persist, int
 
 // 起：prompt 怎么进在这里定（stdin / argv / 文件 / HTTP）；失败必须带 code，且若会话已建出要带 childId
 export async function start({ childId, label, prompt, cwd, route, signal, readOnly, sandboxMode }) -> { childId, handle, sandboxPinned? }
-// 递：续跑的追加文本（无持久会话的适配器直接抛 NO_SEND_MESSAGE）
-export function send({ childId, text, run }) -> void | throw Error(code='NO_SEND_MESSAGE')
+// 递（可选，见 §2.1 规则 1）：续跑的追加文本。无持久会话的适配器可省略不导出（dsh 就没导出，
+// 由执行器包装层补 send，lib/executor.js:193-200）；导出时找不到可写句柄抛 NO_SEND_MESSAGE
+export function send?({ childId, text, run }) -> void | throw Error(code='NO_SEND_MESSAGE')
 // 读：等终态，返回 normalizeOutcome 形状（三态）；终态已淘汰也回 unknown，绝不挂起
 export function wait(handle) -> Promise<Outcome>
 // 断：杀进程 / 宿主 interrupt；返回 boolean 是否真发出
@@ -204,7 +205,7 @@ export function resume(childId) -> handle
 
 范围精确说：`lib/`、`scripts/`、`test/` 对 `gemini` 零命中；`docs/` **有命中**，且已有两条既有结论必须纳入本设计——
 
-- `docs/agy-advisor.md:89`、`:169`、`:185`、`:188`：`~/.gemini/GEMINI.md` 是 **Gemini CLI** 的全局记忆文件，`~/.gemini/config/` 是全局配置目录；`-p` 打印模式不加载规则文件（本机实测）——对「Gemini CLI 当 worker」的含义：规则/反迎合要点必须写进 prompt 本身，不能指望它读 `GEMINI.md`。
+- `docs/agy-advisor.md:185`、`:188`、`:189-190`：`~/.gemini/GEMINI.md` 是 **Gemini CLI** 的全局记忆文件（`:185`），`~/.gemini/config/` 是全局配置目录（`:188`）；`-p` 打印模式不加载规则文件（`:189-190`，本机实测）——对「Gemini CLI 当 worker」的含义：规则/反迎合要点必须写进 prompt 本身，不能指望它读 `GEMINI.md`。
 - `docs/mcp-a2a-design.md:93-102`：**Gemini 桌面端**（Electron `Gemini.exe` + `GeminiConnector.exe`）没有本地会话接口——连接器命名管道只有 `MOUNT_FOLDER`/`SET_ALLOW_FOLDER_SEARCH` 这类云侧「连接文件夹」操作，`app.asar` 检索 `mcp` 0 次；当时结论是只能走窗口层（A. Windows UI Automation 驱动窗口；B. CDP 附加需改启动参数；C. 连接器管道不做），「等用户一句话」。
 
 所以 **桌面端与 Gemini CLI 是两条路，别混**：
@@ -309,10 +310,10 @@ Gemini CLI 侧设计只依赖通用 CLI 形状：
 
 ### 子单 A：执行器契约归一与注册表收紧（先做）
 
-- **写域**：`lib/adapters/**`、`lib/executor.js`、`lib/concerto-dispatch-caps.js`、`lib/tools-concerto-dispatch.js`、`lib/concerto-dispatch-run.js`、`lib/concerto-dispatch-decide.js`、`test/**`、`docs/design/a6-executor-adapters.md`（只补实现注记）。不动 `lib/concerto-hub.js`、`lib/codex-bridge.js`、`docs/design-backlog.md`（#496 写域）。
-- **做什么**：`resolveAdapter` 后校 `caps` 六键齐全（缺 → `CAPS_UNKNOWN_ADAPTER`）；统一 `kind` 必须等于注册键、执行器对象设 `adapter`；`normalizeOutcome` 加自检用例；`lib/tools-concerto-dispatch.js:277` 的 `executorLabel` 改成从执行器对象取（`ex.adapter ?? ex.kind`，拿不到才回落配置）；**两处**判活证据层硬编码一起改（不再一律 `dsh-runset`）：`lib/concerto-dispatch-run.js:344`（续跑复查）与 `lib/concerto-dispatch-decide.js:413`（`probeWriterSlots`），对未知 `kind` 单独一档（如 `<kind>-live` 或 `unknown-kind`，具体名子单定）。
+- **写域**：`lib/adapters/**`、`lib/executor.js`、`lib/concerto-dispatch-caps.js`、`lib/tools-concerto-dispatch.js`、`lib/concerto-dispatch-run.js`、`lib/concerto-dispatch-decide.js`、`lib/concerto-dispatch-send.js`、`lib/concerto-writer.js`、`lib/review-preconditions.js`、`test/**`、`docs/design/a6-executor-adapters.md`（只补实现注记）。不动 `lib/concerto-hub.js`、`lib/codex-bridge.js`、`docs/design-backlog.md`（#496 写域）。
+- **做什么**：`resolveAdapter` 后校 `caps` 六键齐全（缺 → `CAPS_UNKNOWN_ADAPTER`）；统一 `kind` 必须等于注册键、执行器对象设 `adapter`；`normalizeOutcome` 加自检用例；`lib/tools-concerto-dispatch.js:277` 的 `executorLabel` 改成从执行器对象取（`ex.adapter ?? ex.kind`，拿不到才回落配置）；**五处**判活证据层硬编码一起改（不再一律 `dsh-runset`，`ex?.kind === 'cli'` 与 `executor?.kind === 'cli'` 两种写法都要改）：`lib/concerto-dispatch-run.js:344`（续跑复查）、`lib/concerto-dispatch-decide.js:413`（`probeWriterSlots`）、`lib/concerto-dispatch-send.js:177`（`stillAlive`）、`lib/concerto-writer.js:110`（`claimWriter`）、`lib/review-preconditions.js:135`（`assertReviewerIdle`），对未知 `kind` 单独一档（如 `<kind>-live` 或 `unknown-kind`，具体名子单定）。不做同款改动的 `classify(...)` 调用点：`lib/concerto-rotate.js:134`、`:321` 传的是固定字面 `layer:'rotate'`（与执行器 kind 无关），`lib/session-classify.js:695`、`:721-722` 是自检夹具。
 - **验收命令**：`node scripts/self-check-constraints.mjs && node --test test/executor-liveness.test.mjs test/executor-signal.test.mjs test/adapters-contract.test.mjs`。
-- **不做会坏什么**：新适配器缺 `caps` 继续被静默放行；派发记录把 Gemini/codex 全记成 `dsh`；判活证据层名冒充 `dsh-runset`，审校看错证据来源。
+- **不做会坏什么**：新适配器缺 `caps` 继续被静默放行；派发记录把 Gemini/codex 全记成 `dsh`；判活证据层名冒充 `dsh-runset`，审校看错证据来源——五条判活路径（派单续跑复查、写者名额探测、投递失败回查 `stillAlive`、`claimWriter` 换绑判活、审校/审计前置 `assertReviewerIdle`）在对 Gemini/codex 等非 cli 适配器判活时全会被记成 `dsh-runset`，连这五处一起改才算堵住。
 
 ### 子单 B：Gemini CLI 适配器
 
