@@ -327,4 +327,4 @@ Gemini CLI 侧设计只依赖通用 CLI 形状：
 - **写域**：`lib/adapters/codex.js`（新）、`lib/adapters/index.js`、`lib/runtime.js`、`test/adapters-codex.test.mjs`（新）、`docs/design/a6-executor-adapters.md`（实测结果回填）。不动 `lib/codex-bridge.js`、`lib/concerto-hub.js`（thread 模式归席位侧，见 §4 与 #496）。
 - **做什么**：`name='codex'`、`caps` 六键（仅 `interrupt:true`）；参数按 6.2 实测结果定；`wait` 产出走 `normalizeOutcome`（stdout+退出码）；用 `lib/codex-bridge.js:197` 同风格的 `run` 注入做测试；`docs` 回填实测命令与限制。
 - **验收命令**：`node scripts/self-check-constraints.mjs && node --test test/adapters-codex.test.mjs test/codex-bridge.test.mjs test/executor-liveness.test.mjs`。
-- **不做会坏什么**：codex 家只剩席位唤醒（入队无 drainer、无结果读回、无中断），派单链路上 codex 只能冒充通用 cli，`caps` 与判活证据都缺失；也永远不会走到「codex 当 worker」的验收。
+- **不做会坏什么**：派单链路上 codex 只能冒充通用 cli，`caps` 与判活证据都缺失；thread 模式（`codex app-server` 的 `turn/*`）仍只在席位侧（当前 `codexAdapter` 只有 `send`/`probe`，无 `turn` 终态读回，见 §3.1），永远走不到「codex 当 worker」的验收。**后续单（常驻 thread 当 worker）**：先补 `turn/start|interrupt` 客户端与 `turn` 终态 → `normalizeOutcome`，再按 `docs/mcp-core-service-design.md:161-164` 分自有线程/桌面共享线程，别在此子单里做。
