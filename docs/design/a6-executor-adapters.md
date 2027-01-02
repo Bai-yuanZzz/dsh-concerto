@@ -32,7 +32,7 @@
 
 | 导出 | `lib/adapters/dsh.js` | `lib/adapters/cli.js` |
 |---|---|---|
-| `name` | `'dsh'`（`:10`） | `'cli'`（`:10`） |
+| `name` | `'dsh'`（`:11`） | `'cli'`（`:10`） |
 | `caps` | 六项全真（`:14`） | 只有 `interrupt:true`，其余五项全假（`:16`）；理由注释在 `:13-15`（工具/技能/记忆由被拉起 Agent 自决，桥不冒充；无沙箱、无持久会话） |
 | `start(opts)` | 要求 `subagents.startActivation`（`:39`）与 `parent.id`（`:40`）；`withDepthCap(buildDispatchRequest(...))`（`:43`）→ `subagents.startActivation`（`:44`）→ `pinSandbox`（`:50`）；返回 `{childId, sandboxPinned, handle:{childId}}`（`:51`） | 要求 `command`（`:36`）；`spawn(command, argv, {stdio:['pipe','pipe','pipe'], windowsHide:true})`（`:41-45`）；prompt 走 `child.stdin?.end(String(prompt ?? ''))`（`:69-70`）；返回 `{childId, handle:entry}`（`:71`） |
 | `wait(handle)` | 返回归一化产出；终态被淘汰过 → `unknown`（`lib/adapters/dsh.js:65`），绝不挂起 | 同形状；未知 handle → `unknown`（`lib/adapters/cli.js:92`） |
@@ -79,9 +79,9 @@
 
 ### 1.6 `normalizeOutcome` 的三态口径（所有适配器必须走它）
 
-`lib/adapters/index.js:73-97`：`report` 取 `report` 或 `lastAssistantMessage`（`:75`）；`OK_REASONS = {completed, exit, done}`（`:80`），`FAIL_REASONS = {error, interrupted, aborted, stopped, killed, timeout}`（`:81`）；`r.error` 或 FAIL 原因 → `fail`（`:84`）；**只有**「OK 原因 + 非空报告」才 `ok`（`:85`）；调用方自带 `status:'fail'` 采信（`:88`）；其余留 `unknown`（`:89`，注释「判不了 ≠ 通过」）。`exitCode` 只有 CLI 结束事件带（`lib/index-child-end.js:778`），进程内会话是 `null`。两个实现的 `end` 形状：cli 是 `{childId, stopReason, exitCode, lastAssistantMessage:[{type:'text',text:(out||err).trim()}]}`（`lib/adapters/cli.js:58`）；dsh 的 `emitEnd` 直接喂 `normalizeOutcome`（`lib/adapters/dsh.js:76`）。
+`lib/adapters/index.js:73-97`：`report` 取 `report` 或 `lastAssistantMessage`（`:75`）；`OK_REASONS = {completed, exit, done}`（`:80`），`FAIL_REASONS = {error, interrupted, aborted, stopped, killed, timeout}`（`:81`）；`r.error` 或 FAIL 原因 → `fail`（`:84`）；**只有**「OK 原因 + 非空报告」才 `ok`（`:85`）；调用方自带 `status:'fail'` 采信（`:88`）；其余留 `unknown`（`:89`，注释「判不了 ≠ 通过」）。`exitCode` 只有 CLI 结束事件带（`lib/index-child-end.js:779`），进程内会话是 `null`。两个实现的 `end` 形状：cli 是 `{childId, stopReason, exitCode, lastAssistantMessage:[{type:'text',text:(out||err).trim()}]}`（`lib/adapters/cli.js:58`）；dsh 的 `emitEnd` 直接喂 `normalizeOutcome`（`lib/adapters/dsh.js:76`）。
 
-`wait()` 在生产路径上**只在 `lib/executor.js` 的自检里被调用**（`lib/executor.js:599-628`）；派单/结算链路读结果走的是 `onEnd` + `normalizeOutcome`，`ex.stop` 才调 `interrupt`。这是 1.7 的第一个卡点。
+`wait()` 在生产路径上**只在 `lib/executor.js` 的自检里被调用**（`lib/executor.js:599-628`）；派单/结算链路读结果走的是 `onEnd`（收归一化前的原始 end：`lastAssistantMessage`/`stopReason`/`exitCode`，`lib/executor.js:207-214`、`:362-374`，结算端 `lib/index-child-end.js:434-435`、`:779` 读的就是这些字段），`normalizeOutcome` 的产出只落在 `wait` 的终态缓存里，不喂给 `onEnd`。`ex.stop` 才调 `interrupt`。这是 1.7 的第一个卡点。
 
 ### 1.7 今天加一个新 agent 要改哪几处、卡在哪
 
@@ -112,7 +112,7 @@
 
 规则：
 
-1. 名字只许用 `start` / `send` / `list` / `isLive` / `liveness` / `stop` / `onEnd`（执行器层）与 `start` / `send?` / `wait` / `interrupt` / `resume?`（适配器层）；**不再出现第三套**。适配器层的 `wait` 必须能被执行器层的 `onEnd` 消费（把归一化产出原样喂给 `emit`）。
+1. 名字只许用 `start` / `send` / `list` / `isLive` / `liveness` / `stop` / `onEnd`（执行器层）与 `start` / `send?` / `wait` / `interrupt` / `resume?`（适配器层）；**不再出现第三套**。两套形状**不互喂**：`onEnd` 维持现状，收归一化前的原始 end（`lib/executor.js:207-215` 的 `emitEnd` 喂 `normalizeEnd(info)`、`:362-374` 的 `emit` 喂 `end`；结算端 `lib/index-child-end.js:434-435` 读 `lastAssistantMessage`/`stopReason`，`:779`、`:901` 读 `exitCode`，**不读** `status`/`report`）；适配器层的 `wait` 返回归一化产出 `{status, report, verdict?, exitCode?, artifacts?, usage?}`，供调用方自取，不自动喂给 `onEnd`。要让 `onEnd` 改收归一化产出，得同时把 `lib/index-child-end.js` 列入同一子单写域并改它的读取字段（§7 子单 A 未含此文件）。
 2. `kind` 必须等于它在 `ADAPTERS` 里的注册键（`lib/executor.js:142`、`:378` 已经如此）；执行器对象上有 `adapter` 字段时，`executorCaps` 优先读它（`lib/concerto-dispatch-caps.js:13`）。
 3. 新适配器**必须导出 `caps` 常量**（手写、不探测，`lib/adapters/index.js:13-14`）；缺 `caps` 视为未完成适配器，注册表层（`resolveAdapter` 后校 `caps` 是对象且六键齐）按 `CAPS_UNKNOWN_ADAPTER` 拒——这是对现状的收紧（现状：未知放行，`lib/concerto-dispatch-prepare.js:141`），收紧只针对「已登记但没声明能力」的残缺实现，不针对未知名字的配置入口。
 4. `caps` 六键固定：`{tools, skills, sandbox, memory, persist, interrupt}`（`lib/adapters/dsh.js:14`、`lib/adapters/cli.js:16`）。
@@ -154,7 +154,7 @@ export function resume(childId) -> handle
 
 ### 2.4 归一化产出
 
-`normalizeOutcome`（`lib/adapters/index.js:73-97`）是三态的唯一产生点；下游只认 `{status, report, verdict?, exitCode?, artifacts?, usage?}`（`:91-96`）：
+`normalizeOutcome`（`lib/adapters/index.js:73-97`）是三态的唯一产生点，产出 `{status, report, verdict?, exitCode?, artifacts?, usage?}`（`:91-96`）供 `wait` 返回与调用方自取；它不是 `onEnd` 的入参形状——`onEnd` 订阅者仍收原始 end（`lastAssistantMessage`/`stopReason`/`exitCode`，见 §2.1 规则 1）。三态判定：
 
 | 输入 | 输出 `status` | 依据 |
 |---|---|---|
@@ -163,7 +163,7 @@ export function resume(childId) -> handle
 | 调用方自带 `status:'fail'` | `fail` | `:88` |
 | 其它（没有 `stopReason`、不认识的原因、`ok` 但报告为空） | `unknown` | `:89`，注释「判不了 ≠ 通过」 |
 
-`verdict` 只在 `VERDICT:` 结论行（审校/审计）用；`exitCode` 只有 CLI 进程退出带（`lib/index-child-end.js:778`）；`artifacts`/`usage` 原样透传（`:94-95`）。`messageText` 把 `[{type:'text',text}]` 压成一段（`:54-61`），`normalizeEnd` 把结束信息规整成 `{childId, lastAssistantMessage, stopReason}`（`lib/executor.js:52-54`）。
+`verdict` 只在 `VERDICT:` 结论行（审校/审计）用；`exitCode` 只有 CLI 进程退出带（`lib/index-child-end.js:779`）；`artifacts`/`usage` 原样透传（`:94-95`）。`messageText` 把 `[{type:'text',text}]` 压成一段（`:54-61`），`normalizeEnd` 把结束信息规整成 `{childId, lastAssistantMessage, stopReason}`（`lib/executor.js:52-54`）。
 
 ### 2.5 错误形状（统一，不新造）
 
@@ -182,7 +182,7 @@ export function resume(childId) -> handle
 
 ## 三、各家适配器落地口径
 
-判定基准：**只有能走 `dispatchIssue` 那条链（`ex.start` → 会话/进程 → `onEnd` → `normalizeOutcome` → 台账 `report`/`exitCode`）的，才算执行器适配器**。只回一句话、不产报告的不算 worker。
+判定基准：**只有能走 `dispatchIssue` 那条链（`ex.start` → 会话/进程 → `onEnd` 喂原始 end（`lastAssistantMessage`/`stopReason`/`exitCode`）→ 台账 `report`/`exitCode`）的，才算执行器适配器**；`normalizeOutcome` 的归一化产出供 `wait` 返回与调用方自取，不在 `onEnd` 到台账这段里。只回一句话、不产报告的不算 worker。
 
 ### 3.1 codex
 
@@ -237,7 +237,7 @@ Gemini CLI 侧设计只依赖通用 CLI 形状：
 
 | 形态 | prompt 进 | 结果回 | 判活 | 中断 | 定位 |
 |---|---|---|---|---|---|
-| dsh（进程内） | subagents 激活请求 | `emitEnd` → `normalizeOutcome` | `agents.get` 主证 + continuable 目录死证（`lib/executor.js:168-183`） | `subagents.interrupt` | 执行器（已落） |
+| dsh（进程内） | subagents 激活请求 | `emitEnd` 喂原始 end（`lastAssistantMessage`/`stopReason`）；`wait` 终态走 `normalizeOutcome` | `agents.get` 主证 + continuable 目录死证（`lib/executor.js:168-183`） | `subagents.interrupt` | 执行器（已落） |
 | cli（通用进程） | stdin | stdout + 退出码 | live/gone 三态 | kill | 执行器（已落） |
 | codex（执行器） | stdin | stdout + 退出码 | live/gone | kill | 执行器（**设计**） |
 | codex thread（席位） | `codex queue` argv（桌面共享线程）/ `turn/start`（自有线程，本仓未接线） | `thread/read`（`turn` 终态未接） | `readThread` | `turn/interrupt` 协议有、本仓未接线 | 席位唤醒（已落，留在 §4）；将来当 worker 另开子单 |
@@ -287,7 +287,7 @@ Gemini CLI 侧设计只依赖通用 CLI 形状：
 
 1. **注册表**：`resolveAdapter('dsh')`/`resolveAdapter('cli')` 命中且返回模块；`resolveAdapter('nope') === null`；`capsFor('dsh')` 返回副本（改它不影响常量）；`checkCaps('cli', ['sandbox'])` → `{ok:false, code:'CAPS_MISSING', missing:['sandbox']}`；`checkCaps('nope', ['tools']).code === 'CAPS_UNKNOWN_ADAPTER'`（口径同 `lib/executor.js:573-581` 的自检）。**不要求 `resolveAdapter('mock')` 命中**：`ADAPTERS` 是 `Object.freeze({ dsh, cli })`（`lib/adapters/index.js:20`），设计不为测试开生产注册表注入口；假适配器一律走 §6.1 第 3 条的夹具（见那条的偏离说明）。
 2. **归一化矩阵**：`normalizeOutcome({stopReason:'completed', report:'x'}).status==='ok'`；`{stopReason:'error'}` → `fail`；`{report:'x'}`（无原因）→ `unknown`；`{stopReason:'completed', report:'  '}` → `unknown`；`{status:'ok'}`（调用方自称 ok 无原因）→ `unknown`。依据 `lib/adapters/index.js:80-89`。
-3. **mock 适配器走一次 dispatch**：造一个假执行器（`start` 回 `{childId}`、`onEnd` 在下一 tick 喂 `{childId, stopReason:'completed', lastAssistantMessage:'ok'}`、`list`/`isLive` 齐），在临时 git 仓库里调 `dispatchIssue` 并断言 `result.ok` 与台账 `status:'RUNNING'`——`lib/executor.js:483-518` 的 demo 已经这么干过（fake executor → `dispatchIssue`），可直接复用为测试夹具。再补一条：假适配器经 `normalizeOutcome` 写到 `onEnd` 消费端时 `report` 与 `exitCode` 与 `lib/index-child-end.js:778` 的口径一致。**偏离（相对 issue 原文的「一条贯通用例」）**：原要求是「假适配器 → `resolveAdapter` 解析 → 走一次 dispatch → 拿到归一化产出」一条链；本设计**拆成第 1 条（真注册表解析）与第 3 条（假执行器直接进 `dispatchIssue`）**，因为 `ADAPTERS` 是 `Object.freeze({ dsh, cli })`（`lib/adapters/index.js:20`）且不为测试开生产注册表注入口——要让假适配器过 `resolveAdapter` 只能把 mock 塞进生产注册表或新造一个注入 API，后者超出子单 A 的最小范围。真适配器的「解析 → 起 → 归一化」由子单 B/C 的 `test/adapters-<name>.test.mjs` 覆盖（走真实注册名 + `spawnFn`/`run` 注入），假适配器的契约/取消/判活由第 3 条覆盖。
+3. **mock 适配器走一次 dispatch**：造一个假执行器（`start` 回 `{childId}`、`onEnd` 在下一 tick 喂 `{childId, stopReason:'completed', lastAssistantMessage:'ok'}`、`list`/`isLive` 齐），在临时 git 仓库里调 `dispatchIssue` 并断言 `result.ok` 与台账 `status:'RUNNING'`——`lib/executor.js:483-518` 的 demo 已经这么干过（fake executor → `dispatchIssue`），可直接复用为测试夹具。再补一条：假执行器经 `normalizeOutcome` 写入 `wait` 终态缓存的 `status`/`report`，与 `onEnd` 消费端（`lib/index-child-end.js:434-435`、`:779` 读 `lastAssistantMessage`/`stopReason`/`exitCode`）的口径对齐——两种形状各走各的，不互喂。**偏离（相对 issue 原文的「一条贯通用例」）**：原要求是「假适配器 → `resolveAdapter` 解析 → 走一次 dispatch → 拿到归一化产出」一条链；本设计**拆成第 1 条（真注册表解析）与第 3 条（假执行器直接进 `dispatchIssue`）**，因为 `ADAPTERS` 是 `Object.freeze({ dsh, cli })`（`lib/adapters/index.js:20`）且不为测试开生产注册表注入口——要让假适配器过 `resolveAdapter` 只能把 mock 塞进生产注册表或新造一个注入 API，后者超出子单 A 的最小范围。真适配器的「解析 → 起 → 归一化」由子单 B/C 的 `test/adapters-<name>.test.mjs` 覆盖（走真实注册名 + `spawnFn`/`run` 注入），假适配器的契约/取消/判活由第 3 条覆盖。
 4. **三态判活**：mock 执行器 `liveness` 分别返回 `'alive'`/`'dead'`/`undefined` → `childLiveness` 得 `alive`/`dead`/`unknown`；executor 没有 `liveness` → `unknown`（`lib/executor.js:76-86`；口径同 `test/executor-liveness.test.mjs:33-89`）。
 5. **caps 校验**：执行器缺 `sandbox` 且 issue 声明 `caps:['sandbox']` → `CAPS_MISSING` 且不调 `start`；只读角色无 `sandbox` → 警告 + 任务书前插（`lib/concerto-dispatch-prepare.js:160-171`）。
 
