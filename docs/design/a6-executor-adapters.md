@@ -1,6 +1,6 @@
 # A6 设计：执行器适配器——外部 Agent 的 prompt 递送与结果读回契约
 
-> 行号基准：main `8c96871`（本单只写文档，没有改动任何被引用的文件；所有 `path:line` 在那棵树上量的）。
+> 行号基准：按 main `8c96871` 取（本单只写文档，没有改动任何被引用的文件；所有 `path:line` 在那棵树上量的）。
 > 上位条目：`docs/design-backlog.md:99`（D. daemon）、`docs/design-backlog.md:101`（D1，桌面捆绑 codex.exe 无 local package）。
 > 交叉：`#496` 的 `docs/design/a5-seat-generic.md`（本单备单时该文件尚未合入，**未验证**其行号；本文只在第 4 节引用其结论口径，不重复设计席位通用化）。
 > 本文只写设计与判据，不写实现；实现按第 7 节拆单。
