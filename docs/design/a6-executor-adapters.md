@@ -58,7 +58,7 @@
 2. 能力闸：`run()` 里 `routeOf(missing, {hostOnly})`（`lib/ops.js:478-479`）——执行侧是 **fail-closed**（`lib/capabilities.js:85-106`）。
 3. 分发：`dispatchSubmitAction`（`lib/tools-concerto-dispatch.js:43`）由 `lib/tools-concerto.js:189` 调用。
 4. 派单入口 `lib/tools-concerto-dispatch.js:210-263`：审校/审计角色只许主 Agent 派（`:213-218`）；任务书由插件铸（`:219-222`）；取执行器 `executorFor(parent)`（`:223`）；调 `dispatchIssue`（`:229-239`）。
-5. 编排 `lib/concerto-dispatch-run.js:47` `dispatchIssue({...})`，九阶段编号写在 `:15-26`：`:59` 字段解析 → `:64` 分诊闸 → `:69` 解析执行器 → `:74` 能力校验 → `:90` 计划 → `:213` 续跑（`sendExisting`）或 `:238` 新建（`startNew`）→ `:277` 写台账；判活 `:325` `ex.list({signal})`、`:341` `classify(...)`，证据层名只有两个值：`ex?.kind === 'cli' ? 'cli-live' : 'dsh-runset'`（`:344`）。
+5. 编排 `lib/concerto-dispatch-run.js:47` `dispatchIssue({...})`，九阶段编号写在 `:15-26`：`:59` 字段解析 → `:64` 分诊闸 → `:69` 解析执行器 → `:74` 能力校验 → `:90` 计划 → `:213` 续跑（`sendExisting`）或 `:238` 新建（`startNew`）→ `:277` 写台账；判活 `:325` `ex.list({signal})`、`:341` `classify(...)`，证据层名只有两个值：`ex?.kind === 'cli' ? 'cli-live' : 'dsh-runset'`（`:344`）。同款硬编码另有一处：`lib/concerto-dispatch-decide.js:413`（`probeWriterSlots` 里的 `classify(...)` 调用，判活证据层同样按 `ex?.kind === 'cli'` 二分）。
 6. `resolveExecutor`（`lib/concerto-dispatch-prepare.js:114-131`）：显式 `executor` 优先；没给且没有 `subagents.startActivation` → `NO_EXECUTOR`（`:119`）；兜底现场 `makeDshExecutor`（`:122-123`）；`executorProblem` → `BAD_EXECUTOR`（`:128-129`）。
 7. 真起会话：`lib/concerto-dispatch-send.js:428-433` `ex.start({childId, label, prompt, cwd, route, signal, sandboxMode})`；发送失败/钉沙箱失败的失败出口见 `:434-489`——执行器异常若带 `childId` 就按「会话可能已建出」处理（`:441-442`），不回滚。
 8. 续跑：`lib/concerto-dispatch-send.js:79` `sendExisting` → `:137` `await ex.send({childId, text, signal})`。
@@ -92,12 +92,12 @@
 | 执行器包装 | `make*Executor` 工厂（`lib/executor.js:100`/`:309` 两个样板） | 没有 `kind`/`adapter` 字段 → 失败码里名字是 `'?'`（`lib/concerto-dispatch-prepare.js:151`） |
 | 选择逻辑 | `lib/runtime.js:48-52` 只有「config.executor.command → cli，否则 dsh」 | 想按名字选 adapter（`adapter:'gemini'`）没有入口 |
 | 执行器标签 | `lib/tools-concerto-dispatch.js:277` 只认 `cli` 与 `EXECUTOR_LABEL` | 新适配器的派发记录全记成 `dsh` |
-| 判活证据层 | `lib/concerto-dispatch-run.js:344` 只有 `cli-live` 与 `dsh-runset` | 新 `kind` 的证据层被记成 `dsh-runset`（`lib/session-classify.js` 的层名只有这两个值，`lib/executor.js:344`） |
+| 判活证据层 | 两处同款硬编码：`lib/concerto-dispatch-run.js:344`（续跑复查）与 `lib/concerto-dispatch-decide.js:413`（`probeWriterSlots`），都是 `layer: ex?.kind === 'cli' ? 'cli-live' : 'dsh-runset'` | 新 `kind` 的证据层被记成 `dsh-runset`（只认 `cli`/其余二分；`lib/session-classify.js:552` 原样收 `opts.layer`） |
 | E1 心跳 | 只有 `makeCliExecutor` 写 `live/cli-*.json`（`lib/executor.js:343`） | 新执行器不写心跳 → `childLiveness` 恒 `unknown`（`lib/executor.js:79`），换绑闸保守拒绝 |
 | `wait` 接线 | 派单/结算走 `onEnd`，不走 `wait`（见 1.6） | 适配器层 `wait` 写了也没人消费；两套产出形状（`handle` vs `end` 事件）没有对账点 |
-| 席位侧另起炉灶 | `lib/concerto-hub.js:1233` + `lib/codex-bridge.js:8` | codex 已能读/写 thread，却接不进执行器；Gemini/Claude 也没有席位侧入口 |
+| 席位侧另起炉灶 | `lib/concerto-hub.js:1233` + `lib/codex-bridge.js:8` | codex 已能读/写 thread，却接不进执行器；Gemini CLI 与桌面端也没有执行器侧入口（桌面端见 `docs/mcp-a2a-design.md:93-102`） |
 
-卡点一句话：**「怎么起/怎么递/怎么读/怎么判活/怎么中断」没有单一形状**——适配器层有 `wait` 没 `send/list/isLive`，执行器层有 `send/list/isLive` 没 `wait`，两个工厂再把它们拼起来；新 agent 要同时补两层、再改三处硬编码（执行器标签、证据层名、选择逻辑），否则「能起但校验不到、活着判成 unknown、记录记错人」。
+卡点一句话：**「怎么起/怎么递/怎么读/怎么判活/怎么中断」没有单一形状**——适配器层有 `wait` 没 `send/list/isLive`，执行器层有 `send/list/isLive` 没 `wait`，两个工厂再把它们拼起来；新 agent 要同时补两层、再改四处硬编码（执行器标签、两处证据层名、选择逻辑），否则「能起但校验不到、活着判成 unknown、记录记错人」。
 
 ---
 
@@ -187,20 +187,34 @@ export function resume(childId) -> handle
 
 | 项 | 判定 | 证据 |
 |---|---|---|
-| 桌面捆绑 `codex.exe` | **不能当执行器宿主**：无 local package（`codex app-server daemon start` 报 `this CLI has no complete local package`），drainer 依赖 GUI 在跑 | `docs/design-backlog.md:102`（D1） |
-| 常驻 thread（app-server/queue） | 只能做**唤醒通道**，不能做 worker：队列只入队、无 drainer 回执（`delivered:'queued'`、`NO_DRAINER`）；app-server 独占 thread 锁导致 `codex exec resume` 被拒（active writer）；读回是 `thread/read` 只读 RPC | `lib/concerto-hub.js:1262-1268`、`lib/codex-bridge.js:4-5`、`:6-7` |
-| 独立 codex CLI 一次性执行（`codex exec` 一类） | **执行器落地口径**：与 `cli` 同形，走 `start`(stdin)→`wait`(stdout/exitCode)→`interrupt`(kill) | 现状无 `lib/adapters/codex.js`（`lib/adapters/index.js:20` 只有 `dsh`/`cli`）；`codex exec` 具体 flags **未验证**（本仓无调用） |
+| 桌面捆绑 `codex.exe` | **不能当常驻 daemon 宿主**：无 local package（`codex app-server daemon start` 报 `this CLI has no complete local package`），drainer 依赖 GUI 在跑；但 `codex app-server` 子进程仍可被 spawn（`lib/codex-bridge.js:6` 就在起），别把这条读成「桌面 exe 不能跑 app-server」 | `docs/design-backlog.md:102`（D1） |
+| 常驻 thread（app-server/queue） | **本设计不选它当执行器**（能力面见下表与落地口径，非「没有」）：自有线程可 `turn/start|steer|interrupt` 驱动；桌面端已打开的线程锁被桌面独占，只能用 `codex queue` 入队 + `thread/read` 读回 | `docs/mcp-a2a-design.md:89-90`、`docs/mcp-core-service-design.md:53-58`、`:161-164`；本仓已落 `lib/codex-bridge.js`（`codex queue` + `thread/read`，`:4-8`） |
+| 独立 codex CLI 一次性执行（`codex exec` 一类） | **执行器落地口径**：与 `cli` 同形，走 `start`(stdin)→`wait`(stdout/exitCode)→`interrupt`(kill) | 现状无 `lib/adapters/codex.js`（`lib/adapters/index.js:20` 只有 `dsh`/`cli`）；`docs/mcp-a2a-design.md:90` 记 `codex exec resume <SESSION_ID> [PROMPT]`（prompt 可走 stdin）；`codex exec` 具体 flags **未验证**（`lib/`/`scripts/`/`test/` 无调用） |
 | threadId 发现/登记 | 有现成件：`lib/codex-session-discovery.js` 扫 rollout；`scripts/concerto-hub-codex-register.mjs` 登记 | 见 `lib/codex-session-discovery.js:4-7`、`:25`、`:115`、`:142` |
-| 判活 | 进程式：`live`/`gone` 三态（`lib/executor.js:390-396`）；thread 式：`readThread` ok→idle、`CODEX_RPC_ERROR`→dead、`ENOENT`→诊断原因（`lib/concerto-hub.js:1283-1285`） | — |
-| 中断 | 进程式：kill（`lib/adapters/cli.js:112`）；thread 式：**无中断路径（未验证）** → thread 模式 `caps.interrupt=false` | — |
-| 结果怎么回 | 进程式：stdout（报告）+ 退出码（`lib/adapters/cli.js:58`、`:67`）；thread 式：`thread/read` 返回结构里最终回答在哪一字段 **未验证**（`lib/codex-bridge.js:71` 只保证 RPC 通) | — |
+| 判活 | 进程式：`live`/`gone` 三态（`lib/executor.js:390-396`）；thread 式（本仓已落）：`readThread` ok→idle、`CODEX_RPC_ERROR`→dead、`ENOENT`→诊断原因（`lib/concerto-hub.js:1283-1285`） | — |
+| 中断 | 进程式：kill（`lib/adapters/cli.js:112`）；thread 式：协议有 `turn/interrupt`（`docs/mcp-a2a-design.md:89`），但本仓 hub 适配器**未接线**（`codexAdapter` 只有 `send`/`probe`，`lib/concerto-hub.js:1241-1291`）→ 走 thread 当执行器需先补接并实测 | — |
+| 结果怎么回 | 进程式：stdout（报告）+ 退出码（`lib/adapters/cli.js:58`、`:67`）；thread 式：本仓 `readThread` 只证明 RPC 通与 turns 可见（`lib/codex-bridge.js:71`），`turn` 终态→`normalizeOutcome`（报告字段、成败判据）**未验证**；`thread/read` 的结构见 `docs/mcp-core-service-design.md:55` | — |
 | 限制 | 无宿主级沙箱 → `caps.sandbox=false`；只读角色会收到「没被钉住」警告，靠 `review.sha` 兜底（`lib/concerto-dispatch-prepare.js:162-171`）；Windows `.cmd/.bat/.ps1` 包装不可直接 spawn，必须指向 `codex.exe`（`lib/concerto-hub.js:1237-1240`、`:1246`）；`~/.codex` 下文件一律不碰（`lib/codex-bridge.js:8`） | — |
 
-**落地口径**：新建 `lib/adapters/codex.js`，本质是 cli 适配器的**命名实例**（`start` 用 stdin 喂 prompt、`wait` 用 stdout+exitCode、`interrupt` kill），另加两处差异：`args` 传 codex exec 的非交互参数（参数值落地前实测，标**未验证**）；`caps = {tools:false, skills:false, sandbox:false, memory:false, persist:false, interrupt:true}`。**不要**试图把 `codex-bridge` 的 thread 模式伪装成执行器——它没有 `start`、没有结果读回、没有中断。thread 模式留在席位侧（第 4 节）。
+**thread 模式（`codex app-server`）能不能当 worker：能，面与缺口分开说；本设计第二轮仍选「一次性 CLI 执行器」，但这是选择，不是能力否定**。可用面（`docs/mcp-a2a-design.md:89`、`docs/mcp-core-service-design.md:161-164`）：`thread/start`、`thread/resume`、`thread/list`、`thread/read`、`turn/start`、`turn/steer`、`turn/interrupt`，实验协议 schema 可现生成；对 **hub 自己 `thread/start` 新建的线程** `turn/start|steer` 可直接驱动（写锁不在别的进程手里）；对 **桌面端已打开过的线程** 锁被桌面 app-server 独占，独立进程抢不到，只能 `codex queue` 入队 + `thread/read` 读回——本仓 `lib/codex-bridge.js:4-8` 已按这条落地（且 `docs/mcp-core-service-design.md:58` 记 `thread/queue/add|list|start` 的响应形状未确认）。缺口（按 `dispatchIssue` 口径逐条对，都是「要补才成立」而不是「不行」）：① 本仓没有常驻 app-server 的 `turn/start`/`turn/interrupt` 客户端（`lib/codex-bridge.js:6-7` 只做只读 `thread/read` 与 `codex queue`；`codexAdapter` 只有 `send`/`probe`，`lib/concerto-hub.js:1241-1291`）；② `turn` 终态事件 → `normalizeOutcome`（最终回答落哪个字段、成败判据、退出码缺失）**未验证**，`dispatchIssue` 要的 `onEnd` 形状没有对账点；③ 桌面捆绑 `codex.exe` 无 local package，常驻 app-server 仍依赖 GUI 在跑（`docs/design-backlog.md:102`）；④ 入队路径 `delivered:'queued'` + `NO_DRAINER`（`lib/concerto-hub.js:1262-1268`）是「没有 drainer 回执」，不等于 thread 不能驱动——但未接线前它就是当前唯一路径的实况。**因此**：本轮把 thread 模式留在席位侧（第 4 节，`codexAdapter` 已按「自有线程可驱动 / 桌面共享线程入队」现状工作），执行器落 `lib/adapters/codex.js` 一次性 CLI；若后续要「常驻 thread 当 worker」，单开子单（第 7 节子单 C 的后续），先补 ①②，并沿用 `docs/mcp-core-service-design.md:161-164` 的线程归属分治。
+
+**落地口径**：新建 `lib/adapters/codex.js`，本质是 cli 适配器的**命名实例**（`start` 用 stdin 喂 prompt、`wait` 用 stdout+exitCode、`interrupt` kill），另加两处差异：`args` 传 codex exec 的非交互参数（参数值落地前实测，标**未验证**）；`caps = {tools:false, skills:false, sandbox:false, memory:false, persist:false, interrupt:true}`。不改 `lib/codex-bridge.js` 与 `lib/concerto-hub.js`（thread 模式归席位侧，见 §4 与 #496）。
 
 ### 3.2 Gemini CLI
 
-本仓 `lib/`、`scripts/`、`test/`、`docs/` 对 `gemini` 零命中（只读 grep，未命中）——**Gemini CLI 的 flags、输出格式、续跑能力全部未验证**。设计只依赖通用 CLI 形状：
+范围精确说：`lib/`、`scripts/`、`test/` 对 `gemini` 零命中；`docs/` **有命中**，且已有两条既有结论必须纳入本设计——
+
+- `docs/agy-advisor.md:89`、`:169`、`:185`、`:188`：`~/.gemini/GEMINI.md` 是 **Gemini CLI** 的全局记忆文件，`~/.gemini/config/` 是全局配置目录；`-p` 打印模式不加载规则文件（本机实测）——对「Gemini CLI 当 worker」的含义：规则/反迎合要点必须写进 prompt 本身，不能指望它读 `GEMINI.md`。
+- `docs/mcp-a2a-design.md:93-102`：**Gemini 桌面端**（Electron `Gemini.exe` + `GeminiConnector.exe`）没有本地会话接口——连接器命名管道只有 `MOUNT_FOLDER`/`SET_ALLOW_FOLDER_SEARCH` 这类云侧「连接文件夹」操作，`app.asar` 检索 `mcp` 0 次；当时结论是只能走窗口层（A. Windows UI Automation 驱动窗口；B. CDP 附加需改启动参数；C. 连接器管道不做），「等用户一句话」。
+
+所以 **桌面端与 Gemini CLI 是两条路，别混**：
+
+| 路 | 能不能当执行器 | 依据 / 状态 |
+|---|---|---|
+| **Gemini CLI**（本设计子单 B 的目标） | 按通用 CLI 一次性形状设计；flags/输出格式/续跑能力全部**未验证** | 与 `docs/agy-advisor.md:185` 记的 CLI 存在一致；见下表 |
+| **Gemini 桌面端** | **不能当执行器**：无本地会话接口，只能窗口层驱动（UI Automation / CDP），产物不稳定、无标准退出码/报告形状 | `docs/mcp-a2a-design.md:93-102`（2026-12-24 只读核实）；若将来要做，归席位侧（§4）的 `gemini-desktop` adapter 最小骨架，不在本设计的执行器口径里 |
+
+Gemini CLI 侧设计只依赖通用 CLI 形状：
 
 | 项 | 口径 | 依据 / 状态 |
 |---|---|---|
@@ -225,8 +239,9 @@ export function resume(childId) -> handle
 | dsh（进程内） | subagents 激活请求 | `emitEnd` → `normalizeOutcome` | `agents.get` 主证 + continuable 目录死证（`lib/executor.js:168-183`） | `subagents.interrupt` | 执行器（已落） |
 | cli（通用进程） | stdin | stdout + 退出码 | live/gone 三态 | kill | 执行器（已落） |
 | codex（执行器） | stdin | stdout + 退出码 | live/gone | kill | 执行器（**设计**） |
-| codex thread（席位） | `codex queue` argv | `thread/read` | `readThread` | 无（未验证） | 席位唤醒（已落，留在 §4） |
+| codex thread（席位） | `codex queue` argv（桌面共享线程）/ `turn/start`（自有线程，本仓未接线） | `thread/read`（`turn` 终态未接） | `readThread` | `turn/interrupt` 协议有、本仓未接线 | 席位唤醒（已落，留在 §4）；将来当 worker 另开子单 |
 | Gemini CLI | stdin（或 argv，待实测） | stdout + 退出码 | live/gone | kill | 执行器（**设计**） |
+| Gemini 桌面端 | 不可用（窗口层 UI Automation/CDP） | 无标准报告形状 | 无 | 无 | 不可当执行器（`docs/mcp-a2a-design.md:93-102`） |
 | 其他 CLI / 脚本 | stdin | stdout + 退出码 | live/gone | kill | 执行器（复用 cli 即可） |
 
 ---
@@ -242,7 +257,7 @@ export function resume(childId) -> handle
 | 职责 | 起一个外部 Agent 当 **worker**：进 `dispatchIssue`，写副本、产报告、结算 | 起/唤醒一个外部 Agent 当**收件方/执行体**：`deliverToSeat`（`lib/mcp.js:261-271`）、`adapterMap` 唤醒（`lib/concerto-hub.js:601-628`）、`probe` 判活（`:500-503`） |
 | 消费方 | `dispatchIssue`/`startNew`（`lib/concerto-dispatch-send.js:428`） | 席位/信箱（`lib/ops.js` 五个 `hostOnly` op、`seatExecutors` 工单） |
 
-边界一句话：**执行器适配器回答「谁来干活」，席位适配器回答「外部 Agent 怎么收信/接工单」**。`codexAdapter` 和 `codex-bridge.js` 属于后者，**不**改造成执行器（它没有 `start`/`wait`/`interrupt`）；反过来 `lib/adapters/cli.js` 也**不**接席位信箱。
+边界一句话：**执行器适配器回答「谁来干活」，席位适配器回答「外部 Agent 怎么收信/接工单」**。`codexAdapter` 和 `codex-bridge.js` 属于后者，**不**改造成执行器（它今天没接 `start`/`wait`/`interrupt`，协议面见 §3.1）；反过来 `lib/adapters/cli.js` 也**不**接席位信箱。
 
 交叉点只两处，本单不重复设计，交给 `#496`（`docs/design/a5-seat-generic.md`，**未合入，未验证行号**）：
 
@@ -269,9 +284,9 @@ export function resume(childId) -> handle
 
 子单 A（契约归一）必须钉住的最小用例：
 
-1. **注册表**：`resolveAdapter('mock')` 命中且返回模块；`resolveAdapter('nope') === null`；`capsFor('mock')` 返回副本（改它不影响常量）；`checkCaps('mock', ['sandbox'])` → `{ok:false, code:'CAPS_MISSING', missing:['sandbox']}`；`checkCaps('nope', ['tools']).code === 'CAPS_UNKNOWN_ADAPTER'`（口径同 `lib/executor.js:577-581` 的自检）。
+1. **注册表**：`resolveAdapter('dsh')`/`resolveAdapter('cli')` 命中且返回模块；`resolveAdapter('nope') === null`；`capsFor('dsh')` 返回副本（改它不影响常量）；`checkCaps('cli', ['sandbox'])` → `{ok:false, code:'CAPS_MISSING', missing:['sandbox']}`；`checkCaps('nope', ['tools']).code === 'CAPS_UNKNOWN_ADAPTER'`（口径同 `lib/executor.js:573-581` 的自检）。**不要求 `resolveAdapter('mock')` 命中**：`ADAPTERS` 是 `Object.freeze({ dsh, cli })`（`lib/adapters/index.js:20`），设计不为测试开生产注册表注入口；假适配器一律走 §6.1 第 3 条的夹具（见那条的偏离说明）。
 2. **归一化矩阵**：`normalizeOutcome({stopReason:'completed', report:'x'}).status==='ok'`；`{stopReason:'error'}` → `fail`；`{report:'x'}`（无原因）→ `unknown`；`{stopReason:'completed', report:'  '}` → `unknown`；`{status:'ok'}`（调用方自称 ok 无原因）→ `unknown`。依据 `lib/adapters/index.js:80-89`。
-3. **mock 适配器走一次 dispatch**：造一个假执行器（`start` 回 `{childId}`、`onEnd` 在下一 tick 喂 `{childId, stopReason:'completed', lastAssistantMessage:'ok'}`、`list`/`isLive` 齐），在临时 git 仓库里调 `dispatchIssue` 并断言 `result.ok` 与台账 `status:'RUNNING'`——`lib/executor.js:483-518` 的 demo 已经这么干过（fake executor → `dispatchIssue`），可直接复用为测试夹具。再补一条：假适配器经 `normalizeOutcome` 写到 `onEnd` 消费端时 `report` 与 `exitCode` 与 `lib/index-child-end.js:778` 的口径一致。
+3. **mock 适配器走一次 dispatch**：造一个假执行器（`start` 回 `{childId}`、`onEnd` 在下一 tick 喂 `{childId, stopReason:'completed', lastAssistantMessage:'ok'}`、`list`/`isLive` 齐），在临时 git 仓库里调 `dispatchIssue` 并断言 `result.ok` 与台账 `status:'RUNNING'`——`lib/executor.js:483-518` 的 demo 已经这么干过（fake executor → `dispatchIssue`），可直接复用为测试夹具。再补一条：假适配器经 `normalizeOutcome` 写到 `onEnd` 消费端时 `report` 与 `exitCode` 与 `lib/index-child-end.js:778` 的口径一致。**偏离（相对 issue 原文的「一条贯通用例」）**：原要求是「假适配器 → `resolveAdapter` 解析 → 走一次 dispatch → 拿到归一化产出」一条链；本设计**拆成第 1 条（真注册表解析）与第 3 条（假执行器直接进 `dispatchIssue`）**，因为 `ADAPTERS` 是 `Object.freeze({ dsh, cli })`（`lib/adapters/index.js:20`）且不为测试开生产注册表注入口——要让假适配器过 `resolveAdapter` 只能把 mock 塞进生产注册表或新造一个注入 API，后者超出子单 A 的最小范围。真适配器的「解析 → 起 → 归一化」由子单 B/C 的 `test/adapters-<name>.test.mjs` 覆盖（走真实注册名 + `spawnFn`/`run` 注入），假适配器的契约/取消/判活由第 3 条覆盖。
 4. **三态判活**：mock 执行器 `liveness` 分别返回 `'alive'`/`'dead'`/`undefined` → `childLiveness` 得 `alive`/`dead`/`unknown`；executor 没有 `liveness` → `unknown`（`lib/executor.js:76-86`；口径同 `test/executor-liveness.test.mjs:33-89`）。
 5. **caps 校验**：执行器缺 `sandbox` 且 issue 声明 `caps:['sandbox']` → `CAPS_MISSING` 且不调 `start`；只读角色无 `sandbox` → 警告 + 任务书前插（`lib/concerto-dispatch-prepare.js:160-171`）。
 
@@ -294,8 +309,8 @@ export function resume(childId) -> handle
 
 ### 子单 A：执行器契约归一与注册表收紧（先做）
 
-- **写域**：`lib/adapters/**`、`lib/executor.js`、`lib/concerto-dispatch-caps.js`、`lib/tools-concerto-dispatch.js`、`test/**`、`docs/design/a6-executor-adapters.md`（只补实现注记）。不动 `lib/concerto-hub.js`、`lib/codex-bridge.js`。
-- **做什么**：`resolveAdapter` 后校 `caps` 六键齐全（缺 → `CAPS_UNKNOWN_ADAPTER`）；统一 `kind` 必须等于注册键、执行器对象设 `adapter`；`normalizeOutcome` 加自检用例；`lib/tools-concerto-dispatch.js:277` 的 `executorLabel` 改成从执行器对象取（`ex.adapter ?? ex.kind`，拿不到才回落配置）；`lib/concerto-dispatch-run.js:344` 的证据层名对未知 `kind` 单独一档（不再一律 `dsh-runset`）。
+- **写域**：`lib/adapters/**`、`lib/executor.js`、`lib/concerto-dispatch-caps.js`、`lib/tools-concerto-dispatch.js`、`lib/concerto-dispatch-run.js`、`lib/concerto-dispatch-decide.js`、`test/**`、`docs/design/a6-executor-adapters.md`（只补实现注记）。不动 `lib/concerto-hub.js`、`lib/codex-bridge.js`、`docs/design-backlog.md`（#496 写域）。
+- **做什么**：`resolveAdapter` 后校 `caps` 六键齐全（缺 → `CAPS_UNKNOWN_ADAPTER`）；统一 `kind` 必须等于注册键、执行器对象设 `adapter`；`normalizeOutcome` 加自检用例；`lib/tools-concerto-dispatch.js:277` 的 `executorLabel` 改成从执行器对象取（`ex.adapter ?? ex.kind`，拿不到才回落配置）；**两处**判活证据层硬编码一起改（不再一律 `dsh-runset`）：`lib/concerto-dispatch-run.js:344`（续跑复查）与 `lib/concerto-dispatch-decide.js:413`（`probeWriterSlots`），对未知 `kind` 单独一档（如 `<kind>-live` 或 `unknown-kind`，具体名子单定）。
 - **验收命令**：`node scripts/self-check-constraints.mjs && node --test test/executor-liveness.test.mjs test/executor-signal.test.mjs test/adapters-contract.test.mjs`。
 - **不做会坏什么**：新适配器缺 `caps` 继续被静默放行；派发记录把 Gemini/codex 全记成 `dsh`；判活证据层名冒充 `dsh-runset`，审校看错证据来源。
 
@@ -305,6 +320,7 @@ export function resume(childId) -> handle
 - **做什么**：`name='gemini'`、`caps` 六键（仅 `interrupt:true`）；`start` 复用 `lib/adapters/cli.js` 的 stdin 喂 prompt 形状；`wait`/`interrupt` 同形；`runtime.js` 加「按 adapter 名选执行器」入口（当前只有 `config.executor.command` 一条，`lib/runtime.js:48-52`）；测试全用 `spawnFn` 假进程。
 - **验收命令**：`node scripts/self-check-constraints.mjs && node --test test/adapters-gemini.test.mjs test/executor-liveness.test.mjs`。
 - **不做会坏什么**：Gemini 只能靠通用 `config.executor.command` 顶上，没有自己的 `caps`、判活证据与超时/中断约束；真用起来与 cli 没有区别，但出问题查不到「是 Gemini 的适配器，还是通用 cli」。
+- **不在本子单**：Gemini 桌面端（`Gemini.exe`）没有本地会话接口（`docs/mcp-a2a-design.md:93-102`），不做窗口层驱动；它若要做只归席位侧（§4）。
 
 ### 子单 C：codex 执行器适配器（独立 CLI，不碰 thread 模式）
 
